@@ -17,6 +17,8 @@ for (const [block] of filterBlocks) {
 const openDialog = /std::wstring PickDocument\(\) \{([\s\S]*?)\n\}/.exec(source)?.[1];
 assert.ok(openDialog, 'Windows open dialog implementation not found');
 assert.match(openDialog, /COMDLG_FILTERSPEC filters\[\]/);
+assert.match(openDialog, /SetClientGuid\(kMarkdownOpenDialogClientGuid\)/,
+  'The Markdown open picker must not restore state from an older dialog');
 assert.match(openDialog, /g_fileDialogLabels\.markdown\.c_str\(\)/);
 assert.match(openDialog, /g_fileDialogLabels\.text\.c_str\(\)/);
 assert.match(openDialog, /SetFileTypeIndex\(1\)/, 'Markdown files must be the initial file type');

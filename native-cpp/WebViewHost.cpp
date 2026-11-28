@@ -284,6 +284,12 @@ std::wstring PickDocument() {
     ComPtr<IFileOpenDialog> dialog;
     if (FAILED(CoCreateInstance(CLSID_FileOpenDialog, nullptr, CLSCTX_INPROC_SERVER,
         IID_PPV_ARGS(&dialog)))) return {};
+    // Use a new persisted-state bucket so Windows cannot restore search text
+    // from the older picker implementation into this filtered Markdown dialog.
+    constexpr GUID kMarkdownOpenDialogClientGuid = {
+        0x6f35b868, 0xc793, 0x4e72, { 0x90, 0xc6, 0xa6, 0xbd, 0x1e, 0xf5, 0xa4, 0x2e }
+    };
+    if (FAILED(dialog->SetClientGuid(kMarkdownOpenDialogClientGuid))) return {};
 
     const std::wstring markdownPattern = L"*.md;*.markdown;*.mdown;*.mkd";
     const std::wstring textPattern = L"*.txt";

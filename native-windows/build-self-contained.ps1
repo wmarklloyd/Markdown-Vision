@@ -6,7 +6,7 @@ if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 $localDotnet = Join-Path $repositoryRoot '.tmp\dotnet\dotnet.exe'
 $dotnet = if (Test-Path $localDotnet) { $localDotnet } else { 'dotnet' }
 $project = Join-Path $PSScriptRoot 'MarkdownVision.Native.csproj'
-$output = Join-Path $repositoryRoot 'dist\MarkdownVision-Native-SC-2.8.32-win-x64'
+$output = Join-Path $repositoryRoot 'dist\MarkdownVision-Native-SC-2.8.33-win-x64'
 
 & $dotnet publish $project `
   --configuration Release `
