@@ -7,13 +7,22 @@ const root = path.resolve(__dirname, '..');
 
 const source = fs.readFileSync('native-cpp/WebViewHost.cpp', 'utf8');
 const filterBlocks = [...source.matchAll(/const auto addFilter = \[&\]\([\s\S]*?\n    \};/g)];
-assert.equal(filterBlocks.length, 2, 'Expected open and save filter builders');
+assert.equal(filterBlocks.length, 1, 'Expected a save filter builder; the open dialog uses IFileOpenDialog');
 for (const [block] of filterBlocks) {
   assert.match(block, /rightToLeft\) filter\.push_back\(L'\\x2066'\)/);
   assert.match(block, /rightToLeft\) filter\.push_back\(L'\\x2069'\)/);
   assert.match(block, /filter\.push_back\(L'\\0'\);\s*filter \+= extensions;\s*filter\.push_back\(L'\\0'\)/,
     'The actual file pattern must remain separate and unmodified');
 }
+const openDialog = /std::wstring PickDocument\(\) \{([\s\S]*?)\n\}/.exec(source)?.[1];
+assert.ok(openDialog, 'Windows open dialog implementation not found');
+assert.match(openDialog, /COMDLG_FILTERSPEC filters\[\]/);
+assert.match(openDialog, /g_fileDialogLabels\.markdown\.c_str\(\)/);
+assert.match(openDialog, /g_fileDialogLabels\.text\.c_str\(\)/);
+assert.match(openDialog, /SetFileTypeIndex\(1\)/, 'Markdown files must be the initial file type');
+assert.match(openDialog, /SetTitle\(g_fileDialogLabels\.open\.c_str\(\)\)/);
+assert.doesNotMatch(openDialog, /SetFileName|SetDefaultExtension/,
+  'The open dialog must not pre-populate the search field');
 const bridge = /const wchar_t\* bridge = LR"JS\(([\s\S]*?)\)JS";/.exec(source)?.[1];
 assert.ok(bridge, 'Windows WebView bridge not found');
 
