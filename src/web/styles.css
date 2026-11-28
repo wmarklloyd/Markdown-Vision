@@ -131,9 +131,9 @@ body.is-editing .toolbar { width: 100%; }
 .editor-dirty { color: var(--muted); font-size: 12px; }
 .editor-save-actions { display: flex; flex: none; align-items: center; gap: 6px; white-space: nowrap; }
 .editor-save-actions[hidden] { display: none; }
-.editor-save-actions button { padding: 8px 12px; font-size: 13px; }
-.editor-save-actions button:not(.primary-button) {
-  border: 1px solid var(--faint); border-radius: 5px; background: var(--surface); cursor: pointer;
+.editor-save-actions button {
+  padding: 8px 12px; font-size: 13px; border: 1px solid var(--faint); border-radius: 5px;
+  color: var(--text); background: var(--surface); cursor: pointer;
 }
 .editor-save-actions button:disabled { opacity: .5; cursor: default; }
 .editor-save-error { margin: 0; padding: 8px 12px; border-bottom: 1px solid var(--faint); color: var(--text); font-size: 13px; white-space: pre-wrap; overflow-wrap: anywhere; }

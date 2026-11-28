@@ -281,30 +281,37 @@ void SetDocumentTitle(const std::wstring& path) {
 }
 
 std::wstring PickDocument() {
-    wchar_t path[32768]{};
-    OPENFILENAMEW dialog{sizeof(dialog)};
-    dialog.hwndOwner = g_window;
-    dialog.lpstrFile = path;
-    dialog.nMaxFile = static_cast<DWORD>(std::size(path));
-    std::wstring filter;
-    const auto addFilter = [&](const std::wstring& label, const wchar_t* extensions) {
-        filter += label + L" (";
-        if (g_fileDialogLabels.rightToLeft) filter.push_back(L'\x2066');
-        filter += extensions;
-        if (g_fileDialogLabels.rightToLeft) filter.push_back(L'\x2069');
-        filter += L")";
-        filter.push_back(L'\0');
-        filter += extensions;
-        filter.push_back(L'\0');
+    ComPtr<IFileOpenDialog> dialog;
+    if (FAILED(CoCreateInstance(CLSID_FileOpenDialog, nullptr, CLSCTX_INPROC_SERVER,
+        IID_PPV_ARGS(&dialog)))) return {};
+
+    const std::wstring markdownPattern = L"*.md;*.markdown;*.mdown;*.mkd";
+    const std::wstring textPattern = L"*.txt";
+    const COMDLG_FILTERSPEC filters[] = {
+        {g_fileDialogLabels.markdown.c_str(), markdownPattern.c_str()},
+        {g_fileDialogLabels.text.c_str(), textPattern.c_str()},
     };
-    addFilter(g_fileDialogLabels.markdown, L"*.md;*.markdown;*.mdown;*.mkd");
-    addFilter(g_fileDialogLabels.text, L"*.txt");
-    filter.push_back(L'\0');
-    dialog.lpstrFilter = filter.c_str();
-    dialog.lpstrTitle = g_fileDialogLabels.open.c_str();
-    dialog.Flags = OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST | OFN_NOCHANGEDIR;
-    if (!GetOpenFileNameW(&dialog)) return {};
-    return path;
+    // Apply the file-type filter without seeding a filename or search query.
+    if (FAILED(dialog->SetFileTypes(static_cast<UINT>(std::size(filters)), filters))) return {};
+    if (FAILED(dialog->SetFileTypeIndex(1)) || FAILED(dialog->SetTitle(g_fileDialogLabels.open.c_str()))) return {};
+
+    FILEOPENDIALOGOPTIONS options{};
+    if (FAILED(dialog->GetOptions(&options))) return {};
+    options |= FOS_FILEMUSTEXIST | FOS_PATHMUSTEXIST | FOS_FORCEFILESYSTEM;
+    if (FAILED(dialog->SetOptions(options))) return {};
+    if (dialog->Show(g_window) != S_OK) return {};
+
+    ComPtr<IShellItem> result;
+    if (FAILED(dialog->GetResult(&result))) return {};
+    PWSTR path = nullptr;
+    const HRESULT pathResult = result->GetDisplayName(SIGDN_FILESYSPATH, &path);
+    if (FAILED(pathResult) || !path) {
+        CoTaskMemFree(path);
+        return {};
+    }
+    std::wstring selectedPath(path);
+    CoTaskMemFree(path);
+    return selectedPath;
 }
 
 std::wstring PickSavePath(const OpenDocument* document) {
