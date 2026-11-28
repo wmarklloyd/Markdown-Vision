@@ -64,6 +64,7 @@
             <span id="latestVersion" aria-live="polite">Latest version: checking…</span>
             <a id="updateLink" class="update-link" href="https://github.com/wmarklloyd/Markdown-Vision/releases/latest" target="_blank" rel="noopener noreferrer" hidden>Update</a>
             <button id="retryUpdateCheck" class="update-link" type="button" hidden>Check for updates</button>
+            <button id="restartAfterUpdate" class="update-link" type="button" hidden>Restart Markdown Vision</button>
           </div>
         </details>
       </div>
@@ -88,41 +89,45 @@
           <strong>Settings</strong>
           <button class="close-button" id="closeSettings" type="button" aria-label="Close settings">x</button>
         </div>
-        <label for="fontInput">Variable Spaced</label>
+        <label for="fontInput" id="fontInputLabel">Variable-width font</label>
         <div class="font-picker">
           <input
             id="fontInput"
             type="text"
             autocomplete="off"
-            placeholder="Enter any installed font"
+            aria-label="Variable-width font"
             role="combobox"
             aria-autocomplete="list"
             aria-expanded="false"
             aria-controls="fontSuggestions"
+            aria-describedby="fontStatus"
           />
           <div class="font-suggestions" id="fontSuggestions" role="listbox" hidden></div>
         </div>
-        <div class="font-status" id="fontStatus">Type a font name or choose an installed font.</div>
-        <label for="monoFontInput">Fixed Spaced</label>
+        <div class="font-status" id="fontStatus" role="status" aria-live="polite">Type a font name or choose an installed font.</div>
+        <label for="monoFontInput" id="monoFontInputLabel">Fixed-width font</label>
         <div class="font-picker">
           <input
             id="monoFontInput"
             type="text"
             autocomplete="off"
-            placeholder="Choose a fixed-width font"
+            aria-label="Fixed-width font"
             role="combobox"
             aria-autocomplete="list"
             aria-expanded="false"
             aria-controls="monoFontSuggestions"
+            aria-describedby="monoFontStatus"
           />
           <div class="font-suggestions" id="monoFontSuggestions" role="listbox" hidden></div>
         </div>
-        <div class="font-status" id="monoFontStatus">Used for code and other monospaced text.</div>
-        <label for="fontSize">Text size <output id="fontSizeOutput">18px</output></label>
+        <div class="font-status" id="monoFontStatus" role="status" aria-live="polite">Used for code and other monospaced text.</div>
+        <label for="fontSize">Text size <output id="fontSizeOutput" for="fontSize autoFontSize"></output></label>
+        <label class="automatic-setting"><input id="autoFontSize" type="checkbox" aria-label="Automatic text size" checked /> Automatic</label>
         <input id="fontSize" type="range" min="14" max="26" step="1" value="18" />
         <label for="lineHeight">Line spacing <output id="lineHeightOutput">1.75</output></label>
         <input id="lineHeight" type="range" min="1.35" max="2.1" step="0.05" value="1.75" />
-        <label for="readingWidth">Page width <output id="readingWidthOutput">720px</output></label>
+        <label for="readingWidth">Page width limit <output id="readingWidthOutput" for="readingWidth autoReadingWidth"></output></label>
+        <label class="automatic-setting"><input id="autoReadingWidth" type="checkbox" aria-label="Automatic page width" checked /> Automatic</label>
         <input id="readingWidth" type="range" min="540" max="920" step="20" value="720" />
       </aside>
     </header>
@@ -138,7 +143,7 @@
             <button type="button" data-view="visual" aria-pressed="true">Visual</button>
           </div>
           <div class="editor-save-actions" id="editorSaveActions" hidden>
-            <button type="button" class="primary-button" id="editorSave" title="Save (Ctrl+S)" disabled>Save</button>
+            <button type="button" id="editorSave" title="Save (Ctrl+S)" disabled>Save</button>
             <button type="button" id="editorSaveAs" title="Save As (Ctrl+Shift+S)">Save As…</button>
           </div>
         </div>
@@ -146,13 +151,13 @@
         <div class="editor-panes" id="editorPanes" data-view="visual">
           <section class="editor-pane source-pane" id="editorSourcePane" aria-label="Markdown source">
             <h2>Markdown source</h2>
-            <textarea id="markdownSource" spellcheck="false" aria-label="Markdown source" autocapitalize="off"></textarea>
+            <textarea id="markdownSource" lang="" spellcheck="false" aria-label="Markdown source" autocapitalize="off"></textarea>
           </section>
           <div class="editor-divider" id="editorDivider" role="separator" tabindex="0"
                aria-label="Markdown pane width" aria-controls="editorSourcePane" aria-orientation="vertical"
                aria-valuemin="20" aria-valuemax="80" aria-valuenow="50" aria-valuetext="50% Markdown"></div>
           <section class="editor-pane preview-pane" aria-label="Visual editor">
-            <article class="markdown-body editor-preview-content" id="editorPreview" role="textbox" aria-label="Visual editor" aria-multiline="true" contenteditable="false"></article>
+            <article class="markdown-body editor-preview-content" id="editorPreview" lang="" role="textbox" aria-label="Visual editor" aria-multiline="true" contenteditable="false"></article>
             <aside class="visual-restriction" id="visualRestriction" aria-label="Visual editing restriction" hidden>
               <p id="visualRestrictionMessage"></p>
               <div class="visual-block-actions">
@@ -167,14 +172,21 @@
       </section>
       <section class="reader-shell" id="readerShell" hidden>
         <div class="document-meta" hidden>
-          <span id="fileName">Untitled.md</span>
+          <span id="fileName" lang="" dir="auto">Untitled.md</span>
         </div>
-        <article class="markdown-body" id="markdownOutput"></article>
+        <article class="markdown-body" id="markdownOutput" lang=""></article>
       </section>
     </main>
-    <article class="markdown-body print-document" id="printDocument"></article>
+    <article class="markdown-body print-document" id="printDocument" lang=""></article>
     <div class="editor-search-overlay" id="editorSearchOverlay" aria-hidden="true"></div>
 
+    <dialog class="visual-edit-dialog" id="openErrorDialog" role="alertdialog" aria-labelledby="openErrorTitle" aria-describedby="openErrorMessage">
+      <h2 id="openErrorTitle">Could not open document</h2>
+      <p id="openErrorMessage"></p>
+      <form method="dialog" class="visual-edit-actions">
+        <button type="submit" id="openErrorClose">Close</button>
+      </form>
+    </dialog>
     <dialog class="visual-edit-dialog" id="newFileDialog" aria-labelledby="newFileDialogTitle">
       <form method="dialog">
         <h2 id="newFileDialogTitle">Save your changes?</h2>

@@ -8,11 +8,15 @@ _restored_asar/
 *.tmp
 *.png
 !/docs/markdown-vision-recursive.png
+!/native-tauri/icons/*.png
 
 release/
 native-windows/bin/
 native-windows/obj/
+tools/managed-startup-tests/bin/
+tools/managed-startup-tests/obj/
 native-cpp/*.obj
 native-cpp/*.res
 native-cpp/Debug/
 native-cpp/Release/
+native-tauri/target/

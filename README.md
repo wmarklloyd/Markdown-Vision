@@ -2,6 +2,8 @@
 
 A Markdown reader and editor for Windows, Linux, and macOS. It supports Visual, Split, and Markdown editing, saving, and system printing.
 
+Third-party font acknowledgements and license information are in [THIRD-PARTY-LICENSES.md](THIRD-PARTY-LICENSES.md).
+
 ## Download for Windows
 
 **Current Windows version: v2.8.31**
