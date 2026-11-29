@@ -2698,6 +2698,33 @@ async function run() {
       return field.scrollWidth > field.clientWidth && field.offsetHeight > field.clientHeight
         && field.clientHeight >= parseFloat(getComputedStyle(field).lineHeight);
     })()`), true, 'editable code fits a full line above its horizontal scrollbar');
+    const jsonBefore = '~~~JSON sample\n{"x":90071992547409931,"x":1e400}\n~~~~\n';
+    const jsonAfter = '~~~JSON sample\n{\n  "x": 90071992547409931,\n  "x": 1e400\n}\n~~~~\n';
+    await editSource(jsonBefore);
+    await waitFor(window, 'document.querySelector("#editorPreview [data-json]")', 'JSON code editor');
+    await evaluate(window, 'document.querySelector("#editorPreview [data-json]").focus()');
+    await evaluate(window, 'document.activeElement.dispatchEvent(new FocusEvent("focusin", { bubbles: true }))');
+    await waitFor(window, 'document.querySelector("#jsonStatus").dataset.state === "warning"', 'duplicate key warning');
+    await click('#jsonFormat');
+    assert.equal(await evaluate(window, 'document.querySelector("#markdownSource").value'), jsonAfter,
+      'JSON formatting preserves duplicate properties, number tokens, and fence delimiters');
+    await evaluate(window, 'document.activeElement.dispatchEvent(new KeyboardEvent("keydown", { key: "z", ctrlKey: true, bubbles: true }))');
+    assert.equal(await evaluate(window, 'document.querySelector("#markdownSource").value'), jsonBefore,
+      'one undo restores the original block');
+    await evaluate(window, `(() => {
+      const field = document.querySelector('#editorPreview [data-json]');
+      field.focus();
+      field.dispatchEvent(new FocusEvent('focusin', { bubbles: true }));
+      field.dispatchEvent(new InputEvent('beforeinput', { bubbles: true, inputType: 'insertText' }));
+      field.value = '{"x":}';
+      field.dispatchEvent(new InputEvent('input', { bubbles: true, inputType: 'insertText' }));
+    })()`);
+    await waitFor(window, 'document.querySelector("#jsonStatus").dataset.state === "error"', 'live syntax error');
+    assert.equal(await evaluate(window, 'document.querySelector("#jsonFormat").disabled'), true);
+    await click('#jsonJump');
+    assert.equal(await evaluate(window, 'document.activeElement.selectionStart'), 5);
+    assert.equal(await evaluate(window, 'document.querySelector("#markdownSource").value'), '~~~JSON sample\n{"x":}\n~~~~\n',
+      'invalid JSON stays in the Markdown draft');
     await editSource('# Unsaved draft\n');
     await click('#editorSaveAs');
     await waitFor(window, 'window.__desktopFixture.calls.some(([name, id, text, saveAs]) => name === "saveMarkdownFile" && saveAs === true && text.includes("Unsaved draft"))', 'Save As toolbar');

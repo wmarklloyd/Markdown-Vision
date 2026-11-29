@@ -16,6 +16,13 @@
   const reader = $('#readerShell');
   const source = $('#markdownSource');
   const preview = $('#editorPreview');
+  const jsonTools = $('#jsonTools');
+  const jsonStatus = $('#jsonStatus');
+  const jsonJump = $('#jsonJump');
+  const jsonFormat = $('#jsonFormat');
+  let jsonField = null;
+  let jsonTimer;
+  let jsonResult;
   const panes = $('#editorPanes');
   const divider = $('#editorDivider');
   const editDialog = $('#visualEditDialog');
@@ -153,6 +160,184 @@
   function resizeCodeEditor(field) {
     field.rows = field.value.split('\n').length;
   }
+
+  function jsonStringError(text, opening) {
+    for (let offset = opening + 1; offset < text.length; offset += 1) {
+      if (text.charCodeAt(offset) < 32) return offset;
+      if (text[offset] !== '\\') continue;
+      offset += 1;
+      if (text[offset] === 'u') {
+        for (let digit = 0; digit < 4; digit += 1) {
+          offset += 1;
+          if (!/^[0-9a-f]$/i.test(text[offset] || '')) return offset;
+        }
+      } else if (!/^["\\/bfnrt]$/.test(text[offset] || '')) return offset;
+    }
+    return text.length;
+  }
+
+  // Read tokens without converting numbers or collapsing duplicate properties.
+  // The explicit stack also handles inputs deeper than a recursive parser can.
+  function analyzeJson(text, indent = '', selection = []) {
+    const maxLength = 512_000;
+    if (text.length > maxLength) return { limited: true };
+    const tokenPattern = /[ \r\n\t]+|"(?:[^"\\\x00-\x1f]|\\(?:["\\/bfnrt]|u[0-9a-fA-F]{4}))*"|-?(?:0|[1-9][0-9]*)(?:\.[0-9]+)?(?:[eE][+-]?[0-9]+)?|true|false|null|[{}\[\]:,]/y;
+    const stack = [{ next: 'value' }];
+    let offset = 0;
+    let duplicate;
+    let previous = '';
+    const pieces = [];
+    const mappedSelection = [];
+    let formatLength = 0;
+    while (offset < text.length) {
+      const start = offset;
+      tokenPattern.lastIndex = offset;
+      const token = tokenPattern.exec(text)?.[0];
+      if (!token) return { error: text[start] === '"' ? jsonStringError(text, start) : start };
+      offset += token.length;
+      const kind = token[0];
+      if (/^[ \r\n\t]/.test(kind)) continue;
+      const frame = stack.at(-1);
+      const closes = kind === frame.close;
+      switch (frame.next) {
+        case 'firstKey':
+        case 'key': {
+          if (closes && frame.next === 'firstKey') break;
+          if (kind !== '"') return { error: start };
+          const key = JSON.parse(token);
+          if (frame.keys.has(key)) duplicate ??= start;
+          else frame.keys.add(key);
+          frame.next = 'colon';
+          break;
+        }
+        case 'colon':
+          if (kind !== ':') return { error: start };
+          frame.next = 'value';
+          break;
+        case 'firstValue':
+        case 'value':
+          if (closes && frame.next === 'firstValue') break;
+          if (kind === ':' || kind === ',' || kind === '}' || kind === ']') return { error: start };
+          frame.next = frame.close ? 'separator' : 'end';
+          if (kind === '{') stack.push({ close: '}', next: 'firstKey', keys: new Set() });
+          if (kind === '[') stack.push({ close: ']', next: 'firstValue' });
+          break;
+        case 'separator':
+          if (closes) break;
+          if (kind !== ',') return { error: start };
+          frame.next = frame.keys ? 'key' : 'value';
+          break;
+        default:
+          return { error: start };
+      }
+      if (closes) stack.pop();
+      if (indent) {
+        const opens = kind === '{' || kind === '[';
+        const depth = stack.length - 1 - Number(opens);
+        const afterOpen = previous === '{' || previous === '[';
+        let spacing = '';
+        if ((closes && !afterOpen) || previous === ',' || (afterOpen && !closes)) {
+          if (depth > 128) return { limited: true };
+          spacing = '\n' + indent.repeat(depth);
+        } else if (previous === ':') spacing = ' ';
+        while (mappedSelection.length < selection.length && selection[mappedSelection.length] <= offset) {
+          mappedSelection.push(formatLength + spacing.length + Math.max(0, selection[mappedSelection.length] - start));
+        }
+        formatLength += spacing.length + token.length;
+        if (formatLength > maxLength) return { limited: true };
+        pieces.push(spacing, token);
+        previous = kind;
+      }
+    }
+    if (stack.length !== 1 || stack[0].next !== 'end') return { error: text.length };
+    if (!indent) return { duplicate };
+    while (mappedSelection.length < selection.length) mappedSelection.push(formatLength);
+    return { duplicate, formatted: pieces.join(''), selection: mappedSelection };
+  }
+
+  function jsonLocation(value, offset) {
+    const preceding = value.slice(0, offset).split('\n');
+    return { line: preceding.length, column: preceding.at(-1).length + 1 };
+  }
+
+  function showJsonResult(field) {
+    jsonResult = analyzeJson(field.value);
+    const { error, duplicate, limited } = jsonResult;
+    const issue = error ?? duplicate;
+    const location = issue === undefined ? {} : jsonLocation(field.value, issue);
+    const message = limited ? interfaceText('JSON block is too large to check.')
+      : error !== undefined ? interfaceText('Invalid JSON at line {line}, column {column}.', location)
+      : duplicate !== undefined ? interfaceText('Duplicate JSON key at line {line}, column {column}.', location)
+      : interfaceText('Valid JSON');
+    if (jsonStatus.textContent !== message) jsonStatus.textContent = message;
+    setInterfaceLanguage(jsonStatus);
+    jsonStatus.dataset.state = error !== undefined ? 'error' : duplicate !== undefined || limited ? 'warning' : 'valid';
+    jsonJump.disabled = issue === undefined;
+    jsonFormat.disabled = limited || error !== undefined;
+  }
+
+  function selectJsonField(field) {
+    clearTimeout(jsonTimer);
+    jsonField = field?.matches('.visual-code-editor[data-json]') && preview.contains(field) ? field : null;
+    jsonTools.hidden = !jsonField;
+    if (jsonField) showJsonResult(jsonField);
+  }
+
+  function scheduleJsonValidation(field) {
+    clearTimeout(jsonTimer);
+    jsonJump.disabled = true;
+    jsonFormat.disabled = true;
+    jsonTimer = setTimeout(() => {
+      if (field === jsonField && preview.contains(field)) showJsonResult(field);
+    }, 220);
+  }
+
+  function jumpToJsonIssue() {
+    const field = jsonField;
+    if (!field || !preview.contains(field)) return;
+    showJsonResult(field);
+    const offset = jsonResult.error ?? jsonResult.duplicate;
+    if (offset === undefined) return;
+    field.focus({ preventScroll: true });
+    const end = Math.min(offset + 1, field.value.length);
+    field.setSelectionRange(offset, end);
+    const rect = withTextareaLayout(field, (text, origin) => {
+      const range = document.createRange();
+      range.setStart(text, offset);
+      range.setEnd(text, end);
+      const bounds = range.getBoundingClientRect();
+      return { top: bounds.top - origin.top, bottom: bounds.bottom - origin.top,
+        left: bounds.left - origin.left, right: bounds.right - origin.left };
+    });
+    centerFieldMatch(field, { rects: [rect] });
+    scheduleCounterpart();
+  }
+
+  for (const [control, label] of [[jsonJump, interfaceText('Go to JSON issue')], [jsonFormat, interfaceText('Format JSON')]]) {
+    control.textContent = label;
+    setInterfaceLanguage(control);
+  }
+  jsonJump.addEventListener('click', jumpToJsonIssue);
+  jsonFormat.addEventListener('click', () => {
+    const field = jsonField;
+    if (!field || !preview.contains(field)) return;
+    const indent = field.value.match(/\n([ \t]+)\S/)?.[1];
+    const unit = indent?.startsWith('\t') ? '\t' : ' '.repeat(Math.min(indent?.length || 2, 8));
+    const direction = field.selectionDirection;
+    const result = analyzeJson(field.value, unit, [field.selectionStart, field.selectionEnd]);
+    if (result.limited) {
+      jsonStatus.textContent = interfaceText('JSON block is too large to format.');
+      jsonStatus.dataset.state = 'warning';
+      return;
+    }
+    if (result.formatted === undefined) return;
+    field.focus({ preventScroll: true });
+    if (result.formatted === field.value) return;
+    visualInput = visualSnapshot(lastVisualHtml);
+    field.value = result.formatted;
+    field.setSelectionRange(...result.selection, direction);
+    field.dispatchEvent(new InputEvent('input', { bubbles: true, inputType: 'insertReplacementText' }));
+  });
 
   function visualCodeText(block) {
     // Chromium uses line-break elements when code is edited, and text newlines when it is loaded.
@@ -426,6 +611,7 @@
   function updatePreview(resetHistory = true) {
     clearTimeout(previewTimer);
     if (!active || panes.dataset.view === 'source' || source.value === previewSource) return;
+    selectJsonField(null);
     hideRestriction();
     previewSource = source.value;
     preview.replaceChildren();
@@ -629,6 +815,10 @@
       if (code) {
         const field = document.createElement('textarea');
         field.className = 'visual-code-editor';
+        if (/^json(?:\s|$)/i.test(code.opener?.[2].trim() || '')) {
+          field.dataset.json = '';
+          field.setAttribute('aria-keyshortcuts', 'Alt+Enter');
+        }
         setLocalizedAccessibleLabel(field, 'Code contents');
         field.spellcheck = false;
         field.autocapitalize = 'off';
@@ -2255,6 +2445,7 @@
 
   function selectView(view, surface = view === 'source' ? source : preview) {
     hideRestriction();
+    selectJsonField(null);
     panes.dataset.view = view;
     const vertical = view === 'split-vertical';
     divider.setAttribute('aria-orientation', vertical ? 'horizontal' : 'vertical');
@@ -2357,6 +2548,7 @@
       window.markdownVisionReader.showDocument('', interfaceText('Untitled.md'));
     }
     active = value;
+    if (!value) selectJsonField(null);
     if (!value) clearCounterpart();
     toggle.setAttribute('aria-pressed', String(value));
     const modeAction = interfaceText(value ? 'Return to reader' : 'Edit Markdown');
@@ -2717,6 +2909,7 @@
   }
 
   function restoreCodeEditors() {
+    selectJsonField(null);
     for (const field of preview.querySelectorAll('.visual-code-editor')) {
       const span = displayedBlock(field);
       if (!span) continue;
@@ -3224,6 +3417,7 @@
   });
   document.querySelectorAll('.editor-views [data-view]').forEach((button) => button.addEventListener('click', () => selectView(button.dataset.view)));
   source.addEventListener('input', () => {
+    selectJsonField(null);
     updateDirty();
     clearTimeout(previewTimer);
     if (isSplit(panes.dataset.view)) previewTimer = setTimeout(updatePreview, 180);
@@ -3231,6 +3425,7 @@
     scheduleCounterpart(260);
   });
   source.addEventListener('focus', () => {
+    selectJsonField(null);
     hideRestriction();
     editingSurface = source;
     updateTools();
@@ -3238,6 +3433,7 @@
   });
   preview.addEventListener('focusin', (event) => {
     updatePreview();
+    selectJsonField(event.target);
     if (event.target.matches('[data-direct-table-cell]')) {
       const block = event.target.closest('[data-visual-block]');
       block.querySelectorAll('[data-table-selected]').forEach((cell) => delete cell.dataset.tableSelected);
@@ -3303,13 +3499,24 @@
     if (visualCommandActive) return;
     const before = visualInput || visualSnapshot(lastVisualHtml);
     visualInput = null;
-    if (event.target.matches('.visual-code-editor')) resizeCodeEditor(event.target);
+    if (event.target.matches('.visual-code-editor')) {
+      resizeCodeEditor(event.target);
+      if (event.target === jsonField) scheduleJsonValidation(jsonField);
+    }
     syncVisualDraft();
     rememberVisualChange(before, event.inputType);
     updateTools();
     scheduleCounterpart();
   });
   preview.addEventListener('keydown', (event) => {
+    if (!event.isComposing && event.target === jsonField && event.altKey && event.key === 'Enter') {
+      event.preventDefault();
+      showJsonResult(jsonField);
+      if (!jsonJump.disabled) jsonJump.focus();
+      else if (!jsonFormat.disabled) jsonFormat.focus();
+      else jsonStatus.focus();
+      return;
+    }
     if (event.altKey && event.key === 'Enter' && event.target.matches('[data-editable-list-link]')) {
       const cell = event.target.closest('[data-visual-edit="table-cell"],[data-visual-edit="table-cell-nested"]');
       if (cell) {
@@ -3374,6 +3581,9 @@
     if (!event.target.matches('.visual-code-editor')) event.preventDefault();
   });
   preview.addEventListener('click', (event) => {
+    if (event.target.matches('.visual-code-editor[data-json]') && event.target !== jsonField) {
+      selectJsonField(event.target);
+    }
     if (event.target.closest('[data-direct-table-cell]')) {
       hideRestriction();
       return;

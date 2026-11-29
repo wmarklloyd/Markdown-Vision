@@ -210,6 +210,18 @@ body.is-editing .toolbar { width: 100%; }
   padding-inline-end: 16px;
 }
 .editor-pane .visual-code-editor:focus-visible { outline: 1px solid var(--accent); outline-offset: 4px; }
+.json-tools:not([hidden]) {
+  display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px;
+  padding: 6px 12px; border-block-start: 1px solid var(--faint);
+  background: var(--surface); font: 13px system-ui, sans-serif;
+}
+.json-tools [role="status"] { flex: 1 1 12em; }
+.json-tools [data-state="error"], .json-tools [data-state="warning"] { font-weight: 650; }
+.json-tools button {
+  min-height: 28px; padding: 3px 8px; border: 1px solid var(--faint);
+  border-radius: 5px; background: var(--surface); font-size: inherit; cursor: pointer;
+}
+.json-tools button:disabled { color: var(--muted); cursor: default; opacity: .65; }
 .visual-block-actions { display: flex; flex-wrap: wrap; gap: 6px; }
 .visual-restriction {
   position: fixed; z-index: 9; width: min(300px, calc(100vw - 24px)); padding: 10px 12px;

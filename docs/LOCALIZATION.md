@@ -162,6 +162,13 @@ Each JSON array contains the language name, the language label, the restart noti
 
 | Key | English | Source locations | Translator context |
 | --- | --- | --- | --- |
+| `json_go_to_issue` | Go to JSON issue | `src/web/editor-ui.js:310` | Button that moves the caret to the first syntax error or duplicate key. |
+| `json_format` | Format JSON | `src/web/editor-ui.js:310` | Button that reformats the current code block. |
+| `json_valid` | Valid JSON | `src/web/editor-ui.js:244` | Status after checking JSON syntax. |
+| `json_invalid_at` | Invalid JSON at line {line}, column {column}. | `src/web/editor-ui.js:242` | Syntax diagnostic. Line and column refer to the code block. |
+| `json_duplicate_at` | Duplicate JSON key at line {line}, column {column}. | `src/web/editor-ui.js:243` | Warning about a repeated property in the same object. |
+| `json_check_limit` | JSON block is too large to check. | `src/web/editor-ui.js:241` | Status when live checking exceeds its size limit. |
+| `json_format_limit` | JSON block is too large to format. | `src/web/editor-ui.js:322` | Status when the formatted output exceeds its size or nesting limit. |
 | `markdown_formatting_bc5026` | Markdown formatting | `src/web/index.html:13` | Group label for the toolbar commands that format document text using Markdown. |
 | `undo_a8283a` | Undo | `src/web/index.html:14` | Toolbar command that reverses the most recent editing action. |
 | `redo_742739` | Redo | `src/web/index.html:15` | Toolbar command that reapplies the most recently undone editing action. |
@@ -494,6 +501,13 @@ Arabic
 
 | Key | Translation |
 | --- | --- |
+| `json_go_to_issue` | انتقل إلى موضع المشكلة في JSON |
+| `json_format` | نسّق JSON |
+| `json_valid` | JSON صالح |
+| `json_invalid_at` | JSON غير صالح عند السطر {line}، العمود {column}. |
+| `json_duplicate_at` | مفتاح JSON مكرر عند السطر {line}، العمود {column}. |
+| `json_check_limit` | كتلة JSON كبيرة جدًا للتحقق منها. |
+| `json_format_limit` | كتلة JSON كبيرة جدًا لتنسيقها. |
 | `markdown_formatting_bc5026` | تنسيق Markdown |
 | `undo_a8283a` | تراجع |
 | `redo_742739` | إعادة |
@@ -826,6 +840,13 @@ Chinese (Simplified)
 
 | Key | Translation |
 | --- | --- |
+| `json_go_to_issue` | 转到 JSON 问题 |
+| `json_format` | 格式化 JSON |
+| `json_valid` | JSON 有效 |
+| `json_invalid_at` | JSON 在第 {line} 行、第 {column} 列无效。 |
+| `json_duplicate_at` | 第 {line} 行、第 {column} 列有重复的 JSON 键。 |
+| `json_check_limit` | JSON 代码块过大，无法检查。 |
+| `json_format_limit` | JSON 代码块过大，无法格式化。 |
 | `markdown_formatting_bc5026` | Markdown 格式化 |
 | `undo_a8283a` | 撤销 |
 | `redo_742739` | 重做 |
@@ -1158,6 +1179,13 @@ Chinese (Traditional)
 
 | Key | Translation |
 | --- | --- |
+| `json_go_to_issue` | 移至 JSON 問題 |
+| `json_format` | 格式化 JSON |
+| `json_valid` | JSON 有效 |
+| `json_invalid_at` | JSON 在第 {line} 行、第 {column} 欄無效。 |
+| `json_duplicate_at` | 第 {line} 行、第 {column} 欄有重複的 JSON 鍵。 |
+| `json_check_limit` | JSON 程式碼區塊過大，無法檢查。 |
+| `json_format_limit` | JSON 程式碼區塊過大，無法格式化。 |
 | `markdown_formatting_bc5026` | Markdown 格式化 |
 | `undo_a8283a` | 復原 |
 | `redo_742739` | 重做 |
@@ -1490,6 +1518,13 @@ Czech
 
 | Key | Translation |
 | --- | --- |
+| `json_go_to_issue` | Přejít na problém v JSON |
+| `json_format` | Formátovat JSON |
+| `json_valid` | Platný JSON |
+| `json_invalid_at` | Neplatný JSON na řádku {line}, ve sloupci {column}. |
+| `json_duplicate_at` | Duplicitní klíč JSON na řádku {line}, ve sloupci {column}. |
+| `json_check_limit` | Blok JSON je pro kontrolu příliš velký. |
+| `json_format_limit` | Blok JSON je pro formátování příliš velký. |
 | `markdown_formatting_bc5026` | Formátování Markdown |
 | `undo_a8283a` | Vrátit zpět |
 | `redo_742739` | Znovu |
@@ -1822,6 +1857,13 @@ Dutch
 
 | Key | Translation |
 | --- | --- |
+| `json_go_to_issue` | Naar JSON-probleem |
+| `json_format` | JSON opmaken |
+| `json_valid` | Geldige JSON |
+| `json_invalid_at` | Ongeldige JSON op regel {line}, kolom {column}. |
+| `json_duplicate_at` | Dubbele JSON-sleutel op regel {line}, kolom {column}. |
+| `json_check_limit` | JSON-blok is te groot om te controleren. |
+| `json_format_limit` | JSON-blok is te groot om op te maken. |
 | `markdown_formatting_bc5026` | Markdown-opmaak |
 | `undo_a8283a` | Ongedaan maken |
 | `redo_742739` | Opnieuw uitvoeren |
@@ -2154,6 +2196,13 @@ French
 
 | Key | Translation |
 | --- | --- |
+| `json_go_to_issue` | Aller au problème JSON |
+| `json_format` | Formater le JSON |
+| `json_valid` | JSON valide |
+| `json_invalid_at` | JSON non valide à la ligne {line}, colonne {column}. |
+| `json_duplicate_at` | Clé JSON en double à la ligne {line}, colonne {column}. |
+| `json_check_limit` | Le bloc JSON est trop volumineux pour être vérifié. |
+| `json_format_limit` | Le bloc JSON est trop volumineux pour être formaté. |
 | `markdown_formatting_bc5026` | Formatage Markdown |
 | `undo_a8283a` | Annuler |
 | `redo_742739` | Refaire |
@@ -2486,6 +2535,13 @@ German
 
 | Key | Translation |
 | --- | --- |
+| `json_go_to_issue` | Zum JSON-Problem springen |
+| `json_format` | JSON formatieren |
+| `json_valid` | Gültiges JSON |
+| `json_invalid_at` | Ungültiges JSON in Zeile {line}, Spalte {column}. |
+| `json_duplicate_at` | Doppelter JSON-Schlüssel in Zeile {line}, Spalte {column}. |
+| `json_check_limit` | Der JSON-Block ist zu groß für die Prüfung. |
+| `json_format_limit` | Der JSON-Block ist zu groß für die Formatierung. |
 | `markdown_formatting_bc5026` | Markdown-Formatierung |
 | `undo_a8283a` | Rückgängig machen |
 | `redo_742739` | Wiederholen |
@@ -2818,6 +2874,13 @@ Hindi
 
 | Key | Translation |
 | --- | --- |
+| `json_go_to_issue` | JSON समस्या पर जाएँ |
+| `json_format` | JSON फ़ॉर्मैट करें |
+| `json_valid` | मान्य JSON |
+| `json_invalid_at` | पंक्ति {line}, स्तंभ {column} पर अमान्य JSON। |
+| `json_duplicate_at` | पंक्ति {line}, स्तंभ {column} पर डुप्लिकेट JSON कुंजी। |
+| `json_check_limit` | JSON ब्लॉक जाँचने के लिए बहुत बड़ा है। |
+| `json_format_limit` | JSON ब्लॉक फ़ॉर्मैट करने के लिए बहुत बड़ा है। |
 | `markdown_formatting_bc5026` | Markdown स्वरूपण |
 | `undo_a8283a` | पूर्ववत करें |
 | `redo_742739` | पुनः करें |
@@ -3150,6 +3213,13 @@ Indonesian
 
 | Key | Translation |
 | --- | --- |
+| `json_go_to_issue` | Buka lokasi masalah JSON |
+| `json_format` | Rapikan JSON |
+| `json_valid` | JSON valid |
+| `json_invalid_at` | JSON tidak valid pada baris {line}, kolom {column}. |
+| `json_duplicate_at` | Kunci JSON duplikat pada baris {line}, kolom {column}. |
+| `json_check_limit` | Blok JSON terlalu besar untuk diperiksa. |
+| `json_format_limit` | Blok JSON terlalu besar untuk diformat. |
 | `markdown_formatting_bc5026` | Pemformatan Markdown |
 | `undo_a8283a` | Urungkan |
 | `redo_742739` | Ulangi |
@@ -3482,6 +3552,13 @@ Italian
 
 | Key | Translation |
 | --- | --- |
+| `json_go_to_issue` | Vai al problema JSON |
+| `json_format` | Formatta JSON |
+| `json_valid` | JSON valido |
+| `json_invalid_at` | JSON non valido alla riga {line}, colonna {column}. |
+| `json_duplicate_at` | Chiave JSON duplicata alla riga {line}, colonna {column}. |
+| `json_check_limit` | Il blocco JSON è troppo grande per la verifica. |
+| `json_format_limit` | Il blocco JSON è troppo grande per la formattazione. |
 | `markdown_formatting_bc5026` | Formattazione Markdown |
 | `undo_a8283a` | Annulla |
 | `redo_742739` | Ripeti |
@@ -3814,6 +3891,13 @@ Japanese
 
 | Key | Translation |
 | --- | --- |
+| `json_go_to_issue` | JSON の問題箇所へ移動 |
+| `json_format` | JSON を整形 |
+| `json_valid` | 有効な JSON |
+| `json_invalid_at` | {line} 行 {column} 列の JSON が無効です。 |
+| `json_duplicate_at` | {line} 行 {column} 列に重複した JSON キーがあります。 |
+| `json_check_limit` | 検証するには JSON ブロックが大きすぎます。 |
+| `json_format_limit` | 整形するには JSON ブロックが大きすぎます。 |
 | `markdown_formatting_bc5026` | Markdownのフォーマット |
 | `undo_a8283a` | 元に戻す |
 | `redo_742739` | やり直し |
@@ -4146,6 +4230,13 @@ Korean
 
 | Key | Translation |
 | --- | --- |
+| `json_go_to_issue` | JSON 문제 위치로 이동 |
+| `json_format` | JSON 서식 지정 |
+| `json_valid` | 유효한 JSON |
+| `json_invalid_at` | {line}행 {column}열의 JSON이 유효하지 않습니다. |
+| `json_duplicate_at` | {line}행 {column}열에 중복 JSON 키가 있습니다. |
+| `json_check_limit` | JSON 블록이 너무 커서 검사할 수 없습니다. |
+| `json_format_limit` | JSON 블록이 너무 커서 서식을 지정할 수 없습니다. |
 | `markdown_formatting_bc5026` | Markdown 형식 |
 | `undo_a8283a` | 실행 취소 |
 | `redo_742739` | 다시 실행 |
@@ -4478,6 +4569,13 @@ Polish
 
 | Key | Translation |
 | --- | --- |
+| `json_go_to_issue` | Przejdź do problemu w JSON |
+| `json_format` | Formatuj JSON |
+| `json_valid` | Poprawny JSON |
+| `json_invalid_at` | Nieprawidłowy JSON w wierszu {line}, kolumnie {column}. |
+| `json_duplicate_at` | Powtórzony klucz JSON w wierszu {line}, kolumnie {column}. |
+| `json_check_limit` | Blok JSON jest za duży do sprawdzenia. |
+| `json_format_limit` | Blok JSON jest za duży do sformatowania. |
 | `markdown_formatting_bc5026` | Formatowanie Markdown |
 | `undo_a8283a` | Cofnij |
 | `redo_742739` | Powtórz |
@@ -4810,6 +4908,13 @@ Portuguese (Brazil)
 
 | Key | Translation |
 | --- | --- |
+| `json_go_to_issue` | Ir para o problema no JSON |
+| `json_format` | Formatar JSON |
+| `json_valid` | JSON válido |
+| `json_invalid_at` | JSON inválido na linha {line}, coluna {column}. |
+| `json_duplicate_at` | Chave JSON duplicada na linha {line}, coluna {column}. |
+| `json_check_limit` | O bloco JSON é grande demais para ser verificado. |
+| `json_format_limit` | O bloco JSON é grande demais para ser formatado. |
 | `markdown_formatting_bc5026` | Formatação Markdown |
 | `undo_a8283a` | Desfazer |
 | `redo_742739` | Refazer |
@@ -5142,6 +5247,13 @@ Russian
 
 | Key | Translation |
 | --- | --- |
+| `json_go_to_issue` | Перейти к проблеме в JSON |
+| `json_format` | Форматировать JSON |
+| `json_valid` | Корректный JSON |
+| `json_invalid_at` | Некорректный JSON в строке {line}, столбце {column}. |
+| `json_duplicate_at` | Повторяющийся ключ JSON в строке {line}, столбце {column}. |
+| `json_check_limit` | Блок JSON слишком велик для проверки. |
+| `json_format_limit` | Блок JSON слишком велик для форматирования. |
 | `markdown_formatting_bc5026` | Форматирование Markdown |
 | `undo_a8283a` | Отменить |
 | `redo_742739` | Повторить |
@@ -5474,6 +5586,13 @@ Spanish
 
 | Key | Translation |
 | --- | --- |
+| `json_go_to_issue` | Ir al problema de JSON |
+| `json_format` | Formatear JSON |
+| `json_valid` | JSON válido |
+| `json_invalid_at` | JSON no válido en la línea {line}, columna {column}. |
+| `json_duplicate_at` | Clave JSON duplicada en la línea {line}, columna {column}. |
+| `json_check_limit` | El bloque JSON es demasiado grande para comprobarlo. |
+| `json_format_limit` | El bloque JSON es demasiado grande para formatearlo. |
 | `markdown_formatting_bc5026` | Formato Markdown |
 | `undo_a8283a` | Deshacer |
 | `redo_742739` | Rehacer |
@@ -5806,6 +5925,13 @@ Swedish
 
 | Key | Translation |
 | --- | --- |
+| `json_go_to_issue` | Gå till JSON-problemet |
+| `json_format` | Formatera JSON |
+| `json_valid` | Giltig JSON |
+| `json_invalid_at` | Ogiltig JSON på rad {line}, kolumn {column}. |
+| `json_duplicate_at` | Dubblettnyckel i JSON på rad {line}, kolumn {column}. |
+| `json_check_limit` | JSON-blocket är för stort för att kontrolleras. |
+| `json_format_limit` | JSON-blocket är för stort för att formateras. |
 | `markdown_formatting_bc5026` | Markdown-formatering |
 | `undo_a8283a` | Ångra |
 | `redo_742739` | Gör om |
@@ -6138,6 +6264,13 @@ Thai
 
 | Key | Translation |
 | --- | --- |
+| `json_go_to_issue` | ไปยังจุดที่มีปัญหาใน JSON |
+| `json_format` | จัดรูปแบบ JSON |
+| `json_valid` | JSON ถูกต้อง |
+| `json_invalid_at` | JSON ไม่ถูกต้องที่บรรทัด {line} คอลัมน์ {column} |
+| `json_duplicate_at` | คีย์ JSON ซ้ำที่บรรทัด {line} คอลัมน์ {column} |
+| `json_check_limit` | บล็อก JSON ใหญ่เกินกว่าจะตรวจสอบ |
+| `json_format_limit` | บล็อก JSON ใหญ่เกินกว่าจะจัดรูปแบบ |
 | `markdown_formatting_bc5026` | การจัดรูปแบบ Markdown |
 | `undo_a8283a` | เลิกทำ |
 | `redo_742739` | ทำซ้ำ |
@@ -6470,6 +6603,13 @@ Turkish
 
 | Key | Translation |
 | --- | --- |
+| `json_go_to_issue` | JSON sorununa git |
+| `json_format` | JSON’u biçimlendir |
+| `json_valid` | Geçerli JSON |
+| `json_invalid_at` | {line}. satır, {column}. sütunda geçersiz JSON. |
+| `json_duplicate_at` | {line}. satır, {column}. sütunda yinelenen JSON anahtarı. |
+| `json_check_limit` | JSON bloğu denetlenemeyecek kadar büyük. |
+| `json_format_limit` | JSON bloğu biçimlendirilemeyecek kadar büyük. |
 | `markdown_formatting_bc5026` | Markdown biçimlendirmesi |
 | `undo_a8283a` | Geri al |
 | `redo_742739` | Yinele |
@@ -6802,6 +6942,13 @@ Ukrainian
 
 | Key | Translation |
 | --- | --- |
+| `json_go_to_issue` | Перейти до проблеми в JSON |
+| `json_format` | Форматувати JSON |
+| `json_valid` | Коректний JSON |
+| `json_invalid_at` | Некоректний JSON у рядку {line}, стовпці {column}. |
+| `json_duplicate_at` | Повторюваний ключ JSON у рядку {line}, стовпці {column}. |
+| `json_check_limit` | Блок JSON завеликий для перевірки. |
+| `json_format_limit` | Блок JSON завеликий для форматування. |
 | `markdown_formatting_bc5026` | Форматування Markdown |
 | `undo_a8283a` | Скасувати |
 | `redo_742739` | Повторити |
@@ -7134,6 +7281,13 @@ Vietnamese
 
 | Key | Translation |
 | --- | --- |
+| `json_go_to_issue` | Đến vị trí có vấn đề trong JSON |
+| `json_format` | Định dạng JSON |
+| `json_valid` | JSON hợp lệ |
+| `json_invalid_at` | JSON không hợp lệ tại dòng {line}, cột {column}. |
+| `json_duplicate_at` | Khóa JSON bị trùng tại dòng {line}, cột {column}. |
+| `json_check_limit` | Khối JSON quá lớn để kiểm tra. |
+| `json_format_limit` | Khối JSON quá lớn để định dạng. |
 | `markdown_formatting_bc5026` | Định dạng Markdown |
 | `undo_a8283a` | Hoàn tác |
 | `redo_742739` | Làm lại |
