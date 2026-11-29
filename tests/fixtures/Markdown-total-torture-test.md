@@ -520,6 +520,76 @@ This Markdown paragraph is inside a raw HTML container.
 
 Inline HTML has <kbd>Ctrl</kbd> and <mark>marked text</mark> in a sentence.
 
+#### Complex JSON structure
+
+This nested JSON fixture exercises indentation, long property names, escaped strings, mixed arrays, null values, and Unicode inside a fenced code block.
+
+```json
+{
+  "schema": "https://example.invalid/schemas/workspace-v3.json",
+  "workspace": {
+    "id": "ws-7f3a91c2",
+    "name": "Rendering Lab",
+    "createdAt": "2026-11-28T08:30:00-08:00",
+    "owner": {
+      "displayName": "Mira \"M\" Chen",
+      "email": "mira@example.invalid",
+      "preferences": {
+        "locale": "zh-Hant",
+        "timeZone": "America/Los_Angeles",
+        "reducedMotion": false,
+        "pinnedProjects": ["markdown", "typography", "🧪"]
+      }
+    },
+    "documents": [
+      {
+        "id": "doc-001",
+        "path": "reports/overview.md",
+        "title": "Overview & \"next steps\"",
+        "labels": ["release", "重要", "review"],
+        "metadata": {
+          "wordCount": 1842,
+          "readingMinutes": 8,
+          "lastReviewed": null,
+          "checks": {"links": true, "images": true, "tables": false}
+        }
+      },
+      {
+        "id": "doc-002",
+        "path": "fixtures/nested/example.json.md",
+        "title": "Nested data sample",
+        "labels": [],
+        "metadata": {
+          "wordCount": 96,
+          "readingMinutes": 1,
+          "lastReviewed": "2026-11-27",
+          "checks": {"links": true, "images": null, "tables": true}
+        }
+      }
+    ],
+    "rendering": {
+      "theme": "dark",
+      "page": {"width": 920, "margin": {"top": 28, "right": 36, "bottom": 32, "left": 36}},
+      "fonts": {
+        "proportional": {"family": "Libertinus Serif", "fallbacks": ["Georgia", "serif"]},
+        "monospace": {"family": "Libertinus Mono", "fallbacks": ["Consolas", "monospace"]}
+      },
+      "breakpoints": [
+        {"name": "compact", "min": 0, "max": 640},
+        {"name": "comfortable", "min": 641, "max": 1100},
+        {"name": "wide", "min": 1101, "max": null}
+      ]
+    },
+    "features": [
+      {"name": "search", "enabled": true, "options": {"caseSensitive": false, "maxResults": 250}},
+      {"name": "autosave", "enabled": false, "options": {"intervalSeconds": 30, "path": null}}
+    ]
+  },
+  "sampleValues": [null, true, false, 0, -17, 3.1415926535, 6.02e23, "line one\nline two\t\u03bb"],
+  "integrity": {"algorithm": "sha256", "digest": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"}
+}
+```
+
 #### Fenced code
 
 ````python
