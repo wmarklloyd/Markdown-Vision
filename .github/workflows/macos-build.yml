@@ -28,24 +28,63 @@ on:
       - 'v*'
 
 permissions:
+  actions: read
   contents: write
 
 jobs:
+  dispatch-guard:
+    if: github.event_name == 'workflow_dispatch' && inputs.release_tag != ''
+    runs-on: ubuntu-latest
+    permissions:
+      actions: read
+    outputs:
+      skip: ${{ steps.check.outputs.skip }}
+    steps:
+      - uses: actions/github-script@v7
+        id: check
+        with:
+          script: |
+            const releaseTag = context.payload.inputs?.release_tag;
+            const { data } = await github.rest.actions.listWorkflowRuns({
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              workflow_id: 'macos-build.yml',
+              per_page: 100,
+            });
+            const duplicate = data.workflow_runs.some(run =>
+              run.event === 'push' &&
+              run.head_branch === releaseTag &&
+              ['queued', 'in_progress'].includes(run.status)
+            );
+            core.setOutput('skip', duplicate ? 'true' : 'false');
+            if (duplicate) core.notice(`A tag-triggered build for ${releaseTag} is already active; skipping the duplicate manual build.`);
+
   macos:
+    needs: dispatch-guard
+    if: ${{ always() && (needs.dispatch-guard.result == 'skipped' || (needs.dispatch-guard.result == 'success' && needs.dispatch-guard.outputs.skip != 'true')) }}
     runs-on: macos-latest
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.release_tag != '' && format('refs/tags/{0}', inputs.release_tag) || github.ref }}
       - uses: actions/setup-node@v4
         with:
           node-version: '22'
+          cache: npm
+          cache-dependency-path: package-lock.json
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: aarch64-apple-darwin,x86_64-apple-darwin
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: macos-universal
       - name: Verify release version
-        if: startsWith(github.ref, 'refs/tags/v')
+        if: startsWith(github.ref, 'refs/tags/v') || inputs.release_tag != ''
+        env:
+          RELEASE_TAG: ${{ inputs.release_tag || github.ref_name }}
         run: |
-          test "${GITHUB_REF_NAME#v}" = "$(node -p "require('./native-tauri/tauri.conf.json').version")"
+          test "${RELEASE_TAG#v}" = "$(node -p "require('./native-tauri/tauri.conf.json').version")"
       - name: Install Tauri CLI
         run: npm install --prefix "$RUNNER_TEMP/tauri-cli" --no-save --no-package-lock @tauri-apps/cli@2.12.6
       - name: Test localization and native source checks

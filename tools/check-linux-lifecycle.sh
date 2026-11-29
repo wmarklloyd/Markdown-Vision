@@ -175,6 +175,21 @@ wait_for_clipboard() {
   echo "Clipboard did not contain expected text: $expected" >&2
   return 1
 }
+wait_for_unsaved_changes_prompt() {
+  screenshot="$evidence/unsaved-changes-prompt.png"
+  recognized_text="$evidence/unsaved-changes-prompt.txt"
+  attempt=0
+  while [ "$attempt" -lt 20 ]; do
+    import -window root "$screenshot"
+    tesseract "$screenshot" stdout --psm 11 2>/dev/null >"$recognized_text"
+    if grep -Fiq 'Save your changes' "$recognized_text"; then return 0; fi
+    attempt=$((attempt + 1))
+    sleep 0.5
+  done
+  echo 'The in-window unsaved-changes confirmation was not visible.' >&2
+  cat "$recognized_text" >&2
+  return 1
+}
 stage='waiting for the app window'
 wait_for_app_window
 stage='waiting for the Markdown fixture to load'
@@ -244,10 +259,9 @@ import -window root "$evidence/linux-split-vertical.png"
 second=$!
 wait_for_process_exit "$second"
 wait "$second"
-require_window 'Unsaved changes'
-dialog=$window
-import -window root "$evidence/linux-open-confirm.png"
-xdotool windowfocus --sync "$dialog" key Return
+wait_for_unsaved_changes_prompt
+cp "$evidence/unsaved-changes-prompt.png" "$evidence/linux-open-confirm.png"
+xdotool windowfocus --sync "$app_window" key Return
 kill -0 "$pid"
 echo 'The already-running instance prompted before opening a file over unsaved changes.'
 /usr/bin/python3 - "$app_window" <<'PY'
@@ -260,9 +274,8 @@ event = protocol.event.ClientMessage(window=window, client_type=connection.inter
 window.send_event(event, event_mask=0)
 connection.flush()
 PY
-require_window 'Unsaved changes'
-dialog=$window
-import -window root "$evidence/linux-close-confirm.png"
-xdotool windowfocus --sync "$dialog" key Return
+wait_for_unsaved_changes_prompt
+cp "$evidence/unsaved-changes-prompt.png" "$evidence/linux-close-confirm.png"
+xdotool windowfocus --sync "$app_window" key Return
 kill -0 "$pid"
 echo 'Closing the dirty window prompted and allowed editing to continue.'

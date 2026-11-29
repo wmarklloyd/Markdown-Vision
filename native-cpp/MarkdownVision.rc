@@ -17,10 +17,10 @@ BEGIN
         BLOCK "040904B0"
         BEGIN
             VALUE "FileDescription", "Markdown Vision\0"
-            VALUE "FileVersion", "2.8.39\0"
+            VALUE "FileVersion", "2.8.40\0"
             VALUE "OriginalFilename", "Markdown-Vision.exe\0"
             VALUE "ProductName", "Markdown Vision\0"
-            VALUE "ProductVersion", "2.8.39\0"
+            VALUE "ProductVersion", "2.8.40\0"
         END
     END
     BLOCK "VarFileInfo"

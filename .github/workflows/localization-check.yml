@@ -16,8 +16,17 @@ on:
   push:
     branches:
       - '**'
-    tags:
-      - 'v*'
+    paths:
+      - '.github/workflows/localization-check.yml'
+      - 'docs/LOCALIZATION.md'
+      - 'docs/LOCALIZATION-RELEASE-CHECKLIST.md'
+      - 'src/web/**'
+      - 'native-cpp/**'
+      - 'native-tauri/**'
+      - 'native-windows/**'
+      - 'tools/**'
+      - 'package.json'
+      - 'package-lock.json'
   workflow_dispatch:
 
 permissions:
