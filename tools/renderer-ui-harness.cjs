@@ -2725,6 +2725,20 @@ async function run() {
     assert.equal(await evaluate(window, 'document.activeElement.selectionStart'), 5);
     assert.equal(await evaluate(window, 'document.querySelector("#markdownSource").value'), '~~~JSON sample\n{"x":}\n~~~~\n',
       'invalid JSON stays in the Markdown draft');
+    await editSource('~~~json\n{}\n~~~\n');
+    await waitFor(window, 'document.querySelector("#editorPreview [data-json]")?.value === "{}"', 'JSON indentation fixture');
+    await evaluate(window, `(() => {
+      const field = document.querySelector('#editorPreview [data-json]');
+      field.focus();
+      field.dispatchEvent(new FocusEvent('focusin', { bubbles: true }));
+      field.setSelectionRange(1, 1);
+      field.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }));
+    })()`);
+    assert.equal(await evaluate(window, 'document.querySelector("#markdownSource").value'), '~~~json\n{\n  \n}\n~~~\n',
+      'Enter indents between matching braces');
+    await evaluate(window, 'document.activeElement.dispatchEvent(new KeyboardEvent("keydown", { key: "z", ctrlKey: true, bubbles: true, cancelable: true }))');
+    assert.equal(await evaluate(window, 'document.querySelector("#markdownSource").value'), '~~~json\n{}\n~~~\n',
+      'undo restores the block before indentation');
     await editSource('# Unsaved draft\n');
     await click('#editorSaveAs');
     await waitFor(window, 'window.__desktopFixture.calls.some(([name, id, text, saveAs]) => name === "saveMarkdownFile" && saveAs === true && text.includes("Unsaved draft"))', 'Save As toolbar');

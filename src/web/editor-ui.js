@@ -161,6 +161,44 @@
     field.rows = field.value.split('\n').length;
   }
 
+  function jsonIndentUnit(text) {
+    const indents = [...text.matchAll(/(?:^|\n)([ \t]+)\S/g)].map((match) => match[1]);
+    if (indents.some((indent) => indent.startsWith('\t'))) return '\t';
+    const widths = indents.map((indent) => indent.length).filter(Boolean);
+    if (!widths.length) return '  ';
+    let width = widths[0];
+    for (const current of widths) {
+      let remainder = current;
+      while (remainder) [width, remainder] = [remainder, width % remainder];
+    }
+    return ' '.repeat(Math.min(width, 8));
+  }
+
+  function insertJsonNewline(field) {
+    const { value, selectionStart: start, selectionEnd: end } = field;
+    const lineStart = value.lastIndexOf('\n', start - 1) + 1;
+    const before = value.slice(lineStart, start);
+    const after = value.slice(end);
+    const base = before.match(/^[ \t]*/)[0];
+    let inString = false;
+    let escaped = false;
+    for (const char of value.slice(0, start)) {
+      if (inString && escaped) escaped = false;
+      else if (inString && char === '\\') escaped = true;
+      else if (char === '"') inString = !inString;
+    }
+    const opening = !inString && /[\[{][ \t]*$/.test(before);
+    const closer = opening && /^[ \t]*[\]}]/.test(after);
+    const indentation = base + (opening ? jsonIndentUnit(value) : '');
+    const insertion = '\n' + indentation + (closer ? '\n' + base : '');
+    const replacedEnd = closer ? end + after.match(/^[ \t]*/)[0].length : end;
+    visualInput = visualSnapshot(lastVisualHtml);
+    field.setRangeText(insertion, start, replacedEnd, 'end');
+    const caret = start + 1 + indentation.length;
+    field.setSelectionRange(caret, caret);
+    field.dispatchEvent(new InputEvent('input', { bubbles: true, inputType: 'insertLineBreak' }));
+  }
+
   function jsonStringError(text, opening) {
     for (let offset = opening + 1; offset < text.length; offset += 1) {
       if (text.charCodeAt(offset) < 32) return offset;
@@ -321,8 +359,7 @@
   jsonFormat.addEventListener('click', () => {
     const field = jsonField;
     if (!field || !preview.contains(field)) return;
-    const indent = field.value.match(/\n([ \t]+)\S/)?.[1];
-    const unit = indent?.startsWith('\t') ? '\t' : ' '.repeat(Math.min(indent?.length || 2, 8));
+    const unit = jsonIndentUnit(field.value);
     const direction = field.selectionDirection;
     const result = analyzeJson(field.value, unit, [field.selectionStart, field.selectionEnd]);
     if (result.limited) {
@@ -3515,6 +3552,12 @@
       if (!jsonJump.disabled) jsonJump.focus();
       else if (!jsonFormat.disabled) jsonFormat.focus();
       else jsonStatus.focus();
+      return;
+    }
+    if (!event.isComposing && event.target === jsonField && event.key === 'Enter'
+        && !event.altKey && !event.ctrlKey && !event.metaKey && !event.shiftKey) {
+      event.preventDefault();
+      insertJsonNewline(jsonField);
       return;
     }
     if (event.altKey && event.key === 'Enter' && event.target.matches('[data-editable-list-link]')) {
