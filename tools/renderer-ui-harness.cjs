@@ -2705,6 +2705,14 @@ async function run() {
     await evaluate(window, 'document.querySelector("#editorPreview [data-json]").focus()');
     await evaluate(window, 'document.activeElement.dispatchEvent(new FocusEvent("focusin", { bubbles: true }))');
     await waitFor(window, 'document.querySelector("#jsonStatus").dataset.state === "warning"', 'duplicate key warning');
+    const jsonLayout = await evaluate(window, `(() => {
+      const frame = document.querySelector('#editorPreview [data-json]').closest('pre').getBoundingClientRect();
+      const tools = document.querySelector('#jsonTools').getBoundingClientRect();
+      const field = document.querySelector('#editorPreview [data-json]').getBoundingClientRect();
+      return { frameBottom: frame.bottom, fieldBottom: field.bottom, toolsTop: tools.top, toolsBottom: tools.bottom };
+    })()`);
+    assert.ok(jsonLayout.toolsTop >= jsonLayout.fieldBottom && jsonLayout.toolsBottom <= jsonLayout.frameBottom,
+      'JSON controls fit below the code inside the selected block');
     await click('#jsonFormat');
     assert.equal(await evaluate(window, 'document.querySelector("#markdownSource").value'), jsonAfter,
       'JSON formatting preserves duplicate properties, number tokens, and fence delimiters');

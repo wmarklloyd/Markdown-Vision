@@ -205,6 +205,8 @@ body.is-editing .toolbar { width: 100%; }
 .editor-preview-content [data-unfenced] { white-space: pre-wrap; overflow-wrap: anywhere; }
 .visual-protected-block { border: 1px dashed var(--faint); padding: 8px; margin: 0 0 1em; }
 .markdown-body pre.visual-code-frame { overflow: hidden; }
+.markdown-body pre.visual-json-frame { padding-bottom: var(--json-controls-height, 84px); }
+.preview-pane { position: relative; overflow: hidden; }
 .editor-pane .visual-code-editor {
   display: block; padding: 0 0 16px; font: inherit; font-size: .82em; tab-size: inherit;
   padding-inline-end: 16px;
@@ -212,6 +214,7 @@ body.is-editing .toolbar { width: 100%; }
 .editor-pane .visual-code-editor:focus-visible { outline: 1px solid var(--accent); outline-offset: 4px; }
 .json-tools:not([hidden]) {
   display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px;
+  position: absolute; z-index: 3;
   padding: 6px 12px; border-block-start: 1px solid var(--faint);
   background: var(--surface); font: 13px system-ui, sans-serif;
 }

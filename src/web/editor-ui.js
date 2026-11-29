@@ -312,13 +312,45 @@
     jsonStatus.dataset.state = error !== undefined ? 'error' : duplicate !== undefined || limited ? 'warning' : 'valid';
     jsonJump.disabled = issue === undefined;
     jsonFormat.disabled = limited || error !== undefined;
+    if (jsonField === field) positionJsonTools();
   }
 
   function selectJsonField(field) {
     clearTimeout(jsonTimer);
     jsonField = field?.matches('.visual-code-editor[data-json]') && preview.contains(field) ? field : null;
     jsonTools.hidden = !jsonField;
-    if (jsonField) showJsonResult(jsonField);
+    if (jsonField) {
+      showJsonResult(jsonField);
+    }
+  }
+
+  function positionJsonTools() {
+    if (!jsonField || !preview.contains(jsonField)) return;
+    const frame = jsonField.closest('pre');
+    const pane = preview.parentElement.getBoundingClientRect();
+    const viewport = preview.getBoundingClientRect();
+    let block = frame.getBoundingClientRect();
+    const left = Math.max(block.left, viewport.left);
+    const right = Math.min(block.right, viewport.right);
+    jsonTools.style.left = (left - pane.left) + 'px';
+    jsonTools.style.width = Math.max(0, right - left) + 'px';
+    const height = jsonTools.offsetHeight;
+    const reserved = Math.ceil(height + 12);
+    if (preview.style.getPropertyValue('--json-controls-height') !== reserved + 'px') {
+      preview.style.setProperty('--json-controls-height', reserved + 'px');
+      block = frame.getBoundingClientRect();
+    }
+    const top = block.bottom - height - 6;
+    jsonTools.style.top = (top - pane.top) + 'px';
+    jsonTools.style.visibility = right <= left || top < viewport.top || top + height > viewport.bottom ? 'hidden' : 'visible';
+  }
+
+  preview.addEventListener('scroll', positionJsonTools, { passive: true });
+  window.addEventListener('resize', positionJsonTools);
+  if (typeof ResizeObserver === 'function') {
+    new ResizeObserver(() => {
+      if (jsonField) positionJsonTools();
+    }).observe(preview);
   }
 
   function scheduleJsonValidation(field) {
@@ -365,6 +397,7 @@
     if (result.limited) {
       jsonStatus.textContent = interfaceText('JSON block is too large to format.');
       jsonStatus.dataset.state = 'warning';
+      positionJsonTools();
       return;
     }
     if (result.formatted === undefined) return;
@@ -855,6 +888,7 @@
         if (/^json(?:\s|$)/i.test(code.opener?.[2].trim() || '')) {
           field.dataset.json = '';
           field.setAttribute('aria-keyshortcuts', 'Alt+Enter');
+          rendered.classList.add('visual-json-frame');
         }
         setLocalizedAccessibleLabel(field, 'Code contents');
         field.spellcheck = false;
@@ -3538,7 +3572,10 @@
     visualInput = null;
     if (event.target.matches('.visual-code-editor')) {
       resizeCodeEditor(event.target);
-      if (event.target === jsonField) scheduleJsonValidation(jsonField);
+      if (event.target === jsonField) {
+        scheduleJsonValidation(jsonField);
+        positionJsonTools();
+      }
     }
     syncVisualDraft();
     rememberVisualChange(before, event.inputType);
@@ -3549,6 +3586,8 @@
     if (!event.isComposing && event.target === jsonField && event.altKey && event.key === 'Enter') {
       event.preventDefault();
       showJsonResult(jsonField);
+      jsonField.closest('pre').scrollIntoView({ block: 'end', inline: 'nearest' });
+      positionJsonTools();
       if (!jsonJump.disabled) jsonJump.focus();
       else if (!jsonFormat.disabled) jsonFormat.focus();
       else jsonStatus.focus();
