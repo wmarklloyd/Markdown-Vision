@@ -1,18 +1,18 @@
 {
-    "version":  "2.8.37",
+    "version":  "2.8.38",
     "assets":  {
-                   "Markdown-Vision-2.8.37-fedora-aarch64.AppImage":  "0bc80f219291b01f2f827e716b47e17f11a8bd693d5eb856c205276673d7fac8",
-                   "Markdown-Vision-2.8.37-fedora-aarch64.rpm":  "7f6cedf3733750648f92457fc7626985e6266af1484b2f8d7734eb108d05822e",
-                   "Markdown-Vision-2.8.37-fedora-x86_64.AppImage":  "3b7053ae8545cc294fe9140b81dcfd13caeb02206aa948f6e59f81098a43c2b0",
-                   "Markdown-Vision-2.8.37-fedora-x86_64.rpm":  "1a69a2a1b7e1bf0d8267231adaf8929834bc29a760c065e2adc6395d335ff7d2",
-                   "Markdown-Vision-2.8.37-macos-universal.dmg":  "1fe1b4f6114e5f46cb4f0e0ca758eecaeeaebcb64ed2618dca1eb9d144b622f9",
-                   "Markdown-Vision-2.8.37-ubuntu-aarch64.AppImage":  "22c3343f8e3dd018741c308a4c3b043a8e632465892e3f82fc2976e97443d1fe",
-                   "Markdown-Vision-2.8.37-ubuntu-aarch64.deb":  "8a2b9e9ca902b7d8482978ad29684a406776afbcb9e95d47a799601b2678004d",
-                   "Markdown-Vision-2.8.37-ubuntu-x86_64.AppImage":  "0449021bfaf0f41fbded90e7b9ce462b74a446d5416e7ba3321eb694ca09021d",
-                   "Markdown-Vision-2.8.37-ubuntu-x86_64.deb":  "749a9b3f67093e7c7718d8f118c2252c9acf0f01c498723d1bdbcad8161e4c83",
-                   "MarkdownVision-Native-Editor-2.8.37-win-arm64.zip":  "bf98195893e7b72d535c86bb93e3c0f3ca841106009e7f187596c0a23201606a",
-                   "MarkdownVision-Native-Editor-2.8.37-win-x64.zip":  "d04373e84a1cf2ae319bf505e27a5cd6631356bd81fa149f4373ebe4bb5b7b88",
-                   "Markdown-Vision-Native-Setup-2.8.37-Intel-AMD-x64.exe":  "5ffab9e835412a6c7dc5d29f6787a07501fcf5f9dfb80c1f1644aa0150f1c27a",
-                   "Markdown-Vision-Native-Setup-2.8.37-Windows-ARM64.exe":  "c2b4dbcfb8f0f5bd8b183f74a9b2a7d7fd251bdaea9e1f0fad313b44c97d2739"
+                   "Markdown-Vision-2.8.38-fedora-aarch64.AppImage":  "afe440c9aac89628e21cbeb88c5253c8fd00a94837f45562af53ae75ec9abaf1",
+                   "Markdown-Vision-2.8.38-fedora-aarch64.rpm":  "b6a73e5cf1dac4fc868757530b7d9ad9babe47338fdf658d50ef4eb804d24f38",
+                   "Markdown-Vision-2.8.38-fedora-x86_64.AppImage":  "d516ac6e05334baf5cc02a1114a1adfddd5fdaa706bcc77dc4762e3bae4dae41",
+                   "Markdown-Vision-2.8.38-fedora-x86_64.rpm":  "52dbd7120dcd2bd9f09f6f928ea04eb7fd9b2248d7bfbd374db9dd66d4de27fe",
+                   "Markdown-Vision-2.8.38-macos-universal.dmg":  "84f122250a708afec592fbcdb9b0a8e506b64a5fcdd520fbe35c6307af92031f",
+                   "Markdown-Vision-2.8.38-ubuntu-aarch64.AppImage":  "d9559c2662830364bff94ccb68d7044cb6ba2dac0b32e890e12d0478ec601891",
+                   "Markdown-Vision-2.8.38-ubuntu-aarch64.deb":  "11c7e5f2293a612d76c06af5ccbf15160a8f9a558f7b6c86c10ea7226196bbe2",
+                   "Markdown-Vision-2.8.38-ubuntu-x86_64.AppImage":  "a4f4183b4e36fec98d2e0a817add27f2b9e46a482f70840a5327674ff40d06fa",
+                   "Markdown-Vision-2.8.38-ubuntu-x86_64.deb":  "507b4c0a0cd7a59e0abfb04195adbff828e71401b60651b928c9bcd83d34c627",
+                   "MarkdownVision-Native-Editor-2.8.38-win-arm64.zip":  "bfc6590b7ed289527f5444d68dd86b2ff3aad3ceca337f9b89f35a033b4f000b",
+                   "MarkdownVision-Native-Editor-2.8.38-win-x64.zip":  "4f2b5e3ee55bd6297f87a78ef74dc3b3d4ceb8f1d189a9d9450689e506d49e9a",
+                   "Markdown-Vision-Native-Setup-2.8.38-Intel-AMD-x64.exe":  "8352c8598b985827382a6090048a8ba31b599c961c35b585f413900dfecb71f5",
+                   "Markdown-Vision-Native-Setup-2.8.38-Windows-ARM64.exe":  "ea36574ec87e6b82533781be1ab4938da730b7cd0b7a6d740246750a01d628d6"
                }
 }
