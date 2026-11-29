@@ -229,14 +229,14 @@ function applySharedInterfacePreview() {
     '#printButton', '#themeButton', '.about-menu summary', '#editorWorkspace', '.editor-views',
     '.editor-views button', '#editorSave', '#editorSaveAs', '#editorSourcePane', '#editorSourcePane h2',
     '#markdownSource', '#editorDivider', '.preview-pane', '#editorPreview', '#visualRestriction',
-    '#visualRestrictionSource', '#visualRestrictionDismiss', '#newFileDialog h2', '#newFileDialog p',
-    '#newFileDialog button', '#fileName', '#openErrorTitle', '#openErrorClose',
+    '#visualRestrictionSource', '#visualRestrictionDismiss', '#newFileDialog h2', '#newFileDialog p', '#closeDialog h2',
+    '#newFileDialog button', '#closeDialog button', '#fileName', '#openErrorTitle', '#openErrorClose',
     '.about-panel > :not(#installedVersion)',
   ].join(', '));
   for (const control of targets) {
     // These containers also hold user text, whose language can differ from the interface.
     if (!control.matches('#editorWorkspace, #editorSourcePane, #markdownSource, .preview-pane, #editorPreview, #fileName')) {
-      setInterfaceLanguage(control, control.matches('#newFileDialog h2, #newFileDialog p, .about-panel > *'));
+      setInterfaceLanguage(control, control.matches('#newFileDialog h2, #newFileDialog p, #closeDialog h2, .about-panel > *'));
     }
     for (const attribute of ['title', 'aria-label']) {
       if (control.hasAttribute(attribute)) {
