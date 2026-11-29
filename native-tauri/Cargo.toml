@@ -1,6 +1,6 @@
 [package]
 name = "markdown-vision"
-version = "2.8.38"
+version = "2.8.39"
 edition = "2021"
 
 [workspace]

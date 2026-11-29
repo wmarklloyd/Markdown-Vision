@@ -164,8 +164,41 @@
     return [opening, body, marker.repeat(closingWidth) + closer[2]].join('\n');
   }
 
+  const codeMirrors = new WeakMap();
+
+  function updateCodeColors(field) {
+    const wrapper = field.parentElement;
+    const info = field.dataset.codeLanguage;
+    if (!info || !wrapper || field.classList.contains('code-composing')) return;
+    const highlighted = window.markdownVisionReader.highlightCode(field.value, info);
+    let mirror = codeMirrors.get(field);
+    if (highlighted === null) {
+      wrapper.classList.remove('has-code-colors');
+      if (mirror) mirror.replaceChildren();
+      return;
+    }
+    if (!mirror) {
+      const host = wrapper.querySelector('.code-color-mirror');
+      // Keep painted text out of the Visual editor's HTML snapshots and search offsets.
+      mirror = document.createElement('span');
+      host.attachShadow({ mode: 'open' }).append(mirror);
+      codeMirrors.set(field, mirror);
+      field.addEventListener('scroll', () => scrollCodeColors(field, mirror), { passive: true });
+    }
+    mirror.innerHTML = highlighted;
+    for (const token of mirror.querySelectorAll('span[class]')) token.setAttribute('part', token.className);
+    wrapper.classList.add('has-code-colors');
+    scrollCodeColors(field, mirror);
+  }
+
+  function scrollCodeColors(field, mirror) {
+    mirror.style.display = 'block';
+    mirror.style.transform = `translate(${-field.scrollLeft}px, ${-field.scrollTop}px)`;
+  }
+
   function resizeCodeEditor(field) {
     field.rows = field.value.split('\n').length;
+    updateCodeColors(field);
   }
 
   function jsonIndentUnit(text) {
@@ -1050,9 +1083,20 @@
         field.autocapitalize = 'off';
         field.wrap = 'off';
         field.value = code.body;
-        resizeCodeEditor(field);
+        const info = code.opener?.[2].trim().split(/\s+/, 1)[0] || '';
+        const wrapper = document.createElement('span');
+        wrapper.className = 'code-field';
+        if (info) {
+          field.dataset.codeLanguage = info;
+          const host = document.createElement('span');
+          host.className = 'code-color-mirror';
+          host.setAttribute('aria-hidden', 'true');
+          wrapper.append(host);
+        }
+        wrapper.append(field);
         rendered.classList.add('visual-code-frame');
-        rendered.replaceChildren(field);
+        rendered.replaceChildren(wrapper);
+        resizeCodeEditor(field);
         reason = code.indented
           ? 'Type directly to edit this indented code block.'
           : 'Type directly in the code block to edit its contents. Use Markdown to edit the lines that mark where it starts and ends.';
@@ -3141,6 +3185,7 @@
       const span = displayedBlock(field);
       if (!span) continue;
       field.value = closedCodeBlock(span.text)?.body ?? '';
+      field.classList.remove('code-composing');
       resizeCodeEditor(field);
     }
   }
@@ -3751,6 +3796,14 @@
       }
     } else hideRestriction();
     visualInput = visualSnapshot(lastVisualHtml);
+  });
+  preview.addEventListener('compositionstart', ({ target }) => {
+    if (target.matches('.visual-code-editor')) target.classList.add('code-composing');
+  });
+  preview.addEventListener('compositionend', ({ target }) => {
+    if (!target.matches('.visual-code-editor')) return;
+    target.classList.remove('code-composing');
+    updateCodeColors(target);
   });
   preview.addEventListener('input', (event) => {
     if (visualCommandActive) return;

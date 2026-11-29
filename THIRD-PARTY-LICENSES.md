@@ -7,3 +7,7 @@ Markdown Vision bundles the unmodified Libertinus Serif and Libertinus Mono font
 Copyright © 2012–2024 The Libertinus Project Authors. The fonts are licensed under the SIL Open Font License, Version 1.1. The complete license text is included in [`src/web/fonts/libertinus/OFL.txt`](src/web/fonts/libertinus/OFL.txt).
 
 Upstream release: [Libertinus 7.051](https://github.com/alerque/libertinus/releases/tag/v7.051).
+
+## Highlight.js
+
+Markdown Vision bundles Highlight.js 11.11.1 under the BSD 3-Clause license. See [the bundled license](src/web/vendor/highlight.LICENSE.txt) and the [upstream browser release](https://github.com/highlightjs/cdn-release/tree/11.11.1).

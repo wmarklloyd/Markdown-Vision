@@ -901,8 +901,26 @@ markdownParser.renderer.rules.footnote_anchor = (...args) => renderFootnoteAncho
   '<a ', `<a lang="${escapeHtml(counterLocale)}" aria-label="${escapeHtml(interfaceText('Back to footnote reference'))}" `,
 );
 markdownParser.renderer.rules.softbreak = () => ' ';
-markdownParser.renderer.rules.fence = (tokens, index) =>
-  '<pre><code>' + escapeHtml(tokens[index].content.replace(/\n$/, '')) + '</code></pre>\n';
+function highlightCode(text, info = '') {
+  const language = info.trim().split(/\s+/, 1)[0].toLowerCase();
+  // Long blocks remain readable without spending time tokenizing them.
+  if (!/^[a-z0-9][a-z0-9_+#.-]*$/.test(language) || text.length > 16000
+      || !window.hljs?.getLanguage(language)) return null;
+  try {
+    return window.hljs.highlight(text, { language, ignoreIllegals: true }).value;
+  } catch {
+    return null;
+  }
+}
+
+markdownParser.renderer.rules.fence = (tokens, index) => {
+  const { content, info } = tokens[index];
+  const text = content.replace(/\n$/, '');
+  const highlighted = highlightCode(text, info);
+  return highlighted === null
+    ? '<pre><code>' + escapeHtml(text) + '</code></pre>\n'
+    : '<pre><code class="syntax-code">' + highlighted + '</code></pre>\n';
+};
 
 function decorateMarkdown(tokens, lines) {
   const aliases = new Map();
@@ -1410,7 +1428,7 @@ document.addEventListener('click', async (event) => {
   event.preventDefault();
   event.stopPropagation();
   const pre = button.parentElement;
-  const editor = pre.querySelector(':scope > .visual-code-editor');
+  const editor = pre.querySelector('.visual-code-editor');
   const clone = pre.cloneNode(true);
   clone.querySelector(':scope > .code-copy-button')?.remove();
   const text = editor ? editor.value : (clone.textContent || '');
@@ -1521,6 +1539,7 @@ window.markdownVisionReader = {
   saveStatusLabel: (status) => counterText(status),
   getDocument: () => currentDocument ? { ...currentDocument } : null,
   render: (markdown) => parseMarkdown(markdown),
+  highlightCode,
   renderBlocks: (markdown, renderStarts) => parseMarkdown(markdown, true, renderStarts),
   readCodeFence,
   readListItem,

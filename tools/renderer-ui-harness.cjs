@@ -43,7 +43,7 @@ assert.ok(installedVersion, 'Could not read the installed version from the share
 const newerVersion = installedVersion.replace(/(\d+)$/, (_, patch) => String(Number(patch) + 1));
 const copyFiles = [
   'index.html', 'styles.css', 'app.js', 'editor-ui.js',
-  'vendor/markdown-it.js', 'vendor/markdown-it-footnote.js',
+  'vendor/markdown-it.js', 'vendor/markdown-it-footnote.js', 'vendor/highlight.min.js',
   'fonts/libertinus/LibertinusSerif-Regular.woff2', 'fonts/libertinus/LibertinusSerif-Italic.woff2',
   'fonts/libertinus/LibertinusSerif-Semibold.woff2', 'fonts/libertinus/LibertinusSerif-SemiboldItalic.woff2',
   'fonts/libertinus/LibertinusSerif-Bold.woff2', 'fonts/libertinus/LibertinusSerif-BoldItalic.woff2',
@@ -2705,6 +2705,42 @@ async function run() {
     await evaluate(window, 'document.querySelector("#editorPreview [data-json]").focus()');
     await evaluate(window, 'document.activeElement.dispatchEvent(new FocusEvent("focusin", { bubbles: true }))');
     await waitFor(window, 'document.querySelector("#jsonStatus").dataset.state === "warning"', 'duplicate key warning');
+    const jsonColors = await evaluate(window, `(() => {
+      const field = document.querySelector('#editorPreview [data-json]');
+      const mirror = field.parentElement.querySelector('.code-color-mirror').shadowRoot;
+      const root = document.documentElement;
+      const theme = root.dataset.theme;
+      try {
+        return ['light', 'dark'].map(mode => {
+          root.dataset.theme = mode;
+          const rendered = document.createElement('div');
+          rendered.innerHTML = window.markdownVisionReader.render('~~~JSON\\n' + field.value + '\\n~~~');
+          document.body.append(rendered);
+          try {
+            const code = rendered.querySelector('code');
+            const key = code.querySelector('.hljs-attr');
+            const number = code.querySelector('.hljs-number');
+            const color = node => getComputedStyle(node).color;
+            return {
+              readerMatchesSource: code.textContent === field.value && mirror.textContent === field.value,
+              editorMatchesReader: color(mirror.querySelector('.hljs-attr')) === color(key),
+              numberDiffersFromKey: color(number) !== color(key),
+              keyColor: color(key),
+            };
+          } finally {
+            rendered.remove();
+          }
+        });
+      } finally {
+        root.dataset.theme = theme;
+      }
+    })()`);
+    for (const colors of jsonColors) {
+      assert.equal(colors.readerMatchesSource, true, 'color markup preserves the exact JSON text');
+      assert.equal(colors.editorMatchesReader, true, 'JSON keys use the same color in reading and editing');
+      assert.equal(colors.numberDiffersFromKey, true, 'JSON numbers and keys have distinct colors');
+    }
+    assert.notEqual(jsonColors[0].keyColor, jsonColors[1].keyColor, 'syntax palette switches with the theme');
     const jsonLayout = await evaluate(window, `(() => {
       const frame = document.querySelector('#editorPreview [data-json]').closest('pre').getBoundingClientRect();
       const tools = document.querySelector('#jsonTools').getBoundingClientRect();
