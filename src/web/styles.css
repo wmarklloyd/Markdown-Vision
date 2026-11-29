@@ -183,6 +183,13 @@ body.is-editing .toolbar { width: 100%; }
 .editor-search-overlay { position: fixed; inset: 0; z-index: 2; pointer-events: none; overflow: hidden; }
 .editor-search-overlay span { position: absolute; border-radius: 2px; background: #f4c04b55; }
 .editor-search-overlay .is-active { background: #f4a32880; outline: 1px solid #d89225; }
+.editor-json-error-overlay { z-index: 2; }
+.editor-json-error-overlay .json-syntax-issue {
+  box-sizing: border-box; border-radius: 2px; background: #d9302526; border-bottom: 2px solid #d93025;
+}
+.editor-json-error-overlay .json-duplicate-issue {
+  box-sizing: border-box; border-radius: 2px; background: #e3a00830; border-bottom: 2px solid #c18400;
+}
 ::highlight(editor-search) { background: #f4c04b55; }
 ::highlight(editor-search-active) { background: #f4a32880; }
 ::highlight(editor-counterpart) { background: #6aabff80; }

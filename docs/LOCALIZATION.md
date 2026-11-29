@@ -162,13 +162,13 @@ Each JSON array contains the language name, the language label, the restart noti
 
 | Key | English | Source locations | Translator context |
 | --- | --- | --- | --- |
-| `json_go_to_issue` | Go to JSON issue | `src/web/editor-ui.js:310` | Button that moves the caret to the first syntax error or duplicate key. |
-| `json_format` | Format JSON | `src/web/editor-ui.js:310` | Button that reformats the current code block. |
-| `json_valid` | Valid JSON | `src/web/editor-ui.js:244` | Status after checking JSON syntax. |
-| `json_invalid_at` | Invalid JSON at line {line}, column {column}. | `src/web/editor-ui.js:242` | Syntax diagnostic. Line and column refer to the code block. |
-| `json_duplicate_at` | Duplicate JSON key at line {line}, column {column}. | `src/web/editor-ui.js:243` | Warning about a repeated property in the same object. |
-| `json_check_limit` | JSON block is too large to check. | `src/web/editor-ui.js:241` | Status when live checking exceeds its size limit. |
-| `json_format_limit` | JSON block is too large to format. | `src/web/editor-ui.js:322` | Status when the formatted output exceeds its size or nesting limit. |
+| `json_go_to_issue` | Go to JSON issue | `src/web/editor-ui.js:310` | Button that moves the caret to the first syntax error or duplicate key. Translate the action and issue description; keep JSON uppercase and untranslated. |
+| `json_format` | Format JSON | `src/web/editor-ui.js:310` | Button that reformats the current code block. Translate the action; keep JSON uppercase and untranslated. |
+| `json_valid` | Valid JSON | `src/web/editor-ui.js:244` | Status after checking JSON syntax. Translate the status; keep JSON uppercase and untranslated. |
+| `json_invalid_at` | Invalid JSON at line {line}, column {column}. | `src/web/editor-ui.js:242` | Syntax diagnostic. Line and column refer to the code block. Keep the {line} and {column} placeholders and JSON uppercase and untranslated. |
+| `json_duplicate_at` | Duplicate JSON key at line {line}, column {column}. | `src/web/editor-ui.js:243` | Warning about a repeated property in the same object. Keep the {line} and {column} placeholders and JSON uppercase and untranslated. |
+| `json_check_limit` | JSON block is too large to check. | `src/web/editor-ui.js:241` | Status when live checking exceeds its size limit. Keep JSON uppercase and untranslated. |
+| `json_format_limit` | JSON block is too large to format. | `src/web/editor-ui.js:322` | Status when the formatted output exceeds its size or nesting limit. Keep JSON uppercase and untranslated. |
 | `markdown_formatting_bc5026` | Markdown formatting | `src/web/index.html:13` | Group label for the toolbar commands that format document text using Markdown. |
 | `undo_a8283a` | Undo | `src/web/index.html:14` | Toolbar command that reverses the most recent editing action. |
 | `redo_742739` | Redo | `src/web/index.html:15` | Toolbar command that reapplies the most recently undone editing action. |

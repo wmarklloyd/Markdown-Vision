@@ -23,6 +23,7 @@
   let jsonField = null;
   let jsonTimer;
   let jsonResult;
+  let jsonIssueIndex = 0;
   const panes = $('#editorPanes');
   const divider = $('#editorDivider');
   const editDialog = $('#visualEditDialog');
@@ -92,6 +93,10 @@
   counterpartOverlay.className = 'editor-search-overlay editor-counterpart-overlay';
   counterpartOverlay.setAttribute('aria-hidden', 'true');
   document.body.append(counterpartOverlay);
+  const jsonErrorOverlay = document.createElement('div');
+  jsonErrorOverlay.className = 'editor-search-overlay editor-json-error-overlay';
+  jsonErrorOverlay.setAttribute('aria-hidden', 'true');
+  document.body.append(jsonErrorOverlay);
   let counterpartFieldMark = null;
   const wordSegmenter = typeof Intl.Segmenter === 'function'
     ? new Intl.Segmenter(undefined, { granularity: 'word' })
@@ -218,79 +223,158 @@
   // The explicit stack also handles inputs deeper than a recursive parser can.
   function analyzeJson(text, indent = '', selection = []) {
     const maxLength = 512_000;
-    if (text.length > maxLength) return { limited: true };
+    if (text.length > maxLength) return { limited: true, issues: [] };
     const tokenPattern = /[ \r\n\t]+|"(?:[^"\\\x00-\x1f]|\\(?:["\\/bfnrt]|u[0-9a-fA-F]{4}))*"|-?(?:0|[1-9][0-9]*)(?:\.[0-9]+)?(?:[eE][+-]?[0-9]+)?|true|false|null|[{}\[\]:,]/y;
     const stack = [{ next: 'value' }];
+    const syntaxIssues = [];
+    const duplicateIssues = [];
     let offset = 0;
-    let duplicate;
     let previous = '';
     const pieces = [];
     const mappedSelection = [];
     let formatLength = 0;
+    const addIssue = (list, start, end, kind) => {
+      const limit = 300;
+      if (list.at(-1)?.start === start && list.at(-1)?.end === Math.max(start, end)) return;
+      if (list.length < limit) list.push({ start, end: Math.max(start, end), kind });
+    };
+    const isValue = (token) => token === '{' || token === '[' || token[0] === '"'
+      || token === 'true' || token === 'false' || token === 'null' || /^-?(?:0|[1-9])/.test(token);
+    const closeFrame = (frame, start, end, valid = true) => {
+      if (!valid) addIssue(syntaxIssues, start, end, 'syntax');
+      if (frame.close && stack.at(-1) === frame) stack.pop();
+    };
     while (offset < text.length) {
       const start = offset;
       tokenPattern.lastIndex = offset;
       const token = tokenPattern.exec(text)?.[0];
-      if (!token) return { error: text[start] === '"' ? jsonStringError(text, start) : start };
+      if (!token) {
+        let end;
+        if (text[start] === '"') {
+          const bad = jsonStringError(text, start);
+          const markedStart = bad < text.length ? bad : start;
+          let cursor = Math.max(start + 1, bad + 1);
+          let escaped = false;
+          while (cursor < text.length) {
+            const character = text[cursor++];
+            if (escaped) escaped = false;
+            else if (character === '\\') escaped = true;
+            else if (character === '"') break;
+          }
+          end = cursor;
+          addIssue(syntaxIssues, markedStart, Math.min(text.length, markedStart + 1), 'syntax');
+        } else {
+          end = start + 1;
+          while (end < text.length && !/[ \r\n\t{}\[\]:,]/.test(text[end])) end += 1;
+          addIssue(syntaxIssues, start, end, 'syntax');
+        }
+        offset = end;
+        continue;
+      }
       offset += token.length;
+      if (/^[ \r\n\t]/.test(token[0])) continue;
       const kind = token[0];
-      if (/^[ \r\n\t]/.test(kind)) continue;
-      const frame = stack.at(-1);
-      const closes = kind === frame.close;
-      switch (frame.next) {
-        case 'firstKey':
-        case 'key': {
-          if (closes && frame.next === 'firstKey') break;
-          if (kind !== '"') return { error: start };
-          const key = JSON.parse(token);
-          if (frame.keys.has(key)) duplicate ??= start;
-          else frame.keys.add(key);
-          frame.next = 'colon';
+      let reprocess = true;
+      let attempts = 0;
+      while (reprocess && attempts++ < 3) {
+        reprocess = false;
+        const frame = stack.at(-1);
+        if (!frame) {
+          addIssue(syntaxIssues, start, offset, 'syntax');
           break;
         }
-        case 'colon':
-          if (kind !== ':') return { error: start };
-          frame.next = 'value';
-          break;
-        case 'firstValue':
-        case 'value':
-          if (closes && frame.next === 'firstValue') break;
-          if (kind === ':' || kind === ',' || kind === '}' || kind === ']') return { error: start };
-          frame.next = frame.close ? 'separator' : 'end';
-          if (kind === '{') stack.push({ close: '}', next: 'firstKey', keys: new Set() });
-          if (kind === '[') stack.push({ close: ']', next: 'firstValue' });
-          break;
-        case 'separator':
-          if (closes) break;
-          if (kind !== ',') return { error: start };
-          frame.next = frame.keys ? 'key' : 'value';
-          break;
-        default:
-          return { error: start };
+        const closes = kind === frame.close;
+        const isCloser = kind === '}' || kind === ']';
+        switch (frame.next) {
+          case 'firstKey':
+          case 'key':
+            if (kind === '}' && frame.next === 'firstKey') {
+              closeFrame(frame, start, offset);
+            } else if (kind === '"') {
+              const key = JSON.parse(token);
+              if (frame.keys.has(key)) addIssue(duplicateIssues, start, offset, 'duplicate');
+              else frame.keys.add(key);
+              frame.next = 'colon';
+            } else {
+              addIssue(syntaxIssues, start, offset, 'syntax');
+              if (isCloser) closeFrame(frame, start, offset);
+            }
+            break;
+          case 'colon':
+            if (kind === ':') frame.next = 'value';
+            else {
+              addIssue(syntaxIssues, start, offset, 'syntax');
+              if (isValue(token)) {
+                frame.next = 'value';
+                reprocess = true;
+              } else if (isCloser) closeFrame(frame, start, offset);
+            }
+            break;
+          case 'firstValue':
+          case 'value':
+            if (closes && frame.next === 'firstValue') {
+              closeFrame(frame, start, offset);
+            } else if (isValue(token)) {
+              frame.next = frame.close ? 'separator' : 'end';
+              if (kind === '{') stack.push({ close: '}', next: 'firstKey', keys: new Set(), start });
+              if (kind === '[') stack.push({ close: ']', next: 'firstValue', start });
+            } else {
+              addIssue(syntaxIssues, start, offset, 'syntax');
+              if (kind === ',') frame.next = frame.keys ? 'key' : 'value';
+              else if (isCloser) closeFrame(frame, start, offset);
+            }
+            break;
+          case 'separator':
+            if (closes) closeFrame(frame, start, offset);
+            else if (kind === ',') frame.next = frame.keys ? 'key' : 'value';
+            else {
+              addIssue(syntaxIssues, start, offset, 'syntax');
+              if (isValue(token) && (!frame.keys || kind === '"')) {
+                frame.next = frame.keys ? 'key' : 'value';
+                reprocess = true;
+              } else if (isCloser) closeFrame(frame, start, offset, true);
+            }
+            break;
+          case 'end':
+            addIssue(syntaxIssues, start, text.length, 'syntax');
+            offset = text.length;
+            break;
+          default:
+            addIssue(syntaxIssues, start, offset, 'syntax');
+            break;
+        }
       }
-      if (closes) stack.pop();
       if (indent) {
         const opens = kind === '{' || kind === '[';
-        const depth = stack.length - 1 - Number(opens);
+        const closes = kind === '}' || kind === ']';
+        const depth = Math.max(0, stack.length - 1 - Number(opens));
         const afterOpen = previous === '{' || previous === '[';
         let spacing = '';
         if ((closes && !afterOpen) || previous === ',' || (afterOpen && !closes)) {
-          if (depth > 128) return { limited: true };
+          if (depth > 128) return { limited: true, issues: [] };
           spacing = '\n' + indent.repeat(depth);
         } else if (previous === ':') spacing = ' ';
         while (mappedSelection.length < selection.length && selection[mappedSelection.length] <= offset) {
           mappedSelection.push(formatLength + spacing.length + Math.max(0, selection[mappedSelection.length] - start));
         }
         formatLength += spacing.length + token.length;
-        if (formatLength > maxLength) return { limited: true };
+        if (formatLength > maxLength) return { limited: true, issues: [] };
         pieces.push(spacing, token);
         previous = kind;
       }
     }
-    if (stack.length !== 1 || stack[0].next !== 'end') return { error: text.length };
-    if (!indent) return { duplicate };
+    if (stack.length > 1) {
+      for (const frame of stack.slice(1)) addIssue(syntaxIssues, frame.start, frame.start + 1, 'syntax');
+    } else if (stack[0]?.next !== 'end') {
+      const position = Math.max(0, text.length - 1);
+      addIssue(syntaxIssues, position, text.length, 'syntax');
+    }
+    const issues = [...syntaxIssues, ...duplicateIssues].sort((left, right) => left.start - right.start || left.end - right.end);
+    const error = syntaxIssues[0]?.start;
+    const duplicate = duplicateIssues[0]?.start;
+    if (!indent || error !== undefined) return { error, duplicate, issues };
     while (mappedSelection.length < selection.length) mappedSelection.push(formatLength);
-    return { duplicate, formatted: pieces.join(''), selection: mappedSelection };
+    return { duplicate, issues, formatted: pieces.join(''), selection: mappedSelection };
   }
 
   function jsonLocation(value, offset) {
@@ -298,30 +382,63 @@
     return { line: preceding.length, column: preceding.at(-1).length + 1 };
   }
 
+  function paintJsonIssues(field, issues = []) {
+    jsonErrorOverlay.replaceChildren();
+    if (!field?.isConnected || field !== jsonField || !issues.length) return;
+    withTextareaLayout(field, (text, origin) => {
+      const bounds = field.getBoundingClientRect();
+      const clip = preview.getBoundingClientRect();
+      for (const issue of issues) {
+        const range = document.createRange();
+        range.setStart(text, Math.min(issue.start, text.length));
+        range.setEnd(text, Math.min(Math.max(issue.end, issue.start), text.length));
+        const rects = [...range.getClientRects()];
+        if (!rects.length) rects.push(range.getBoundingClientRect());
+        for (const rect of rects) {
+          const left = Math.max(bounds.left, clip.left, bounds.left + rect.left - origin.left - field.scrollLeft);
+          const top = Math.max(bounds.top, clip.top, bounds.top + rect.top - origin.top - field.scrollTop);
+          const right = Math.min(bounds.right, clip.right, bounds.left + rect.right - origin.left - field.scrollLeft);
+          const bottom = Math.min(bounds.bottom, clip.bottom, bounds.top + rect.bottom - origin.top - field.scrollTop);
+          if (right < left || bottom <= top) continue;
+          const mark = document.createElement('span');
+          mark.className = issue.kind === 'duplicate' ? 'json-duplicate-issue' : 'json-syntax-issue';
+          Object.assign(mark.style, {
+            left: left + 'px', top: top + 'px', width: Math.max(3, right - left) + 'px', height: bottom - top + 'px'
+          });
+          jsonErrorOverlay.append(mark);
+        }
+      }
+    });
+  }
+
   function showJsonResult(field) {
     jsonResult = analyzeJson(field.value);
-    const { error, duplicate, limited } = jsonResult;
-    const issue = error ?? duplicate;
-    const location = issue === undefined ? {} : jsonLocation(field.value, issue);
+    const { error, duplicate, limited, issues = [] } = jsonResult;
+    if (jsonIssueIndex >= issues.length) jsonIssueIndex = 0;
+    const currentIssue = issues[jsonIssueIndex];
+    const location = currentIssue ? jsonLocation(field.value, currentIssue.start) : {};
     const message = limited ? interfaceText('JSON block is too large to check.')
-      : error !== undefined ? interfaceText('Invalid JSON at line {line}, column {column}.', location)
-      : duplicate !== undefined ? interfaceText('Duplicate JSON key at line {line}, column {column}.', location)
+      : currentIssue?.kind === 'duplicate' ? interfaceText('Duplicate JSON key at line {line}, column {column}.', location)
+      : currentIssue ? interfaceText('Invalid JSON at line {line}, column {column}.', location)
       : interfaceText('Valid JSON');
     if (jsonStatus.textContent !== message) jsonStatus.textContent = message;
     setInterfaceLanguage(jsonStatus);
     jsonStatus.dataset.state = error !== undefined ? 'error' : duplicate !== undefined || limited ? 'warning' : 'valid';
-    jsonJump.disabled = issue === undefined;
+    jsonJump.disabled = issues.length === 0;
     jsonFormat.disabled = limited || error !== undefined;
+    paintJsonIssues(field, issues);
     if (jsonField === field) positionJsonTools();
   }
 
   function selectJsonField(field) {
     clearTimeout(jsonTimer);
-    jsonField = field?.matches('.visual-code-editor[data-json]') && preview.contains(field) ? field : null;
+    const next = field?.matches('.visual-code-editor[data-json]') && preview.contains(field) ? field : null;
+    if (next !== jsonField) jsonIssueIndex = 0;
+    jsonField = next;
     jsonTools.hidden = !jsonField;
     if (jsonField) {
       showJsonResult(jsonField);
-    }
+    } else jsonErrorOverlay.replaceChildren();
   }
 
   function positionJsonTools() {
@@ -345,16 +462,27 @@
     jsonTools.style.visibility = right <= left || top < viewport.top || top + height > viewport.bottom ? 'hidden' : 'visible';
   }
 
-  preview.addEventListener('scroll', positionJsonTools, { passive: true });
-  window.addEventListener('resize', positionJsonTools);
+  preview.addEventListener('scroll', () => {
+    positionJsonTools();
+    paintJsonIssues(jsonField, jsonResult?.issues);
+  }, { passive: true });
+  window.addEventListener('resize', () => {
+    positionJsonTools();
+    paintJsonIssues(jsonField, jsonResult?.issues);
+  });
   if (typeof ResizeObserver === 'function') {
     new ResizeObserver(() => {
-      if (jsonField) positionJsonTools();
+      if (jsonField) {
+        positionJsonTools();
+        paintJsonIssues(jsonField, jsonResult?.issues);
+      }
     }).observe(preview);
   }
 
   function scheduleJsonValidation(field) {
     clearTimeout(jsonTimer);
+    jsonIssueIndex = 0;
+    jsonErrorOverlay.replaceChildren();
     jsonJump.disabled = true;
     jsonFormat.disabled = true;
     jsonTimer = setTimeout(() => {
@@ -365,21 +493,24 @@
   function jumpToJsonIssue() {
     const field = jsonField;
     if (!field || !preview.contains(field)) return;
+    const issues = jsonResult?.issues || [];
+    if (!issues.length) return;
+    if (jsonIssueIndex >= issues.length) jsonIssueIndex = 0;
+    const issue = issues[jsonIssueIndex];
     showJsonResult(field);
-    const offset = jsonResult.error ?? jsonResult.duplicate;
-    if (offset === undefined) return;
     field.focus({ preventScroll: true });
-    const end = Math.min(offset + 1, field.value.length);
-    field.setSelectionRange(offset, end);
+    const end = Math.min(Math.max(issue.start + 1, issue.end), field.value.length);
+    field.setSelectionRange(issue.start, end);
     const rect = withTextareaLayout(field, (text, origin) => {
       const range = document.createRange();
-      range.setStart(text, offset);
+      range.setStart(text, issue.start);
       range.setEnd(text, end);
       const bounds = range.getBoundingClientRect();
       return { top: bounds.top - origin.top, bottom: bounds.bottom - origin.top,
         left: bounds.left - origin.left, right: bounds.right - origin.left };
     });
     centerFieldMatch(field, { rects: [rect] });
+    jsonIssueIndex = (jsonIssueIndex + 1) % issues.length;
     scheduleCounterpart();
   }
 
@@ -889,6 +1020,7 @@
           field.dataset.json = '';
           field.setAttribute('aria-keyshortcuts', 'Alt+Enter');
           rendered.classList.add('visual-json-frame');
+          field.addEventListener('scroll', () => paintJsonIssues(field, jsonResult?.issues), { passive: true });
         }
         setLocalizedAccessibleLabel(field, 'Code contents');
         field.spellcheck = false;
