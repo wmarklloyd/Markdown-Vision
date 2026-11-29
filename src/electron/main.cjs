@@ -121,6 +121,30 @@ function createWindow(filePath = null) {
     }
   });
 
+  let closeApproved = false;
+  let closePending = false;
+  targetWindow.on('close', (event) => {
+    if (closeApproved) return;
+    event.preventDefault();
+    if (closePending) return;
+    if (targetWindow.webContents.isLoading()) {
+      closeApproved = true;
+      targetWindow.close();
+      return;
+    }
+    closePending = true;
+    targetWindow.webContents.executeJavaScript(`(() => {
+      const confirmClose = window.markdownVisionReader?.requestCloseConfirmation;
+      return typeof confirmClose === 'function' ? confirmClose() : true;
+    })()`).then((allowClose) => {
+      closePending = false;
+      if (allowClose) {
+        closeApproved = true;
+        targetWindow.close();
+      }
+    }).catch(() => { closePending = false; });
+  });
+
   targetWindow.loadFile(path.join(__dirname, '..', 'web', 'index.html'));
   targetWindow.webContents.setWindowOpenHandler(({ url }) => {
     if (/^https?:\/\//i.test(url)) shell.openExternal(url);

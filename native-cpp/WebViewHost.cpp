@@ -31,6 +31,7 @@ constexpr wchar_t kAppName[] = L"Markdown Vision";
 constexpr wchar_t kDetachedFlag[] = L"--markdown-vision-detached";
 constexpr UINT kPrintShortcut = WM_APP + 1;
 constexpr UINT kUpdateDownloaded = WM_APP + 2;
+constexpr UINT kCloseDecision = WM_APP + 3;
 
 HWND g_window = nullptr;
 ComPtr<ICoreWebView2Controller> g_controller;
@@ -40,6 +41,7 @@ std::wstring g_startupPath;
 std::wstring ModuleDirectory();
 bool g_initialTaken = false;
 bool g_saving = false;
+bool g_closePending = false;
 unsigned long long g_documentSequence = 0;
 std::wstring g_webContentDirectory;
 struct FileDialogLabels {
@@ -664,6 +666,19 @@ void HandleMessage(ICoreWebView2WebMessageReceivedEventArgs* args) {
             opened = SUCCEEDED(printResult);
         }
         Resolve(id, opened ? L"true" : L"false");
+    } else if (method == L"window.close.resolve") {
+        if (argument == std::wstring::npos || !IsLocalAppMessage(args)) {
+            g_closePending = false;
+            Resolve(id, L"false");
+            return;
+        }
+        const bool allowClose = message.substr(argument + 1) == L"true";
+        Resolve(id, allowClose ? L"true" : L"false");
+        if (allowClose) {
+            if (!PostMessageW(g_window, kCloseDecision, TRUE, 0)) g_closePending = false;
+        } else {
+            g_closePending = false;
+        }
     } else if (method == L"fonts.list") Resolve(id, FontJson());
     else Resolve(id, L"null");
 }
@@ -808,6 +823,14 @@ void InitializeWebView() {
     installUpdate: (version, digest) => request('update.install', '|' + version + '|' + digest),
     updateArchitecture: () => request('update.architecture'),
     printMarkdown: () => request('document.print'),
+    requestWindowClose: async () => {
+      let allowClose = true;
+      try {
+        const confirmClose = window.markdownVisionReader?.requestCloseConfirmation;
+        if (typeof confirmClose === 'function') allowClose = await confirmClose();
+      } catch { allowClose = false; }
+      return request('window.close.resolve', '|' + (allowClose ? 'true' : 'false'));
+    },
     listSystemFonts: () => request('fonts.list'),
     onOpenDocument: () => {},
     onFullscreenChange: () => {}
@@ -890,6 +913,21 @@ LRESULT CALLBACK WindowProcedure(HWND window, UINT message, WPARAM wParam, LPARA
         return 0;
     case WM_SIZE:
         ResizeWebView();
+        return 0;
+    case WM_CLOSE:
+        if (g_closePending) return 0;
+        if (!g_webView) {
+            DestroyWindow(window);
+            return 0;
+        }
+        g_closePending = true;
+        if (FAILED(g_webView->ExecuteScript(L"window.desktop?.requestWindowClose?.()", nullptr))) {
+            g_closePending = false;
+        }
+        return 0;
+    case kCloseDecision:
+        g_closePending = false;
+        if (wParam) DestroyWindow(window);
         return 0;
     case kPrintShortcut:
         if (g_webView) g_webView->ExecuteScript(L"window.markdownVisionReader?.printDocument()", nullptr);

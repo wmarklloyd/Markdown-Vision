@@ -75,8 +75,12 @@
     closing = true;
     try {
       const action = quit ? 'quit' : 'close';
-      if (window.markdownVisionReader?.hasUnsavedChanges?.()
-          && !await confirmDiscard(action)) {
+      const requestClose = window.markdownVisionReader?.requestCloseConfirmation;
+      const dirty = window.markdownVisionReader?.hasUnsavedChanges?.();
+      const accepted = typeof requestClose === 'function'
+        ? await requestClose()
+        : !dirty || await confirmDiscard(action);
+      if (!accepted) {
         closing = false;
         return;
       }

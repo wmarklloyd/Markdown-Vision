@@ -7,6 +7,7 @@
   const toggle = $('#editorToggle');
   const newFileButton = $('#newFileButton');
   const newFileDialog = $('#newFileDialog');
+  const closeDialog = $('#closeDialog');
   const tools = $('#editorTools');
   const views = $('.editor-views');
   $('.toolbar').prepend(views);
@@ -24,6 +25,7 @@
   let jsonTimer;
   let jsonResult;
   let jsonIssueIndex = 0;
+  let closeConfirmation = null;
   const panes = $('#editorPanes');
   const divider = $('#editorDivider');
   const editDialog = $('#visualEditDialog');
@@ -441,6 +443,26 @@
     } else jsonErrorOverlay.replaceChildren();
   }
 
+  function selectVisibleJsonField() {
+    if (!active || !preview.isContentEditable) return;
+    const focused = document.activeElement;
+    if (preview.contains(focused) && focused.matches('.visual-code-editor')) return;
+    const viewport = preview.getBoundingClientRect();
+    let selected = null;
+    let greatestArea = 0;
+    for (const field of preview.querySelectorAll('.visual-code-editor[data-json]')) {
+      const bounds = field.getBoundingClientRect();
+      const width = Math.max(0, Math.min(bounds.right, viewport.right) - Math.max(bounds.left, viewport.left));
+      const height = Math.max(0, Math.min(bounds.bottom, viewport.bottom) - Math.max(bounds.top, viewport.top));
+      const area = width * height;
+      if (area > greatestArea) {
+        selected = field;
+        greatestArea = area;
+      }
+    }
+    if (selected !== jsonField) selectJsonField(selected);
+  }
+
   function positionJsonTools() {
     if (!jsonField || !preview.contains(jsonField)) return;
     const frame = jsonField.closest('pre');
@@ -463,6 +485,7 @@
   }
 
   preview.addEventListener('scroll', () => {
+    selectVisibleJsonField();
     positionJsonTools();
     paintJsonIssues(jsonField, jsonResult?.issues);
   }, { passive: true });
@@ -2662,6 +2685,7 @@
     updatePreview();
     updateTools();
     if (editingSurface === source || preview.isContentEditable) editingSurface.focus({ preventScroll: true });
+    selectVisibleJsonField();
     window.markdownVisionReader.refreshEditorSearch({ preserve: true });
     if (isSplit(view)) scheduleCounterpart();
     else clearCounterpart();
@@ -3533,6 +3557,31 @@
     if (!active && selection?.focusNode) rememberReaderPosition(selection.focusNode, selection.focusOffset);
   });
   toggle.addEventListener('click', () => setActive(!active));
+  async function requestCloseConfirmation() {
+    if (saving) return false;
+    if (!dirty) return true;
+    if (closeConfirmation) return closeConfirmation;
+    if (closeDialog.open || newFileDialog.open || editDialog.open) return false;
+    closeDialog.returnValue = 'cancel';
+    $('#closeSave').hidden = !window.desktop?.saveMarkdownFile;
+    closeConfirmation = new Promise((resolve) => {
+      closeDialog.addEventListener('close', async () => {
+        if (closeDialog.returnValue === 'save') {
+          await saveDraft();
+          resolve(!dirty && !saving);
+        } else {
+          resolve(closeDialog.returnValue === 'discard');
+        }
+      }, { once: true });
+      closeDialog.showModal();
+    });
+    try {
+      return await closeConfirmation;
+    } finally {
+      closeConfirmation = null;
+    }
+  }
+  window.markdownVisionReader.requestCloseConfirmation = requestCloseConfirmation;
   newFileButton.addEventListener('click', () => {
     if (saving || newFileDialog.open) return;
     if (dirty) {
@@ -3650,6 +3699,11 @@
     editingSurface = preview;
     updateTools();
     scheduleCounterpart();
+  });
+  preview.addEventListener('pointerover', (event) => {
+    if (!active || !preview.isContentEditable) return;
+    const field = event.target.closest('.visual-code-editor[data-json]');
+    if (field) selectJsonField(field);
   });
   preview.addEventListener('beforeinput', (event) => {
     if (visualCommandActive) return;
