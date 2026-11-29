@@ -259,9 +259,11 @@ import -window root "$evidence/linux-split-vertical.png"
 second=$!
 wait_for_process_exit "$second"
 wait "$second"
-wait_for_unsaved_changes_prompt
-cp "$evidence/unsaved-changes-prompt.png" "$evidence/linux-open-confirm.png"
-xdotool windowfocus --sync "$app_window" key Return
+stage='confirming before opening over unsaved changes'
+require_window 'Unsaved changes'
+dialog=$window
+import -window root "$evidence/linux-open-confirm.png"
+xdotool windowfocus --sync "$dialog" key Return
 kill -0 "$pid"
 echo 'The already-running instance prompted before opening a file over unsaved changes.'
 /usr/bin/python3 - "$app_window" <<'PY'
@@ -274,6 +276,7 @@ event = protocol.event.ClientMessage(window=window, client_type=connection.inter
 window.send_event(event, event_mask=0)
 connection.flush()
 PY
+stage='confirming before closing with unsaved changes'
 wait_for_unsaved_changes_prompt
 cp "$evidence/unsaved-changes-prompt.png" "$evidence/linux-close-confirm.png"
 xdotool windowfocus --sync "$app_window" key Return
