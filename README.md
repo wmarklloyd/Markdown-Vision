@@ -1,6 +1,6 @@
 # Markdown Vision
 
-A Markdown reader and editor for Windows, Linux, and macOS. It supports Visual, Split, and Markdown editing, saving, and system printing.
+A Markdown reader and editor for Windows, Linux, and macOS. It supports Visual, Split, and Markdown editing, saving, and system printing. In the Visual editor, fenced JSON blocks can be validated and formatted, with detected errors highlighted in the document.
 
 Third-party font acknowledgements and license information are in [THIRD-PARTY-LICENSES.md](THIRD-PARTY-LICENSES.md).
 
