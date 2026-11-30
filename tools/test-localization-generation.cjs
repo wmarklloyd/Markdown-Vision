@@ -33,6 +33,7 @@ try {
     'native-tauri/src/main.rs', 'native-windows/MainWindow.xaml.cs', 'native-windows/App.xaml.cs',
     'native-tauri/bridge.js', 'native-cpp/WebViewHost.cpp', 'src/web/editor-ui.js', 'docs/LOCALIZATION.md',
     'src/web/index.html', 'src/web/styles.css', 'docs/LOCALIZATION-RELEASE-CHECKLIST.md', 'package.json',
+    'tools/electron-builder.json',
     'tools/stage-tauri.cjs', 'native-cpp/embed-web-assets.ps1', 'native-windows/MarkdownVision.Native.csproj',
     ...generated, ...bundledFonts]) {
     const target = path.join(fixture, file);
