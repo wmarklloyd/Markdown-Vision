@@ -2705,7 +2705,7 @@ async function run() {
     await waitFor(window, 'document.querySelector("#editorPreview [data-json]")', 'JSON code editor');
     await evaluate(window, 'document.querySelector("#editorPreview [data-json]").focus()');
     await evaluate(window, 'document.activeElement.dispatchEvent(new FocusEvent("focusin", { bubbles: true }))');
-    await waitFor(window, 'document.querySelector("#jsonStatus").dataset.state === "warning"', 'duplicate key warning');
+    await waitFor(window, 'document.querySelector("#editorPreview [data-json]").closest("pre").querySelector(".json-tools [role=status]").dataset.state === "warning"', 'duplicate key warning');
     const jsonColors = await evaluate(window, `(() => {
       const field = document.querySelector('#editorPreview [data-json]');
       const mirror = field.parentElement.querySelector('.code-color-mirror').shadowRoot;
@@ -2744,13 +2744,13 @@ async function run() {
     assert.notEqual(jsonColors[0].keyColor, jsonColors[1].keyColor, 'syntax palette switches with the theme');
     const jsonLayout = await evaluate(window, `(() => {
       const frame = document.querySelector('#editorPreview [data-json]').closest('pre').getBoundingClientRect();
-      const tools = document.querySelector('#jsonTools').getBoundingClientRect();
+      const tools = document.querySelector('#editorPreview [data-json]').closest('pre').querySelector('.json-tools').getBoundingClientRect();
       const field = document.querySelector('#editorPreview [data-json]').getBoundingClientRect();
       return { frameBottom: frame.bottom, fieldBottom: field.bottom, toolsTop: tools.top, toolsBottom: tools.bottom };
     })()`);
     assert.ok(jsonLayout.toolsTop >= jsonLayout.fieldBottom && jsonLayout.toolsBottom <= jsonLayout.frameBottom,
       'JSON controls fit below the code inside the selected block');
-    await click('#jsonFormat');
+    await evaluate(window, 'document.querySelector("#editorPreview [data-json]").closest("pre").querySelector(".json-tools button:nth-of-type(2)").click()');
     assert.equal(await evaluate(window, 'document.querySelector("#markdownSource").value'), jsonAfter,
       'JSON formatting preserves duplicate properties, number tokens, and fence delimiters');
     await evaluate(window, 'document.activeElement.dispatchEvent(new KeyboardEvent("keydown", { key: "z", ctrlKey: true, bubbles: true }))');
@@ -2764,9 +2764,9 @@ async function run() {
       field.value = '{"x":}';
       field.dispatchEvent(new InputEvent('input', { bubbles: true, inputType: 'insertText' }));
     })()`);
-    await waitFor(window, 'document.querySelector("#jsonStatus").dataset.state === "error"', 'live syntax error');
-    assert.equal(await evaluate(window, 'document.querySelector("#jsonFormat").disabled'), true);
-    await click('#jsonJump');
+    await waitFor(window, 'document.querySelector("#editorPreview [data-json]").closest("pre").querySelector(".json-tools [role=status]").dataset.state === "error"', 'live syntax error');
+    assert.equal(await evaluate(window, 'document.querySelector("#editorPreview [data-json]").closest("pre").querySelector(".json-tools button:nth-of-type(2)").disabled'), true);
+    await evaluate(window, 'document.querySelector("#editorPreview [data-json]").closest("pre").querySelector(".json-tools button:nth-of-type(1)").click()');
     assert.equal(await evaluate(window, 'document.activeElement.selectionStart'), 5);
     assert.equal(await evaluate(window, 'document.querySelector("#markdownSource").value'), '~~~JSON sample\n{"x":}\n~~~~\n',
       'invalid JSON stays in the Markdown draft');

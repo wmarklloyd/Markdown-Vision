@@ -451,22 +451,29 @@
 
   function createJsonTools(field, frame) {
     const state = jsonState(field);
-    const toolbar = document.createElement('span');
-    toolbar.className = 'json-tools';
-    toolbar.contentEditable = 'false';
-    const status = document.createElement('span');
-    status.setAttribute('role', 'status');
-    status.tabIndex = -1;
-    const jump = document.createElement('button');
-    jump.type = 'button';
+    let toolbar = frame.querySelector('.json-tools');
+    if (!toolbar) {
+      toolbar = document.createElement('span');
+      toolbar.className = 'json-tools';
+      toolbar.contentEditable = 'false';
+      const status = document.createElement('span');
+      status.setAttribute('role', 'status');
+      status.tabIndex = -1;
+      const jump = document.createElement('button');
+      jump.type = 'button';
+      const format = document.createElement('button');
+      format.type = 'button';
+      toolbar.append(status, jump, format);
+      frame.append(toolbar);
+    }
+    const status = toolbar.querySelector('[role="status"]');
+    const [jump, format] = toolbar.querySelectorAll('button');
+    if (!status || !jump || !format) throw new Error('JSON controls are incomplete.');
     jump.textContent = interfaceText('Go to JSON issue');
     setInterfaceLanguage(jump);
-    const format = document.createElement('button');
-    format.type = 'button';
     format.textContent = interfaceText('Format JSON');
     setInterfaceLanguage(format);
-    toolbar.append(status, jump, format);
-    frame.append(toolbar);
+    if (state.toolbar === toolbar) return state;
     Object.assign(state, { toolbar, status, jump, format });
     jump.addEventListener('click', () => jumpToJsonIssue(field));
     format.addEventListener('click', () => formatJsonField(field));
@@ -3189,6 +3196,10 @@
       field.value = closedCodeBlock(span.text)?.body ?? '';
       field.classList.remove('code-composing');
       resizeCodeEditor(field);
+      if (field.matches('[data-json]')) {
+        createJsonTools(field, field.closest('pre'));
+        showJsonResult(field);
+      }
     }
   }
 

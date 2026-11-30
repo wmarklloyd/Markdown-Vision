@@ -185,17 +185,18 @@ function fontFamilyList(names) {
 function localeFontFallbacks(style) {
   const language = preferredFontLocale.startsWith('zh-') ? preferredFontLocale : preferredFontLocale.split('-')[0];
   const families = languageFontFallbacks[language];
-  const names = ['Markdown Vision Noto Sans CJK'];
-  if (families) names.push(...(style === 'mono' ? [...(families.mono || []), ...(families.sans || [])]
-    : (families[style] || families.sans || []));
+  const names = [];
+  if (families) {
+    const localeFamilies = style === 'mono'
+      ? [...(families.mono || []), ...(families.sans || [])]
+      : (families[style] || families.sans || []);
+    names.push(...localeFamilies);
+  }
+  names.push('Markdown Vision Noto Sans CJK');
   return fontFamilyList(names);
 }
 const localeUiFontFallback = localeFontFallbacks('sans');
 if (localeUiFontFallback) root.style.setProperty('--locale-ui-font-fallback', localeUiFontFallback);
-for (const selector of ['#markdownOutput', '#editorPreview', '#markdownSource', '#printDocument']) {
-  const content = $(selector);
-  if (content) content.lang = preferredFontLocale;
-}
 const counterNumber = new Intl.NumberFormat(counterLocale);
 const counterPlural = new Intl.PluralRules(counterLocale);
 const counterMessages = previewMessages[counterLocale] ?? {
