@@ -33,6 +33,9 @@ const files = [
   'fonts/libertinus/LibertinusSerif-BoldItalic.woff2',
   'fonts/libertinus/LibertinusMono-Regular.woff2',
   'fonts/libertinus/OFL.txt',
+  'fonts/noto-cjk/NotoSansCJKsc-Regular.otf',
+  'fonts/noto-cjk/OFL.txt',
+  'fonts/noto-cjk/README.md',
 ];
 
 const supportedLocalAsset = (url) => {

@@ -48,6 +48,7 @@ const copyFiles = [
   'fonts/libertinus/LibertinusSerif-Semibold.woff2', 'fonts/libertinus/LibertinusSerif-SemiboldItalic.woff2',
   'fonts/libertinus/LibertinusSerif-Bold.woff2', 'fonts/libertinus/LibertinusSerif-BoldItalic.woff2',
   'fonts/libertinus/LibertinusMono-Regular.woff2',
+  'fonts/noto-cjk/NotoSansCJKsc-Regular.otf',
 ];
 const wait = (ms = 40) => new Promise((resolve) => setTimeout(resolve, ms));
 

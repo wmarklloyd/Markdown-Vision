@@ -146,6 +146,39 @@ bool ReadFileBytes(const std::wstring& path, std::string& bytes) {
     return stream.eof() && !stream.bad();
 }
 
+bool WriteEmbeddedNotoCjkFont(const std::filesystem::path& destination) {
+    const auto module = GetModuleHandleW(nullptr);
+    const auto resource = FindResourceW(module, MAKEINTRESOURCEW(kEmbeddedNotoCjkFontResourceId), RT_RCDATA);
+    if (!resource) return false;
+    const auto loaded = LoadResource(module, resource);
+    const auto size = SizeofResource(module, resource);
+    const auto* bytes = loaded ? static_cast<const char*>(LockResource(loaded)) : nullptr;
+    if (!bytes || !size) return false;
+
+    std::filesystem::create_directories(destination.parent_path());
+    std::string existing;
+    if (ReadFileBytes(destination.wstring(), existing) && existing.size() == size
+        && std::equal(existing.begin(), existing.end(), bytes)) return true;
+
+    const auto target = destination.wstring();
+    const auto temporary = target + L".tmp." + std::to_wstring(GetCurrentProcessId());
+    {
+        std::ofstream output(temporary, std::ios::binary | std::ios::trunc);
+        if (!output) return false;
+        output.write(bytes, static_cast<std::streamsize>(size));
+        output.close();
+        if (!output) {
+            DeleteFileW(temporary.c_str());
+            return false;
+        }
+    }
+    if (!MoveFileExW(temporary.c_str(), target.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) {
+        DeleteFileW(temporary.c_str());
+        return false;
+    }
+    return true;
+}
+
 bool WriteEmbeddedWebAssets(const std::filesystem::path& webDirectory) {
     try {
         for (const auto& asset : kEmbeddedWebAssets) {
@@ -172,6 +205,7 @@ bool WriteEmbeddedWebAssets(const std::filesystem::path& webDirectory) {
                 return false;
             }
         }
+        if (!WriteEmbeddedNotoCjkFont(webDirectory / L"fonts/noto-cjk/NotoSansCJKsc-Regular.otf")) return false;
     } catch (...) {
         return false;
     }

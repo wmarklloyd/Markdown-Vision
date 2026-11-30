@@ -5,6 +5,7 @@
 @font-face { font-family: 'Libertinus Serif'; src: url('fonts/libertinus/LibertinusSerif-Bold.woff2') format('woff2'); font-style: normal; font-weight: 700; font-display: swap; }
 @font-face { font-family: 'Libertinus Serif'; src: url('fonts/libertinus/LibertinusSerif-BoldItalic.woff2') format('woff2'); font-style: italic; font-weight: 700; font-display: swap; }
 @font-face { font-family: 'Libertinus Mono'; src: url('fonts/libertinus/LibertinusMono-Regular.woff2') format('woff2'); font-style: normal; font-weight: 400; font-display: swap; }
+@font-face { font-family: 'Markdown Vision Noto Sans CJK'; src: url('fonts/noto-cjk/NotoSansCJKsc-Regular.otf') format('opentype'); font-style: normal; font-weight: 400; font-display: swap; }
 
 /* Use a font's slashed-zero alternate wherever monospaced text is shown. */
 .editor-pane textarea,
@@ -33,6 +34,7 @@
   --shadow: 0 18px 50px rgba(0, 0, 0, .35);
   --reader-font: 'Libertinus Serif', serif;
   --reader-mono-font: 'Libertinus Mono', monospace;
+  --interface-font: Inter, var(--locale-ui-font-fallback, system-ui), ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
   --reader-size: clamp(1rem, calc(.875rem + .4vw), 1.375rem);
   --reader-line: 1.75;
   --reader-width: calc(var(--reader-size) * 40);
@@ -83,7 +85,7 @@ body {
   min-height: 100vh;
   background: var(--bg);
   color: var(--text);
-  font-family: Inter, ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  font-family: var(--interface-font);
   transition: background-color .25s, color .25s;
 }
 body::after {
@@ -232,7 +234,7 @@ body.is-editing .toolbar { width: 100%; }
 .editor-preview-content [data-unfenced] { white-space: pre-wrap; overflow-wrap: anywhere; }
 .visual-protected-block { border: 1px dashed var(--faint); padding: 8px; margin: 0 0 1em; }
 .markdown-body pre.visual-code-frame { overflow: hidden; }
-.markdown-body pre.visual-json-frame { padding-bottom: var(--json-controls-height, 84px); }
+.markdown-body pre.visual-json-frame { padding-block-end: 1.15em; }
 .preview-pane { position: relative; overflow: hidden; }
 .editor-pane .visual-code-editor {
   display: block; padding: 0 0 16px; font: inherit; font-size: .82em; tab-size: inherit;
@@ -255,13 +257,13 @@ body.is-editing .toolbar { width: 100%; }
 .has-code-colors .visual-code-editor.code-composing { color: var(--text); }
 
 .editor-pane .visual-code-editor:focus-visible { outline: 1px solid var(--accent); outline-offset: 4px; }
-.json-tools:not([hidden]) {
+.json-tools {
   display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px;
-  position: absolute; z-index: 3;
-  padding: 6px 12px; border-block-start: 1px solid var(--faint);
-  background: var(--surface); font: 13px system-ui, sans-serif;
+  box-sizing: border-box; width: 100%; min-width: 0; white-space: normal;
+  margin-block-start: .8em; padding-block-start: 8px; border-block-start: 1px solid var(--faint);
+  color: var(--text); background: var(--surface); font: 13px var(--interface-font);
 }
-.json-tools [role="status"] { flex: 1 1 12em; }
+.json-tools [role="status"] { flex: 1 1 12em; min-width: 0; }
 .json-tools [data-state="error"], .json-tools [data-state="warning"] { font-weight: 650; }
 .json-tools button {
   min-height: 28px; padding: 3px 8px; border: 1px solid var(--faint);
@@ -278,7 +280,7 @@ body.is-editing .toolbar { width: 100%; }
 .editor-announcement { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
 .visual-block-actions button, .visual-protected-block li button {
   border: 1px solid var(--faint); border-radius: 5px; padding: 3px 8px; background: var(--surface);
-  font: 12px system-ui, sans-serif; cursor: pointer;
+  font: 12px var(--interface-font); cursor: pointer;
 }
 .visual-protected-block li button { margin-inline-start: .7em; }
 .markdown-task { list-style: none; }
@@ -486,13 +488,13 @@ kbd { background: var(--surface); border: 1px solid var(--faint); border-radius:
 }
 .code-copy-button svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width: 1.7; stroke-linecap: round; stroke-linejoin: round; }
 .code-copy-button:hover, .code-copy-button:focus-visible { color: var(--accent); border-color: var(--accent); }
-.code-copy-status { position: fixed; z-index: 30; right: 20px; bottom: 20px; max-width: calc(100vw - 40px); box-sizing: border-box; overflow-wrap: anywhere; padding: 8px 12px; border: 1px solid var(--faint); border-radius: 6px; background: var(--surface); color: var(--text); font: 13px system-ui, sans-serif; box-shadow: var(--shadow); }
+.code-copy-status { position: fixed; z-index: 30; right: 20px; bottom: 20px; max-width: calc(100vw - 40px); box-sizing: border-box; overflow-wrap: anywhere; padding: 8px 12px; border: 1px solid var(--faint); border-radius: 6px; background: var(--surface); color: var(--text); font: 13px var(--interface-font); box-shadow: var(--shadow); }
 .code-copy-status[hidden] { display: none; }
 .markdown-body picture { display: inline-block; max-width: 100%; line-height: 0; vertical-align: middle; }
 .markdown-body picture img { display: block; max-width: 100%; }
 .markdown-body img { max-width: 100%; border-radius: 5px; }
 .markdown-body hr { border: 0; border-top: 1px solid var(--faint); margin: 2.5em 0; }
-.markdown-body table { width: auto; max-width: 100%; table-layout: auto; overflow-wrap: anywhere; border-collapse: collapse; margin: 1.5em 0; font-size: .9em; }
+.markdown-body table { width: auto; max-width: 100%; table-layout: auto; overflow-wrap: anywhere; border-collapse: collapse; margin: 1.5em 0; font-size: .9em; font-variant-numeric: slashed-zero; font-feature-settings: "zero" 1; }
 .markdown-body th, .markdown-body td { padding: .6em; border: 1px solid var(--faint); text-align: start; }
 .markdown-table-scroll { max-width: 100%; overflow-x: auto; margin: 1.5em 0; }
 .markdown-table-scroll > table { margin-block: 0; }

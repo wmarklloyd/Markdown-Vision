@@ -20,6 +20,9 @@ const bundledFonts = [
   'src/web/fonts/libertinus/LibertinusSerif-BoldItalic.woff2',
   'src/web/fonts/libertinus/LibertinusMono-Regular.woff2',
   'src/web/fonts/libertinus/OFL.txt',
+  'src/web/fonts/noto-cjk/NotoSansCJKsc-Regular.otf',
+  'src/web/fonts/noto-cjk/OFL.txt',
+  'src/web/fonts/noto-cjk/README.md',
 ];
 for (const entry of fs.readdirSync(path.join(root, 'native-tauri', 'macos-localizations'))) {
   if (entry.endsWith('.lproj')) generated.push(`native-tauri/macos-localizations/${entry}/InfoPlist.strings`);

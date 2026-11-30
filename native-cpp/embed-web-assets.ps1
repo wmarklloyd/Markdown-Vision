@@ -21,13 +21,17 @@ $assets = @(
     @{ RelativePath = 'fonts/libertinus/LibertinusSerif-Bold.woff2'; SourcePath = Join-Path $rootPath 'src/web/fonts/libertinus/LibertinusSerif-Bold.woff2' },
     @{ RelativePath = 'fonts/libertinus/LibertinusSerif-BoldItalic.woff2'; SourcePath = Join-Path $rootPath 'src/web/fonts/libertinus/LibertinusSerif-BoldItalic.woff2' },
     @{ RelativePath = 'fonts/libertinus/LibertinusMono-Regular.woff2'; SourcePath = Join-Path $rootPath 'src/web/fonts/libertinus/LibertinusMono-Regular.woff2' },
-    @{ RelativePath = 'fonts/libertinus/OFL.txt'; SourcePath = Join-Path $rootPath 'src/web/fonts/libertinus/OFL.txt' }
+    @{ RelativePath = 'fonts/libertinus/OFL.txt'; SourcePath = Join-Path $rootPath 'src/web/fonts/libertinus/OFL.txt' },
+    @{ RelativePath = 'fonts/noto-cjk/OFL.txt'; SourcePath = Join-Path $rootPath 'src/web/fonts/noto-cjk/OFL.txt' },
+    @{ RelativePath = 'fonts/noto-cjk/README.md'; SourcePath = Join-Path $rootPath 'src/web/fonts/noto-cjk/README.md' }
 )
+$notoFontPath = Join-Path $rootPath 'src/web/fonts/noto-cjk/NotoSansCJKsc-Regular.otf'
 
 $builder = [System.Text.StringBuilder]::new()
 [void]$builder.AppendLine('#pragma once')
 [void]$builder.AppendLine('#include <cstddef>')
 [void]$builder.AppendLine('struct EmbeddedWebAsset { const wchar_t* path; const unsigned char* data; size_t size; };')
+[void]$builder.AppendLine('inline constexpr int kEmbeddedNotoCjkFontResourceId = 101;')
 
 for ($assetIndex = 0; $assetIndex -lt $assets.Count; $assetIndex++) {
     $asset = $assets[$assetIndex]
@@ -52,3 +56,7 @@ for ($assetIndex = 0; $assetIndex -lt $assets.Count; $assetIndex++) {
 $outputPath = [System.IO.Path]::GetFullPath($Output)
 [System.IO.Directory]::CreateDirectory([System.IO.Path]::GetDirectoryName($outputPath)) | Out-Null
 [System.IO.File]::WriteAllText($outputPath, $builder.ToString(), [System.Text.UTF8Encoding]::new($false))
+$fontRcPath = $notoFontPath.Replace('\', '\\').Replace('"', '\"')
+$resourceScript = "#include <windows.h>`r`n101 RCDATA `"$fontRcPath`"`r`n"
+$resourcePath = Join-Path ([System.IO.Path]::GetDirectoryName($outputPath)) 'EmbeddedNotoCjkFont.rc'
+[System.IO.File]::WriteAllText($resourcePath, $resourceScript, [System.Text.Encoding]::Unicode)

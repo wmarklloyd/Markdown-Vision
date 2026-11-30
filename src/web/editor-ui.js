@@ -17,14 +17,8 @@
   const reader = $('#readerShell');
   const source = $('#markdownSource');
   const preview = $('#editorPreview');
-  const jsonTools = $('#jsonTools');
-  const jsonStatus = $('#jsonStatus');
-  const jsonJump = $('#jsonJump');
-  const jsonFormat = $('#jsonFormat');
+  const jsonStates = new WeakMap();
   let jsonField = null;
-  let jsonTimer;
-  let jsonResult;
-  let jsonIssueIndex = 0;
   let closeConfirmation = null;
   const panes = $('#editorPanes');
   const divider = $('#editorDivider');
@@ -446,31 +440,63 @@
     });
   }
 
+  function jsonState(field) {
+    let state = jsonStates.get(field);
+    if (!state) {
+      state = { result: null, issueIndex: 0, timer: null, toolbar: null, status: null, jump: null, format: null };
+      jsonStates.set(field, state);
+    }
+    return state;
+  }
+
+  function createJsonTools(field, frame) {
+    const state = jsonState(field);
+    const toolbar = document.createElement('span');
+    toolbar.className = 'json-tools';
+    toolbar.contentEditable = 'false';
+    const status = document.createElement('span');
+    status.setAttribute('role', 'status');
+    status.tabIndex = -1;
+    const jump = document.createElement('button');
+    jump.type = 'button';
+    jump.textContent = interfaceText('Go to JSON issue');
+    setInterfaceLanguage(jump);
+    const format = document.createElement('button');
+    format.type = 'button';
+    format.textContent = interfaceText('Format JSON');
+    setInterfaceLanguage(format);
+    toolbar.append(status, jump, format);
+    frame.append(toolbar);
+    Object.assign(state, { toolbar, status, jump, format });
+    jump.addEventListener('click', () => jumpToJsonIssue(field));
+    format.addEventListener('click', () => formatJsonField(field));
+    return state;
+  }
+
   function showJsonResult(field) {
-    jsonResult = analyzeJson(field.value);
-    const { error, duplicate, limited, issues = [] } = jsonResult;
-    if (jsonIssueIndex >= issues.length) jsonIssueIndex = 0;
-    const currentIssue = issues[jsonIssueIndex];
+    const state = jsonState(field);
+    state.result = analyzeJson(field.value);
+    const { error, duplicate, limited, issues = [] } = state.result;
+    if (state.issueIndex >= issues.length) state.issueIndex = 0;
+    const currentIssue = issues[state.issueIndex];
     const location = currentIssue ? jsonLocation(field.value, currentIssue.start) : {};
     const message = limited ? interfaceText('JSON block is too large to check.')
       : currentIssue?.kind === 'duplicate' ? interfaceText('Duplicate JSON key at line {line}, column {column}.', location)
       : currentIssue ? interfaceText('Invalid JSON at line {line}, column {column}.', location)
       : interfaceText('Valid JSON');
-    if (jsonStatus.textContent !== message) jsonStatus.textContent = message;
-    setInterfaceLanguage(jsonStatus);
-    jsonStatus.dataset.state = error !== undefined ? 'error' : duplicate !== undefined || limited ? 'warning' : 'valid';
-    jsonJump.disabled = issues.length === 0;
-    jsonFormat.disabled = limited || error !== undefined;
-    paintJsonIssues(field, issues);
-    if (jsonField === field) positionJsonTools();
+    if (state.status.textContent !== message) state.status.textContent = message;
+    setInterfaceLanguage(state.status);
+    state.status.dataset.state = error !== undefined ? 'error' : duplicate !== undefined || limited ? 'warning' : 'valid';
+    state.jump.disabled = issues.length === 0;
+    state.format.disabled = limited || error !== undefined;
+    if (jsonField === field) paintJsonIssues(field, issues);
   }
 
   function selectJsonField(field) {
-    clearTimeout(jsonTimer);
     const next = field?.matches('.visual-code-editor[data-json]') && preview.contains(field) ? field : null;
-    if (next !== jsonField) jsonIssueIndex = 0;
+    if (jsonField && jsonField !== next) jsonErrorOverlay.replaceChildren();
+    if (next && next !== jsonField) jsonState(next).issueIndex = 0;
     jsonField = next;
-    jsonTools.hidden = !jsonField;
     if (jsonField) {
       showJsonResult(jsonField);
     } else jsonErrorOverlay.replaceChildren();
@@ -496,63 +522,38 @@
     if (selected !== jsonField) selectJsonField(selected);
   }
 
-  function positionJsonTools() {
-    if (!jsonField || !preview.contains(jsonField)) return;
-    const frame = jsonField.closest('pre');
-    const pane = preview.parentElement.getBoundingClientRect();
-    const viewport = preview.getBoundingClientRect();
-    let block = frame.getBoundingClientRect();
-    const left = Math.max(block.left, viewport.left);
-    const right = Math.min(block.right, viewport.right);
-    jsonTools.style.left = (left - pane.left) + 'px';
-    jsonTools.style.width = Math.max(0, right - left) + 'px';
-    const height = jsonTools.offsetHeight;
-    const reserved = Math.ceil(height + 12);
-    if (preview.style.getPropertyValue('--json-controls-height') !== reserved + 'px') {
-      preview.style.setProperty('--json-controls-height', reserved + 'px');
-      block = frame.getBoundingClientRect();
-    }
-    const top = block.bottom - height - 6;
-    jsonTools.style.top = (top - pane.top) + 'px';
-    jsonTools.style.visibility = right <= left || top < viewport.top || top + height > viewport.bottom ? 'hidden' : 'visible';
-  }
-
   preview.addEventListener('scroll', () => {
     selectVisibleJsonField();
-    positionJsonTools();
-    paintJsonIssues(jsonField, jsonResult?.issues);
+    paintJsonIssues(jsonField, jsonField ? jsonState(jsonField).result?.issues : []);
   }, { passive: true });
   window.addEventListener('resize', () => {
-    positionJsonTools();
-    paintJsonIssues(jsonField, jsonResult?.issues);
+    paintJsonIssues(jsonField, jsonField ? jsonState(jsonField).result?.issues : []);
   });
   if (typeof ResizeObserver === 'function') {
     new ResizeObserver(() => {
-      if (jsonField) {
-        positionJsonTools();
-        paintJsonIssues(jsonField, jsonResult?.issues);
-      }
+      if (jsonField) paintJsonIssues(jsonField, jsonState(jsonField).result?.issues);
     }).observe(preview);
   }
 
   function scheduleJsonValidation(field) {
-    clearTimeout(jsonTimer);
-    jsonIssueIndex = 0;
-    jsonErrorOverlay.replaceChildren();
-    jsonJump.disabled = true;
-    jsonFormat.disabled = true;
-    jsonTimer = setTimeout(() => {
-      if (field === jsonField && preview.contains(field)) showJsonResult(field);
+    const state = jsonState(field);
+    clearTimeout(state.timer);
+    state.issueIndex = 0;
+    if (field === jsonField) jsonErrorOverlay.replaceChildren();
+    state.jump.disabled = true;
+    state.format.disabled = true;
+    state.timer = setTimeout(() => {
+      if (preview.contains(field)) showJsonResult(field);
     }, 220);
   }
 
-  function jumpToJsonIssue() {
-    const field = jsonField;
+  function jumpToJsonIssue(field) {
     if (!field || !preview.contains(field)) return;
-    const issues = jsonResult?.issues || [];
+    const state = jsonState(field);
+    const issues = state.result?.issues || [];
     if (!issues.length) return;
-    if (jsonIssueIndex >= issues.length) jsonIssueIndex = 0;
-    const issue = issues[jsonIssueIndex];
+    if (state.issueIndex >= issues.length) state.issueIndex = 0;
+    const issue = issues[state.issueIndex];
     showJsonResult(field);
     field.focus({ preventScroll: true });
     const end = Math.min(Math.max(issue.start + 1, issue.end), field.value.length);
@@ -566,25 +567,20 @@
         left: bounds.left - origin.left, right: bounds.right - origin.left };
     });
     centerFieldMatch(field, { rects: [rect] });
-    jsonIssueIndex = (jsonIssueIndex + 1) % issues.length;
+    state.issueIndex = (state.issueIndex + 1) % issues.length;
     scheduleCounterpart();
   }
 
-  for (const [control, label] of [[jsonJump, interfaceText('Go to JSON issue')], [jsonFormat, interfaceText('Format JSON')]]) {
-    control.textContent = label;
-    setInterfaceLanguage(control);
-  }
-  jsonJump.addEventListener('click', jumpToJsonIssue);
-  jsonFormat.addEventListener('click', () => {
-    const field = jsonField;
+  function formatJsonField(field) {
     if (!field || !preview.contains(field)) return;
+    const state = jsonState(field);
     const unit = jsonIndentUnit(field.value);
     const direction = field.selectionDirection;
     const result = analyzeJson(field.value, unit, [field.selectionStart, field.selectionEnd]);
     if (result.limited) {
-      jsonStatus.textContent = interfaceText('JSON block is too large to format.');
-      jsonStatus.dataset.state = 'warning';
-      positionJsonTools();
+      state.status.textContent = interfaceText('JSON block is too large to format.');
+      setInterfaceLanguage(state.status);
+      state.status.dataset.state = 'warning';
       return;
     }
     if (result.formatted === undefined) return;
@@ -594,9 +590,11 @@
     field.value = result.formatted;
     field.setSelectionRange(...result.selection, direction);
     field.dispatchEvent(new InputEvent('input', { bubbles: true, inputType: 'insertReplacementText' }));
-  });
+  }
 
   function visualCodeText(block) {
+    const editor = block.querySelector('.visual-code-editor');
+    if (editor) return editor.value;
     // Chromium uses line-break elements when code is edited, and text newlines when it is loaded.
     return block.querySelector('br,div') ? block.innerText : block.textContent;
   }
@@ -1076,7 +1074,7 @@
           field.dataset.json = '';
           field.setAttribute('aria-keyshortcuts', 'Alt+Enter');
           rendered.classList.add('visual-json-frame');
-          field.addEventListener('scroll', () => paintJsonIssues(field, jsonResult?.issues), { passive: true });
+          field.addEventListener('scroll', () => paintJsonIssues(field, jsonState(field).result?.issues), { passive: true });
         }
         setLocalizedAccessibleLabel(field, 'Code contents');
         field.spellcheck = false;
@@ -1097,6 +1095,10 @@
         rendered.classList.add('visual-code-frame');
         rendered.replaceChildren(wrapper);
         resizeCodeEditor(field);
+        if (field.matches('[data-json]')) {
+          createJsonTools(field, rendered);
+          showJsonResult(field);
+        }
         reason = code.indented
           ? 'Type directly to edit this indented code block.'
           : 'Type directly in the code block to edit its contents. Use Markdown to edit the lines that mark where it starts and ends.';
@@ -3811,10 +3813,7 @@
     visualInput = null;
     if (event.target.matches('.visual-code-editor')) {
       resizeCodeEditor(event.target);
-      if (event.target === jsonField) {
-        scheduleJsonValidation(jsonField);
-        positionJsonTools();
-      }
+      if (event.target.matches('[data-json]')) scheduleJsonValidation(event.target);
     }
     syncVisualDraft();
     rememberVisualChange(before, event.inputType);
@@ -3826,10 +3825,10 @@
       event.preventDefault();
       showJsonResult(jsonField);
       jsonField.closest('pre').scrollIntoView({ block: 'end', inline: 'nearest' });
-      positionJsonTools();
-      if (!jsonJump.disabled) jsonJump.focus();
-      else if (!jsonFormat.disabled) jsonFormat.focus();
-      else jsonStatus.focus();
+      const state = jsonState(jsonField);
+      if (!state.jump.disabled) state.jump.focus();
+      else if (!state.format.disabled) state.format.focus();
+      else state.status.focus();
       return;
     }
     if (!event.isComposing && event.target === jsonField && event.key === 'Enter'

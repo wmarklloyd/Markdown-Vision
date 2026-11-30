@@ -10,7 +10,7 @@ assert.match(stylesheet, /--reader-font:\s*'Libertinus Serif',\s*serif\s*;/,
 assert.match(stylesheet, /--reader-mono-font:\s*'Libertinus Mono',\s*monospace\s*;/,
   'Code font stack must keep a generic monospace fallback for uncovered scripts');
 const fontFaces = [...stylesheet.matchAll(/@font-face\s*\{([^}]+)\}/g)];
-assert.equal(fontFaces.length, 7, 'Expected all seven bundled Libertinus font faces');
+assert.equal(fontFaces.length, 8, 'Expected the bundled Libertinus and Noto CJK font faces');
 for (const [, rule] of fontFaces) {
   assert.match(rule, /font-display:\s*swap\s*;/,
     'Bundled fonts must not hide localized text while the font loads');
@@ -65,18 +65,36 @@ assert.match(fontLicense, /Copyright .+The Libertinus Project Authors/s,
   'The bundled font license must retain the Libertinus authorship notice');
 assert.match(fontLicense, /SIL Open Font License, Version 1\.1/,
   'The bundled font license must remain the complete SIL Open Font License 1.1 text');
+const cjkLicensePath = path.join(root, 'src/web/fonts/noto-cjk/OFL.txt');
+assert.ok(fs.existsSync(cjkLicensePath), 'The Noto CJK license must remain beside the bundled font');
+assert.match(fs.readFileSync(cjkLicensePath, 'utf8'), /SIL OPEN FONT LICENSE Version 1\.1/,
+  'The Noto CJK font must retain its complete SIL Open Font License 1.1 text');
+assert.match(fs.readFileSync(path.join(root, 'src/web/fonts/noto-cjk/README.md'), 'utf8'),
+  /Copyright 2014–2021 Adobe[\s\S]*SIL Open Font License 1\.1/,
+  'The Noto CJK font must retain its attribution and license information');
 const packageJson = JSON.parse(fs.readFileSync(path.join(root, 'package.json'), 'utf8'));
 assert.ok(packageJson.build?.files?.includes('src/web/fonts/**/*'),
   'Electron packages must include the font files and their adjacent OFL.txt');
+const electronBuilder = JSON.parse(fs.readFileSync(path.join(root, 'tools/electron-builder.json'), 'utf8'));
+assert.ok(electronBuilder.files?.includes('src/web/fonts/**/*'),
+  'The standalone Electron builder configuration must include bundled fonts');
 const tauriStaging = fs.readFileSync(path.join(root, 'tools/stage-tauri.cjs'), 'utf8');
 assert.ok(tauriStaging.includes("'fonts/libertinus/OFL.txt'"),
   'Tauri staging must include the adjacent font license');
+assert.ok(tauriStaging.includes("'fonts/noto-cjk/NotoSansCJKsc-Regular.otf'")
+    && tauriStaging.includes("'fonts/noto-cjk/OFL.txt'"),
+  'Tauri staging must include the CJK font and its license');
 const cppEmbedding = fs.readFileSync(path.join(root, 'native-cpp/embed-web-assets.ps1'), 'utf8');
 assert.ok(cppEmbedding.includes("RelativePath = 'fonts/libertinus/OFL.txt'"),
   'The native C++ host must embed the adjacent font license');
+assert.ok(cppEmbedding.includes("RelativePath = 'fonts/noto-cjk/OFL.txt'")
+    && cppEmbedding.includes('NotoSansCJKsc-Regular.otf'),
+  'The native C++ host must embed the CJK font resource and license');
 const windowsProject = fs.readFileSync(path.join(root, 'native-windows/MarkdownVision.Native.csproj'), 'utf8');
 assert.ok(windowsProject.includes('fonts\\libertinus\\*'),
   'The managed Windows host must copy the font directory, including OFL.txt');
+assert.ok(windowsProject.includes('fonts\\noto-cjk\\*'),
+  'The managed Windows host must copy the CJK font directory and license');
 const htmlCandidates = [];
 for (const match of html.matchAll(/\b(?:title|aria-label|aria-description|aria-valuetext|placeholder)="([^"]*)"/g)) {
   htmlCandidates.push({ text: match[1], offset: match.index });

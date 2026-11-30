@@ -8,6 +8,7 @@
     "src/web/index.html",
     "src/web/styles.css",
     "src/web/vendor/**/*",
+    "src/web/fonts/**/*",
     "src/web/app.js",
     "src/web/editor-ui.js",
     "src/electron/main.cjs",

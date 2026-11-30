@@ -104,6 +104,98 @@ const forcedLanguage = counterPreview || window.__markdownVisionLanguageOverride
 const preferredPreview = (forcedLanguage && resolveSystemLanguage([forcedLanguage], null)) || resolveSystemLanguage();
 const counterLocale = Object.hasOwn(previewMessages, preferredPreview) ? preferredPreview : 'en';
 root.lang = counterLocale;
+function resolveFontLocale(values) {
+  for (const value of values || []) {
+    if (typeof value !== 'string') continue;
+    try {
+      const tag = value.trim().replace(/\.[^@]+(?=@|$)/, '').replace(/@.*$/, '').replaceAll('_', '-');
+      const locale = typeof Intl.Locale === 'function' ? new Intl.Locale(tag) : null;
+      const parts = tag.toLowerCase().split('-');
+      const language = locale?.language?.toLowerCase() || parts[0];
+      if (!/^[a-z]{2,3}$/.test(language)) continue;
+      if (language === 'zh') {
+        const region = (locale?.region || parts.find((part) => /^[a-z]{2}$/.test(part)) || '').toUpperCase();
+        const script = (locale?.script || locale?.maximize?.().script || parts.find((part) => /^(hans|hant)$/i.test(part)) || '').toLowerCase();
+        if (['HK', 'MO'].includes(region)) return 'zh-hk';
+        return script === 'hant' || ['TW'].includes(region) ? 'zh-hant' : 'zh-hans';
+      }
+      return language;
+    } catch {
+      // Ignore malformed system locale values and try the next one.
+    }
+  }
+  return null;
+}
+const preferredFontLocale = resolveFontLocale(forcedLanguage ? [forcedLanguage] : [
+  ...(navigator.languages || []), navigator.language
+]) || counterLocale;
+// Keep the user's chosen face first; these installed-font names only supply glyphs it lacks.
+const languageFontFallbacks = {
+  'zh-hans': {
+    sans: ['Noto Sans CJK SC', 'Noto Sans SC', 'PingFang SC', 'Microsoft YaHei UI', 'Microsoft YaHei', 'SimHei', 'WenQuanYi Zen Hei'],
+    serif: ['Noto Serif CJK SC', 'Noto Serif SC', 'Songti SC', 'SimSun', 'NSimSun'],
+    mono: ['Noto Sans Mono CJK SC']
+  },
+  'zh-hant': {
+    sans: ['Noto Sans CJK TC', 'Noto Sans TC', 'PingFang TC', 'Microsoft JhengHei UI', 'Microsoft JhengHei', 'MingLiU'],
+    serif: ['Noto Serif CJK TC', 'Noto Serif TC', 'Songti TC', 'PMingLiU', 'MingLiU'],
+    mono: ['Noto Sans Mono CJK TC']
+  },
+  'zh-hk': {
+    sans: ['Noto Sans CJK HK', 'Noto Sans HK', 'PingFang HK', 'PingFang TC', 'Microsoft JhengHei UI', 'Microsoft JhengHei', 'MingLiU'],
+    serif: ['Noto Serif CJK HK', 'Noto Serif HK', 'Songti HK', 'Songti TC', 'PMingLiU', 'MingLiU'],
+    mono: ['Noto Sans Mono CJK HK']
+  },
+  ja: {
+    sans: ['Noto Sans CJK JP', 'Noto Sans JP', 'Hiragino Sans', 'Hiragino Kaku Gothic ProN', 'Yu Gothic UI', 'Yu Gothic', 'Meiryo'],
+    serif: ['Noto Serif CJK JP', 'Noto Serif JP', 'Hiragino Mincho ProN', 'Yu Mincho', 'MS Mincho'],
+    mono: ['Noto Sans Mono CJK JP', 'Osaka-Mono']
+  },
+  ko: {
+    sans: ['Noto Sans CJK KR', 'Noto Sans KR', 'Apple SD Gothic Neo', 'Malgun Gothic', 'Gulim'],
+    serif: ['Noto Serif CJK KR', 'Noto Serif KR', 'AppleMyungjo', 'Batang'],
+    mono: ['Noto Sans Mono CJK KR']
+  },
+  th: { sans: ['Noto Sans Thai', 'Thonburi', 'Leelawadee UI', 'Tahoma'], serif: ['Noto Serif Thai', 'Thonburi', 'Leelawadee UI', 'Tahoma'], mono: [] },
+  hi: { sans: ['Noto Sans Devanagari', 'Nirmala UI', 'Kohinoor Devanagari'], serif: ['Noto Serif Devanagari', 'Kohinoor Devanagari'], mono: [] },
+  mr: { sans: ['Noto Sans Devanagari', 'Nirmala UI', 'Kohinoor Devanagari'], serif: ['Noto Serif Devanagari', 'Kohinoor Devanagari'], mono: [] },
+  ne: { sans: ['Noto Sans Devanagari', 'Nirmala UI', 'Kohinoor Devanagari'], serif: ['Noto Serif Devanagari', 'Kohinoor Devanagari'], mono: [] },
+  bn: { sans: ['Noto Sans Bengali', 'Nirmala UI'], serif: ['Noto Serif Bengali', 'Nirmala UI'], mono: [] },
+  as: { sans: ['Noto Sans Bengali', 'Nirmala UI'], serif: ['Noto Serif Bengali', 'Nirmala UI'], mono: [] },
+  pa: { sans: ['Noto Sans Gurmukhi', 'Nirmala UI'], serif: ['Noto Serif Gurmukhi', 'Nirmala UI'], mono: [] },
+  gu: { sans: ['Noto Sans Gujarati', 'Nirmala UI'], serif: ['Noto Serif Gujarati', 'Nirmala UI'], mono: [] },
+  ta: { sans: ['Noto Sans Tamil', 'Latha', 'Kohinoor Tamil'], serif: ['Noto Serif Tamil', 'Latha', 'Kohinoor Tamil'], mono: [] },
+  te: { sans: ['Noto Sans Telugu', 'Gautami'], serif: ['Noto Serif Telugu', 'Gautami'], mono: [] },
+  kn: { sans: ['Noto Sans Kannada', 'Tunga'], serif: ['Noto Serif Kannada', 'Tunga'], mono: [] },
+  ml: { sans: ['Noto Sans Malayalam', 'Kartika'], serif: ['Noto Serif Malayalam', 'Kartika'], mono: [] },
+  or: { sans: ['Noto Sans Oriya', 'Noto Sans Odia'], serif: ['Noto Serif Oriya', 'Noto Serif Odia'], mono: [] },
+  si: { sans: ['Noto Sans Sinhala', 'Iskoola Pota'], serif: ['Noto Serif Sinhala', 'Iskoola Pota'], mono: [] },
+  km: { sans: ['Noto Sans Khmer', 'Khmer Sangam MN', 'Khmer UI'], serif: ['Noto Serif Khmer', 'Khmer Sangam MN', 'Khmer UI'], mono: [] },
+  lo: { sans: ['Noto Sans Lao', 'Lao Sangam MN'], serif: ['Noto Serif Lao', 'Lao Sangam MN'], mono: [] },
+  my: { sans: ['Noto Sans Myanmar', 'Myanmar Text'], serif: ['Noto Serif Myanmar', 'Myanmar Text'], mono: [] },
+  bo: { sans: ['Noto Sans Tibetan', 'Kailasa'], serif: ['Noto Serif Tibetan', 'Kailasa'], mono: [] },
+  ar: { sans: ['Noto Sans Arabic', 'Geeza Pro', 'Arial'], serif: ['Noto Naskh Arabic', 'Arabic Typesetting', 'Geeza Pro'], mono: [] },
+  fa: { sans: ['Noto Sans Arabic', 'Geeza Pro', 'Tahoma'], serif: ['Noto Naskh Arabic', 'Arabic Typesetting', 'Geeza Pro'], mono: [] },
+  ur: { sans: ['Noto Sans Arabic', 'Nirmala UI'], serif: ['Noto Nastaliq Urdu', 'Noto Naskh Arabic', 'Nirmala UI'], mono: [] },
+  ps: { sans: ['Noto Sans Arabic', 'Nirmala UI'], serif: ['Noto Naskh Arabic', 'Nirmala UI'], mono: [] }
+};
+function fontFamilyList(names) {
+  return names.map((name) => `"${name.replace(/["\\]/g, '')}"`).join(', ');
+}
+function localeFontFallbacks(style) {
+  const language = preferredFontLocale.startsWith('zh-') ? preferredFontLocale : preferredFontLocale.split('-')[0];
+  const families = languageFontFallbacks[language];
+  const names = ['Markdown Vision Noto Sans CJK'];
+  if (families) names.push(...(style === 'mono' ? [...(families.mono || []), ...(families.sans || [])]
+    : (families[style] || families.sans || []));
+  return fontFamilyList(names);
+}
+const localeUiFontFallback = localeFontFallbacks('sans');
+if (localeUiFontFallback) root.style.setProperty('--locale-ui-font-fallback', localeUiFontFallback);
+for (const selector of ['#markdownOutput', '#editorPreview', '#markdownSource', '#printDocument']) {
+  const content = $(selector);
+  if (content) content.lang = preferredFontLocale;
+}
 const counterNumber = new Intl.NumberFormat(counterLocale);
 const counterPlural = new Intl.PluralRules(counterLocale);
 const counterMessages = previewMessages[counterLocale] ?? {
@@ -461,12 +553,16 @@ function savePreferences() {
 function applyFontStyle(preference, fontValue = preferences[preference]) {
   const safeFont = String(fontValue || defaults[preference]).replace(/["'\\]/g, '');
   if (preference === 'font') {
-    const fontStack = safeFont === 'system-ui' ? 'system-ui, sans-serif' : `"${safeFont}", serif`;
+    const fallback = localeFontFallbacks('serif');
+    const fontStack = safeFont === 'system-ui'
+      ? ['system-ui', fallback, 'serif'].filter(Boolean).join(', ')
+      : [`"${safeFont}"`, fallback, 'serif'].filter(Boolean).join(', ');
     root.style.setProperty('--reader-font', fontStack);
   } else {
+    const fallback = localeFontFallbacks('mono');
     const fontStack = safeFont === 'monospace'
-      ? 'monospace'
-      : `"${safeFont}", ui-monospace, SFMono-Regular, Consolas, monospace`;
+      ? [fallback, 'ui-monospace', 'SFMono-Regular', 'Consolas', 'monospace'].filter(Boolean).join(', ')
+      : [`"${safeFont}"`, fallback, 'ui-monospace', 'SFMono-Regular', 'Consolas', 'monospace'].filter(Boolean).join(', ');
     root.style.setProperty('--reader-mono-font', fontStack);
   }
 }
