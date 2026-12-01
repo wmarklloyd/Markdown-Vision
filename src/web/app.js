@@ -1000,8 +1000,9 @@ markdownParser.renderer.rules.footnote_anchor = (...args) => renderFootnoteAncho
 markdownParser.renderer.rules.softbreak = () => ' ';
 function highlightCode(text, info = '') {
   const language = info.trim().split(/\s+/, 1)[0].toLowerCase();
-  // Long blocks remain readable without spending time tokenizing them.
-  if (!/^[a-z0-9][a-z0-9_+#.-]*$/.test(language) || text.length > 16000
+  // Keep large code blocks responsive, while allowing ordinary lockfiles to highlight.
+  const maxLength = language === 'json' ? 1_000_000 : 16_000;
+  if (!/^[a-z0-9][a-z0-9_+#.-]*$/.test(language) || text.length > maxLength
       || !window.hljs?.getLanguage(language)) return null;
   try {
     return window.hljs.highlight(text, { language, ignoreIllegals: true }).value;
