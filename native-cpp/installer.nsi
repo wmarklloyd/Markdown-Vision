@@ -5,7 +5,7 @@ Unicode True
 !include "installer-localization.nsh"
 
 !define APP_NAME "Markdown Vision"
-!define APP_VERSION "2.8.44"
+!define APP_VERSION "2.8.45"
 !define APP_ID "8d1dd6d6-9e38-5fc2-8139-94aece1f4a40"
 !ifndef SOURCE_DIR
 !ifdef ARM64
@@ -21,6 +21,7 @@ Unicode True
 !endif
 !define APP_EXE "Markdown-Vision.exe"
 !define APP_PROGID "MarkdownVision.Document"
+!define JSON_PROGID "MarkdownVision.JsonDocument"
 !define PREVIEW_HANDLER_CLSID "{1f0cc1d8-7d91-4f93-8a20-a09f3f714dc8}"
 !define PREVIEW_HANDLER_KEY "{8895b1c6-b41f-4c1c-a562-0d564250836f}"
 !define APP_CAPABILITIES "Software\Classes\Applications\${APP_EXE}\Capabilities"
@@ -261,6 +262,10 @@ native_executable_ready:
   WriteRegStr HKLM "Software\Classes\${APP_PROGID}\DefaultIcon" "" "$INSTDIR\${APP_EXE},0"
   WriteRegStr HKLM "Software\Classes\${APP_PROGID}\shell\open\command" "" '"$INSTDIR\${APP_EXE}" "%1"'
 
+  WriteRegStr HKLM "Software\Classes\${JSON_PROGID}" "" "JSON document"
+  WriteRegStr HKLM "Software\Classes\${JSON_PROGID}\DefaultIcon" "" "$INSTDIR\${APP_EXE},0"
+  WriteRegStr HKLM "Software\Classes\${JSON_PROGID}\shell\open\command" "" '"$INSTDIR\${APP_EXE}" "%1"'
+
   WriteRegStr HKLM "Software\Classes\Applications\${APP_EXE}" "" "Markdown Vision"
   WriteRegStr HKLM "Software\Classes\Applications\${APP_EXE}\DefaultIcon" "" "$INSTDIR\${APP_EXE},0"
   WriteRegStr HKLM "Software\Classes\Applications\${APP_EXE}\shell\open\command" "" '"$INSTDIR\${APP_EXE}" "%1"'
@@ -273,10 +278,12 @@ native_executable_ready:
   WriteRegStr HKLM "${APP_CAPABILITIES}\FileAssociations" ".markdown" "${APP_PROGID}"
   WriteRegStr HKLM "${APP_CAPABILITIES}\FileAssociations" ".mdown" "${APP_PROGID}"
   WriteRegStr HKLM "${APP_CAPABILITIES}\FileAssociations" ".mkd" "${APP_PROGID}"
+  WriteRegStr HKLM "${APP_CAPABILITIES}\FileAssociations" ".json" "${JSON_PROGID}"
   WriteRegStr HKLM "Software\Classes\Applications\${APP_EXE}\SupportedTypes" ".md" ""
   WriteRegStr HKLM "Software\Classes\Applications\${APP_EXE}\SupportedTypes" ".markdown" ""
   WriteRegStr HKLM "Software\Classes\Applications\${APP_EXE}\SupportedTypes" ".mdown" ""
   WriteRegStr HKLM "Software\Classes\Applications\${APP_EXE}\SupportedTypes" ".mkd" ""
+  WriteRegStr HKLM "Software\Classes\Applications\${APP_EXE}\SupportedTypes" ".json" ""
   WriteRegStr HKLM "Software\Classes\${APP_PROGID}\shellex\${PREVIEW_HANDLER_KEY}" "" "${PREVIEW_HANDLER_CLSID}"
   WriteRegStr HKLM "Software\Classes\SystemFileAssociations\.md\shellex\${PREVIEW_HANDLER_KEY}" "" "${PREVIEW_HANDLER_CLSID}"
   WriteRegStr HKLM "Software\Classes\SystemFileAssociations\.markdown\shellex\${PREVIEW_HANDLER_KEY}" "" "${PREVIEW_HANDLER_CLSID}"
@@ -287,6 +294,7 @@ native_executable_ready:
   WriteRegStr HKLM "Software\Classes\.markdown\OpenWithProgids" "${APP_PROGID}" ""
   WriteRegStr HKLM "Software\Classes\.mdown\OpenWithProgids" "${APP_PROGID}" ""
   WriteRegStr HKLM "Software\Classes\.mkd\OpenWithProgids" "${APP_PROGID}" ""
+  WriteRegStr HKLM "Software\Classes\.json\OpenWithProgids" "${JSON_PROGID}" ""
   WriteRegStr HKLM "Software\RegisteredApplications" "${APP_NAME}" "${APP_CAPABILITIES}"
 
   System::Call 'shell32::SHChangeNotify(i 0x08000000, i 0, p 0, p 0)'
@@ -305,6 +313,8 @@ Section "Uninstall"
   DeleteRegKey HKLM "Software\Classes\Applications\${APP_EXE}"
   DeleteRegKey HKLM "Software\Classes\CLSID\${PREVIEW_HANDLER_CLSID}"
   DeleteRegKey HKLM "Software\Classes\${APP_PROGID}"
+  DeleteRegValue HKLM "Software\Classes\.json\OpenWithProgids" "${JSON_PROGID}"
+  DeleteRegKey HKLM "Software\Classes\${JSON_PROGID}"
   DeleteRegKey HKLM "Software\Classes\MarkdownVision.Document"
   DeleteRegKey HKLM "Software\Classes\${APP_PROGID}\shellex\${PREVIEW_HANDLER_KEY}"
   DeleteRegKey HKLM "Software\Classes\SystemFileAssociations\.md\shellex\${PREVIEW_HANDLER_KEY}"

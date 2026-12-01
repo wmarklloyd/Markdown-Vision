@@ -46,4 +46,12 @@ for (const extension of ['md', 'markdown', 'mdown', 'mkd']) {
   assert.ok(installer.includes('"' + key + '\\OpenWithProgids" "${APP_PROGID}"'), `${extension}: missing Open With registration`);
   assert.ok(installer.includes('"${APP_CAPABILITIES}\\FileAssociations" ".' + extension + '" "${APP_PROGID}"'), `${extension}: missing registered capability`);
 }
-console.log('Installer registers Markdown file types without changing default handlers.');
+assert.doesNotMatch(installer, /^\s*(?:WriteRegStr|DeleteRegValue)\s+HKLM\s+"Software\\Classes\\\.json"\s+""/mi,
+  'json: installer must not overwrite the default handler');
+assert.ok(installer.includes('"Software\\Classes\\.json\\OpenWithProgids" "${JSON_PROGID}"'),
+  'json: missing Open With registration');
+assert.ok(installer.includes('"${APP_CAPABILITIES}\\FileAssociations" ".json" "${JSON_PROGID}"'),
+  'json: missing registered capability');
+assert.match(installer, /DeleteRegValue HKLM "Software\\Classes\\\.json\\OpenWithProgids" "\$\{JSON_PROGID\}"/,
+  'json: uninstall must remove the Open With registration');
+console.log('Installer registers Markdown and JSON file types without changing default handlers.');

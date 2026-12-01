@@ -22,6 +22,11 @@ const associations = tauri.bundle.fileAssociations;
 assert.ok(Array.isArray(associations) && associations.length > 0, 'Tauri file associations are missing');
 assert.deepEqual(associations[0].ext, expectedExtensions);
 assert.equal(associations[0].mimeType, 'text/markdown');
+const jsonAssociation = associations.find((association) => association.ext?.includes('json'));
+assert.ok(jsonAssociation, 'JSON file association is missing');
+assert.equal(jsonAssociation.mimeType, 'application/json');
+assert.equal(jsonAssociation.role, 'Viewer');
+assert.equal(jsonAssociation.rank, 'Alternate', 'JSON must be registered as an alternate viewer, not the default');
 assert.equal(tauri.identifier, 'com.markdownvision.desktop');
 assert.equal(tauri.productName, 'Markdown Vision');
 assert.equal(tauri.bundle.macOS.files.Resources, 'macos-localizations', 'macOS localized resources are not bundled');
@@ -34,4 +39,4 @@ assert.ok(tauri.bundle.linux.deb.depends.includes('xdg-utils'), 'Linux default-b
 for (const required of ['webkit2gtk4.1', 'gtk3', 'zenity', 'xdg-utils', 'fontconfig', 'curl', 'polkit', 'dnf']) {
   assert.ok(tauri.bundle.linux.rpm.depends.includes(required), `Linux RPM runtime dependency is missing: ${required}`);
 }
-console.log(`Metadata checks passed: version ${versions[0][1]}, product identity, Markdown associations, and DEB/RPM dialog dependencies.`);
+console.log(`Metadata checks passed: version ${versions[0][1]}, product identity, Markdown and JSON associations, and DEB/RPM dialog dependencies.`);
