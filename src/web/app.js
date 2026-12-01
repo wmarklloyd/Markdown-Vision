@@ -1550,7 +1550,9 @@ function showDocument(markdown, name = interfaceText('Untitled.md'), documentId 
   currentDocument = { content: markdown, name, documentId, imageBase };
   renderedForPrint = null;
   resetSearchPosition();
-  elements.markdownOutput.innerHTML = parseMarkdown(markdown);
+  elements.markdownOutput.innerHTML = /\.json$/i.test(name)
+    ? '<pre><code class="syntax-code">' + (highlightCode(markdown, 'json') ?? escapeHtml(markdown)) + '</code></pre>'
+    : parseMarkdown(markdown);
   addCodeCopyButtons(elements.markdownOutput);
   containWideTables(elements.markdownOutput);
   syncPictureSourcesToTheme();
@@ -1579,7 +1581,9 @@ function renderPrintDocument(document) {
   if (markdown === renderedForPrint) return;
   renderedForPrint = markdown;
   const target = elements.printDocument;
-  target.innerHTML = parseMarkdown(markdown);
+  target.innerHTML = /\.json$/i.test(document?.name || '')
+    ? '<pre><code class="syntax-code">' + (highlightCode(markdown, 'json') ?? escapeHtml(markdown)) + '</code></pre>'
+    : parseMarkdown(markdown);
   target.querySelectorAll('details').forEach((details) => { details.open = true; });
   target.querySelectorAll('img').forEach((image) => { image.loading = 'eager'; });
   syncPictureSourcesToTheme(target, 'light');

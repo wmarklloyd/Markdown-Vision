@@ -160,6 +160,22 @@
 
   const codeMirrors = new WeakMap();
 
+  function updateStandaloneJsonColors() {
+    const mirror = $('#standaloneJsonColors');
+    if (!active || !/\.json$/i.test(fileName)) return;
+    mirror.style.width = `${source.clientWidth}px`;
+    mirror.classList.add('syntax-code');
+    mirror.innerHTML = window.markdownVisionReader.highlightCode(source.value, 'json') ?? source.value.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+    if (source.value.endsWith('\n')) mirror.append(' ');
+    mirror.scrollTop = source.scrollTop;
+    mirror.scrollLeft = source.scrollLeft;
+  }
+  source.addEventListener('scroll', () => {
+    updateStandaloneJsonColors();
+    if (jsonField === source) paintJsonIssues(source, jsonState(source).result?.issues);
+  }, { passive: true });
+  if (typeof ResizeObserver === 'function') new ResizeObserver(updateStandaloneJsonColors).observe(source);
+
   function updateCodeColors(field) {
     const wrapper = field.parentElement;
     const info = field.dataset.codeLanguage;
@@ -416,7 +432,7 @@
     if (!field?.isConnected || field !== jsonField || !issues.length) return;
     withTextareaLayout(field, (text, origin) => {
       const bounds = field.getBoundingClientRect();
-      const clip = preview.getBoundingClientRect();
+      const clip = (field === source ? source : preview).getBoundingClientRect();
       for (const issue of issues) {
         const range = document.createRange();
         range.setStart(text, Math.min(issue.start, text.length));
@@ -500,7 +516,7 @@
   }
 
   function selectJsonField(field) {
-    const next = field?.matches('.visual-code-editor[data-json]') && preview.contains(field) ? field : null;
+    const next = field === source && /\.json$/i.test(fileName) ? field : field?.matches('.visual-code-editor[data-json]') && preview.contains(field) ? field : null;
     if (jsonField && jsonField !== next) jsonErrorOverlay.replaceChildren();
     if (next && next !== jsonField) jsonState(next).issueIndex = 0;
     jsonField = next;
@@ -550,12 +566,12 @@
     state.jump.disabled = true;
     state.format.disabled = true;
     state.timer = setTimeout(() => {
-      if (preview.contains(field)) showJsonResult(field);
+      if (preview.contains(field) || (field === source && /\.json$/i.test(fileName))) showJsonResult(field);
     }, 220);
   }
 
   function jumpToJsonIssue(field) {
-    if (!field || !preview.contains(field)) return;
+    if (!field || !(preview.contains(field) || (field === source && /\.json$/i.test(fileName)))) return;
     const state = jsonState(field);
     const issues = state.result?.issues || [];
     if (!issues.length) return;
@@ -579,7 +595,7 @@
   }
 
   function formatJsonField(field) {
-    if (!field || !preview.contains(field)) return;
+    if (!field || !(preview.contains(field) || (field === source && /\.json$/i.test(fileName)))) return;
     const state = jsonState(field);
     const unit = jsonIndentUnit(field.value);
     const direction = field.selectionDirection;
@@ -593,7 +609,7 @@
     if (result.formatted === undefined) return;
     field.focus({ preventScroll: true });
     if (result.formatted === field.value) return;
-    visualInput = visualSnapshot(lastVisualHtml);
+    if (field !== source) visualInput = visualSnapshot(lastVisualHtml);
     field.value = result.formatted;
     field.setSelectionRange(...result.selection, direction);
     field.dispatchEvent(new InputEvent('input', { bubbles: true, inputType: 'insertReplacementText' }));
@@ -2834,8 +2850,12 @@
     const modeAction = interfaceText(value ? 'Return to reader' : 'Edit Markdown');
     toggle.setAttribute('aria-label', modeAction);
     toggle.title = modeAction;
-    tools.hidden = !value;
-    views.hidden = !value;
+    const standaloneJson = /\.json$/i.test(fileName);
+    tools.hidden = !value || standaloneJson;
+    views.hidden = !value || standaloneJson;
+    $('#standaloneJsonTools').hidden = !value || !standaloneJson;
+    $('#standaloneSourceField').classList.toggle('json-editing', value && standaloneJson);
+    $('#standaloneJsonColors').hidden = !value || !standaloneJson;
     newFileButton.hidden = !value;
     workspace.hidden = !value;
     reader.hidden = value || !window.markdownVisionReader.getDocument();
@@ -2843,7 +2863,9 @@
     if (value) {
       tools.scrollLeft = 0;
       updateWordCount();
-      selectView(newDocument ? 'visual' : panes.dataset.view);
+      if (standaloneJson) createJsonTools(source, $('#standaloneJsonTools'));
+      selectView(standaloneJson ? 'source' : newDocument ? 'visual' : panes.dataset.view);
+      if (standaloneJson) { selectJsonField(source); updateStandaloneJsonColors(); }
       if (!newDocument) restoreReaderPosition(position);
       if ((newDocument || !position) && window.matchMedia('(max-width: 235px)').matches) {
         requestAnimationFrame(() => { if (active) panes.scrollIntoView({ block: 'nearest', inline: 'nearest' }); });
@@ -3727,7 +3749,8 @@
   });
   document.querySelectorAll('.editor-views [data-view]').forEach((button) => button.addEventListener('click', () => selectView(button.dataset.view)));
   source.addEventListener('input', () => {
-    selectJsonField(null);
+    if (/\.json$/i.test(fileName)) { selectJsonField(source); scheduleJsonValidation(source); updateStandaloneJsonColors(); }
+    else selectJsonField(null);
     updateDirty();
     clearTimeout(previewTimer);
     if (isSplit(panes.dataset.view)) previewTimer = setTimeout(updatePreview, 180);
@@ -3735,7 +3758,7 @@
     scheduleCounterpart(260);
   });
   source.addEventListener('focus', () => {
-    selectJsonField(null);
+    selectJsonField(/\.json$/i.test(fileName) ? source : null);
     hideRestriction();
     editingSurface = source;
     updateTools();
@@ -3942,6 +3965,7 @@
   source.addEventListener('keyup', updateCursor);
   source.addEventListener('keydown', (event) => {
     if (event.isComposing) return;
+    if (/\.json$/i.test(fileName) && event.key !== 'Tab') return;
     if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'b') { event.preventDefault(); runCommand('bold'); }
     else if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'i') { event.preventDefault(); runCommand('italic'); }
     else if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'k') { event.preventDefault(); runCommand('link'); }
@@ -3980,7 +4004,7 @@
     original = source.value;
     previewSource = null;
     updateDirty();
-    if (active) updatePreview();
+    if (active) setActive(true);
   });
 
   source.value = original;

@@ -16,7 +16,7 @@ function getDocumentPath(argv = process.argv) {
   return argv
     .slice(1)
     .map((argument) => argument.replace(/^"|"$/g, ''))
-    .find((argument) => !argument.startsWith('-') && /\.(md|markdown|mdown|mkd|txt)$/i.test(argument));
+    .find((argument) => !argument.startsWith('-') && /\.(md|markdown|mdown|mkd|txt|json)$/i.test(argument));
 }
 
 function detachFileLaunch() {
@@ -179,6 +179,7 @@ ipcMain.handle('document:open', async (event, labels) => {
     properties: ['openFile'],
     filters: [
       { name: label('markdown', 'Markdown files'), extensions: ['md', 'markdown', 'mdown', 'mkd'] },
+      { name: 'JSON', extensions: ['json'] },
       { name: label('text', 'Text files'), extensions: ['txt'] }
     ]
   });

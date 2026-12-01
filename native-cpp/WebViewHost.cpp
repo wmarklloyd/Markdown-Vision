@@ -331,6 +331,7 @@ std::wstring PickDocument() {
     const std::wstring textPattern = L"*.txt";
     const COMDLG_FILTERSPEC filters[] = {
         {g_fileDialogLabels.markdown.c_str(), markdownPattern.c_str()},
+        {L"JSON (*.json)", L"*.json"},
         {g_fileDialogLabels.text.c_str(), textPattern.c_str()},
     };
     // Apply the file-type filter without seeding a filename or search query.
@@ -360,6 +361,7 @@ std::wstring PickSavePath(const OpenDocument* document) {
     wchar_t path[32768]{};
     wcsncpy_s(path, g_fileDialogLabels.untitled.c_str(), _TRUNCATE);
     const std::wstring directory = document ? std::filesystem::path(document->path).parent_path().wstring() : L"";
+    const bool isJson = document && _wcsicmp(std::filesystem::path(document->path).extension().c_str(), L".json") == 0;
     if (document) wcsncpy_s(path, document->path.c_str(), _TRUNCATE);
     OPENFILENAMEW dialog{sizeof(dialog)};
     dialog.hwndOwner = g_window;
@@ -377,13 +379,15 @@ std::wstring PickSavePath(const OpenDocument* document) {
         filter.push_back(L'\0');
     };
     addFilter(g_fileDialogLabels.markdown, L"*.md;*.markdown;*.mdown;*.mkd");
+    addFilter(L"JSON", L"*.json");
     addFilter(g_fileDialogLabels.text, L"*.txt");
     addFilter(g_fileDialogLabels.all, L"*.*");
     filter.push_back(L'\0');
     dialog.lpstrFilter = filter.c_str();
     dialog.lpstrTitle = g_fileDialogLabels.save.c_str();
     dialog.lpstrInitialDir = directory.empty() ? nullptr : directory.c_str();
-    dialog.lpstrDefExt = L"md";
+    dialog.nFilterIndex = isJson ? 2 : 1;
+    dialog.lpstrDefExt = isJson ? L"json" : L"md";
     dialog.Flags = OFN_OVERWRITEPROMPT | OFN_PATHMUSTEXIST | OFN_NOCHANGEDIR;
     return GetSaveFileNameW(&dialog) ? std::wstring(path) : L"";
 }
@@ -732,7 +736,7 @@ std::wstring StartupDocument() {
         if (_wcsicmp(argument.c_str(), kDetachedFlag) == 0) continue;
         const auto extension = Lower(std::filesystem::path(argument).extension().wstring());
         if ((extension == L".md" || extension == L".markdown" || extension == L".mdown" ||
-            extension == L".mkd" || extension == L".txt") && std::filesystem::exists(argument)) {
+            extension == L".mkd" || extension == L".txt" || extension == L".json") && std::filesystem::exists(argument)) {
             result = std::filesystem::absolute(argument).wstring();
             break;
         }

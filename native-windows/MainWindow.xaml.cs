@@ -138,7 +138,7 @@ public partial class MainWindow : Window
         var dialog = new OpenFileDialog
         {
             Title = FileDialogLabel(labels, "open", "Open Markdown file"),
-            Filter = $"{markdown} (*.md;*.markdown;*.mdown;*.mkd)|*.md;*.markdown;*.mdown;*.mkd|{text} (*.txt)|*.txt",
+            Filter = $"{markdown} (*.md;*.markdown;*.mdown;*.mkd)|*.md;*.markdown;*.mdown;*.mkd|JSON (*.json)|*.json|{text} (*.txt)|*.txt",
             CheckFileExists = true,
             Multiselect = false
         };
@@ -154,7 +154,7 @@ public partial class MainWindow : Window
     private static string? FindDocumentPath(IEnumerable<string> arguments)
     {
         var supportedExtensions = new HashSet<string>(
-            [".md", ".markdown", ".mdown", ".mkd", ".txt"],
+            [".md", ".markdown", ".mdown", ".mkd", ".txt", ".json"],
             StringComparer.OrdinalIgnoreCase);
 
         return arguments

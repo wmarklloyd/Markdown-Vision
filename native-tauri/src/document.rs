@@ -199,6 +199,7 @@ pub async fn open_document(state: State<'_, Mutex<Documents>>, labels: Option<Va
     let file = rfd::AsyncFileDialog::new()
         .set_title(dialog_label(&labels, "open", "Open Markdown file"))
         .add_filter(dialog_label(&labels, "markdown", "Markdown files"), &["md", "markdown", "mdown", "mkd"])
+        .add_filter("JSON", &["json"])
         .pick_file().await;
     let Some(file) = file else { return Ok(None) };
     read_and_register(state.inner(), file.path().to_path_buf(), sequence).await
@@ -225,6 +226,7 @@ fn save_impl(state: State<'_, Mutex<Documents>>, document_id: Option<String>, co
         let Some(path) = rfd::FileDialog::new()
             .set_title(dialog_label(labels, "save", "Save Markdown file"))
             .add_filter(dialog_label(labels, "markdown", "Markdown files"), &["md", "markdown"])
+            .add_filter("JSON", &["json"])
             .set_file_name(suggested_name.as_str()).save_file() else { return Ok(None) };
         Some(path)
     } else {
