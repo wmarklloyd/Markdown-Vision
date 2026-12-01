@@ -12,7 +12,6 @@
 .markdown-body code,
 .markdown-body pre {
   font-variant-numeric: slashed-zero;
-  font-feature-settings: "zero" 1;
 }
 
 :root {
@@ -500,7 +499,7 @@ kbd { background: var(--surface); border: 1px solid var(--faint); border-radius:
 .markdown-body picture img { display: block; max-width: 100%; }
 .markdown-body img { max-width: 100%; border-radius: 5px; }
 .markdown-body hr { border: 0; border-top: 1px solid var(--faint); margin: 2.5em 0; }
-.markdown-body table { width: auto; max-width: 100%; table-layout: auto; overflow-wrap: anywhere; border-collapse: collapse; margin: 1.5em 0; font-size: .9em; font-variant-numeric: slashed-zero; font-feature-settings: "zero" 1; }
+.markdown-body table { width: auto; max-width: 100%; table-layout: auto; overflow-wrap: break-word; border-collapse: collapse; margin: 1.5em 0; font-size: .9em; font-variant-numeric: proportional-nums slashed-zero; }
 .markdown-body th, .markdown-body td { padding: .6em; border: 1px solid var(--faint); text-align: start; }
 .markdown-table-scroll { max-width: 100%; overflow-x: auto; margin: 1.5em 0; }
 .markdown-table-scroll > table { margin-block: 0; }
