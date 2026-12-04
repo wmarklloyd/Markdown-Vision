@@ -5,12 +5,12 @@ const vm = require('node:vm');
 
 const root = path.resolve(__dirname, '..');
 const stylesheet = fs.readFileSync(path.join(root, 'src/web/styles.css'), 'utf8');
-assert.match(stylesheet, /--reader-font:\s*'Libertinus Serif',\s*serif\s*;/,
+assert.match(stylesheet, /--reader-font:\s*'Jaspara',\s*serif\s*;/,
   'Reader font stack must keep a generic serif fallback for uncovered scripts');
-assert.match(stylesheet, /--reader-mono-font:\s*'Libertinus Mono',\s*monospace\s*;/,
+assert.match(stylesheet, /--reader-mono-font:\s*'Jaspara Mono',\s*monospace\s*;/,
   'Code font stack must keep a generic monospace fallback for uncovered scripts');
 const fontFaces = [...stylesheet.matchAll(/@font-face\s*\{([^}]+)\}/g)];
-assert.equal(fontFaces.length, 8, 'Expected the bundled Libertinus and Noto CJK font faces');
+assert.equal(fontFaces.length, 16, 'Expected the bundled Libertinus and Noto CJK font faces');
 for (const [, rule] of fontFaces) {
   assert.match(rule, /font-display:\s*swap\s*;/,
     'Bundled fonts must not hide localized text while the font loads');

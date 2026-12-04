@@ -48,6 +48,15 @@ const copyFiles = [
   'fonts/libertinus/LibertinusSerif-Semibold.woff2', 'fonts/libertinus/LibertinusSerif-SemiboldItalic.woff2',
   'fonts/libertinus/LibertinusSerif-Bold.woff2', 'fonts/libertinus/LibertinusSerif-BoldItalic.woff2',
   'fonts/libertinus/LibertinusMono-Regular.woff2',
+  'fonts/jaspara/Jaspara-Bold.ttf',
+  'fonts/jaspara/Jaspara-BoldItalic.ttf',
+  'fonts/jaspara/Jaspara-Italic.ttf',
+  'fonts/jaspara/Jaspara-Regular.ttf',
+  'fonts/jaspara/JasparaMono-Bold.ttf',
+  'fonts/jaspara/JasparaMono-BoldItalic.ttf',
+  'fonts/jaspara/JasparaMono-Italic.ttf',
+  'fonts/jaspara/JasparaMono-Regular.ttf',
+  'fonts/jaspara/OFL.txt',
   'fonts/noto-cjk/NotoSansCJKsc-Regular.otf',
 ];
 const wait = (ms = 40) => new Promise((resolve) => setTimeout(resolve, ms));
@@ -1062,7 +1071,7 @@ async function checkLocalizedInterface(window, indexFile) {
       }
     })()`);
     for (const result of fontCountLabels) {
-      assert.equal(result.count, 4, `${locale}: deterministic ${result.name} font count`);
+      assert.equal(result.count, 5, `${locale}: deterministic ${result.name} font count`);
       assert.equal(result.label, result.expected, `${locale}: rendered ${result.name} count label`);
       assert.ok(result.label.includes(result.number), `${locale}: ${result.name} count is formatted locally`);
       assert.ok(!result.label.includes('{count}'), `${locale}: ${result.name} count placeholder is replaced`);
@@ -2529,8 +2538,8 @@ async function run() {
     const editSource = async (text) => evaluate(window, `(() => { const source = document.querySelector('#markdownSource'); source.value = ${JSON.stringify(text)}; source.dispatchEvent(new Event('input', { bubbles: true })); })()`);
 
     assert.equal(await calls('getInitialDocument'), 1, 'startup UI path requests its initial document');
-    assert.equal(await evaluate(window, 'document.querySelector("#fontInput").value'), 'Libertinus Serif');
-    assert.equal(await evaluate(window, 'document.querySelector("#monoFontInput").value'), 'Libertinus Mono');
+    assert.equal(await evaluate(window, 'document.querySelector("#fontInput").value'), 'Jaspara');
+    assert.equal(await evaluate(window, 'document.querySelector("#monoFontInput").value'), 'Jaspara Mono');
     const measureReadingLayout = () => evaluate(window, `(() => {
       const page = document.querySelector('#markdownOutput');
       const viewport = document.querySelector('#readerShell');
@@ -2554,9 +2563,9 @@ async function run() {
     window.setContentSize(1000, 750);
     await waitFor(window, 'innerWidth === 1000', 'normal reading window');
     assert.equal(await evaluate(window, `Promise.all([
-      document.fonts.load('400 18px "Libertinus Serif"'),
-      document.fonts.load('italic 700 18px "Libertinus Serif"'),
-      document.fonts.load('400 18px "Libertinus Mono"')
+      document.fonts.load('400 18px "Jaspara"'),
+      document.fonts.load('italic 700 18px "Jaspara"'),
+      document.fonts.load('400 18px "Jaspara Mono"')
     ]).then(faces => faces.every(group => group.length && group.every(face => face.status === 'loaded')))`), true,
     'bundled fonts and bold italic face load successfully');
     await evaluate(window, `Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText: async text => { window.__copiedCode = text; } } }); window.markdownVisionReader.showDocument('~~~js\\nconst value = "hello";\\n~~~\\n\\n    indented <text>\\n', 'copy.md');`);

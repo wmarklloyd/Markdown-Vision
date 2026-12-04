@@ -17,3 +17,7 @@ Upstream release: [Noto CJK Sans2.004](https://github.com/notofonts/noto-cjk/rel
 ## Highlight.js
 
 Markdown Vision bundles Highlight.js 11.11.1 under the BSD 3-Clause license. See [the bundled license](src/web/vendor/highlight.LICENSE.txt) and the [upstream browser release](https://github.com/highlightjs/cdn-release/tree/11.11.1).
+
+## Jaspara fonts
+
+Jaspara and Jaspara Mono are bundled under the SIL Open Font License, version 1.1. Copyright 2026 The Jaspara Mono Project Authors. The license is in `src/web/fonts/jaspara/OFL.txt`.

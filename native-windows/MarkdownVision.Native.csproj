@@ -20,6 +20,7 @@
     <Content Include="..\src\web\styles.css" Link="web\styles.css" CopyToOutputDirectory="PreserveNewest" />
     <Content Include="..\src\web\vendor\*" Link="web\vendor\%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" />
     <Content Include="..\src\web\fonts\libertinus\*" Link="web\fonts\libertinus\%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" />
+    <Content Include="..\src\web\fonts\jaspara\*" Link="web\fonts\jaspara\%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" />
     <Content Include="..\src\web\fonts\noto-cjk\*" Link="web\fonts\noto-cjk\%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" />
     <Content Include="..\src\web\app.js" Link="web\app.js" CopyToOutputDirectory="PreserveNewest" />
     <Content Include="..\src\web\editor-ui.js" Link="web\editor-ui.js" CopyToOutputDirectory="PreserveNewest" />

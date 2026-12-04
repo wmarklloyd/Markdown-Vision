@@ -446,8 +446,8 @@ const legacyFonts = {
 };
 const defaults = {
   theme: 'dark',
-  font: 'Libertinus Serif',
-  monoFont: 'Libertinus Mono',
+  font: 'Jaspara',
+  monoFont: 'Jaspara Mono',
   size: 'auto',
   line: '1.75',
   width: 'auto',
@@ -628,10 +628,10 @@ function normalizeFontName(value) {
 function getFontSuggestions(picker, query) {
   const normalizedQuery = normalizeFontName(query);
   const expectedWidthKind = picker.key === 'mono' ? 'Fixed-width' : 'Variable-width';
-  const bundledFont = picker.key === 'mono' ? 'Libertinus Mono' : 'Libertinus Serif';
+  const bundledFonts = picker.key === 'mono' ? ['Jaspara Mono', 'Libertinus Mono'] : ['Jaspara', 'Libertinus Serif'];
   const genericFont = picker.key === 'mono' ? 'monospace' : 'system-ui';
-  const availableFonts = [bundledFont, genericFont, ...installedFonts.filter((font) =>
-    font !== bundledFont && font !== genericFont && getFontWidthKind(font) === expectedWidthKind)];
+  const availableFonts = [...bundledFonts, genericFont, ...installedFonts.filter((font) =>
+    !bundledFonts.includes(font) && font !== genericFont && getFontWidthKind(font) === expectedWidthKind)];
   if (!availableFonts.length) return [];
   if (!normalizedQuery) return availableFonts.slice(0, 200);
 

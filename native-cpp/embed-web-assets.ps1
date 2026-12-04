@@ -22,6 +22,15 @@ $assets = @(
     @{ RelativePath = 'fonts/libertinus/LibertinusSerif-BoldItalic.woff2'; SourcePath = Join-Path $rootPath 'src/web/fonts/libertinus/LibertinusSerif-BoldItalic.woff2' },
     @{ RelativePath = 'fonts/libertinus/LibertinusMono-Regular.woff2'; SourcePath = Join-Path $rootPath 'src/web/fonts/libertinus/LibertinusMono-Regular.woff2' },
     @{ RelativePath = 'fonts/libertinus/OFL.txt'; SourcePath = Join-Path $rootPath 'src/web/fonts/libertinus/OFL.txt' },
+    @{ RelativePath = 'fonts/jaspara/Jaspara-Bold.ttf'; SourcePath = Join-Path $rootPath 'src/web/fonts/jaspara/Jaspara-Bold.ttf' },
+    @{ RelativePath = 'fonts/jaspara/Jaspara-BoldItalic.ttf'; SourcePath = Join-Path $rootPath 'src/web/fonts/jaspara/Jaspara-BoldItalic.ttf' },
+    @{ RelativePath = 'fonts/jaspara/Jaspara-Italic.ttf'; SourcePath = Join-Path $rootPath 'src/web/fonts/jaspara/Jaspara-Italic.ttf' },
+    @{ RelativePath = 'fonts/jaspara/Jaspara-Regular.ttf'; SourcePath = Join-Path $rootPath 'src/web/fonts/jaspara/Jaspara-Regular.ttf' },
+    @{ RelativePath = 'fonts/jaspara/JasparaMono-Bold.ttf'; SourcePath = Join-Path $rootPath 'src/web/fonts/jaspara/JasparaMono-Bold.ttf' },
+    @{ RelativePath = 'fonts/jaspara/JasparaMono-BoldItalic.ttf'; SourcePath = Join-Path $rootPath 'src/web/fonts/jaspara/JasparaMono-BoldItalic.ttf' },
+    @{ RelativePath = 'fonts/jaspara/JasparaMono-Italic.ttf'; SourcePath = Join-Path $rootPath 'src/web/fonts/jaspara/JasparaMono-Italic.ttf' },
+    @{ RelativePath = 'fonts/jaspara/JasparaMono-Regular.ttf'; SourcePath = Join-Path $rootPath 'src/web/fonts/jaspara/JasparaMono-Regular.ttf' },
+    @{ RelativePath = 'fonts/jaspara/OFL.txt'; SourcePath = Join-Path $rootPath 'src/web/fonts/jaspara/OFL.txt' },
     @{ RelativePath = 'fonts/noto-cjk/OFL.txt'; SourcePath = Join-Path $rootPath 'src/web/fonts/noto-cjk/OFL.txt' },
     @{ RelativePath = 'fonts/noto-cjk/README.md'; SourcePath = Join-Path $rootPath 'src/web/fonts/noto-cjk/README.md' }
 )
