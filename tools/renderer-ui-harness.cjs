@@ -2520,6 +2520,19 @@ async function run() {
     fs.mkdirSync(path.dirname(target), { recursive: true });
     fs.copyFileSync(path.join(sourceRoot, 'src', 'web', file), target);
   }
+  const editorScript = path.join(fixtureRoot, 'editor-ui.js');
+  fs.writeFileSync(editorScript, fs.readFileSync(editorScript, 'utf8').replace(/\}\)\(\);\s*$/, `
+    window.__testCounterpart = () => {
+      synchronizeCounterpart();
+      const match = counterpartFieldMark && source.value.slice(counterpartFieldMark.start, counterpartFieldMark.end);
+      const painted = Boolean(counterpartOverlay.firstElementChild);
+      const heights = withTextareaLayout(source, (text, bounds) => ({ mirror: bounds.height, native: source.scrollHeight,
+        fieldWidth: source.getBoundingClientRect().width, clientWidth: source.clientWidth,
+        lineHeight: getComputedStyle(source).lineHeight, font: getComputedStyle(source).font,
+        mirrorFont: getComputedStyle(text.parentElement).fontFamily }));
+      return { match, painted, heights };
+    };
+  })();`));
   fs.copyFileSync(path.join(sourceRoot, 'tools/desktop-bridge-fixture.cjs'), path.join(fixtureRoot, 'desktop-bridge-fixture.js'));
   const indexFile = path.join(fixtureRoot, 'index.html');
   const html = fs.readFileSync(indexFile, 'utf8');
@@ -2980,6 +2993,24 @@ async function run() {
     await evaluate(window, "localStorage.removeItem('markdown-vision-preferences')");
     window.setContentSize(1000, 750);
 
+    const torture = fs.readFileSync(path.join(sourceRoot, 'tests/fixtures/Markdown-total-torture-test.md'), 'utf8');
+    const counterpart = await evaluate(window, `(() => {
+      const markdown = ${JSON.stringify(torture)}.trimEnd();
+      window.markdownVisionReader.showDocument(markdown, 'torture.md');
+      document.querySelector('#editorToggle').click();
+      document.querySelector('[data-view="split"]').click();
+      const preview = document.querySelector('#editorPreview');
+      preview.focus();
+      const marked = [...preview.querySelectorAll('mark')].find(node => node.textContent === 'marked text').firstChild;
+      window.getSelection().setBaseAndExtent(marked, 0, marked, marked.length);
+      const result = window.__testCounterpart();
+      document.querySelector('#editorToggle').click();
+      return result;
+    })()`);
+    assert.equal(counterpart.match, 'marked text', 'selection maps to the inline HTML text in Markdown');
+    assert.equal(counterpart.painted, true, 'the matching text is visible in the Markdown pane');
+    assert.ok(Math.abs(counterpart.heights.mirror - counterpart.heights.native) <= 1,
+      'highlight measurement matches the native textarea wrapping: ' + JSON.stringify(counterpart.heights));
     await checkLocalizedInterface(window, indexFile);
     writeLocaleScreenshotGallery();
     console.log('Renderer UI harness passed: Open/cancel/error, Save/Save As/cancel/error, Print, Search, Windows/macOS/Linux shortcut labels, toolbar/keyboard parity, async preference merge/persistence, About offline/current/newer states, Close/Quit menu prompts, and localized link dialogs and update status.');

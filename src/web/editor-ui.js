@@ -1787,11 +1787,18 @@
     const layout = getComputedStyle(field);
     const mirror = document.createElement('div');
     mirror.className = 'source-position-mirror';
-    for (const property of ['font', 'lineHeight', 'padding', 'whiteSpace', 'overflowWrap', 'wordBreak',
-      'letterSpacing', 'wordSpacing', 'tabSize', 'direction']) {
+    // The computed font shorthand can be empty when numeric variants or other
+    // font features are set. Copy the individual properties to match wrapping.
+    for (const property of ['fontFamily', 'fontSize', 'fontStyle', 'fontWeight', 'fontStretch',
+      'fontKerning', 'fontFeatureSettings', 'fontVariationSettings', 'fontOpticalSizing',
+      'fontVariant', 'padding', 'whiteSpace', 'overflowWrap', 'wordBreak',
+      'letterSpacing', 'wordSpacing', 'tabSize', 'direction', 'textAlign', 'textIndent']) {
       mirror.style[property] = layout[property];
     }
-    mirror.style.width = field.clientWidth + 'px';
+    mirror.style.lineHeight = layout.lineHeight === 'normal' ? 'normal'
+      : Number((parseFloat(layout.lineHeight) / parseFloat(layout.fontSize)).toFixed(5));
+    const scrollbarWidth = field.offsetWidth - field.clientWidth;
+    mirror.style.width = field.getBoundingClientRect().width - scrollbarWidth + 'px';
     const text = document.createTextNode(field.value);
     mirror.append(text);
     document.body.append(mirror);
