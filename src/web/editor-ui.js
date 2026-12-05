@@ -622,6 +622,40 @@
     return block.querySelector('br,div') ? block.innerText : block.textContent;
   }
 
+  const cellEmphasis = 'strong,b,em,i';
+
+  function cellMarkup(field) {
+    return field.querySelector(cellEmphasis) ? field.innerHTML
+      : field.innerText.replace(/\r\n?/g, '\n').replace(/\u00a0/g, ' ');
+  }
+
+  function serializeEmphasizedCell(field) {
+    const serialize = (node, html) => {
+      if (node.nodeType === Node.TEXT_NODE) {
+        return node.data.replace(/\u00a0/g, ' ').replace(/[\\\x60*_[\]<>!&#~|]/g, '\\$&').replace(/\r?\n/g, '<br>');
+      }
+      if (node.nodeType !== Node.ELEMENT_NODE) return '';
+      if (node.tagName === 'BR') return '<br>';
+      const value = Array.from(node.childNodes, (child) => serialize(child, html)).join('');
+      const bold = node.matches('strong,b');
+      if (bold || node.matches('em,i')) {
+        if (!value) return '';
+        const tag = bold ? 'strong' : 'em';
+        const delimiter = bold ? '**' : '*';
+        return html ? `<${tag}>${value}</${tag}>` : delimiter + value + delimiter;
+      }
+      return node !== field && node.matches('div,p') && node.previousSibling ? '<br>' + value : value;
+    };
+    const markdown = serialize(field, false);
+    const html = serialize(field, true);
+    // Adjacent or intraword emphasis can be ambiguous in Markdown. Check it with
+    // the table parser before falling back to the equivalent inline HTML tags.
+    const parsed = document.createElement('template');
+    parsed.innerHTML = window.markdownVisionReader.render('| Header |\n| --- |\n| ' + markdown + ' |');
+    const cell = parsed.content.querySelector('tbody td');
+    return cell && serialize(cell, true) === html ? markdown : html;
+  }
+
   function visualMarkdown(root, preserveWhitespace = false) {
     const escape = (text) => text.replace(/[\\<>\x60*_\[\]~|]/g, '\\$&');
     const inline = (node) => {
@@ -735,6 +769,13 @@
           for (const cell of [...original.editableCells].reverse()) {
             const field = node.querySelector('[data-direct-table-cell="' + cell.index + '"]');
             if (!field) continue;
+            if (cell.markup !== undefined || field.querySelector(cellEmphasis)) {
+              if (cellMarkup(field) === cell.markup) continue;
+              const value = field.querySelector(cellEmphasis) ? serializeEmphasizedCell(field)
+                : cellMarkup(field).replace(/([\\\x60*_[\]<>!&#~|])/g, '\\$1').replace(/\n/g, '<br>');
+              sourceEdits.push({ start: cell.start, end: cell.start + cell.length, value });
+              continue;
+            }
             const value = field.innerText.replace(/\r\n?/g, '\n').replace(/\u00a0/g, ' ');
             if (value === cell.text) continue;
             let prefix = 0;
@@ -1233,7 +1274,11 @@
               continue;
             }
             const { start, end } = raw.cells[column];
-            const sourceOnly = needsMarkdown(raw.text.slice(start, end), referenceLabels, true);
+            const markdown = raw.text.slice(start, end);
+            const emphasisOnly = cell.querySelector(cellEmphasis)
+              && [...cell.querySelectorAll('*')].every((node) => node.matches(cellEmphasis + ',br') && !node.attributes.length);
+            const checkedMarkdown = emphasisOnly ? markdown.replace(/<\/?(?:strong|em|b|i)>/gi, '') : markdown;
+            const sourceOnly = needsMarkdown(checkedMarkdown, referenceLabels, true);
             cell.title = interfaceText(sourceOnly ? 'Edit this cell in Markdown' : 'Edit table cell');
             setLocalizedAccessibleDescription(cell, sourceOnly ? 'Edit this cell in Markdown' : 'Edit table cell');
             cell.dataset.visualEdit = sourceOnly ? 'table-cell-source' : 'table-cell';
@@ -1245,9 +1290,8 @@
                 : 'This cell uses Markdown references. Edit this cell in Markdown.';
             }
             cell.dataset.tableStructure = tableStructure;
-            if (!sourceOnly && [...cell.childNodes].every((child) =>
-              child.nodeType === Node.TEXT_NODE || child.nodeName === 'BR')) {
-              const markdown = raw.text.slice(start, end);
+            if (!sourceOnly && (emphasisOnly || [...cell.childNodes].every((child) =>
+              child.nodeType === Node.TEXT_NODE || child.nodeName === 'BR'))) {
               const parts = [...markdown.matchAll(/<br[ \t]*\/?>|\\([\\\x60*_[\]{}()#+\-.!|<>~&])|&(?:#[0-9]{1,7}|#x[0-9a-f]{1,6}|[a-z][a-z0-9]*);|[\s\S]/gi)];
               const decoded = parts.map(([raw, escaped]) => {
                 if (escaped) return escaped;
@@ -1260,13 +1304,18 @@
               });
               const visible = decoded.join('');
               const safe = decoded.every((part) => part !== null);
-              if (safe && visible === renderedCellText(cell)) {
-                const positions = parts.flatMap((part, index) => [part.index, ...Array(decoded[index].length - 1).fill(null)]);
-                positions.push(markdown.length);
+              if (emphasisOnly || (safe && visible === renderedCellText(cell))) {
                 const index = editableCells.length;
-                editableCells.push({ index, start: raw.start + start, text: visible, positions });
+                const entry = { index, start: raw.start + start, length: markdown.length };
+                if (emphasisOnly) entry.markup = cell.innerHTML;
+                else {
+                  entry.text = visible;
+                  entry.positions = parts.flatMap((part, index) => [part.index, ...Array(decoded[index].length - 1).fill(null)]);
+                  entry.positions.push(markdown.length);
+                }
+                editableCells.push(entry);
                 cell.dataset.directTableCell = String(index);
-                cell.contentEditable = 'plaintext-only';
+                cell.contentEditable = 'true';
                 cell.setAttribute('role', 'textbox');
                 setLocalizedAccessibleLabel(cell, 'Edit table cell');
                 cell.setAttribute('aria-multiline', 'true');
@@ -3101,8 +3150,20 @@
   const visualMarks = { bold: 'b,strong', italic: 'i,em', strike: 's,del,strike', code: 'code', link: 'a' };
   const visualListTypes = { list: 'ul', ordered: 'ol' };
 
+  function tableCellAt(node) {
+    const element = node?.nodeType === Node.ELEMENT_NODE ? node : node?.parentElement;
+    return element?.closest('td,th');
+  }
+
+  function tableFormatCell(range) {
+    if (!range || range.collapsed) return null;
+    const cell = tableCellAt(range.startContainer);
+    return cell?.hasAttribute('data-direct-table-cell') && cell === tableCellAt(range.endContainer) ? cell : null;
+  }
+
   function visualRange() {
     const range = currentVisualRange();
+    if (tableFormatCell(range)) return range;
     return protectedEditTarget(null, range) ? null : range;
   }
 
@@ -3170,6 +3231,7 @@
     const selection = window.getSelection();
     const point = (node, offset) => preview.contains(node) ? textOffset(preview, node, offset) : 0;
     const field = document.activeElement.closest('.visual-code-editor');
+    const cell = tableCellAt(selection.anchorNode);
     return {
       html,
       markdown: source.value,
@@ -3181,6 +3243,12 @@
         id: field.closest('[data-visual-block]').dataset.visualBlock,
         start: field.selectionStart, end: field.selectionEnd, direction: field.selectionDirection,
         top: field.scrollTop, left: field.scrollLeft
+      } : null,
+      cellSelection: cell?.hasAttribute('data-direct-table-cell') && cell === tableCellAt(selection.focusNode) ? {
+        block: cell.closest('[data-visual-block]').dataset.visualBlock,
+        index: cell.dataset.directTableCell,
+        anchor: textOffset(cell, selection.anchorNode, selection.anchorOffset),
+        focus: textOffset(cell, selection.focusNode, selection.focusOffset)
       } : null,
       anchor: point(selection.anchorNode, selection.anchorOffset),
       focus: point(selection.focusNode, selection.focusOffset)
@@ -3248,6 +3316,13 @@
       field.setSelectionRange(caret.start, caret.end, caret.direction);
       field.scrollTop = caret.top;
       field.scrollLeft = caret.left;
+    } else if (snapshot.cellSelection) {
+      const { block, index, anchor, focus } = snapshot.cellSelection;
+      const cell = preview.querySelector(`[data-visual-block="${block}"] [data-direct-table-cell="${index}"]`);
+      if (cell) {
+        cell.focus({ preventScroll: true });
+        selectTextOffsets(cell, Math.min(anchor, focus), Math.max(anchor, focus), anchor > focus);
+      }
     } else {
       preview.focus({ preventScroll: true });
       selectTextOffsets(preview, Math.min(snapshot.anchor, snapshot.focus), Math.max(snapshot.anchor, snapshot.focus),
@@ -3258,20 +3333,20 @@
     updateTools();
   }
 
-  function replaceVisualSelection(range, transform) {
-    const start = textOffset(preview, range.startContainer, range.startOffset);
-    const end = textOffset(preview, range.endContainer, range.endOffset);
+  function replaceVisualSelection(range, transform, root = preview) {
+    const start = textOffset(root, range.startContainer, range.startOffset);
+    const end = textOffset(root, range.endContainer, range.endOffset);
     const backward = window.getSelection().anchorNode === range.endContainer
       && window.getSelection().anchorOffset === range.endOffset;
-    const draft = preview.cloneNode(true);
+    const draft = root.cloneNode(true);
     transform(draft, start, end);
-    if (draft.innerHTML === preview.innerHTML) return;
-    preview.replaceChildren(...draft.childNodes);
-    restoreCodeEditors();
-    selectTextOffsets(preview, start, end, backward);
+    if (draft.innerHTML === root.innerHTML) return;
+    root.replaceChildren(...draft.childNodes);
+    if (root === preview) restoreCodeEditors();
+    selectTextOffsets(root, start, end, backward);
   }
 
-  function toggleVisualMark(command, range) {
+  function toggleVisualMark(command, range, root = preview) {
     const selector = visualMarks[command];
     const remove = visualFormatState(command, range);
     if (range.collapsed && !remove) return;
@@ -3334,7 +3409,7 @@
           }
         }
       }
-    });
+    }, root);
   }
 
   function toggleVisualBlock(command, range) {
@@ -3504,11 +3579,13 @@
   function updateTools() {
     const range = editingSurface === preview ? visualRange() : null;
     const inCode = document.activeElement.matches('.visual-code-editor');
+    const inTable = tableCellAt(document.activeElement) || tableCellAt(range?.startContainer);
     for (const button of tools.querySelectorAll('[data-command]')) {
       const { command } = button.dataset;
       const history = command === 'undo' || command === 'redo';
       button.disabled = editingSurface === preview && (!preview.isContentEditable
-        || (!history && (inCode || !(command in visualCommands || command in visualMarks || command in visualBlocksByCommand))));
+        || (!history && (inCode || (inTable && (!tableFormatCell(range) || !['bold', 'italic'].includes(command)))
+          || !(command in visualCommands || command in visualMarks || command in visualBlocksByCommand))));
       if (command in visualMarks || command in visualBlocksByCommand || command in sourceBlockFormats) {
         if (editingSurface === preview && !button.disabled) {
           button.setAttribute('aria-pressed', String(visualFormatState(command, range)));
@@ -3529,6 +3606,18 @@
     }
     if (!preview.isContentEditable) return;
     const history = command === 'undo' || command === 'redo';
+    const selection = currentVisualRange();
+    if (!history && (tableCellAt(document.activeElement) || tableCellAt(selection?.startContainer)
+        || tableCellAt(selection?.endContainer))) {
+      const cell = tableFormatCell(selection);
+      if (!cell || !['bold', 'italic'].includes(command)) return;
+      const before = visualSnapshot();
+      toggleVisualMark(command, selection, cell);
+      syncVisualDraft();
+      rememberVisualChange(before);
+      updateTools();
+      return;
+    }
     if (!history) {
       if (document.activeElement.matches('.visual-code-editor')) return;
       const protectedBlock = protectedEditTarget(document.activeElement);
@@ -3796,6 +3885,10 @@
       return;
     }
     if (event.target.matches('[data-direct-table-cell]')) {
+      if (event.inputType.startsWith('format')) {
+        event.preventDefault();
+        return;
+      }
       visualInput = visualSnapshot(lastVisualHtml);
       return;
     }
@@ -3880,13 +3973,14 @@
       }
     }
     if (event.target.matches('[data-direct-table-cell]')) {
+      if (event.isComposing) return;
       if (event.altKey && event.key === 'Enter') {
         event.preventDefault();
         const span = displayedBlock(event.target);
         if (span) editVisualTableCell(span, event.target);
         return;
       }
-      if (!(event.ctrlKey || event.metaKey) || !['z', 'y'].includes(event.key.toLowerCase())) return;
+      if (!(event.ctrlKey || event.metaKey) || !['z', 'y', 'b', 'i'].includes(event.key.toLowerCase())) return;
     }
     if (event.target.matches('[data-editable-list-link]') && event.key === 'Enter') {
       event.preventDefault();

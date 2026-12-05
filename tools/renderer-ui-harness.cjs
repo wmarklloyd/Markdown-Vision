@@ -75,6 +75,58 @@ async function waitFor(window, expression, label, timeoutMs = 3000) {
 }
 
 async function checkLocalizedInterface(window, indexFile) {
+  await window.loadFile(indexFile, { query: { previewLocale: 'en' } });
+  const tableFormats = await evaluate(window, `(() => {
+    const reader = window.markdownVisionReader;
+    const toggle = document.querySelector('#editorToggle');
+    const source = document.querySelector('#markdownSource');
+    const first = () => document.querySelector('#editorPreview tbody td');
+    const select = (node, start, end) => {
+      first().focus();
+      window.getSelection().setBaseAndExtent(node, start, node, end);
+    };
+    const key = (key) => first().dispatchEvent(new KeyboardEvent('keydown', { key, ctrlKey: true, bubbles: true, cancelable: true }));
+    reader.showDocument('| A | B |\\n| :- | -: |\\n| text \\\\| here | untouched |', 'table-format.md');
+    toggle.click();
+    select(first().firstChild, 0, 6);
+    key('b');
+    document.querySelector('[data-command="italic"]').click();
+    const combined = source.value;
+    const marked = first().querySelector('em strong,strong em')?.textContent;
+    key('z');
+    const undo = first().querySelector('strong')?.textContent;
+    key('y');
+    const redo = first().querySelector('em strong,strong em')?.textContent;
+    toggle.click();
+    reader.showDocument(combined, 'table-format.md');
+    toggle.click();
+    const reopened = first().isContentEditable;
+    const reopenedMark = first().querySelector('em strong,strong em');
+    select(reopenedMark.firstChild, 0, reopenedMark.textContent.length);
+    key('b');
+    const italic = first().querySelector('em')?.textContent;
+    const removed = !first().querySelector('strong');
+    const italicText = first().querySelector('em').firstChild;
+    select(italicText, 2, 2);
+    document.execCommand('insertText', false, '字');
+    const edited = first().querySelector('em')?.textContent;
+    const written = source.value;
+    const second = first().nextElementSibling;
+    window.getSelection().setBaseAndExtent(first().querySelector('em').firstChild, 0, second.firstChild, 2);
+    key('b');
+    const crossed = source.value;
+    toggle.click();
+    return { combined, marked, undo, redo, reopened, italic, removed, edited, written, crossed };
+  })()`);
+  assert.equal(tableFormats.marked, 'text |');
+  assert.equal(tableFormats.undo, 'text |');
+  assert.equal(tableFormats.redo, 'text |');
+  assert.equal(tableFormats.reopened, true);
+  assert.equal(tableFormats.italic, 'text |');
+  assert.equal(tableFormats.removed, true);
+  assert.equal(tableFormats.edited, 'te字xt |');
+  assert.equal(tableFormats.crossed, tableFormats.written, 'a selection across cells must not change the table');
+  assert.ok(tableFormats.combined.includes('\\|') && tableFormats.combined.endsWith(' here | untouched |'));
   const repairedLabels = {
     ar: ['عمود جديد', 'تحديث النص', 'إبقاء دون تغيير'],
     'zh-hans': ['新列', '更新文本', '保持不变'],
