@@ -184,12 +184,14 @@ wait_for_unsaved_changes_prompt() {
     import -window root "$screenshot"
     screen_width=$(identify -format '%w' "$screenshot")
     screen_height=$(identify -format '%h' "$screenshot")
-    crop_width=$((screen_width * 80 / 100))
-    crop_height=$((screen_height * 75 / 100))
-    crop_x=$(((screen_width - crop_width) / 2))
-    crop_y=$(((screen_height - crop_height) / 2))
+    crop_width=$((screen_width * 75 / 100))
+    crop_height=$((screen_height - screen_height * 60 / 100))
+    [ "$crop_height" -gt 180 ] && crop_height=180
+    crop_x=$((screen_width * 15 / 100))
+    crop_y=$((screen_height * 60 / 100))
+    [ "$crop_y" -gt 300 ] && crop_y=300
     convert "$screenshot" -crop "${crop_width}x${crop_height}+${crop_x}+${crop_y}" +repage \
-      -colorspace Gray -resize 200% -contrast-stretch 1%x1% "$focused_screenshot"
+      -colorspace Gray -resize 300% -contrast-stretch 1%x1% "$focused_screenshot"
     tesseract "$focused_screenshot" stdout --psm 6 2>/dev/null >"$recognized_text"
     if grep -Fiq 'Save your changes' "$recognized_text"; then return 0; fi
     attempt=$((attempt + 1))
