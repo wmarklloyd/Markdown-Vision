@@ -177,10 +177,11 @@ wait_for_clipboard() {
 }
 wait_for_unsaved_changes_prompt() {
   screenshot="$evidence/unsaved-changes-prompt.png"
+  baseline="$evidence/linux-before-close.png"
   before_crop="$evidence/linux-before-close-region.png"
   after_crop="$evidence/linux-close-confirm-region.png"
-  screen_width=$(identify -format '%w' "$screenshot")
-  screen_height=$(identify -format '%h' "$screenshot")
+  screen_width=$(identify -format '%w' "$baseline")
+  screen_height=$(identify -format '%h' "$baseline")
   crop_x=$((screen_width * 15 / 100))
   crop_y=$((screen_height * 60 / 100))
   [ "$crop_y" -gt 300 ] && crop_y=300
@@ -189,7 +190,7 @@ wait_for_unsaved_changes_prompt() {
   crop_height=$((screen_height - crop_y))
   [ "$crop_height" -gt 180 ] && crop_height=180
   crop_geometry="${crop_width}x${crop_height}+${crop_x}+${crop_y}"
-  convert "$evidence/linux-before-close.png" -crop "$crop_geometry" +repage "$before_crop"
+  convert "$baseline" -crop "$crop_geometry" +repage "$before_crop"
   attempt=0
   while [ "$attempt" -lt 20 ]; do
     import -window root "$screenshot"
