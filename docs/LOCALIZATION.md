@@ -357,6 +357,7 @@ Each JSON array contains the language name, the language label, the restart noti
 | `enter_item_text_82c7ea` | Enter item text. | `src/web/editor-ui.js:1814` | Placeholder asking for the words of a list entry. |
 | `add_item_below_a6d694` | Add item below | `src/web/editor-ui.js:1816`, `src/web/editor-ui.js:1828` | List-editing command that creates a new entry after the current entry. |
 | `remove_item_5a89ed` | Remove item | `src/web/editor-ui.js:1816`, `src/web/editor-ui.js:1830` | Remove a list item. |
+| `remove_image_draft` | Remove image | `src/web/editor-ui.js:2795` | Action in the visual image editor that removes the selected image from the Markdown document. |
 | `indent_under_previous_item_2e6b03` | Indent under previous item | `src/web/editor-ui.js:1831` | Nest this item beneath its preceding sibling. |
 | `outdent_item_07e9b1` | Outdent item | `src/web/editor-ui.js:1833` | Move the list item one nesting level outward. |
 | `this_item_has_no_parent_to_outdent_from_dd148a` | This item has no parent to outdent from. | `src/web/editor-ui.js:1857` | The item has no enclosing list item from which it can move outward. |
@@ -383,6 +384,7 @@ Each JSON array contains the language name, the language label, the restart noti
 | `url_e7a241` | URL | `src/web/editor-ui.js:2060` | Label for a web-address field. Keep the acronym URL unchanged. |
 | `edit_linked_image_2f9456` | Edit linked image | `src/web/editor-ui.js:2061` | Action for editing an image that is embedded by a Markdown URL. |
 | `edit_image_d9d12b` | Edit image | `src/web/editor-ui.js:2061` | Action for editing the Markdown image syntax and its alternative text. |
+| `insert_picture_draft` | Insert picture | `src/web/index.html:29` | Toolbar command to insert a picture. |
 | `edit_link_94026c` | Edit link | `src/web/editor-ui.js:2061` | Action for editing a Markdown link’s visible text or destination URL. |
 | `enter_text_without_a_closing_bracket_0e7315` | Enter text without a closing bracket. | `src/web/editor-ui.js:2062` | Prompt for link text; the editor adds the Markdown closing bracket automatically, so users should not type one. |
 | `enter_an_http_or_https_url_without_spaces_or_parenthese_0f4abf` | Enter an HTTP or HTTPS URL without spaces or parentheses. | `src/web/editor-ui.js:2066` | Validation hint for a link or image address. Preserve HTTP and HTTPS and do not add spaces or parentheses. |
@@ -696,6 +698,7 @@ Arabic
 | `enter_item_text_82c7ea` | أدخل نص العنصر. |
 | `add_item_below_a6d694` | أضف العنصر أدناه |
 | `remove_item_5a89ed` | حذف العنصر |
+| `remove_image_draft` | إزالة الصورة |
 | `indent_under_previous_item_2e6b03` | مسافة بادئة تحت العنصر السابق |
 | `outdent_item_07e9b1` | تقليل المسافة البادئة للعنصر |
 | `this_item_has_no_parent_to_outdent_from_dd148a` | لا يوجد عنصر أعلى لهذا العنصر، لذا لا يمكن تقليل المسافة البادئة. |
@@ -722,6 +725,7 @@ Arabic
 | `url_e7a241` | عنوان URL |
 | `edit_linked_image_2f9456` | تحرير الصورة المرتبطة |
 | `edit_image_d9d12b` | تحرير الصورة |
+| `insert_picture_draft` | إدراج صورة |
 | `edit_link_94026c` | تعديل الرابط |
 | `enter_text_without_a_closing_bracket_0e7315` | أدخل نصًا بدون قوس إغلاق. |
 | `enter_an_http_or_https_url_without_spaces_or_parenthese_0f4abf` | أدخل عنوان URL HTTP أو HTTPS بدون مسافات أو أقواس. |
@@ -1035,6 +1039,7 @@ Chinese (Simplified)
 | `enter_item_text_82c7ea` | 输入列表项文本。 |
 | `add_item_below_a6d694` | 在下方添加列表项 |
 | `remove_item_5a89ed` | 移除列表项 |
+| `remove_image_draft` | 删除图片 |
 | `indent_under_previous_item_2e6b03` | 在上一项下缩进 |
 | `outdent_item_07e9b1` | 减少列表项缩进 |
 | `this_item_has_no_parent_to_outdent_from_dd148a` | 此列表项没有上级列表项，无法减少缩进。 |
@@ -1061,6 +1066,7 @@ Chinese (Simplified)
 | `url_e7a241` | 网址 |
 | `edit_linked_image_2f9456` | 编辑链接图像 |
 | `edit_image_d9d12b` | 编辑图像 |
+| `insert_picture_draft` | 插入图片 |
 | `edit_link_94026c` | 编辑链接 |
 | `enter_text_without_a_closing_bracket_0e7315` | 输入不带右括号的文本。 |
 | `enter_an_http_or_https_url_without_spaces_or_parenthese_0f4abf` | 输入不带空格或括号的 HTTP 或 HTTPS URL。 |
@@ -1374,6 +1380,7 @@ Chinese (Traditional)
 | `enter_item_text_82c7ea` | 輸入清單項目文字。 |
 | `add_item_below_a6d694` | 在下方新增清單項目 |
 | `remove_item_5a89ed` | 移除清單項目 |
+| `remove_image_draft` | 移除圖片 |
 | `indent_under_previous_item_2e6b03` | 在上一項下縮排 |
 | `outdent_item_07e9b1` | 減少清單項目縮排 |
 | `this_item_has_no_parent_to_outdent_from_dd148a` | 此清單項目沒有上層項目，因此無法減少縮排。 |
@@ -1400,6 +1407,7 @@ Chinese (Traditional)
 | `url_e7a241` | 網址 |
 | `edit_linked_image_2f9456` | 編輯連結圖像 |
 | `edit_image_d9d12b` | 編輯影像 |
+| `insert_picture_draft` | 插入圖片 |
 | `edit_link_94026c` | 編輯連結 |
 | `enter_text_without_a_closing_bracket_0e7315` | 輸入不帶右括號的文字。 |
 | `enter_an_http_or_https_url_without_spaces_or_parenthese_0f4abf` | 輸入不含空格或括號的 HTTP 或 HTTPS URL。 |
@@ -1713,6 +1721,7 @@ Czech
 | `enter_item_text_82c7ea` | Zadejte text položky. |
 | `add_item_below_a6d694` | Přidat položku níže |
 | `remove_item_5a89ed` | Odebrat položku |
+| `remove_image_draft` | Odebrat obrázek |
 | `indent_under_previous_item_2e6b03` | Odsadit pod předchozí položku |
 | `outdent_item_07e9b1` | Zmenšit odsazení položky |
 | `this_item_has_no_parent_to_outdent_from_dd148a` | Tato položka nemá nadřazenou položku, takže nelze zmenšit její odsazení. |
@@ -1739,6 +1748,7 @@ Czech
 | `url_e7a241` | URL |
 | `edit_linked_image_2f9456` | Upravit propojený obrázek |
 | `edit_image_d9d12b` | Upravit obrázek |
+| `insert_picture_draft` | Vložit obrázek |
 | `edit_link_94026c` | Upravit odkaz |
 | `enter_text_without_a_closing_bracket_0e7315` | Zadejte text bez uzavírací závorky. |
 | `enter_an_http_or_https_url_without_spaces_or_parenthese_0f4abf` | Zadejte adresu URL HTTP nebo HTTPS bez mezer nebo závorek. |
@@ -2052,6 +2062,7 @@ Dutch
 | `enter_item_text_82c7ea` | Voer de tekst van het lijstitem in. |
 | `add_item_below_a6d694` | Voeg hieronder een item toe |
 | `remove_item_5a89ed` | Lijstitem verwijderen |
+| `remove_image_draft` | Afbeelding verwijderen |
 | `indent_under_previous_item_2e6b03` | Inspringen onder vorig item |
 | `outdent_item_07e9b1` | Lijstitem minder inspringen |
 | `this_item_has_no_parent_to_outdent_from_dd148a` | Dit lijstitem heeft geen bovenliggend item en kan niet minder worden ingesprongen. |
@@ -2078,6 +2089,7 @@ Dutch
 | `url_e7a241` | URL |
 | `edit_linked_image_2f9456` | Gekoppelde afbeelding bewerken |
 | `edit_image_d9d12b` | Afbeelding bewerken |
+| `insert_picture_draft` | Afbeelding invoegen |
 | `edit_link_94026c` | Link bewerken |
 | `enter_text_without_a_closing_bracket_0e7315` | Voer tekst in zonder haakje sluiten. |
 | `enter_an_http_or_https_url_without_spaces_or_parenthese_0f4abf` | Voer een HTTP- of HTTPS-URL in zonder spaties of haakjes. |
@@ -2391,6 +2403,7 @@ French
 | `enter_item_text_82c7ea` | Saisissez le texte de l’élément. |
 | `add_item_below_a6d694` | Ajouter un élément en dessous |
 | `remove_item_5a89ed` | Supprimer l’élément |
+| `remove_image_draft` | Supprimer l’image |
 | `indent_under_previous_item_2e6b03` | Mettre en retrait sous l’élément précédent |
 | `outdent_item_07e9b1` | Réduire le retrait de l’élément |
 | `this_item_has_no_parent_to_outdent_from_dd148a` | Cet élément n’a pas d’élément parent ; son retrait ne peut pas être réduit. |
@@ -2417,6 +2430,7 @@ French
 | `url_e7a241` | URL |
 | `edit_linked_image_2f9456` | Modifier l’image liée |
 | `edit_image_d9d12b` | Modifier l’image |
+| `insert_picture_draft` | Insérer une image |
 | `edit_link_94026c` | Modifier le lien |
 | `enter_text_without_a_closing_bracket_0e7315` | Saisissez le texte sans crochet fermant. |
 | `enter_an_http_or_https_url_without_spaces_or_parenthese_0f4abf` | Saisissez une URL HTTP ou HTTPS sans espaces ni parenthèses. |
@@ -2730,6 +2744,7 @@ German
 | `enter_item_text_82c7ea` | Geben Sie den Text des Listeneintrags ein. |
 | `add_item_below_a6d694` | Listeneintrag darunter hinzufügen |
 | `remove_item_5a89ed` | Listeneintrag entfernen |
+| `remove_image_draft` | Bild entfernen |
 | `indent_under_previous_item_2e6b03` | Unter dem vorherigen Punkt einrücken |
 | `outdent_item_07e9b1` | Einzug des Listeneintrags verringern |
 | `this_item_has_no_parent_to_outdent_from_dd148a` | Dieser Listeneintrag hat keinen übergeordneten Eintrag, daher kann sein Einzug nicht verringert werden. |
@@ -2756,6 +2771,7 @@ German
 | `url_e7a241` | URL |
 | `edit_linked_image_2f9456` | Verlinktes Bild bearbeiten |
 | `edit_image_d9d12b` | Bild bearbeiten |
+| `insert_picture_draft` | Bild einfügen |
 | `edit_link_94026c` | Link bearbeiten |
 | `enter_text_without_a_closing_bracket_0e7315` | Geben Sie Text ohne schließende Klammer ein. |
 | `enter_an_http_or_https_url_without_spaces_or_parenthese_0f4abf` | Geben Sie eine HTTP- oder HTTPS-URL ohne Leerzeichen oder Klammern ein. |
@@ -3069,6 +3085,7 @@ Hindi
 | `enter_item_text_82c7ea` | आइटम टेक्स्ट दर्ज करें. |
 | `add_item_below_a6d694` | नीचे आइटम जोड़ें |
 | `remove_item_5a89ed` | सूची आइटम हटाएँ |
+| `remove_image_draft` | छवि हटाएँ |
 | `indent_under_previous_item_2e6b03` | पिछले आइटम के अंतर्गत इंडेंट |
 | `outdent_item_07e9b1` | सूची आइटम का इंडेंट घटाएँ |
 | `this_item_has_no_parent_to_outdent_from_dd148a` | इस सूची आइटम का कोई उच्च-स्तरीय आइटम नहीं है, इसलिए इसका इंडेंट कम नहीं किया जा सकता। |
@@ -3095,6 +3112,7 @@ Hindi
 | `url_e7a241` | यूआरएल |
 | `edit_linked_image_2f9456` | लिंक की गई छवि संपादित करें |
 | `edit_image_d9d12b` | छवि संपादित करें |
+| `insert_picture_draft` | चित्र सम्मिलित करें |
 | `edit_link_94026c` | लिंक संपादित करें |
 | `enter_text_without_a_closing_bracket_0e7315` | समापन कोष्ठक के बिना पाठ दर्ज करें। |
 | `enter_an_http_or_https_url_without_spaces_or_parenthese_0f4abf` | रिक्त स्थान या कोष्ठक के बिना HTTP या HTTPS URL दर्ज करें। |
@@ -3408,6 +3426,7 @@ Indonesian
 | `enter_item_text_82c7ea` | Masukkan teks item. |
 | `add_item_below_a6d694` | Tambahkan item di bawah |
 | `remove_item_5a89ed` | Hapus item daftar |
+| `remove_image_draft` | Hapus gambar |
 | `indent_under_previous_item_2e6b03` | Indentasi di bawah item sebelumnya |
 | `outdent_item_07e9b1` | Kurangi inden item daftar |
 | `this_item_has_no_parent_to_outdent_from_dd148a` | Item ini tidak memiliki item induk, sehingga indentasinya tidak dapat dikurangi. |
@@ -3434,6 +3453,7 @@ Indonesian
 | `url_e7a241` | URL |
 | `edit_linked_image_2f9456` | Sunting gambar tertaut |
 | `edit_image_d9d12b` | Sunting gambar |
+| `insert_picture_draft` | Sisipkan gambar |
 | `edit_link_94026c` | Sunting tautan |
 | `enter_text_without_a_closing_bracket_0e7315` | Masukkan teks tanpa tanda kurung tutup. |
 | `enter_an_http_or_https_url_without_spaces_or_parenthese_0f4abf` | Masukkan URL HTTP atau HTTPS tanpa spasi atau tanda kurung. |
@@ -3747,6 +3767,7 @@ Italian
 | `enter_item_text_82c7ea` | Inserisci il testo della voce. |
 | `add_item_below_a6d694` | Aggiungi una voce sotto |
 | `remove_item_5a89ed` | Rimuovi voce |
+| `remove_image_draft` | Rimuovi immagine |
 | `indent_under_previous_item_2e6b03` | Rientra sotto la voce precedente |
 | `outdent_item_07e9b1` | Riduci il rientro della voce |
 | `this_item_has_no_parent_to_outdent_from_dd148a` | Questa voce non ha una voce superiore, quindi non è possibile ridurne il rientro. |
@@ -3773,6 +3794,7 @@ Italian
 | `url_e7a241` | URL |
 | `edit_linked_image_2f9456` | Modifica l'immagine collegata |
 | `edit_image_d9d12b` | Modifica immagine |
+| `insert_picture_draft` | Inserisci immagine |
 | `edit_link_94026c` | Modifica collegamento |
 | `enter_text_without_a_closing_bracket_0e7315` | Inserisci il testo senza parentesi di chiusura. |
 | `enter_an_http_or_https_url_without_spaces_or_parenthese_0f4abf` | Inserisci un URL HTTP o HTTPS senza spazi o parentesi. |
@@ -4086,6 +4108,7 @@ Japanese
 | `enter_item_text_82c7ea` | リスト項目のテキストを入力してください。 |
 | `add_item_below_a6d694` | 以下に項目を追加 |
 | `remove_item_5a89ed` | リスト項目を削除 |
+| `remove_image_draft` | 画像を削除 |
 | `indent_under_previous_item_2e6b03` | 前の項目の下にインデントします |
 | `outdent_item_07e9b1` | リスト項目のインデントを減らす |
 | `this_item_has_no_parent_to_outdent_from_dd148a` | この項目にはインデントを解除する親がありません。 |
@@ -4112,6 +4135,7 @@ Japanese
 | `url_e7a241` | URL |
 | `edit_linked_image_2f9456` | リンクされた画像を編集する |
 | `edit_image_d9d12b` | 画像の編集 |
+| `insert_picture_draft` | 画像を挿入 |
 | `edit_link_94026c` | リンクを編集 |
 | `enter_text_without_a_closing_bracket_0e7315` | 右括弧を付けずにテキストを入力します。 |
 | `enter_an_http_or_https_url_without_spaces_or_parenthese_0f4abf` | HTTP または HTTPS URL をスペースや括弧なしで入力します。 |
@@ -4425,6 +4449,7 @@ Korean
 | `enter_item_text_82c7ea` | 항목 텍스트를 입력하세요. |
 | `add_item_below_a6d694` | 아래 항목 추가 |
 | `remove_item_5a89ed` | 목록 항목 제거 |
+| `remove_image_draft` | 이미지 제거 |
 | `indent_under_previous_item_2e6b03` | 이전 항목 아래에 들여쓰기 |
 | `outdent_item_07e9b1` | 목록 항목 내어쓰기 |
 | `this_item_has_no_parent_to_outdent_from_dd148a` | 이 항목에는 내어쓰기할 상위 항목이 없습니다. |
@@ -4451,6 +4476,7 @@ Korean
 | `url_e7a241` | URL |
 | `edit_linked_image_2f9456` | 연결된 이미지 편집 |
 | `edit_image_d9d12b` | 이미지 편집 |
+| `insert_picture_draft` | 그림 삽입 |
 | `edit_link_94026c` | 링크 수정 |
 | `enter_text_without_a_closing_bracket_0e7315` | 닫는 괄호 없이 텍스트를 입력하세요. |
 | `enter_an_http_or_https_url_without_spaces_or_parenthese_0f4abf` | 공백이나 괄호 없이 HTTP 또는 HTTPS URL을 입력하세요. |
@@ -4764,6 +4790,7 @@ Polish
 | `enter_item_text_82c7ea` | Wprowadź tekst elementu. |
 | `add_item_below_a6d694` | Dodaj element poniżej |
 | `remove_item_5a89ed` | Usuń element listy |
+| `remove_image_draft` | Usuń obraz |
 | `indent_under_previous_item_2e6b03` | Zwiększ wcięcie pod poprzednim elementem |
 | `outdent_item_07e9b1` | Zmniejsz wcięcie elementu |
 | `this_item_has_no_parent_to_outdent_from_dd148a` | Ten element nie ma elementu nadrzędnego, więc nie można zmniejszyć jego wcięcia. |
@@ -4790,6 +4817,7 @@ Polish
 | `url_e7a241` | Adres URL |
 | `edit_linked_image_2f9456` | Edytuj połączony obraz |
 | `edit_image_d9d12b` | Edytuj obraz |
+| `insert_picture_draft` | Wstaw obraz |
 | `edit_link_94026c` | Edytuj link |
 | `enter_text_without_a_closing_bracket_0e7315` | Wprowadź tekst bez nawiasu zamykającego. |
 | `enter_an_http_or_https_url_without_spaces_or_parenthese_0f4abf` | Wprowadź adres URL HTTP lub HTTPS bez spacji i nawiasów. |
@@ -5103,6 +5131,7 @@ Portuguese (Brazil)
 | `enter_item_text_82c7ea` | Insira o texto do item. |
 | `add_item_below_a6d694` | Adicione o item abaixo |
 | `remove_item_5a89ed` | Remover item |
+| `remove_image_draft` | Remover imagem |
 | `indent_under_previous_item_2e6b03` | Aumentar o recuo sob o item anterior |
 | `outdent_item_07e9b1` | Diminuir o recuo do item |
 | `this_item_has_no_parent_to_outdent_from_dd148a` | Este item não tem um item superior do qual possa ser removido o recuo. |
@@ -5129,6 +5158,7 @@ Portuguese (Brazil)
 | `url_e7a241` | URL |
 | `edit_linked_image_2f9456` | Editar imagem vinculada |
 | `edit_image_d9d12b` | Editar imagem |
+| `insert_picture_draft` | Inserir imagem |
 | `edit_link_94026c` | Editar link |
 | `enter_text_without_a_closing_bracket_0e7315` | Insira o texto sem colchete de fechamento. |
 | `enter_an_http_or_https_url_without_spaces_or_parenthese_0f4abf` | Insira um URL HTTP ou HTTPS sem espaços ou parênteses. |
@@ -5442,6 +5472,7 @@ Russian
 | `enter_item_text_82c7ea` | Введите текст элемента. |
 | `add_item_below_a6d694` | Добавить элемент ниже |
 | `remove_item_5a89ed` | Удалить элемент списка |
+| `remove_image_draft` | Удалить изображение |
 | `indent_under_previous_item_2e6b03` | Вложить в предыдущий пункт |
 | `outdent_item_07e9b1` | Уменьшить отступ элемента |
 | `this_item_has_no_parent_to_outdent_from_dd148a` | У элемента нет родительского элемента, поэтому уменьшить отступ нельзя. |
@@ -5468,6 +5499,7 @@ Russian
 | `url_e7a241` | URL-адрес |
 | `edit_linked_image_2f9456` | Изменить связанное изображение |
 | `edit_image_d9d12b` | Редактировать изображение |
+| `insert_picture_draft` | Вставить изображение |
 | `edit_link_94026c` | Изменить ссылку |
 | `enter_text_without_a_closing_bracket_0e7315` | Введите текст без закрывающей скобки. |
 | `enter_an_http_or_https_url_without_spaces_or_parenthese_0f4abf` | Введите URL-адрес HTTP или HTTPS без пробелов и круглых скобок. |
@@ -5781,6 +5813,7 @@ Spanish
 | `enter_item_text_82c7ea` | Escriba el texto del elemento. |
 | `add_item_below_a6d694` | Agregar elemento a continuación |
 | `remove_item_5a89ed` | Eliminar elemento |
+| `remove_image_draft` | Quitar imagen |
 | `indent_under_previous_item_2e6b03` | Aumentar sangría bajo el elemento anterior |
 | `outdent_item_07e9b1` | Reducir la sangría del elemento |
 | `this_item_has_no_parent_to_outdent_from_dd148a` | Este elemento no tiene ningún elemento principal del que se pueda quitar la sangría. |
@@ -5807,6 +5840,7 @@ Spanish
 | `url_e7a241` | URL |
 | `edit_linked_image_2f9456` | Editar imagen vinculada |
 | `edit_image_d9d12b` | Editar imagen |
+| `insert_picture_draft` | Insertar imagen |
 | `edit_link_94026c` | Editar enlace |
 | `enter_text_without_a_closing_bracket_0e7315` | Escriba texto sin corchetes de cierre. |
 | `enter_an_http_or_https_url_without_spaces_or_parenthese_0f4abf` | Escriba una URL HTTP o HTTPS sin espacios ni paréntesis. |
@@ -6120,6 +6154,7 @@ Swedish
 | `enter_item_text_82c7ea` | Ange listpunktens text. |
 | `add_item_below_a6d694` | Lägg till objekt nedan |
 | `remove_item_5a89ed` | Ta bort listpost |
+| `remove_image_draft` | Ta bort bild |
 | `indent_under_previous_item_2e6b03` | Dra in under föregående punkt |
 | `outdent_item_07e9b1` | Minska listpostens indrag |
 | `this_item_has_no_parent_to_outdent_from_dd148a` | Den här listpunkten har ingen överordnad punkt och kan inte minska sitt indrag. |
@@ -6146,6 +6181,7 @@ Swedish
 | `url_e7a241` | URL |
 | `edit_linked_image_2f9456` | Redigera länkad bild |
 | `edit_image_d9d12b` | Redigera bild |
+| `insert_picture_draft` | Infoga bild |
 | `edit_link_94026c` | Redigera länk |
 | `enter_text_without_a_closing_bracket_0e7315` | Skriv in text utan avslutande parentes. |
 | `enter_an_http_or_https_url_without_spaces_or_parenthese_0f4abf` | Ange en HTTP- eller HTTPS-URL utan mellanslag eller parentes. |
@@ -6459,6 +6495,7 @@ Thai
 | `enter_item_text_82c7ea` | ป้อนข้อความรายการ |
 | `add_item_below_a6d694` | เพิ่มรายการด้านล่าง |
 | `remove_item_5a89ed` | ลบรายการ |
+| `remove_image_draft` | ลบรูปภาพ |
 | `indent_under_previous_item_2e6b03` | เยื้องใต้รายการก่อนหน้า |
 | `outdent_item_07e9b1` | ลดการเยื้องรายการ |
 | `this_item_has_no_parent_to_outdent_from_dd148a` | รายการนี้ไม่มีรายการระดับบน จึงลดระยะเยื้องไม่ได้ |
@@ -6485,6 +6522,7 @@ Thai
 | `url_e7a241` | URL |
 | `edit_linked_image_2f9456` | แก้ไขภาพที่เชื่อมโยง |
 | `edit_image_d9d12b` | แก้ไขภาพ |
+| `insert_picture_draft` | แทรกรูปภาพ |
 | `edit_link_94026c` | แก้ไขลิงค์ |
 | `enter_text_without_a_closing_bracket_0e7315` | ป้อนข้อความโดยไม่มีวงเล็บปิด |
 | `enter_an_http_or_https_url_without_spaces_or_parenthese_0f4abf` | ป้อน HTTP หรือ HTTPS URL โดยไม่ต้องเว้นวรรคหรือวงเล็บ |
@@ -6798,6 +6836,7 @@ Turkish
 | `enter_item_text_82c7ea` | Öğe metnini girin. |
 | `add_item_below_a6d694` | Aşağıya öğe ekle |
 | `remove_item_5a89ed` | Öğeyi kaldır |
+| `remove_image_draft` | Görseli kaldır |
 | `indent_under_previous_item_2e6b03` | Önceki öğenin altına girintile |
 | `outdent_item_07e9b1` | Öğenin girintisini azalt |
 | `this_item_has_no_parent_to_outdent_from_dd148a` | Bu öğenin üst öğesi olmadığı için girintisi azaltılamaz. |
@@ -6824,6 +6863,7 @@ Turkish
 | `url_e7a241` | URL'si |
 | `edit_linked_image_2f9456` | Bağlantılı resmi düzenle |
 | `edit_image_d9d12b` | Resmi düzenle |
+| `insert_picture_draft` | Resim ekle |
 | `edit_link_94026c` | Bağlantıyı düzenle |
 | `enter_text_without_a_closing_bracket_0e7315` | Metni kapanış parantezi olmadan girin. |
 | `enter_an_http_or_https_url_without_spaces_or_parenthese_0f4abf` | Boşluk veya parantez olmadan bir HTTP veya HTTPS URL'si girin. |
@@ -7137,6 +7177,7 @@ Ukrainian
 | `enter_item_text_82c7ea` | Введіть текст елемента. |
 | `add_item_below_a6d694` | Додайте елемент нижче |
 | `remove_item_5a89ed` | Видалити елемент списку |
+| `remove_image_draft` | Видалити зображення |
 | `indent_under_previous_item_2e6b03` | Вкласти в попередній пункт |
 | `outdent_item_07e9b1` | Зменшити відступ елемента |
 | `this_item_has_no_parent_to_outdent_from_dd148a` | У цього елемента немає батьківського елемента, тому зменшити відступ неможливо. |
@@ -7163,6 +7204,7 @@ Ukrainian
 | `url_e7a241` | URL |
 | `edit_linked_image_2f9456` | Редагувати пов'язане зображення |
 | `edit_image_d9d12b` | Редагувати зображення |
+| `insert_picture_draft` | Вставити зображення |
 | `edit_link_94026c` | Редагувати посилання |
 | `enter_text_without_a_closing_bracket_0e7315` | Введіть текст без закриваючої дужки. |
 | `enter_an_http_or_https_url_without_spaces_or_parenthese_0f4abf` | Введіть URL-адресу HTTP або HTTPS без пробілів і дужок. |
@@ -7476,6 +7518,7 @@ Vietnamese
 | `enter_item_text_82c7ea` | Nhập văn bản mục. |
 | `add_item_below_a6d694` | Thêm mục bên dưới |
 | `remove_item_5a89ed` | Xóa mục |
+| `remove_image_draft` | Xóa hình ảnh |
 | `indent_under_previous_item_2e6b03` | Thụt lề dưới mục trước |
 | `outdent_item_07e9b1` | Giảm thụt lề của mục |
 | `this_item_has_no_parent_to_outdent_from_dd148a` | Không có mục cha nên không thể giảm thụt lề cho mục này. |
@@ -7502,6 +7545,7 @@ Vietnamese
 | `url_e7a241` | URL |
 | `edit_linked_image_2f9456` | Chỉnh sửa hình ảnh được liên kết |
 | `edit_image_d9d12b` | Chỉnh sửa hình ảnh |
+| `insert_picture_draft` | Chèn hình ảnh |
 | `edit_link_94026c` | Chỉnh sửa liên kết |
 | `enter_text_without_a_closing_bracket_0e7315` | Nhập văn bản không có dấu ngoặc đóng. |
 | `enter_an_http_or_https_url_without_spaces_or_parenthese_0f4abf` | Nhập URL HTTP hoặc HTTPS không có dấu cách hoặc dấu ngoặc đơn. |

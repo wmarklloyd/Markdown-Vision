@@ -40,6 +40,8 @@
   const saveButton = $('#editorSave');
   const saveAsButton = $('#editorSaveAs');
   const saveError = $('#editorSaveError');
+  const pictureButton = $('#insertPicture');
+  const pictureFile = $('#pictureFile');
   const current = window.markdownVisionReader?.getDocument();
   let original = current?.content || '';
   let fileName = current?.name || interfaceText('Untitled.md');
@@ -47,6 +49,8 @@
   let imageBase = current?.imageBase || '';
   let documentGeneration = 0;
   let saving = false;
+  let pictureBusy = false;
+  let pictureErrorVisible = false;
   let saved = false;
   let dirty = false;
   let active = false;
@@ -67,6 +71,9 @@
   let restrictionAnchor = null;
   let visualCommandActive = false;
   let lastTyping = null;
+  let pictureRange = null;
+  let pictureTarget = null;
+  let pictureGeneration = 0;
   const visitedCodeEditors = new WeakSet();
   let dividerGrabOffset = 0;
   const isSplit = (view) => view === 'split' || view === 'split-vertical';
@@ -624,19 +631,44 @@
 
   const cellEmphasis = 'strong,b,em,i';
 
+  function supportedImageCellNode(node) {
+    if (node.nodeType === Node.TEXT_NODE) return true;
+    if (node.nodeType !== Node.ELEMENT_NODE) return false;
+    const allowedAttributes = {
+      A: new Set(['href']),
+      IMG: new Set(['alt', 'src']),
+      BR: new Set(), B: new Set(), STRONG: new Set(), I: new Set(), EM: new Set()
+    }[node.tagName];
+    if (!allowedAttributes || [...node.attributes].some(({ name }) => !allowedAttributes.has(name.toLowerCase()))) return false;
+    if ((node.tagName === 'A' && !node.hasAttribute('href')) || (node.tagName === 'IMG' && !node.hasAttribute('src'))) return false;
+    return [...node.childNodes].every(supportedImageCellNode);
+  }
+
   function cellMarkup(field) {
-    return field.querySelector(cellEmphasis) ? field.innerHTML
+    return field.querySelector(`${cellEmphasis},img,a`) ? field.innerHTML
       : field.innerText.replace(/\r\n?/g, '\n').replace(/\u00a0/g, ' ');
   }
 
-  function serializeEmphasizedCell(field) {
+  function serializeInlineTableCell(field) {
+    const markdownEscape = (text) => text.replace(/[\\\x60*_\[\]<>!&#~|]/g, '\\$&');
+    const htmlAttribute = (text) => text.replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
     const serialize = (node, html) => {
       if (node.nodeType === Node.TEXT_NODE) {
         return node.data.replace(/\u00a0/g, ' ').replace(/[\\\x60*_[\]<>!&#~|]/g, '\\$&').replace(/\r?\n/g, '<br>');
       }
       if (node.nodeType !== Node.ELEMENT_NODE) return '';
       if (node.tagName === 'BR') return '<br>';
+      if (node.tagName === 'IMG') {
+        const alt = node.alt || '';
+        const url = window.markdownVisionReader.imageMarkdownUrl(node.getAttribute('src'));
+        return html ? `<img alt="${htmlAttribute(alt)}" src="${htmlAttribute(url)}">`
+          : `![${markdownEscape(alt)}](${url})`;
+      }
       const value = Array.from(node.childNodes, (child) => serialize(child, html)).join('');
+      if (node.tagName === 'A') {
+        const url = node.getAttribute('href') || '';
+        return html ? `<a href="${htmlAttribute(url)}">${value}</a>` : `[${value}](${url})`;
+      }
       const bold = node.matches('strong,b');
       if (bold || node.matches('em,i')) {
         if (!value) return '';
@@ -677,7 +709,7 @@
         }
         case 'BR': return '\n';
         case 'A': return '[' + value + '](' + node.getAttribute('href') + ')';
-        case 'IMG': return '![' + escape(node.alt) + '](' + node.getAttribute('src') + ')';
+        case 'IMG': return '![' + escape(node.alt) + '](' + window.markdownVisionReader.imageMarkdownUrl(node.getAttribute('src')) + ')';
         default: return value;
       }
     };
@@ -769,9 +801,9 @@
           for (const cell of [...original.editableCells].reverse()) {
             const field = node.querySelector('[data-direct-table-cell="' + cell.index + '"]');
             if (!field) continue;
-            if (cell.markup !== undefined || field.querySelector(cellEmphasis)) {
+            if (cell.markup !== undefined || field.querySelector(`${cellEmphasis},img,a`)) {
               if (cellMarkup(field) === cell.markup) continue;
-              const value = field.querySelector(cellEmphasis) ? serializeEmphasizedCell(field)
+              const value = field.querySelector(`${cellEmphasis},img,a`) ? serializeInlineTableCell(field)
                 : cellMarkup(field).replace(/([\\\x60*_[\]<>!&#~|])/g, '\\$1').replace(/\n/g, '<br>');
               sourceEdits.push({ start: cell.start, end: cell.start + cell.length, value });
               continue;
@@ -828,8 +860,8 @@
     dirty = source.value !== original;
     const status = saving ? 'saving' : dirty ? 'unsaved' : saved ? 'saved' : '';
     dirtyLabel.textContent = status ? window.markdownVisionReader.saveStatusLabel(status) : '';
-    saveButton.disabled = saving || (!dirty && !!documentId);
-    saveAsButton.disabled = saving;
+    saveButton.disabled = saving || pictureBusy || (!dirty && !!documentId);
+    saveAsButton.disabled = saving || pictureBusy;
     if (active) updateWordCount();
     window.markdownVisionReader.updatePrintButton();
     if (searchQuery && source.value !== searchDraft) {
@@ -862,21 +894,41 @@
   function showDraftInReader() {
     showingDraft = true;
     try {
-      window.markdownVisionReader.showDocument(source.value, fileName, documentId, imageBase);
+      window.markdownVisionReader.showDocument(source.value, fileName, documentId, imageBase, true);
     } finally {
       showingDraft = false;
     }
   }
 
+  function managedImageReferences() {
+    // Save As should carry images reachable through visual undo and redo too.
+    const references = [];
+    const seen = new Set();
+    const pathPattern = /assets\/(mv-[\da-f]{8}-[\da-f]{4}-[\da-f]{4}-[\da-f]{4}-[\da-f]{12}\.(?:png|jpg|gif|webp|bmp))/gi;
+    const history = [...visualUndo].reverse().concat([...visualRedo].reverse());
+    for (const text of [source.value, ...history.map((snapshot) => snapshot.markdown)]) {
+      for (const match of text.matchAll(pathPattern)) {
+        if (seen.has(match[1])) continue;
+        seen.add(match[1]);
+        references.push(match[1]);
+        if (references.length === 10000) return references;
+      }
+    }
+    return references;
+  }
+
   async function saveDraft(saveAs = false) {
-    if (!active || saving || (!saveAs && !dirty && documentId) || !window.desktop?.saveMarkdownFile) return;
+    if (!active || saving || pictureBusy || (!saveAs && !dirty && documentId) || !window.desktop?.saveMarkdownFile) return;
     const snapshot = source.value;
     const generation = documentGeneration;
+    const imageReferences = saveAs || !documentId ? managedImageReferences() : [];
     saveError.hidden = true;
+    pictureErrorVisible = false;
     saving = true;
     updateDirty();
+    updateTools();
     try {
-      const result = await window.desktop.saveMarkdownFile(documentId, snapshot, saveAs);
+      const result = await window.desktop.saveMarkdownFile(documentId, snapshot, saveAs, imageReferences);
       if (generation !== documentGeneration || result?.status === 'canceled') return;
       if (result?.status !== 'saved') {
         const explanation = interfaceText('Could not save the draft. Your edits are still open.');
@@ -902,7 +954,7 @@
       saved = true;
       document.title = fileName;
       if (!active || imageBase !== previousImageBase) showDraftInReader();
-      if (active && imageBase !== previousImageBase) {
+      if (active) {
         reader.hidden = true;
         previewSource = null;
         updatePreview(false);
@@ -915,6 +967,10 @@
     } finally {
       saving = false;
       updateDirty();
+      updateTools();
+      if (generation !== documentGeneration) {
+        void Promise.resolve(window.desktop?.clearStagedImages?.()).catch(() => {});
+      }
       window.__markdownVisionProcessOpenQueue?.();
     }
   }
@@ -1277,6 +1333,8 @@
             const markdown = raw.text.slice(start, end);
             const emphasisOnly = cell.querySelector(cellEmphasis)
               && [...cell.querySelectorAll('*')].every((node) => node.matches(cellEmphasis + ',br') && !node.attributes.length);
+            const imageMarkup = cell.querySelector('img')
+              && [...cell.childNodes].every(supportedImageCellNode);
             const checkedMarkdown = emphasisOnly ? markdown.replace(/<\/?(?:strong|em|b|i)>/gi, '') : markdown;
             const sourceOnly = needsMarkdown(checkedMarkdown, referenceLabels, true);
             cell.title = interfaceText(sourceOnly ? 'Edit this cell in Markdown' : 'Edit table cell');
@@ -1290,7 +1348,7 @@
                 : 'This cell uses Markdown references. Edit this cell in Markdown.';
             }
             cell.dataset.tableStructure = tableStructure;
-            if (!sourceOnly && (emphasisOnly || [...cell.childNodes].every((child) =>
+            if (!sourceOnly && (emphasisOnly || imageMarkup || [...cell.childNodes].every((child) =>
               child.nodeType === Node.TEXT_NODE || child.nodeName === 'BR'))) {
               const parts = [...markdown.matchAll(/<br[ \t]*\/?>|\\([\\\x60*_[\]{}()#+\-.!|<>~&])|&(?:#[0-9]{1,7}|#x[0-9a-f]{1,6}|[a-z][a-z0-9]*);|[\s\S]/gi)];
               const decoded = parts.map(([raw, escaped]) => {
@@ -1307,7 +1365,7 @@
               if (emphasisOnly || (safe && visible === renderedCellText(cell))) {
                 const index = editableCells.length;
                 const entry = { index, start: raw.start + start, length: markdown.length };
-                if (emphasisOnly) entry.markup = cell.innerHTML;
+                if (emphasisOnly || imageMarkup) entry.markup = cell.innerHTML;
                 else {
                   entry.text = visible;
                   entry.positions = parts.flatMap((part, index) => [part.index, ...Array(decoded[index].length - 1).fill(null)]);
@@ -2421,6 +2479,14 @@
       event.preventDefault();
       const data = Object.fromEntries(new FormData(form));
       const patch = source.value === snapshot ? apply(data, data.operation || 'save') : 'The Markdown changed. Reopen this editor to try again.';
+      if (patch?.replaceImage instanceof HTMLImageElement) {
+        editDialog.close();
+        pictureTarget = patch.replaceImage;
+        pictureRange = null;
+        pictureGeneration = documentGeneration;
+        pictureFile.click();
+        return;
+      }
       if (typeof patch === 'string') {
         error.textContent = interfaceText(patch);
         error.hidden = false;
@@ -2694,15 +2760,17 @@
   }
 
   function editVisualAsset(span, target) {
-    if (target.closest('code') || span.node.classList.contains('visual-protected-block')) return;
+    if (target.closest('code') || (span.node.classList.contains('visual-protected-block')
+        && !target.closest('[data-direct-table-cell]'))) return;
     const nodes = [...span.node.querySelectorAll('a,img')].filter((node) => !node.matches('img') || !node.closest('a'));
     const assets = window.markdownVisionReader.readInlineAssets(span.text);
     const item = assets[nodes.indexOf(target.closest('a') || target)];
     if (!item || nodes.length !== assets.length || nodes.some((node, index) => {
       const { type, url, imageUrl } = assets[index];
-      if (type === 'image') return !node.matches('img') || node.getAttribute('src') !== url;
+      if (type === 'image') return !node.matches('img')
+        || window.markdownVisionReader.imageMarkdownUrl(node.getAttribute('src')) !== url;
       return !node.matches('a') || node.getAttribute('href') !== url
-        || (type === 'linked-image' && node.querySelector('img')?.getAttribute('src') !== imageUrl);
+        || (type === 'linked-image' && window.markdownVisionReader.imageMarkdownUrl(node.querySelector('img')?.getAttribute('src')) !== imageUrl);
     })) {
       focusSource(span);
       return;
@@ -2712,15 +2780,21 @@
     const fields = [['label', isImage ? 'Alt text' : 'Link text (Markdown)', item.label]];
     if (linked) fields.push(['imageUrl', 'Image URL', item.imageUrl]);
     fields.push(['url', linked ? 'Link URL' : 'URL', item.url]);
-    showVisualEdit(linked ? 'Edit linked image' : isImage ? 'Edit image' : 'Edit link', fields, (data) => {
+    showVisualEdit(linked ? 'Edit linked image' : isImage ? 'Edit image' : 'Edit link', fields, (data, action) => {
+      if (isImage && action === 'replace-image') return { replaceImage: target.matches('img') ? target : target.querySelector('img') };
+      if (isImage && action === 'remove') return [span.start + item.start, span.start + item.end, ''];
       if ((!isImage && !data.label.trim()) || data.label.includes(']')) return 'Enter text without a closing bracket.';
       const url = data.url.trim();
       const imageUrl = linked ? data.imageUrl.trim() : url;
       const validUrl = (value) => /^https?:\/\/[^\s()<>"\\]+$/.test(value);
-      if (!validUrl(url) || !validUrl(imageUrl)) return 'Enter an HTTP or HTTPS URL without spaces or parentheses.';
+      const keptLocalImage = (value, original) => value === original && /^assets\/mv-[a-f0-9-]+\.(?:png|jpg|gif|webp|bmp)$/.test(value);
+      if ((!validUrl(url) && !(isImage && !linked && keptLocalImage(url, item.url)))
+          || (!validUrl(imageUrl) && !(linked && keptLocalImage(imageUrl, item.imageUrl)))) {
+        return 'Enter an HTTP or HTTPS URL without spaces or parentheses.';
+      }
       const asset = (isImage ? '!' : '') + '[' + data.label + '](' + imageUrl + ')';
       return [span.start + item.start, span.start + item.end, linked ? '[' + asset + '](' + url + ')' : asset];
-    });
+    }, isImage ? [['replace-image', 'Insert picture'], ['remove', 'Remove image']] : []);
   }
 
   function runVisualEdit(target, event) {
@@ -2757,12 +2831,12 @@
       case 'footnote-text': editVisualFootnote(span, index); break;
       case 'task': toggleVisualTask(span, index); break;
       default:
-        if (!control.closest('table')) editVisualAsset(span, control);
+        if (!control.closest('table') || control.matches('a,img')) editVisualAsset(span, control);
     }
   }
 
   function syncVisualDraft() {
-    if (!active || !preview.isContentEditable) return;
+    if (!active || !preview.isContentEditable) return false;
     clearTimeout(previewTimer);
     const intact = new Set([...preview.children]
       .filter((node) => node.contentEditable === 'false')
@@ -2773,7 +2847,7 @@
       restoreCodeEditors();
       const restored = preview.querySelector('[data-visual-block="' + missing[0] + '"]');
       if (restored) showRestriction(restored);
-      return;
+      return false;
     }
     const onBaseline = visualBaseline?.html === preview.innerHTML
       && ![...preview.querySelectorAll('.visual-code-editor')].some((field) => {
@@ -2786,6 +2860,7 @@
     if (markdown !== source.value) source.value = markdown;
     previewSource = source.value;
     updateDirty();
+    return true;
   }
 
   function updateCursor() {
@@ -3168,9 +3243,14 @@
     return cell?.hasAttribute('data-direct-table-cell') && cell === tableCellAt(range.endContainer) ? cell : null;
   }
 
+  function directEditableTableCell(range) {
+    const cell = range && tableCellAt(range.startContainer);
+    return cell?.hasAttribute('data-direct-table-cell') && cell === tableCellAt(range.endContainer) ? cell : null;
+  }
+
   function visualRange() {
     const range = currentVisualRange();
-    if (tableFormatCell(range)) return range;
+    if (tableFormatCell(range) || directEditableTableCell(range)) return range;
     return protectedEditTarget(null, range) ? null : range;
   }
 
@@ -3242,6 +3322,7 @@
     return {
       html,
       markdown: source.value,
+      imageBase,
       blocks: visualBlocks,
       ranges: visualRanges,
       origins: visualCodeOrigins,
@@ -3260,6 +3341,58 @@
       anchor: point(selection.anchorNode, selection.anchorOffset),
       focus: point(selection.focusNode, selection.focusOffset)
     };
+  }
+
+  function rebaseSnapshotImages(root, sourceImageBase) {
+    for (const image of root.querySelectorAll('img')) {
+      const path = window.markdownVisionReader.imageMarkdownUrl(image.getAttribute('src'), sourceImageBase);
+      image.setAttribute('src', window.markdownVisionReader.resolveImage(path));
+    }
+  }
+
+  function rebaseSnapshotHtml(html, sourceImageBase) {
+    const template = document.createElement('template');
+    template.innerHTML = html || '';
+    rebaseSnapshotImages(template.content, sourceImageBase);
+    return template.innerHTML;
+  }
+
+  function restoreVisualSnapshot(snapshot) {
+    preview.innerHTML = rebaseSnapshotHtml(snapshot.html, snapshot.imageBase);
+    source.value = snapshot.markdown;
+    previewSource = source.value;
+    lastVisualHtml = preview.innerHTML;
+    visualBlocks = new Map([...snapshot.blocks].flatMap(([id, block]) => {
+      const node = [...preview.children].find((element) => element.dataset.visualBlock === id);
+      return node ? [[id, { ...block, html: rebaseSnapshotHtml(block.html, snapshot.imageBase), node }]] : [];
+    }));
+    visualRanges = snapshot.ranges;
+    visualCodeOrigins = new Map([...snapshot.origins].map(([id, origin]) => {
+      const block = origin.block.cloneNode(true);
+      rebaseSnapshotImages(block, snapshot.imageBase);
+      return [id, { ...origin, block }];
+    }));
+    visualBaseline = { ...snapshot.baseline, html: rebaseSnapshotHtml(snapshot.baseline.html, snapshot.imageBase) };
+    restoreCodeEditors();
+    const caret = snapshot.codeSelection;
+    const field = caret && preview.querySelector('[data-visual-block="' + caret.id + '"] .visual-code-editor');
+    if (field) {
+      field.focus({ preventScroll: true });
+      field.setSelectionRange(caret.start, caret.end, caret.direction);
+      field.scrollTop = caret.top;
+      field.scrollLeft = caret.left;
+    } else if (snapshot.cellSelection) {
+      const { block, index, anchor, focus } = snapshot.cellSelection;
+      const cell = preview.querySelector(`[data-visual-block="${block}"] [data-direct-table-cell="${index}"]`);
+      if (cell) {
+        cell.focus({ preventScroll: true });
+        selectTextOffsets(cell, Math.min(anchor, focus), Math.max(anchor, focus), anchor > focus);
+      }
+    } else {
+      preview.focus({ preventScroll: true });
+      selectTextOffsets(preview, Math.min(snapshot.anchor, snapshot.focus), Math.max(snapshot.anchor, snapshot.focus),
+        snapshot.anchor > snapshot.focus);
+    }
   }
 
   function rememberVisualChange(before, inputType = '') {
@@ -3307,34 +3440,7 @@
     if (!snapshot) return;
     hideRestriction();
     to.push(visualSnapshot());
-    preview.innerHTML = snapshot.html;
-    source.value = snapshot.markdown;
-    previewSource = source.value;
-    lastVisualHtml = snapshot.html;
-    visualBlocks = snapshot.blocks;
-    visualRanges = snapshot.ranges;
-    visualCodeOrigins = snapshot.origins;
-    visualBaseline = snapshot.baseline;
-    restoreCodeEditors();
-    const caret = snapshot.codeSelection;
-    const field = caret && preview.querySelector('[data-visual-block="' + caret.id + '"] .visual-code-editor');
-    if (field) {
-      field.focus({ preventScroll: true });
-      field.setSelectionRange(caret.start, caret.end, caret.direction);
-      field.scrollTop = caret.top;
-      field.scrollLeft = caret.left;
-    } else if (snapshot.cellSelection) {
-      const { block, index, anchor, focus } = snapshot.cellSelection;
-      const cell = preview.querySelector(`[data-visual-block="${block}"] [data-direct-table-cell="${index}"]`);
-      if (cell) {
-        cell.focus({ preventScroll: true });
-        selectTextOffsets(cell, Math.min(anchor, focus), Math.max(anchor, focus), anchor > focus);
-      }
-    } else {
-      preview.focus({ preventScroll: true });
-      selectTextOffsets(preview, Math.min(snapshot.anchor, snapshot.focus), Math.max(snapshot.anchor, snapshot.focus),
-        snapshot.anchor > snapshot.focus);
-    }
+    restoreVisualSnapshot(snapshot);
     lastTyping = null;
     updateDirty();
     updateTools();
@@ -3599,6 +3705,12 @@
         } else button.removeAttribute('aria-pressed');
       }
     }
+    const targetCell = pictureTarget?.isConnected ? tableCellAt(pictureTarget) : null;
+    const canReplacePictureTarget = pictureTarget?.isConnected
+      && (targetCell?.hasAttribute('data-direct-table-cell') || !protectedEditTarget(pictureTarget, null));
+    const canInsertPictureRange = range && acceptablePictureRange(range);
+    pictureButton.disabled = !window.desktop?.stageImage || editingSurface !== preview || !preview.isContentEditable
+      || saving || pictureBusy || inCode || (!canInsertPictureRange && !canReplacePictureTarget);
     $('#editorCursor').hidden = editingSurface === preview;
   }
 
@@ -3839,6 +3951,155 @@
   tools.addEventListener('mousedown', (event) => {
     if (event.target.closest('button')) event.preventDefault();
   });
+  pictureButton.hidden = !window.desktop?.stageImage;
+  function pictureError() {
+    saveError.textContent = interfaceText('Could not save the draft. Your edits are still open.');
+    saveError.hidden = false;
+    pictureErrorVisible = true;
+  }
+  function pictureExtension(bytes) {
+    const starts = (signature) => signature.every((byte, index) => bytes[index] === byte);
+    if (starts([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])) return 'png';
+    if (starts([0xff, 0xd8, 0xff])) return 'jpg';
+    if (starts([0x47, 0x49, 0x46, 0x38, 0x37, 0x61]) || starts([0x47, 0x49, 0x46, 0x38, 0x39, 0x61])) return 'gif';
+    if (bytes.length >= 12 && starts([0x52, 0x49, 0x46, 0x46])
+        && bytes[8] === 0x57 && bytes[9] === 0x45 && bytes[10] === 0x42 && bytes[11] === 0x50) return 'webp';
+    if (starts([0x42, 0x4d])) return 'bmp';
+    return '';
+  }
+  function imageUuid() {
+    if (crypto.randomUUID) return crypto.randomUUID();
+    const bytes = crypto.getRandomValues(new Uint8Array(16));
+    bytes[6] = (bytes[6] & 0x0f) | 0x40;
+    bytes[8] = (bytes[8] & 0x3f) | 0x80;
+    const hex = [...bytes].map((byte) => byte.toString(16).padStart(2, '0')).join('');
+    return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
+  }
+  function acceptablePictureRange(range) {
+    if (!range || !preview.contains(range.startContainer) || !preview.contains(range.endContainer)
+        || (!directEditableTableCell(range) && protectedEditTarget(null, range))) return false;
+    const elementFor = (node) => node.nodeType === Node.ELEMENT_NODE ? node : node.parentElement;
+    const start = elementFor(range.startContainer);
+    const end = elementFor(range.endContainer);
+    if (start?.closest('pre,code,.visual-code-editor') || end?.closest('pre,code,.visual-code-editor')) return false;
+    const startBlock = start?.closest('[data-visual-block]');
+    const endBlock = end?.closest('[data-visual-block]');
+    return startBlock === endBlock;
+  }
+  async function insertPicture(file, range, target, generation) {
+    if (!file || !window.desktop?.stageImage || generation !== documentGeneration
+        || editingSurface !== preview || !preview.isContentEditable || saving || pictureBusy) return;
+    if (target) {
+      const cell = tableCellAt(target);
+      if (!target.isConnected || !preview.contains(target) || target.closest('pre,code')
+          || (!cell?.hasAttribute('data-direct-table-cell') && protectedEditTarget(target))) return;
+    } else if (!acceptablePictureRange(range)) return;
+    if (!file.size || file.size > 25 * 1024 * 1024) { pictureError(); return; }
+    const sourceSnapshot = source.value;
+    const previewSnapshot = preview.innerHTML;
+    const pictureContextCurrent = () => generation === documentGeneration && source.value === sourceSnapshot
+      && preview.innerHTML === previewSnapshot && editingSurface === preview && preview.isContentEditable && !saving;
+    if (pictureErrorVisible) {
+      saveError.hidden = true;
+      pictureErrorVisible = false;
+    }
+    pictureBusy = true;
+    let stagedName = null;
+    let inserted = false;
+    updateDirty();
+    updateTools();
+    try {
+      const bytes = new Uint8Array(await file.arrayBuffer());
+      const extension = pictureExtension(bytes);
+      if (!extension || !pictureContextCurrent()
+          || (target ? !target.isConnected : !acceptablePictureRange(range))) {
+        if (!extension) pictureError();
+        return;
+      }
+      const validationUrl = URL.createObjectURL(file);
+      let validationTimeout;
+      try {
+        const probe = new Image();
+        await Promise.race([new Promise((resolve, reject) => {
+          probe.onload = resolve;
+          probe.onerror = () => reject(new Error('The selected file is not a readable picture.'));
+          probe.src = validationUrl;
+        }), new Promise((_, reject) => {
+          validationTimeout = setTimeout(() => reject(new Error('Picture decoding timed out.')), 15000);
+        })]);
+        if (!probe.naturalWidth || !probe.naturalHeight || probe.naturalWidth * probe.naturalHeight > 50_000_000) {
+          throw new Error('Invalid image dimensions.');
+        }
+      } finally {
+        clearTimeout(validationTimeout);
+        URL.revokeObjectURL(validationUrl);
+      }
+      if (!pictureContextCurrent()
+          || (target ? !target.isConnected : !acceptablePictureRange(range))) return;
+      const name = `mv-${imageUuid()}.${extension}`;
+      const path = `assets/${name}`;
+      stagedName = name;
+      const result = await window.desktop.stageImage(name, bytes);
+      if (result === false) { pictureError(); return; }
+      if (!pictureContextCurrent()
+          || (target ? !target.isConnected : !acceptablePictureRange(range))) {
+        return;
+      }
+      window.markdownVisionReader.stageImagePreview(path, file);
+      if (target) {
+        range = document.createRange();
+        range.selectNode(target);
+      }
+      const selection = window.getSelection();
+      selection.removeAllRanges();
+      selection.addRange(range);
+      const before = visualSnapshot();
+      const image = document.createElement('img');
+      image.src = window.markdownVisionReader.resolveImage(path);
+      image.alt = target ? target.alt : file.name.replace(/\.[^.]+$/, '').replace(/[\r\n\t]/g, ' ').trim();
+      if (target) {
+        target.replaceWith(image);
+        range = document.createRange();
+        range.setStartAfter(image);
+        range.collapse(true);
+      } else {
+        range.deleteContents();
+        range.insertNode(image);
+        range.setStartAfter(image);
+        range.collapse(true);
+      }
+      selection.removeAllRanges();
+      selection.addRange(range);
+      if (!syncVisualDraft() || !source.value.includes(name)) {
+        restoreVisualSnapshot(before);
+        pictureError();
+        return;
+      }
+      rememberVisualChange(before);
+      pictureTarget = null;
+      inserted = true;
+    } finally {
+      if (stagedName && !inserted) {
+        window.markdownVisionReader.discardStagedImagePreview(`assets/${stagedName}`);
+        try { await window.desktop.discardStagedImage?.(stagedName); } catch { /* Best-effort cleanup of an abandoned image. */ }
+      }
+      pictureBusy = false;
+      updateDirty();
+      updateTools();
+    }
+  }
+  pictureButton.addEventListener('click', () => {
+    pictureTarget = pictureTarget?.isConnected ? pictureTarget : null;
+    pictureRange = pictureTarget ? null : visualRange()?.cloneRange() || null;
+    if (!pictureTarget && !acceptablePictureRange(pictureRange)) return;
+    pictureGeneration = documentGeneration;
+    pictureFile.click();
+  });
+  pictureFile.addEventListener('change', () => {
+    const file = pictureFile.files[0];
+    pictureFile.value = '';
+    void insertPicture(file, pictureRange, pictureTarget, pictureGeneration).catch(pictureError);
+  });
   tools.addEventListener('click', (event) => {
     const command = event.target.closest('[data-command]')?.dataset.command;
     if (command) runCommand(command);
@@ -4025,6 +4286,12 @@
   });
   preview.addEventListener('paste', (event) => {
     if (event.target.matches('.visual-code-editor')) return;
+    const image = [...event.clipboardData.items].find((item) => item.kind === 'file' && item.type.startsWith('image/'))?.getAsFile();
+    if (image && !saving && window.desktop?.stageImage && editingSurface === preview && preview.isContentEditable) {
+      event.preventDefault();
+      void insertPicture(image, visualRange()?.cloneRange(), null, documentGeneration).catch(pictureError);
+      return;
+    }
     event.preventDefault();
     visualInput = visualSnapshot(lastVisualHtml);
     const text = event.clipboardData.getData('text/plain');
@@ -4032,15 +4299,43 @@
       ? text.replace(/[\r\n]+/g, ' ') : text);
     visualInput = null;
   });
+  preview.addEventListener('dragover', (event) => {
+    if ([...(event.dataTransfer?.items || [])].some((item) => item.kind === 'file' && item.type.startsWith('image/'))) {
+      event.preventDefault();
+    }
+  });
   preview.addEventListener('drop', (event) => {
-    if (!event.target.matches('.visual-code-editor')) event.preventDefault();
+    if (event.target.matches('.visual-code-editor') && event.dataTransfer.files.length) {
+      event.preventDefault();
+      return;
+    }
+    if (!event.target.matches('.visual-code-editor')) {
+      event.preventDefault();
+      const file = [...event.dataTransfer.files].find((item) => item.type.startsWith('image/'));
+      const position = document.caretPositionFromPoint?.(event.clientX, event.clientY);
+      const range = document.caretRangeFromPoint?.(event.clientX, event.clientY)
+        || (position && document.createRange());
+      if (range && position) range.setStart(position.offsetNode, position.offset);
+      if (range) range.collapse(true);
+      if (file && range && !saving && editingSurface === preview && preview.isContentEditable && window.desktop?.stageImage) {
+        void insertPicture(file, range, null, documentGeneration).catch(pictureError);
+      }
+    }
   });
   preview.addEventListener('click', (event) => {
+    const clickedImage = event.target.closest('img');
+    pictureTarget = clickedImage || null;
+    if (active && editingSurface === preview) updateTools();
     if (event.target.matches('.visual-code-editor[data-json]') && event.target !== jsonField) {
       selectJsonField(event.target);
     }
     if (event.target.closest('[data-direct-table-cell]')) {
       hideRestriction();
+      const asset = event.target.closest('a,img');
+      if (asset) {
+        event.preventDefault();
+        runVisualEdit(event.target, event);
+      }
       return;
     }
     if (event.target.closest('[data-editable-list-link]')) {
@@ -4096,11 +4391,16 @@
     if (!showingDraft) readerPosition = null;
     fileName = event.detail.name;
     if (showingDraft) return;
+    window.markdownVisionReader.clearStagedImagePreviews?.();
+    if (!saving) void Promise.resolve(window.desktop?.clearStagedImages?.()).catch(() => {});
     documentId = event.detail.documentId || null;
     imageBase = event.detail.imageBase || '';
     documentGeneration += 1;
+    pictureTarget = null;
+    pictureRange = null;
     saved = false;
     saveError.hidden = true;
+    pictureErrorVisible = false;
     source.value = event.detail.content;
     original = source.value;
     previewSource = null;

@@ -67,7 +67,7 @@ const installerTerminologyKeys = new Set([
 const previewInterfaceSources = [
   'Markdown formatting', 'Undo', 'Redo', 'Bold (Ctrl+B)', 'Bold', 'Italic (Ctrl+I)', 'Italic',
   'Strikethrough', 'Cycle heading level (H1–H6, then normal text)', 'Cycle heading level',
-  'Bulleted list', 'Task list', 'Numbered list', 'Quote', 'Inline code', 'Code block', 'Link', 'Insert table',
+  'Bulleted list', 'Task list', 'Numbered list', 'Quote', 'Inline code', 'Code block', 'Link', 'Insert table', 'Insert picture',
   'Edit Markdown', 'Return to reader', 'New Markdown file (Ctrl+N)', 'New Markdown file', 'Open Markdown file',
   'Print (Ctrl+P)', 'Print document', 'Switch to dark mode', 'Switch to light mode', 'About Markdown Vision',
   'Markdown editor', 'Editor view', 'Markdown', 'Markdown left, Visual right', 'Split ↔',

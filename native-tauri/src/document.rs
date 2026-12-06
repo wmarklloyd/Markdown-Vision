@@ -8,11 +8,39 @@ pub struct Documents {
     sequence: u64,
     initial_consumed: bool,
     pending: VecDeque<PathBuf>,
+    staged_images: Vec<(String, Vec<u8>)>,
 }
 
-pub fn current_path(documents: &Documents, document_id: Option<&str>) -> Option<PathBuf> {
-    documents.current.as_ref().filter(|document| Some(document.id.as_str()) == document_id)
-        .map(|document| document.path.clone())
+#[tauri::command]
+pub fn stage_image(state: State<'_, Mutex<Documents>>, name: String, bytes: Vec<u8>) -> Result<(), String> {
+    if !crate::image_assets::valid_image(&name, &bytes) {
+        return Err("The save request could not be completed.".into());
+    }
+    let mut documents = state.lock().map_err(|e| e.to_string())?;
+    if let Some((_, existing)) = documents.staged_images.iter().find(|(entry, _)| entry == &name) {
+        return if *existing == bytes { Ok(()) } else { Err("The save request could not be completed.".into()) };
+    }
+    let staged_size: usize = documents.staged_images.iter().map(|(_, image)| image.len()).sum();
+    if staged_size.saturating_add(bytes.len()) > 100 * 1024 * 1024 {
+        return Err("The save request could not be completed.".into());
+    }
+    documents.staged_images.push((name, bytes));
+    Ok(())
+}
+
+#[tauri::command]
+pub fn clear_staged_images(state: State<'_, Mutex<Documents>>) -> Result<(), String> {
+    state.lock().map_err(|e| e.to_string())?.staged_images.clear();
+    Ok(())
+}
+
+#[tauri::command]
+pub fn discard_staged_image(state: State<'_, Mutex<Documents>>, name: String) -> Result<(), String> {
+    if !crate::image_assets::valid_name(&name) {
+        return Err("The save request could not be completed.".into());
+    }
+    state.lock().map_err(|e| e.to_string())?.staged_images.retain(|(entry, _)| entry != &name);
+    Ok(())
 }
 
 struct OpenDocument {
@@ -70,6 +98,7 @@ fn register_document(documents: &mut Documents, mut document: OpenDocument, cont
 
 fn open_path(documents: &mut Documents, path: PathBuf) -> Result<Value, String> {
     let (document, content) = read_document(path)?;
+    documents.staged_images.clear();
     Ok(register_document(documents, document, content))
 }
 
@@ -82,6 +111,7 @@ async fn read_and_register(
         .await.map_err(|_| "Markdown Vision could not read this file.".to_string())??;
     let mut documents = state.lock().map_err(|error| error.to_string())?;
     if documents.sequence != sequence { return Ok(None); }
+    documents.staged_images.clear();
     Ok(Some(register_document(&mut documents, document, content)))
 }
 
@@ -206,15 +236,15 @@ pub async fn open_document(state: State<'_, Mutex<Documents>>, labels: Option<Va
 }
 
 #[tauri::command]
-pub fn save_document(state: State<'_, Mutex<Documents>>, document_id: Option<String>, content: String, save_as: bool, labels: Option<Value>) -> Value {
-    match save_impl(state, document_id, content, save_as, &labels) {
+pub fn save_document(state: State<'_, Mutex<Documents>>, document_id: Option<String>, content: String, save_as: bool, image_references: Vec<String>, labels: Option<Value>) -> Value {
+    match save_impl(state, document_id, content, save_as, image_references, &labels) {
         Ok(Some(result)) => result,
         Ok(None) => json!({ "status": "canceled" }),
         Err(message) => json!({ "status": "error", "message": message }),
     }
 }
 
-fn save_impl(state: State<'_, Mutex<Documents>>, document_id: Option<String>, content: String, save_as: bool, labels: &Option<Value>) -> Result<Option<Value>, String> {
+fn save_impl(state: State<'_, Mutex<Documents>>, document_id: Option<String>, content: String, save_as: bool, image_references: Vec<String>, labels: &Option<Value>) -> Result<Option<Value>, String> {
     let (choose, suggested_name) = {
         let documents = state.lock().map_err(|e| e.to_string())?;
         let current = current_for_save(&documents, document_id.as_deref(), save_as)?;
@@ -248,8 +278,65 @@ fn save_impl(state: State<'_, Mutex<Documents>>, document_id: Option<String>, co
     let ending = current.filter(|d| d.editable).map_or("\n", |d| d.ending);
     let bom = current.is_some_and(|d| d.editable && d.bom);
     let bytes = encode_content(&content, bom, ending);
-    replace_document(&path, &bytes, previous.as_deref())?;
-    let document = open_path(&mut documents, path)?;
+    let current_path = current.map(|document| document.path.clone());
+    let managed_images = crate::image_assets::referenced_images(&content);
+    let mut images_to_copy: Vec<String> = managed_images.iter().cloned().collect();
+    let mut seen_images = managed_images.clone();
+    if choose {
+        for name in image_references {
+            if crate::image_assets::valid_name(&name) && seen_images.insert(name.clone()) {
+                images_to_copy.push(name);
+            }
+        }
+        for (name, _) in &documents.staged_images {
+            if seen_images.insert(name.clone()) { images_to_copy.push(name.clone()); }
+        }
+        if let Some(source) = current_path.as_deref() {
+            for name in crate::image_assets::managed_images_in_document(source) {
+                if seen_images.insert(name.clone()) { images_to_copy.push(name); }
+            }
+        }
+    }
+    let mut created_images = Vec::new();
+    let mut preserved_image_bytes = 0usize;
+    for name in &images_to_copy {
+        let required = managed_images.contains(name);
+        let staged = documents.staged_images.iter().find(|(entry, _)| entry == name).map(|(_, image)| image.as_slice());
+        let copied = if staged.is_none() && choose {
+            current_path.as_deref().and_then(|source| crate::image_assets::read_managed_image(source, name))
+        } else { None };
+        let image = match (staged, copied.as_deref()) {
+            (Some(image), _) => Some(image),
+            (None, Some(image)) => Some(image),
+            (None, None) if choose && managed_images.contains(name) => {
+                for created in &created_images { let _ = fs::remove_file(created); }
+                return Err("The save request could not be completed.".into());
+            }
+            (None, None) => None,
+        };
+        let Some(image) = image else { continue };
+        if !required {
+            if preserved_image_bytes.saturating_add(image.len()) > 100 * 1024 * 1024 { continue; }
+            preserved_image_bytes += image.len();
+        }
+        match crate::image_assets::write_staged_image(&path, name, image) {
+            Ok(true) => created_images.push(path.parent().unwrap_or_else(|| std::path::Path::new(".")).join("assets").join(name)),
+            Ok(false) => {},
+            Err(_) => {
+                if required {
+                    for created in &created_images { let _ = fs::remove_file(created); }
+                    return Err("The save request could not be completed.".into());
+                }
+            }
+        }
+    }
+    if let Err(error) = replace_document(&path, &bytes, previous.as_deref()) {
+        for created in &created_images { let _ = fs::remove_file(created); }
+        return Err(error);
+    }
+    documents.staged_images.retain(|(name, _)| !managed_images.contains(name));
+    let (document, saved_content) = read_document(path)?;
+    let document = register_document(&mut documents, document, saved_content);
     Ok(Some(json!({ "status": "saved", "documentId": document["documentId"],
         "name": document["name"], "imageBase": document["imageBase"] })))
 }

@@ -119,8 +119,11 @@
       }
     },
     openMarkdownFile: () => invoke('open_document', { labels: fileDialogLabels() }),
-    saveMarkdownFile: (documentId, content, saveAs) =>
-      invoke('save_document', { documentId, content, saveAs, labels: fileDialogLabels() }),
+    stageImage: (name, bytes) => invoke('stage_image', { name, bytes: Array.from(bytes) }),
+    clearStagedImages: () => invoke('clear_staged_images'),
+    discardStagedImage: (name) => invoke('discard_staged_image', { name }),
+    saveMarkdownFile: (documentId, content, saveAs, imageReferences = []) =>
+      invoke('save_document', { documentId, content, saveAs, imageReferences, labels: fileDialogLabels() }),
     onOpenDocument: (callback) => {
       openCallback = callback;
       window.addEventListener('load', () => setTimeout(window.__markdownVisionProcessOpenQueue, 0), { once: true });

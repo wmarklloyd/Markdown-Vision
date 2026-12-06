@@ -9,15 +9,15 @@ if errorlevel 1 exit /b %errorlevel%
 set "ARCH=%~2"
 if "%ARCH%"=="" set "ARCH=x64"
 if /I not "%ARCH%"=="x64" if /I not "%ARCH%"=="arm64" exit /b 1
-set "OUT_NAME=MarkdownVision-Native-Editor-2.8.49"
-if /I "%ARCH%"=="arm64" set "OUT_NAME=MarkdownVision-Native-Editor-2.8.49-arm64"
+set "OUT_NAME=MarkdownVision-Native-Editor-2.8.50"
+if /I "%ARCH%"=="arm64" set "OUT_NAME=MarkdownVision-Native-Editor-2.8.50-arm64"
 if not "%~1"=="" set "OUT_NAME=%~1"
 set "OUT=%ROOT%\dist\%OUT_NAME%"
 set "TEST_DEFINE="
 if /I "%~3"=="isolated-test" (
   if "%~1"=="" exit /b 1
-  if /I "%OUT_NAME%"=="MarkdownVision-Native-Editor-2.8.49" exit /b 1
-  if /I "%OUT_NAME%"=="MarkdownVision-Native-Editor-2.8.49-arm64" exit /b 1
+  if /I "%OUT_NAME%"=="MarkdownVision-Native-Editor-2.8.50" exit /b 1
+  if /I "%OUT_NAME%"=="MarkdownVision-Native-Editor-2.8.50-arm64" exit /b 1
   set "TEST_DEFINE=/DMARKDOWN_VISION_ISOLATED_TEST"
 )
 set "WV2=%USERPROFILE%\.nuget\packages\microsoft.web.webview2\1.0.3537.50\build\native"
@@ -79,8 +79,8 @@ if errorlevel 1 exit /b %errorlevel%
 if not exist "%OUT%\web\fonts\libertinus" mkdir "%OUT%\web\fonts\libertinus"
 copy /y "%ROOT%\src\web\fonts\libertinus\*" "%OUT%\web\fonts\libertinus\" >nul
 if errorlevel 1 exit /b %errorlevel%
-if not exist "%OUT%\web\fonts\jaspara" mkdir "%OUT%\web\fonts\jaspara"
-copy /y "%ROOT%\src\web\fonts\jaspara\*" "%OUT%\web\fonts\jaspara\" >nul
+if not exist "%OUT%\web\fonts\arboryx" mkdir "%OUT%\web\fonts\arboryx"
+copy /y "%ROOT%\src\web\fonts\arboryx\*" "%OUT%\web\fonts\arboryx\" >nul
 if errorlevel 1 exit /b %errorlevel%
 if not exist "%OUT%\web\fonts\noto-cjk" mkdir "%OUT%\web\fonts\noto-cjk"
 copy /y "%ROOT%\src\web\fonts\noto-cjk\OFL.txt" "%OUT%\web\fonts\noto-cjk\OFL.txt" >nul
@@ -89,7 +89,7 @@ copy /y "%ROOT%\src\web\fonts\noto-cjk\README.md" "%OUT%\web\fonts\noto-cjk\READ
 if errorlevel 1 exit /b %errorlevel%
 
 set "ARCHIVE=%ROOT%\dist\%OUT_NAME%-win-%ARCH%.zip"
-if /I "%ARCH%"=="arm64" if /I "%OUT_NAME%"=="MarkdownVision-Native-Editor-2.8.49-arm64" set "ARCHIVE=%ROOT%\dist\MarkdownVision-Native-Editor-2.8.49-win-arm64.zip"
+if /I "%ARCH%"=="arm64" if /I "%OUT_NAME%"=="MarkdownVision-Native-Editor-2.8.50-arm64" set "ARCHIVE=%ROOT%\dist\MarkdownVision-Native-Editor-2.8.50-win-arm64.zip"
 if exist "%ARCHIVE%" del "%ARCHIVE%"
 powershell.exe -NoProfile -NonInteractive -Command ^
   "Compress-Archive -Path '%OUT%\Markdown-Vision.exe' -DestinationPath '%ARCHIVE%' -CompressionLevel Optimal"

@@ -10,7 +10,7 @@ const detachedLaunchFlag = '--markdown-vision-detached';
 const initialDocuments = new Map();
 const startupDocumentPath = getDocumentPath();
 const preferencesPath = path.join(app.getPath('appData'), 'Markdown Vision', 'preferences.json');
-const defaultPreferences = { theme: 'dark', font: 'Libertinus Serif', monoFont: 'Libertinus Mono', size: 'auto', line: '1.75', width: 'auto', language: 'system' };
+const defaultPreferences = { theme: 'dark', font: 'Arboryx', monoFont: 'Arboryx Mono', size: 'auto', line: '1.75', width: 'auto', language: 'system' };
 
 function getDocumentPath(argv = process.argv) {
   return argv

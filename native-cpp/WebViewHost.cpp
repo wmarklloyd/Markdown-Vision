@@ -6,17 +6,21 @@
 #include <shlobj.h>
 #include <urlmon.h>
 #include <bcrypt.h>
+#include <wincrypt.h>
+#pragma comment(lib, "crypt32.lib")
 #include <wrl.h>
 #include <WebView2.h>
 
 #include <algorithm>
 #include <filesystem>
 #include <fstream>
+#include <initializer_list>
 #include <limits>
 #include <memory>
 #include <optional>
 #include <string>
 #include <thread>
+#include <set>
 #include <vector>
 
 #include "EmbeddedWebAssets.h"
@@ -68,7 +72,127 @@ struct OpenDocument {
 };
 
 std::optional<OpenDocument> g_document;
+std::vector<std::pair<std::wstring, std::string>> g_stagedImages;
 std::wstring Lower(std::wstring value);
+bool ReadFileBytes(const std::wstring& path, std::string& bytes);
+
+bool IsManagedImageName(const std::wstring& name) {
+    const auto dot = name.rfind(L'.');
+    if (dot == std::wstring::npos || name.size() < 43 || name.substr(0, 3) != L"mv-") return false;
+    const auto extension = name.substr(dot + 1);
+    if (extension != L"png" && extension != L"jpg" && extension != L"gif" && extension != L"webp" && extension != L"bmp") return false;
+    if (dot != 39) return false;
+    for (size_t index = 0; index < 36; ++index) {
+        const wchar_t ch = name[index + 3];
+        if (index == 8 || index == 13 || index == 18 || index == 23) {
+            if (ch != L'-') return false;
+        } else if (!((ch >= L'0' && ch <= L'9') || (ch >= L'a' && ch <= L'f') || (ch >= L'A' && ch <= L'F'))) {
+            return false;
+        }
+    }
+    return true;
+}
+
+bool HasBytes(const std::string& bytes, std::initializer_list<unsigned char> signature) {
+    return bytes.size() >= signature.size() && std::equal(signature.begin(), signature.end(), bytes.begin(),
+        [](unsigned char expected, char actual) { return expected == static_cast<unsigned char>(actual); });
+}
+
+bool IsValidStagedImage(const std::wstring& name, const std::string& bytes) {
+    if (!IsManagedImageName(name) || bytes.empty() || bytes.size() > 25 * 1024 * 1024) return false;
+    const auto extension = name.substr(name.rfind(L'.') + 1);
+    if (extension == L"png") return HasBytes(bytes, {0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a});
+    if (extension == L"jpg") return HasBytes(bytes, {0xff, 0xd8, 0xff});
+    if (extension == L"gif") return HasBytes(bytes, {'G', 'I', 'F', '8'}) && bytes.size() >= 6 && (bytes[4] == '7' || bytes[4] == '9') && bytes[5] == 'a';
+    if (extension == L"webp") return bytes.size() >= 12 && bytes.compare(0, 4, "RIFF") == 0 && bytes.compare(8, 4, "WEBP") == 0;
+    return extension == L"bmp" && HasBytes(bytes, {'B', 'M'});
+}
+
+std::set<std::wstring> ReferencedManagedImages(const std::wstring& text) {
+    std::set<std::wstring> names;
+    size_t position = 0;
+    while ((position = text.find(L"assets/mv-", position)) != std::wstring::npos) {
+        const size_t start = position + 7;
+        size_t end = start;
+        while (end < text.size()) {
+            const wchar_t ch = text[end];
+            if (!((ch >= L'a' && ch <= L'z') || (ch >= L'A' && ch <= L'Z') ||
+                (ch >= L'0' && ch <= L'9') || ch == L'-' || ch == L'.')) break;
+            ++end;
+        }
+        const auto name = text.substr(start, end - start);
+        if (IsManagedImageName(name)) names.insert(name);
+        position = end > position ? end : position + 1;
+    }
+    return names;
+}
+
+bool ParseManagedImageReferences(const std::wstring& text, std::vector<std::wstring>& names) {
+    names.clear();
+    if (text.empty()) return true;
+    if (text.size() > 512 * 1024) return false;
+    std::set<std::wstring> seen;
+    size_t start = 0;
+    while (start <= text.size()) {
+        const size_t end = text.find(L',', start);
+        const auto name = text.substr(start, end == std::wstring::npos ? end : end - start);
+        if (!IsManagedImageName(name)) return false;
+        if (seen.insert(name).second) names.push_back(name);
+        if (names.size() > 10000) return false;
+        if (end == std::wstring::npos) break;
+        start = end + 1;
+    }
+    return true;
+}
+
+bool IsPathWithin(const std::filesystem::path& child, const std::filesystem::path& root) {
+    const auto relative = child.lexically_relative(root);
+    return !relative.empty() && !relative.is_absolute() && *relative.begin() != L"..";
+}
+
+std::optional<std::string> ReadManagedImage(const std::wstring& documentPath, const std::wstring& name) {
+    if (!IsManagedImageName(name)) return std::nullopt;
+    std::error_code error;
+    const auto root = std::filesystem::canonical(std::filesystem::path(documentPath).parent_path(), error);
+    if (error) return std::nullopt;
+    const auto assetDirectory = root / L"assets";
+    const auto assetDirectoryStatus = std::filesystem::symlink_status(assetDirectory, error);
+    if (error || std::filesystem::is_symlink(assetDirectoryStatus)) return std::nullopt;
+    const auto assets = std::filesystem::canonical(assetDirectory, error);
+    if (error || !IsPathWithin(assets, root)) return std::nullopt;
+    const auto candidate = assets / name;
+    const auto status = std::filesystem::symlink_status(candidate, error);
+    if (error || std::filesystem::is_symlink(status) || !std::filesystem::is_regular_file(status)) return std::nullopt;
+    const auto file = std::filesystem::canonical(candidate, error);
+    if (error || !IsPathWithin(file, assets)) return std::nullopt;
+    const auto size = std::filesystem::file_size(file, error);
+    if (error || size > 25 * 1024 * 1024) return std::nullopt;
+    std::string bytes;
+    if (!ReadFileBytes(file.wstring(), bytes) || !IsValidStagedImage(name, bytes)) return std::nullopt;
+    return bytes;
+}
+
+std::set<std::wstring> ManagedImagesInDocument(const std::wstring& documentPath) {
+    std::set<std::wstring> names;
+    std::error_code error;
+    const auto root = std::filesystem::canonical(std::filesystem::path(documentPath).parent_path(), error);
+    if (error) return names;
+    const auto unverifiedAssets = root / L"assets";
+    const auto status = std::filesystem::symlink_status(unverifiedAssets, error);
+    if (error || std::filesystem::is_symlink(status) || !std::filesystem::is_directory(status)) return names;
+    const auto assets = std::filesystem::canonical(unverifiedAssets, error);
+    if (error || !IsPathWithin(assets, root)) return names;
+    std::filesystem::directory_iterator entry(assets, error), end;
+    while (!error && entry != end) {
+        const auto itemStatus = entry->symlink_status(error);
+        if (!error && !std::filesystem::is_symlink(itemStatus) && std::filesystem::is_regular_file(itemStatus)) {
+            const auto name = entry->path().filename().wstring();
+            if (IsManagedImageName(name)) names.insert(name);
+        }
+        entry.increment(error);
+    }
+    return names;
+}
 
 std::wstring MapDocumentImages(const OpenDocument& document) {
     return L"https://markdownvision-images.invalid/" + document.id + L"/";
@@ -306,6 +430,7 @@ std::wstring DocumentJson(const std::wstring& path) {
     AppendJsonString(json, text);
     json.push_back(L'}');
     g_document = std::move(document);
+    g_stagedImages.clear();
     return json;
 }
 
@@ -466,7 +591,56 @@ std::wstring SaveError(const std::wstring& message) {
     return L"{\"status\":\"error\",\"message\":" + JsonString(message) + L"}";
 }
 
-std::wstring SaveDocument(const std::wstring& id, const std::wstring& text, bool saveAs) {
+void RemoveCreatedImages(const std::vector<std::filesystem::path>& paths) {
+    for (const auto& path : paths) DeleteFileW(path.c_str());
+}
+
+bool WriteManagedImage(const std::wstring& documentPath, const std::wstring& name, const std::string& bytes,
+    std::vector<std::filesystem::path>& created) {
+    if (!IsValidStagedImage(name, bytes)) return false;
+    std::error_code error;
+    const auto parent = std::filesystem::canonical(std::filesystem::path(documentPath).parent_path(), error);
+    if (error) return false;
+    const auto unverifiedFolder = parent / L"assets";
+    std::filesystem::create_directories(unverifiedFolder, error);
+    if (error) return false;
+    const auto folderStatus = std::filesystem::symlink_status(unverifiedFolder, error);
+    if (error || std::filesystem::is_symlink(folderStatus)) return false;
+    const auto folder = std::filesystem::canonical(unverifiedFolder, error);
+    if (error || !IsPathWithin(folder, parent)) return false;
+    const auto imagePath = folder / name;
+    HANDLE file = CreateFileW(imagePath.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_NEW, FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (file == INVALID_HANDLE_VALUE) {
+        const auto status = std::filesystem::symlink_status(imagePath, error);
+        if (error || std::filesystem::is_symlink(status) || !std::filesystem::is_regular_file(status)) return false;
+        const auto existingPath = std::filesystem::canonical(imagePath, error);
+        if (error || !IsPathWithin(existingPath, folder)) return false;
+        const auto size = std::filesystem::file_size(existingPath, error);
+        if (error || size > 25 * 1024 * 1024) return false;
+        std::ifstream existingFile(existingPath, std::ios::binary);
+        if (!existingFile) return false;
+        std::string existing;
+        char buffer[16384];
+        while (existingFile.read(buffer, sizeof(buffer)) || existingFile.gcount()) {
+            existing.append(buffer, static_cast<size_t>(existingFile.gcount()));
+            if (existing.size() > 25 * 1024 * 1024) return false;
+        }
+        return existingFile.eof() && !existingFile.bad() && existing == bytes;
+    }
+    DWORD written = 0;
+    const bool ok = WriteFile(file, bytes.data(), static_cast<DWORD>(bytes.size()), &written, nullptr)
+        && written == bytes.size() && FlushFileBuffers(file);
+    CloseHandle(file);
+    if (!ok) {
+        DeleteFileW(imagePath.c_str());
+        return false;
+    }
+    created.push_back(imagePath);
+    return true;
+}
+
+std::wstring SaveDocument(const std::wstring& id, const std::wstring& text, bool saveAs,
+    const std::vector<std::wstring>& imageReferences) {
     const OpenDocument* current = g_document && g_document->id == id ? &*g_document : nullptr;
     if (!id.empty() && !current && !saveAs) return SaveError(L"This document is no longer open. Reopen the file or use Save As.");
     const bool choosePath = saveAs || !current;
@@ -487,23 +661,84 @@ std::wstring SaveDocument(const std::wstring& id, const std::wstring& text, bool
     }
     if (!EncodeText(text, next.lineEnding, next.bom, next.bytes)) return SaveError(L"The draft could not be encoded as UTF-8.");
 
+    const auto managedImages = ReferencedManagedImages(text);
+    std::vector<std::wstring> imagesToCopy;
+    std::set<std::wstring> seenImages;
+    for (const auto& name : managedImages) {
+        imagesToCopy.push_back(name);
+        seenImages.insert(name);
+    }
+    if (choosePath) {
+        for (const auto& name : imageReferences) {
+            if (seenImages.insert(name).second) imagesToCopy.push_back(name);
+        }
+        for (const auto& entry : g_stagedImages) {
+            if (seenImages.insert(entry.first).second) imagesToCopy.push_back(entry.first);
+        }
+        if (current) {
+            const auto existingImages = ManagedImagesInDocument(current->path);
+            for (const auto& name : existingImages) {
+                if (seenImages.insert(name).second) imagesToCopy.push_back(name);
+            }
+        }
+    }
+    std::vector<std::filesystem::path> createdImages;
+    size_t preservedImageBytes = 0;
+    for (const auto& name : imagesToCopy) {
+        const bool required = managedImages.find(name) != managedImages.end();
+        const auto staged = std::find_if(g_stagedImages.begin(), g_stagedImages.end(),
+            [&](const auto& entry) { return entry.first == name; });
+        std::optional<std::string> copied;
+        const std::string* image = staged == g_stagedImages.end() ? nullptr : &staged->second;
+        if (!image && choosePath && current) {
+            copied = ReadManagedImage(current->path, name);
+            if (copied) image = &*copied;
+        }
+        if (!image) {
+            if (choosePath && managedImages.find(name) != managedImages.end()) {
+                RemoveCreatedImages(createdImages);
+                return SaveError(L"The save request could not be completed.");
+            }
+            continue;
+        }
+        if (!required) {
+            if (preservedImageBytes + image->size() > 100 * 1024 * 1024) continue;
+            preservedImageBytes += image->size();
+        }
+        if (!WriteManagedImage(next.path, name, *image, createdImages)) {
+            if (required) {
+                RemoveCreatedImages(createdImages);
+                return SaveError(L"The save request could not be completed.");
+            }
+        }
+    }
+
     std::string confirmed;
     const std::string* previous = !choosePath ? &current->bytes : nullptr;
     if (choosePath && GetFileAttributesW(next.path.c_str()) != INVALID_FILE_ATTRIBUTES) {
-        if (!ReadFileBytes(next.path, confirmed)) return SaveError(L"Windows could not read the selected destination.");
+        if (!ReadFileBytes(next.path, confirmed)) {
+            RemoveCreatedImages(createdImages);
+            return SaveError(L"Windows could not read the selected destination.");
+        }
         previous = &confirmed;
     }
     std::wstring recoveryPath;
     switch (ReplaceDocument(next.path, next.bytes, previous, recoveryPath)) {
     case FileWriteResult::changed:
+        RemoveCreatedImages(createdImages);
         return SaveError(L"The file changed on disk or is unavailable. Use Save As to keep your edits in a separate copy.");
     case FileWriteResult::error:
+        RemoveCreatedImages(createdImages);
         return SaveError(L"Windows could not save the file. Check that the file is writable, or use Save As.");
     case FileWriteResult::recovery:
+        RemoveCreatedImages(createdImages);
         return SaveError(L"Windows could not restore the original file during the save. The original is at " + recoveryPath);
     case FileWriteResult::saved:
         break;
     }
+    g_stagedImages.erase(std::remove_if(g_stagedImages.begin(), g_stagedImages.end(), [&](const auto& entry) {
+        return managedImages.find(entry.first) != managedImages.end();
+    }), g_stagedImages.end());
     next.id = choosePath ? std::to_wstring(++g_documentSequence) : current->id;
     const auto json = L"{\"status\":\"saved\",\"documentId\":" + JsonString(next.id) + L",\"name\":" +
         JsonString(std::filesystem::path(next.path).filename().wstring()) + L",\"imageBase\":" +
@@ -669,16 +904,48 @@ void HandleMessage(ICoreWebView2WebMessageReceivedEventArgs* args) {
         Resolve(id, valid ? L"true" : L"false");
     } else if (method == L"document.open") Resolve(id, g_saving ? L"null" : DocumentJson(PickDocument()));
     else if (method == L"document.save" || method == L"document.saveAs") {
-        const size_t body = argument == std::wstring::npos ? argument : message.find(L'|', argument + 1);
-        if (g_saving || body == std::wstring::npos || !IsLocalAppMessage(args)) {
+        const size_t references = argument == std::wstring::npos ? argument : message.find(L'|', argument + 1);
+        const size_t body = references == std::wstring::npos ? references : message.find(L'|', references + 1);
+        std::vector<std::wstring> imageReferences;
+        if (g_saving || body == std::wstring::npos || !IsLocalAppMessage(args)
+            || !ParseManagedImageReferences(message.substr(references + 1, body - references - 1), imageReferences)) {
             Resolve(id, SaveError(L"The save request could not be completed."));
             return;
         }
         g_saving = true;
-        const auto result = SaveDocument(message.substr(argument + 1, body - argument - 1),
-            DecodeSavePayload(message.substr(body + 1)), method == L"document.saveAs");
+        const auto result = SaveDocument(message.substr(argument + 1, references - argument - 1),
+            DecodeSavePayload(message.substr(body + 1)), method == L"document.saveAs", imageReferences);
         g_saving = false;
         Resolve(id, result);
+    } else if (method == L"image.clear") {
+        if (!IsLocalAppMessage(args) || g_saving) { Resolve(id, L"false"); return; }
+        g_stagedImages.clear();
+        Resolve(id, L"true");
+    } else if (method == L"image.discard") {
+        const std::wstring name = argument == std::wstring::npos ? std::wstring() : message.substr(argument + 1);
+        if (!IsLocalAppMessage(args) || g_saving || !IsManagedImageName(name)) { Resolve(id, L"false"); return; }
+        g_stagedImages.erase(std::remove_if(g_stagedImages.begin(), g_stagedImages.end(), [&](const auto& entry) {
+            return entry.first == name;
+        }), g_stagedImages.end());
+        Resolve(id, L"true");
+    } else if (method == L"image.stage") {
+        const auto split = argument == std::wstring::npos ? argument : message.find(L'|', argument + 1);
+        if (!IsLocalAppMessage(args) || g_saving || split == std::wstring::npos) { Resolve(id, L"false"); return; }
+        const auto name = message.substr(argument + 1, split - argument - 1);
+        if (!IsManagedImageName(name)) { Resolve(id, L"false"); return; }
+        const auto encoded = message.substr(split + 1);
+        DWORD size = 0;
+        if (encoded.size() > 35000000 || !CryptStringToBinaryW(encoded.c_str(), 0, CRYPT_STRING_BASE64, nullptr, &size, nullptr, nullptr) || !size || size > 25 * 1024 * 1024) { Resolve(id, L"false"); return; }
+        std::string bytes(size, '\0');
+        if (!CryptStringToBinaryW(encoded.c_str(), 0, CRYPT_STRING_BASE64, reinterpret_cast<BYTE*>(bytes.data()), &size, nullptr, nullptr)
+            || !IsValidStagedImage(name, bytes)) { Resolve(id, L"false"); return; }
+        auto found = std::find_if(g_stagedImages.begin(), g_stagedImages.end(), [&](const auto& item) { return item.first == name; });
+        if (found != g_stagedImages.end()) { Resolve(id, found->second == bytes ? L"true" : L"false"); return; }
+        size_t stagedBytes = 0;
+        for (const auto& entry : g_stagedImages) stagedBytes += entry.second.size();
+        if (stagedBytes + bytes.size() > 100 * 1024 * 1024) { Resolve(id, L"false"); return; }
+        g_stagedImages.emplace_back(name, std::move(bytes));
+        Resolve(id, L"true");
     } else if (method == L"update.architecture") {
         Resolve(id, IsLocalAppMessage(args) ? JsonString(UpdateArchitecture()) : L"null");
     } else if (method == L"update.install") {
@@ -853,10 +1120,21 @@ void InitializeWebView() {
       await updateFileDialogLabels();
       return request('document.open');
     },
-    saveMarkdownFile: async (documentId, content, saveAs) => {
+    stageImage: async (name, bytes) => {
+      let binary = '';
+      for (let i = 0; i < bytes.length; i += 32768) binary += String.fromCharCode(...bytes.subarray(i, i + 32768));
+      return request('image.stage', '|' + name + '|' + btoa(binary));
+    },
+    clearStagedImages: () => request('image.clear'),
+    discardStagedImage: (name) => request('image.discard', '|' + name),
+    saveMarkdownFile: async (documentId, content, saveAs, imageReferences = []) => {
       await updateFileDialogLabels();
+      const managedReferences = Array.isArray(imageReferences)
+        ? imageReferences.filter((name) => /^mv-[\da-f]{8}-[\da-f]{4}-[\da-f]{4}-[\da-f]{4}-[\da-f]{12}\.(?:png|jpg|gif|webp|bmp)$/i.test(name))
+        : [];
       return request(saveAs ? 'document.saveAs' : 'document.save',
-        '|' + (documentId || '') + '|' + content.replaceAll('%', '%25').replaceAll('\0', '%00'));
+        '|' + (documentId || '') + '|' + managedReferences.join(',') + '|'
+          + content.replaceAll('%', '%25').replaceAll('\0', '%00'));
     },
     installUpdate: (version, digest) => request('update.install', '|' + version + '|' + digest),
     updateArchitecture: () => request('update.architecture'),

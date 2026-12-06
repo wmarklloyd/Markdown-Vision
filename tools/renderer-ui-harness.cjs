@@ -48,15 +48,15 @@ const copyFiles = [
   'fonts/libertinus/LibertinusSerif-Semibold.woff2', 'fonts/libertinus/LibertinusSerif-SemiboldItalic.woff2',
   'fonts/libertinus/LibertinusSerif-Bold.woff2', 'fonts/libertinus/LibertinusSerif-BoldItalic.woff2',
   'fonts/libertinus/LibertinusMono-Regular.woff2',
-  'fonts/jaspara/Jaspara-Bold.ttf',
-  'fonts/jaspara/Jaspara-BoldItalic.ttf',
-  'fonts/jaspara/Jaspara-Italic.ttf',
-  'fonts/jaspara/Jaspara-Regular.ttf',
-  'fonts/jaspara/JasparaMono-Bold.ttf',
-  'fonts/jaspara/JasparaMono-BoldItalic.ttf',
-  'fonts/jaspara/JasparaMono-Italic.ttf',
-  'fonts/jaspara/JasparaMono-Regular.ttf',
-  'fonts/jaspara/OFL.txt',
+  'fonts/arboryx/Arboryx-Bold.ttf',
+  'fonts/arboryx/Arboryx-BoldItalic.ttf',
+  'fonts/arboryx/Arboryx-Italic.ttf',
+  'fonts/arboryx/Arboryx-Regular.ttf',
+  'fonts/arboryx/ArboryxMono-Bold.ttf',
+  'fonts/arboryx/ArboryxMono-BoldItalic.ttf',
+  'fonts/arboryx/ArboryxMono-Italic.ttf',
+  'fonts/arboryx/ArboryxMono-Regular.ttf',
+  'fonts/arboryx/OFL.txt',
   'fonts/noto-cjk/NotoSansCJKsc-Regular.otf',
 ];
 const wait = (ms = 40) => new Promise((resolve) => setTimeout(resolve, ms));
@@ -2603,8 +2603,8 @@ async function run() {
     const editSource = async (text) => evaluate(window, `(() => { const source = document.querySelector('#markdownSource'); source.value = ${JSON.stringify(text)}; source.dispatchEvent(new Event('input', { bubbles: true })); })()`);
 
     assert.equal(await calls('getInitialDocument'), 1, 'startup UI path requests its initial document');
-    assert.equal(await evaluate(window, 'document.querySelector("#fontInput").value'), 'Jaspara');
-    assert.equal(await evaluate(window, 'document.querySelector("#monoFontInput").value'), 'Jaspara Mono');
+    assert.equal(await evaluate(window, 'document.querySelector("#fontInput").value'), 'Arboryx');
+    assert.equal(await evaluate(window, 'document.querySelector("#monoFontInput").value'), 'Arboryx Mono');
     const measureReadingLayout = () => evaluate(window, `(() => {
       const page = document.querySelector('#markdownOutput');
       const viewport = document.querySelector('#readerShell');
@@ -2628,9 +2628,9 @@ async function run() {
     window.setContentSize(1000, 750);
     await waitFor(window, 'innerWidth === 1000', 'normal reading window');
     assert.equal(await evaluate(window, `Promise.all([
-      document.fonts.load('400 18px "Jaspara"'),
-      document.fonts.load('italic 700 18px "Jaspara"'),
-      document.fonts.load('400 18px "Jaspara Mono"')
+      document.fonts.load('400 18px "Arboryx"'),
+      document.fonts.load('italic 700 18px "Arboryx"'),
+      document.fonts.load('400 18px "Arboryx Mono"')
     ]).then(faces => faces.every(group => group.length && group.every(face => face.status === 'loaded')))`), true,
     'bundled fonts and bold italic face load successfully');
     await evaluate(window, `Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText: async text => { window.__copiedCode = text; } } }); window.markdownVisionReader.showDocument('~~~js\\nconst value = "hello";\\n~~~\\n\\n    indented <text>\\n', 'copy.md');`);
@@ -3012,8 +3012,64 @@ async function run() {
     assert.ok(Math.abs(counterpart.heights.mirror - counterpart.heights.native) <= 1,
       'highlight measurement matches the native textarea wrapping: ' + JSON.stringify(counterpart.heights));
     await checkLocalizedInterface(window, indexFile);
+    await window.loadFile(indexFile, { query: { previewLocale: 'en' } });
+    await waitFor(window, 'window.markdownVisionReader && window.__desktopFixture.calls.some(([name]) => name === "getInitialDocument")', 'picture fixture initialization');
+    await evaluate(window, `window.markdownVisionReader.showDocument('Place picture here.', 'pictures.md', 'picture-document', 'mvimage://localhost/picture-document/');`);
+    await click('#editorToggle');
+    await evaluate(window, `(() => {
+      const paragraph = document.querySelector('#editorPreview p');
+      paragraph.focus();
+      const range = document.createRange();
+      range.selectNodeContents(paragraph);
+      range.collapse(false);
+      window.getSelection().removeAllRanges();
+      window.getSelection().addRange(range);
+      document.querySelector('#pictureFile').click = () => {};
+    })()`);
+    assert.equal(await evaluate(window, 'document.querySelector("#insertPicture").disabled'), false, 'picture insertion enables at a visual caret');
+    await click('#insertPicture');
+    const choosePicture = async (name, color) => evaluate(window, `(async () => {
+      const canvas = document.createElement('canvas');
+      canvas.width = canvas.height = 1;
+      const context = canvas.getContext('2d');
+      context.fillStyle = ${JSON.stringify(color)};
+      context.fillRect(0, 0, 1, 1);
+      const blob = await new Promise(resolve => canvas.toBlob(resolve, 'image/png'));
+      const file = new File([blob], ${JSON.stringify(name)}, { type: 'image/png' });
+      const transfer = new DataTransfer();
+      transfer.items.add(file);
+      const input = document.querySelector('#pictureFile');
+      Object.defineProperty(input, 'files', { configurable: true, value: transfer.files });
+      input.dispatchEvent(new Event('change', { bubbles: true }));
+    })()`);
+    await choosePicture('red-dot.png', '#c33');
+    await waitFor(window, '/!\\[red-dot\\]\\(assets\\/mv-[0-9a-f-]+\\.png\\)/i.test(document.querySelector("#markdownSource").value)', 'managed picture insertion');
+    const insertedPicture = await evaluate(window, 'document.querySelector("#markdownSource").value');
+    assert.match(insertedPicture, /!\[red-dot\]\(assets\/mv-[0-9a-f-]+\.png\)/i, 'inserted picture uses a managed relative asset path');
+    const visualHistoryKey = async (value) => evaluate(window,
+      `document.querySelector('#editorPreview').dispatchEvent(new KeyboardEvent('keydown', { key: ${JSON.stringify(value)}, ctrlKey: true, bubbles: true, cancelable: true }))`);
+    await visualHistoryKey('z');
+    await waitFor(window, '!document.querySelector("#markdownSource").value.includes("assets/mv-")', 'picture undo');
+    await visualHistoryKey('y');
+    await waitFor(window, 'document.querySelector("#markdownSource").value.includes("assets/mv-")', 'picture redo');
+    await click('#editorSaveAs');
+    await waitFor(window, 'window.__desktopFixture.calls.some(([name, id, text, saveAs, references]) => name === "saveMarkdownFile" && saveAs && text.includes("assets/mv-") && references?.some(path => path === text.match(/assets\\/(mv-[0-9a-f-]+\\.png)/i)?.[1]))', 'Save As preserves referenced picture assets');
+
+    await evaluate(window, 'document.querySelector("#editorPreview img").click()');
+    await waitFor(window, 'document.querySelector("#visualEditDialog").open', 'picture edit dialog');
+    await evaluate(window, `(() => { const dialog = document.querySelector('#visualEditDialog'); dialog.querySelector('select[name="operation"]').value = 'replace-image'; dialog.querySelector('form').requestSubmit(); })()`);
+    await choosePicture('green-dot.png', '#3c3');
+    await waitFor(window, '/!\\[red-dot\\]\\(assets\\/mv-[0-9a-f-]+\\.png\\)/i.test(document.querySelector("#markdownSource").value) && window.__desktopFixture.calls.filter(([name]) => name === "stageImage").length === 2', 'picture replacement');
+    await evaluate(window, 'document.querySelector("#editorPreview img").click()');
+    await waitFor(window, 'document.querySelector("#visualEditDialog").open', 'picture remove dialog');
+    await evaluate(window, `(() => { const dialog = document.querySelector('#visualEditDialog'); dialog.querySelector('select[name="operation"]').value = 'remove'; dialog.querySelector('form').requestSubmit(); })()`);
+    await waitFor(window, '!document.querySelector("#markdownSource").value.includes("assets/mv-")', 'picture removal');
+    await visualHistoryKey('z');
+    await waitFor(window, 'document.querySelector("#markdownSource").value.includes("assets/mv-")', 'picture removal undo');
+    await visualHistoryKey('y');
+    await waitFor(window, '!document.querySelector("#markdownSource").value.includes("assets/mv-")', 'picture removal redo');
     writeLocaleScreenshotGallery();
-    console.log('Renderer UI harness passed: Open/cancel/error, Save/Save As/cancel/error, Print, Search, Windows/macOS/Linux shortcut labels, toolbar/keyboard parity, async preference merge/persistence, About offline/current/newer states, Close/Quit menu prompts, and localized link dialogs and update status.');
+    console.log('Renderer UI harness passed: Open/cancel/error, Save/Save As/cancel/error, picture insert/replace/remove and image undo/redo, Print, Search, Windows/macOS/Linux shortcut labels, toolbar/keyboard parity, async preference merge/persistence, About offline/current/newer states, Close/Quit menu prompts, and localized link dialogs and update status.');
   } finally {
     window.destroy();
     fs.rmSync(fixtureRoot, { recursive: true, force: true });

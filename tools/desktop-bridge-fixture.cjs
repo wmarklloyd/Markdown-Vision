@@ -20,8 +20,8 @@ function createDesktopBridgeFixture(scenario = 'default') {
       if (activeScenario === 'open-error') throw new Error('Fixture open failure');
       return activeScenario === 'open-cancel' ? null : { ...document, name: 'opened.md' };
     },
-    async saveMarkdownFile(documentId, content, saveAs) {
-      calls.push(['saveMarkdownFile', documentId, content, saveAs]);
+    async saveMarkdownFile(documentId, content, saveAs, imageReferences = []) {
+      calls.push(['saveMarkdownFile', documentId, content, saveAs, imageReferences]);
       if (activeScenario === 'save-error') throw new Error('Fixture save failure');
       if (activeScenario === 'save-cancel') return { status: 'canceled' };
       if (activeScenario === 'save-error-result') return { status: 'error', message: 'Fixture save failure' };
@@ -32,6 +32,9 @@ function createDesktopBridgeFixture(scenario = 'default') {
         imageBase: 'mvimage://localhost/fixture-save/',
       };
     },
+    async stageImage(name, bytes) { calls.push(['stageImage', name, bytes.length]); return true; },
+    async discardStagedImage(name) { calls.push(['discardStagedImage', name]); return true; },
+    async clearStagedImages() { calls.push(['clearStagedImages']); return true; },
     async confirmDiscard(action) {
       calls.push(['confirmDiscard', action]);
       return activeScenario !== 'keep-editing';

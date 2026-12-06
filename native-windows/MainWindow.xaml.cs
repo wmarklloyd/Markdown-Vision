@@ -188,8 +188,8 @@ public partial class MainWindow : Window
         var defaults = new Dictionary<string, string>
         {
             ["theme"] = "light",
-            ["font"] = "Libertinus Serif",
-            ["monoFont"] = "Libertinus Mono",
+            ["font"] = "Arboryx",
+            ["monoFont"] = "Arboryx Mono",
             ["size"] = "auto",
             ["line"] = "1.75",
             ["width"] = "auto"
