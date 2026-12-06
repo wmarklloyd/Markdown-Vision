@@ -90,6 +90,7 @@ const previewInterfaceSources = [
   'Download and run the Markdown Vision installer? Save any open documents first. Setup may ask to close Markdown Vision.',
   'Downloading and verifying update…', 'Installer started.',
   'Could not download, verify, or start the installer. Please try again.',
+  'Text',
   'Discard unsaved changes and restart?', 'Could not restart: {error}',
   'Discard your unsaved changes and open another document?',
 ];

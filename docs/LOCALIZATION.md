@@ -494,6 +494,7 @@ Each JSON array contains the language name, the language label, the restart noti
 | `normal_text_a2adc4` | Normal text | Toolbar reference: `src/web/index.html:20` | Proposed name for ordinary paragraph styling. |
 | `footnotes_ad6fb5` | Footnotes | Rendered section: `src/web/app.js:624` (no standalone visible label) | Proposed label for the generated Markdown footnotes section. |
 | `size_px_8d05e6` | {size} px | `src/web/app.js:165` | Pixel measurement for the text size or page width settings. |
+| `remove_link_editor` | Remove link | `src/web/editor-ui.js:2819` | Action in a link dialog that removes the hyperlink while keeping its visible text. |
 | `link_text_insert_default` | link text | `src/web/editor-ui.js:2457` | Initial text inserted inside a new Markdown link when no text is selected. |
 | `back_to_footnote_reference` | Back to footnote reference | `src/web/app.js` | Accessible name for the arrow returning from a footnote to its reference in the document. |
 
@@ -835,6 +836,7 @@ Arabic
 | `normal_text_a2adc4` | نص عادي |
 | `footnotes_ad6fb5` | الحواشي |
 | `size_px_8d05e6` | {size} بكسل |
+| `remove_link_editor` | إزالة الرابط |
 | `link_text_insert_default` | نص الرابط |
 | `back_to_footnote_reference` | العودة إلى موضع الحاشية |
 
@@ -1176,6 +1178,7 @@ Chinese (Simplified)
 | `normal_text_a2adc4` | 普通文本 |
 | `footnotes_ad6fb5` | 脚注 |
 | `size_px_8d05e6` | {size} 像素 |
+| `remove_link_editor` | 删除链接 |
 | `link_text_insert_default` | 链接文本 |
 | `back_to_footnote_reference` | 返回脚注引用处 |
 
@@ -1517,6 +1520,7 @@ Chinese (Traditional)
 | `normal_text_a2adc4` | 普通文字 |
 | `footnotes_ad6fb5` | 註腳 |
 | `size_px_8d05e6` | {size} 像素 |
+| `remove_link_editor` | 移除連結 |
 | `link_text_insert_default` | 連結文字 |
 | `back_to_footnote_reference` | 返回註腳引用處 |
 
@@ -1858,6 +1862,7 @@ Czech
 | `normal_text_a2adc4` | Normální text |
 | `footnotes_ad6fb5` | Poznámky pod čarou |
 | `size_px_8d05e6` | {size} px |
+| `remove_link_editor` | Odebrat odkaz |
 | `link_text_insert_default` | text odkazu |
 | `back_to_footnote_reference` | Zpět na odkaz na poznámku |
 
@@ -2199,6 +2204,7 @@ Dutch
 | `normal_text_a2adc4` | Normale tekst |
 | `footnotes_ad6fb5` | Voetnoten |
 | `size_px_8d05e6` | {size} px |
+| `remove_link_editor` | Link verwijderen |
 | `link_text_insert_default` | linktekst |
 | `back_to_footnote_reference` | Terug naar de voetnootverwijzing |
 
@@ -2540,6 +2546,7 @@ French
 | `normal_text_a2adc4` | Texte normal |
 | `footnotes_ad6fb5` | Notes de bas de page |
 | `size_px_8d05e6` | {size} px |
+| `remove_link_editor` | Supprimer le lien |
 | `link_text_insert_default` | texte du lien |
 | `back_to_footnote_reference` | Retour à l’appel de note |
 
@@ -2881,6 +2888,7 @@ German
 | `normal_text_a2adc4` | Normaler Text |
 | `footnotes_ad6fb5` | Fußnoten |
 | `size_px_8d05e6` | {size} px |
+| `remove_link_editor` | Link entfernen |
 | `link_text_insert_default` | Linktext |
 | `back_to_footnote_reference` | Zurück zum Fußnotenverweis |
 
@@ -3222,6 +3230,7 @@ Hindi
 | `normal_text_a2adc4` | सामान्य पाठ |
 | `footnotes_ad6fb5` | फ़ुटनोट |
 | `size_px_8d05e6` | {size} px |
+| `remove_link_editor` | लिंक हटाएँ |
 | `link_text_insert_default` | लिंक का पाठ |
 | `back_to_footnote_reference` | पाद-टिप्पणी के संदर्भ पर वापस जाएँ |
 
@@ -3563,6 +3572,7 @@ Indonesian
 | `normal_text_a2adc4` | Teks biasa |
 | `footnotes_ad6fb5` | Catatan kaki |
 | `size_px_8d05e6` | {size} piksel |
+| `remove_link_editor` | Hapus tautan |
 | `link_text_insert_default` | teks tautan |
 | `back_to_footnote_reference` | Kembali ke rujukan catatan kaki |
 
@@ -3904,6 +3914,7 @@ Italian
 | `normal_text_a2adc4` | Testo normale |
 | `footnotes_ad6fb5` | Note a piè di pagina |
 | `size_px_8d05e6` | {size}px |
+| `remove_link_editor` | Rimuovi link |
 | `link_text_insert_default` | testo del link |
 | `back_to_footnote_reference` | Torna al riferimento della nota |
 
@@ -4245,6 +4256,7 @@ Japanese
 | `normal_text_a2adc4` | 通常のテキスト |
 | `footnotes_ad6fb5` | 脚注 |
 | `size_px_8d05e6` | {size} ピクセル |
+| `remove_link_editor` | リンクを削除 |
 | `link_text_insert_default` | リンクテキスト |
 | `back_to_footnote_reference` | 脚注の参照元に戻る |
 
@@ -4586,6 +4598,7 @@ Korean
 | `normal_text_a2adc4` | 일반 텍스트 |
 | `footnotes_ad6fb5` | 각주 |
 | `size_px_8d05e6` | {size} px |
+| `remove_link_editor` | 링크 제거 |
 | `link_text_insert_default` | 링크 텍스트 |
 | `back_to_footnote_reference` | 각주 참조로 돌아가기 |
 
@@ -4927,6 +4940,7 @@ Polish
 | `normal_text_a2adc4` | Normalny tekst |
 | `footnotes_ad6fb5` | Przypisy |
 | `size_px_8d05e6` | {size} pikseli |
+| `remove_link_editor` | Usuń link |
 | `link_text_insert_default` | tekst linku |
 | `back_to_footnote_reference` | Wróć do odwołania do przypisu |
 
@@ -5268,6 +5282,7 @@ Portuguese (Brazil)
 | `normal_text_a2adc4` | Texto normal |
 | `footnotes_ad6fb5` | Notas de rodapé |
 | `size_px_8d05e6` | {size}px |
+| `remove_link_editor` | Remover link |
 | `link_text_insert_default` | texto do link |
 | `back_to_footnote_reference` | Voltar à referência da nota de rodapé |
 
@@ -5609,6 +5624,7 @@ Russian
 | `normal_text_a2adc4` | Обычный текст |
 | `footnotes_ad6fb5` | Сноски |
 | `size_px_8d05e6` | {size} px |
+| `remove_link_editor` | Удалить ссылку |
 | `link_text_insert_default` | текст ссылки |
 | `back_to_footnote_reference` | Вернуться к ссылке на сноску |
 
@@ -5950,6 +5966,7 @@ Spanish
 | `normal_text_a2adc4` | Texto normal |
 | `footnotes_ad6fb5` | Notas a pie de página |
 | `size_px_8d05e6` | {size} píxeles |
+| `remove_link_editor` | Quitar enlace |
 | `link_text_insert_default` | texto del enlace |
 | `back_to_footnote_reference` | Volver a la referencia de la nota al pie |
 
@@ -6291,6 +6308,7 @@ Swedish
 | `normal_text_a2adc4` | Brödtext |
 | `footnotes_ad6fb5` | Fotnoter |
 | `size_px_8d05e6` | {size} px |
+| `remove_link_editor` | Ta bort länk |
 | `link_text_insert_default` | länktext |
 | `back_to_footnote_reference` | Tillbaka till fotnotshänvisningen |
 
@@ -6632,6 +6650,7 @@ Thai
 | `normal_text_a2adc4` | ข้อความปกติ |
 | `footnotes_ad6fb5` | เชิงอรรถ |
 | `size_px_8d05e6` | {size} พิกเซล |
+| `remove_link_editor` | ลบลิงก์ |
 | `link_text_insert_default` | ข้อความลิงก์ |
 | `back_to_footnote_reference` | กลับไปยังจุดอ้างอิงเชิงอรรถ |
 
@@ -6973,6 +6992,7 @@ Turkish
 | `normal_text_a2adc4` | Normal metin |
 | `footnotes_ad6fb5` | Dipnotlar |
 | `size_px_8d05e6` | {size} piksel |
+| `remove_link_editor` | Bağlantıyı kaldır |
 | `link_text_insert_default` | bağlantı metni |
 | `back_to_footnote_reference` | Dipnot başvurusuna dön |
 
@@ -7314,6 +7334,7 @@ Ukrainian
 | `normal_text_a2adc4` | Звичайний текст |
 | `footnotes_ad6fb5` | Виноски |
 | `size_px_8d05e6` | {size} px |
+| `remove_link_editor` | Видалити посилання |
 | `link_text_insert_default` | текст посилання |
 | `back_to_footnote_reference` | Повернутися до посилання на виноску |
 
@@ -7655,5 +7676,6 @@ Vietnamese
 | `normal_text_a2adc4` | Văn bản bình thường |
 | `footnotes_ad6fb5` | Chú thích cuối trang |
 | `size_px_8d05e6` | {size} pixel |
+| `remove_link_editor` | Xóa liên kết |
 | `link_text_insert_default` | văn bản liên kết |
 | `back_to_footnote_reference` | Quay lại vị trí tham chiếu chú thích |

@@ -1893,22 +1893,28 @@ async function checkLocalizedInterface(window, indexFile) {
     })()`);
     assert.deepEqual(menuLabels.actual, menuLabels.expected, `${locale}: native menu labels`);
     const insertedLink = await evaluate(window, `(() => {
-      let promptText = '';
-      window.prompt = text => { promptText = text; return 'https://example.invalid'; };
       window.markdownVisionReader.showDocument('', 'link.md');
       document.querySelector('#editorToggle').click();
       document.querySelector('.editor-views [data-view="source"]').click();
       const source = document.querySelector('#markdownSource');
       source.focus();
-      source.setSelectionRange(0, 0);
+      source.value = 'read the docs';
+      source.setSelectionRange(0, source.value.length);
       document.querySelector('#editorTools [data-command="link"]').click();
-      return { value: source.value, selected: source.value.slice(source.selectionStart, source.selectionEnd), promptText,
-        expectedPrompt: window.markdownVisionReader.interfaceText('Link URL'),
-        expected: window.markdownVisionReader.interfaceText('link text') };
+      const dialog = document.querySelector('#visualEditDialog');
+      const label = dialog.querySelector('input[name="label"]');
+      const url = dialog.querySelector('input[name="url"]');
+      const prefilled = label.value;
+      url.value = 'https://example.invalid';
+      dialog.querySelector('button[type="submit"]').click();
+      return { value: source.value, selected: source.value.slice(source.selectionStart, source.selectionEnd), prefilled,
+        title: dialog.querySelector('#visualEditTitle').textContent,
+        expectedTitle: window.markdownVisionReader.interfaceText('Link'), expected: 'read the docs' };
     })()`);
     assert.equal(insertedLink.value, `[${insertedLink.expected}](https://example.invalid)`, `${locale}: inserted link`);
     assert.equal(insertedLink.selected, insertedLink.expected, `${locale}: inserted link text selection`);
-    assert.equal(insertedLink.promptText, insertedLink.expectedPrompt, `${locale}: link prompt language`);
+    assert.equal(insertedLink.prefilled, insertedLink.expected, `${locale}: selected link text prefilled`);
+    assert.equal(insertedLink.title, insertedLink.expectedTitle, `${locale}: link dialog title`);
     await window.loadFile(indexFile, { query: { previewLocale: locale } });
     const localizedControls = await evaluate(window, `({
       search: document.querySelector('#searchInput').placeholder,

@@ -989,16 +989,16 @@
     selectJsonField(null);
     hideRestriction();
     previewSource = source.value;
-    preview.replaceChildren();
+    const draft = document.createDocumentFragment();
     visualBlocks = new Map();
     visualRanges = new Map();
     visualCodeOrigins = new Map();
-    const blocks = window.markdownVisionReader.renderBlocks(previewSource);
+    const blocks = window.markdownVisionReader.renderBlockFragments(previewSource);
     const mappedBlocks = [];
     const referenceLabels = new Set(blocks.filter(({ kind }) => !['code', 'indented-code'].includes(kind)).flatMap(({ source }) =>
       [...source.matchAll(/^[ \t]*\[([^\]\n]+)\]:/gm)].map((match) => match[1].trim().toLowerCase())));
     let previousLocked = true;
-    for (const [index, block] of blocks.entries()) {
+    for (const [index, { fragment, ...block }] of blocks.entries()) {
       const previous = blocks[index - 1];
       const following = blocks[index + 1];
       const indented = /^[ \t]+\S/m.test(block.source);
@@ -1013,24 +1013,22 @@
         || inlineMarkup
         || (block.kind !== 'code' && /^>[ \t]*(?:>|[-+*][ \t]|\d+[.)][ \t])/m.test(block.source))
         || nestedList;
-      const template = document.createElement('template');
-      template.innerHTML = block.html;
-      const rendered = template.content.firstElementChild;
+      const rendered = fragment.firstElementChild;
       const hasTasks = block.kind === 'list' && rendered?.querySelector('.markdown-task');
       const protectedBlock = Boolean(locked || hasTasks || block.kind === 'table');
       const node = protectedBlock ? document.createElement('div') : rendered;
       if (!node) continue;
       if (protectedBlock) {
-        if (previousLocked) appendTypingLine();
+        if (previousLocked) appendTypingLine(draft);
         node.contentEditable = 'false';
         node.className = 'visual-protected-block';
         if (block.kind === 'definitions' || (block.kind === 'html' && /^\s*<!--[\s\S]*?-->\s*$/.test(block.source))) node.hidden = true;
-        if (template.content.childNodes.length) node.append(template.content);
+        if (fragment.childNodes.length) node.append(fragment);
         else node.textContent = interfaceText('Embedded content');
       }
       const id = String(index);
       node.dataset.visualBlock = id;
-      preview.append(node);
+      draft.append(node);
       const record = { ...block, locked: protectedBlock, node };
       if (block.kind === 'list' && !protectedBlock) {
         const lines = block.source.split('\n');
@@ -1077,7 +1075,7 @@
       visualRanges.set(id, { start: block.start, end: block.end });
       previousLocked = protectedBlock;
     }
-    if (previousLocked && visualBlocks.size) appendTypingLine();
+    if (previousLocked && visualBlocks.size) appendTypingLine(draft);
     configureMappedInlineBlocks(mappedBlocks, previewSource);
     for (const block of visualBlocks.values()) {
       configureNestedTableOptions(block);
@@ -1089,9 +1087,10 @@
           && !block.node.querySelector('[data-visual-edit="table-cell-source"]')) sourceAction.remove();
       else sourceAction.textContent = interfaceText('Edit table source');
     }
+    window.markdownVisionReader.containWideTables(draft);
+    window.markdownVisionReader.addCodeCopyButtons(draft);
+    preview.replaceChildren(draft);
     window.markdownVisionReader.syncPictureSourcesToTheme(preview);
-    window.markdownVisionReader.containWideTables(preview);
-    window.markdownVisionReader.addCodeCopyButtons(preview);
     for (const block of visualBlocks.values()) block.html = block.node.outerHTML;
     preview.contentEditable = 'true';
     preview.tabIndex = 0;
@@ -1107,10 +1106,10 @@
     scheduleCounterpart();
   }
 
-  function appendTypingLine() {
+  function appendTypingLine(container) {
     const paragraph = document.createElement('p');
     paragraph.append(document.createElement('br'));
-    preview.append(paragraph);
+    container.append(paragraph);
   }
 
   function visualAction(label, action, index) {
@@ -2397,6 +2396,17 @@
     updateDirty();
   }
 
+  function applySourcePatch(start, end, text, selectionStart, selectionEnd) {
+    source.focus();
+    source.setSelectionRange(start, end);
+    if (!document.execCommand('insertText', false, text)) {
+      source.setRangeText(text, start, end);
+      source.dispatchEvent(new Event('input', { bubbles: true }));
+    }
+    source.setSelectionRange(start + selectionStart, start + selectionEnd);
+    updateCursor();
+  }
+
   function showVisualEdit(title, fields, apply, extraActions = []) {
     hideRestriction();
     stopOperationSelection();
@@ -2438,7 +2448,9 @@
       const label = document.createElement('label');
       const select = document.createElement('select');
       select.name = 'operation';
-      for (const [value, text] of [['save', fields.length ? 'Update text' : 'Keep unchanged'], ...extraActions]) {
+      const saveLabel = ['Link', 'Edit link'].includes(title) ? 'Edit link'
+        : fields.length ? 'Update text' : 'Keep unchanged';
+      for (const [value, text] of [['save', saveLabel], ...extraActions]) {
         select.add(new Option(interfaceText(text), value));
       }
       const fullSelection = document.createElement('span');
@@ -2485,6 +2497,16 @@
         pictureRange = null;
         pictureGeneration = documentGeneration;
         pictureFile.click();
+        return;
+      }
+      if (patch?.sourcePatch) {
+        editDialog.close();
+        applySourcePatch(...patch.sourcePatch);
+        return;
+      }
+      if (typeof patch?.applyVisual === 'function') {
+        editDialog.close();
+        patch.applyVisual();
         return;
       }
       if (typeof patch === 'string') {
@@ -2783,6 +2805,7 @@
     showVisualEdit(linked ? 'Edit linked image' : isImage ? 'Edit image' : 'Edit link', fields, (data, action) => {
       if (isImage && action === 'replace-image') return { replaceImage: target.matches('img') ? target : target.querySelector('img') };
       if (isImage && action === 'remove') return [span.start + item.start, span.start + item.end, ''];
+      if (!isImage && action === removeLinkAction) return [span.start + item.start, span.start + item.end, item.label];
       if ((!isImage && !data.label.trim()) || data.label.includes(']')) return 'Enter text without a closing bracket.';
       const url = data.url.trim();
       const imageUrl = linked ? data.imageUrl.trim() : url;
@@ -2794,7 +2817,7 @@
       }
       const asset = (isImage ? '!' : '') + '[' + data.label + '](' + imageUrl + ')';
       return [span.start + item.start, span.start + item.end, linked ? '[' + asset + '](' + url + ')' : asset];
-    }, isImage ? [['replace-image', 'Insert picture'], ['remove', 'Remove image']] : []);
+    }, isImage ? [['replace-image', 'Insert picture'], [removeLinkAction, 'Remove image']] : [[removeLinkAction, 'Remove link']]);
   }
 
   function runVisualEdit(target, event) {
@@ -3177,6 +3200,113 @@
     return Number.isInteger(count) && count >= 2 && count <= 8 ? count : null;
   }
 
+  function sourceLinkCommand() {
+    const start = source.selectionStart;
+    const end = source.selectionEnd;
+    const matches = window.markdownVisionReader.readInlineAssets(source.value)
+      .filter((asset) => asset.type === 'link' && (start === end
+        ? start >= asset.start && start <= asset.end
+        : asset.start < end && asset.end > start));
+    const existing = matches.length === 1 ? matches[0] : null;
+    const selected = source.value.slice(start, end);
+    const label = existing?.label ?? (selected || interfaceText('link text'));
+    const url = existing?.url ?? '';
+    showVisualEdit('Link', [['label', 'Link text (Markdown)', label], ['url', 'Link URL', url]], (data, action) => {
+      const text = data.label.trim();
+      if (existing && action === removeLinkAction) {
+        return { sourcePatch: [existing.start, existing.end, existing.label, 0, existing.label.length] };
+      }
+      if (!text || data.label.includes(']')) return 'Enter text without a closing bracket.';
+      const destination = data.url.trim();
+      if (!/^https?:\/\/[^\s()]+$/i.test(destination)) {
+        return 'Enter an HTTP or HTTPS URL without spaces or parentheses.';
+      }
+      const markdown = '[' + data.label + '](' + destination + ')';
+      const from = existing?.start ?? start;
+      const to = existing?.end ?? end;
+      if (existing && markdown === source.value.slice(from, to)) return null;
+      return { sourcePatch: [from, to, markdown, 1, data.label.length + 1] };
+    }, existing ? [[removeLinkAction, 'Remove link']] : []);
+  }
+
+  function visualLinkCommand(range) {
+    const linkAt = (node) => (node?.nodeType === Node.ELEMENT_NODE ? node : node?.parentElement)?.closest('a');
+    const startLink = linkAt(range.startContainer);
+    const endLink = linkAt(range.endContainer);
+    const intersectingLinks = range.collapsed ? []
+      : [...preview.querySelectorAll('a')].filter((link) => range.intersectsNode(link));
+    const existing = startLink && (range.collapsed || startLink === endLink) ? startLink
+      : intersectingLinks.length === 1 ? intersectingLinks[0] : null;
+    const selected = range.toString();
+    const before = visualSnapshot();
+    const label = existing?.textContent ?? (selected || interfaceText('link text'));
+    const url = existing?.getAttribute('href') ?? '';
+    const fields = [['label', 'Text', label], ['url', 'Link URL', url]];
+    const focusLink = (link, selectText = false) => {
+      preview.focus({ preventScroll: true });
+      const selection = window.getSelection();
+      const next = document.createRange();
+      if (selectText) next.selectNodeContents(link);
+      else {
+        next.setStartAfter(link);
+        next.collapse(true);
+      }
+      selection.removeAllRanges();
+      selection.addRange(next);
+    };
+    const commitVisual = (apply) => {
+      preview.focus({ preventScroll: true });
+      apply();
+      if (!syncVisualDraft()) return;
+      rememberVisualChange(before);
+      updateTools();
+    };
+    showVisualEdit('Link', fields, (data, action) => {
+      if (existing && action === removeLinkAction) {
+        return { applyVisual: () => commitVisual(() => {
+          const contents = [...existing.childNodes];
+          const parent = existing.parentNode;
+          const index = [...parent.childNodes].indexOf(existing);
+          existing.replaceWith(...contents);
+          const selection = window.getSelection();
+          const next = document.createRange();
+          if (contents.length) {
+            next.setStartBefore(contents[0]);
+            next.setEndAfter(contents.at(-1));
+          } else next.setStart(parent, index);
+          selection.removeAllRanges();
+          selection.addRange(next);
+        }) };
+      }
+      const text = data.label.trim();
+      if (!text || data.label.includes(']')) return 'Enter text without a closing bracket.';
+      const destination = data.url.trim();
+      if (!/^https?:\/\/[^\s()]+$/i.test(destination)) {
+        return 'Enter an HTTP or HTTPS URL without spaces or parentheses.';
+      }
+      return { applyVisual: () => commitVisual(() => {
+        if (existing) {
+          existing.setAttribute('href', destination);
+          if (existing.textContent !== data.label) existing.textContent = data.label;
+          focusLink(existing, true);
+          return;
+        }
+        const link = document.createElement('a');
+        link.setAttribute('href', destination);
+        if (range.collapsed || selected !== data.label) {
+          if (!range.collapsed) range.deleteContents();
+          link.textContent = data.label;
+        } else {
+          const contents = range.extractContents();
+          for (const nested of contents.querySelectorAll('a')) nested.replaceWith(...nested.childNodes);
+          link.append(contents);
+        }
+        range.insertNode(link);
+        focusLink(link, true);
+      }) };
+    }, existing ? [[removeLinkAction, 'Remove link']] : []);
+  }
+
   const commands = {
     table: () => {
       const columns = parseTableColumnCount(window.prompt(interfaceText('Number of columns (2–8)'), '3'));
@@ -3192,34 +3322,7 @@
       const suffix = insertAt < source.value.length ? '\n' : '';
       replaceSelection(() => ({ text: prefix + value + suffix, start: prefix.length + 2, end: prefix.length + 2 + heading[0].length }));
     },
-    link: () => {
-      const start = source.selectionStart;
-      const end = source.selectionEnd;
-      const links = [...source.value.matchAll(/(?<![!\\])\[([^\]\n]+)\]\((https?:\/\/[^\s)]+)\)/g)];
-      const matches = links.filter((match) => match.index < end && match.index + match[0].length > start);
-      const from = Math.min(start, matches[0]?.index ?? start);
-      const tail = matches.at(-1);
-      const to = Math.max(end, tail ? tail.index + tail[0].length : end);
-      const parts = [];
-      let cursor = from;
-      for (const match of matches) {
-        parts.push({ raw: source.value.slice(cursor, match.index) });
-        parts.push({ raw: match[0], label: match[1] });
-        cursor = match.index + match[0].length;
-      }
-      parts.push({ raw: source.value.slice(cursor, to) });
-      const remove = matches.length > 0 && parts.every((part) => part.label || !part.raw.trim());
-      const url = remove ? '' : window.prompt(interfaceText('Link URL'), 'https://')?.trim();
-      if (!remove && !/^https?:\/\/[^\s()]+$/i.test(url || '')) return;
-      const wrap = (label) => '[' + label + '](' + url + ')';
-      const placeholder = from === to ? interfaceText('link text') : '';
-      const text = from === to ? wrap(placeholder) : parts.map(({ label, raw }) => {
-        if (label) return remove ? label : raw;
-        return remove ? raw : raw.replace(/\S(?:[^\n]*\S)?/g, wrap);
-      }).join('');
-      source.setSelectionRange(from, to, source.selectionDirection);
-      replaceSelection(() => ({ text, start: from === to ? 1 : 0, end: from === to ? 1 + placeholder.length : text.length }));
-    },
+    link: sourceLinkCommand,
     undo: () => document.execCommand('undo'),
     redo: () => document.execCommand('redo')
   };
@@ -3231,6 +3334,7 @@
   const visualBlocksByCommand = { heading: 'h1,h2,h3,h4,h5,h6', quote: 'blockquote', codeblock: 'pre' };
   const visualMarks = { bold: 'b,strong', italic: 'i,em', strike: 's,del,strike', code: 'code', link: 'a' };
   const visualListTypes = { list: 'ul', ordered: 'ol' };
+  const removeLinkAction = 'remove';
 
   function tableCellAt(node) {
     const element = node?.nodeType === Node.ELEMENT_NODE ? node : node?.parentElement;
@@ -3460,6 +3564,7 @@
   }
 
   function toggleVisualMark(command, range, root = preview) {
+    if (command === 'link') return;
     const selector = visualMarks[command];
     const remove = visualFormatState(command, range);
     if (range.collapsed && !remove) return;
@@ -3468,8 +3573,6 @@
     const caretMark = range.collapsed && caretContainer.closest(selector);
     const caretStart = caretMark ? textOffset(preview, caretMark, 0) : null;
     const caretEnd = caretMark ? caretStart + caretMark.textContent.length : null;
-    const url = command === 'link' && !remove ? window.prompt(interfaceText('Link URL'), 'https://')?.trim() : null;
-    if (command === 'link' && !remove && !/^https?:\/\/[^\s()]+$/i.test(url || '')) return;
     replaceVisualSelection(range, (draft, start, end) => {
       const selected = document.createRange();
       selected.setStart(...pointAtTextOffset(draft, caretStart ?? start));
@@ -3507,7 +3610,6 @@
           const part = node.splitText(at);
           part.splitText(until - at);
           const mark = document.createElement(({ bold: 'strong', italic: 'em', strike: 'del', code: 'code', link: 'a' })[command]);
-          if (url) mark.setAttribute('href', url);
           part.replaceWith(mark);
           mark.append(part);
         }
@@ -3753,6 +3855,10 @@
     document.execCommand('styleWithCSS', false, false);
     const range = visualRange();
     if (!range) return;
+    if (command === 'link') {
+      visualLinkCommand(range);
+      return;
+    }
     const before = visualSnapshot();
     visualCommandActive = true;
     try {
