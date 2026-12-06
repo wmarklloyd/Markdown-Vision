@@ -11,6 +11,12 @@ pub struct Documents {
     staged_images: Vec<(String, Vec<u8>)>,
 }
 
+pub fn current_path(documents: &Documents, document_id: Option<&str>) -> Option<PathBuf> {
+    documents.current.as_ref()
+        .filter(|document| Some(document.id.as_str()) == document_id)
+        .map(|document| document.path.clone())
+}
+
 #[tauri::command]
 pub fn stage_image(state: State<'_, Mutex<Documents>>, name: String, bytes: Vec<u8>) -> Result<(), String> {
     if !crate::image_assets::valid_image(&name, &bytes) {
