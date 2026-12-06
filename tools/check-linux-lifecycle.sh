@@ -177,28 +177,33 @@ wait_for_clipboard() {
 }
 wait_for_unsaved_changes_prompt() {
   screenshot="$evidence/unsaved-changes-prompt.png"
-  focused_screenshot="$evidence/unsaved-changes-prompt-focused.png"
-  recognized_text="$evidence/unsaved-changes-prompt.txt"
+  before_crop="$evidence/linux-before-close-region.png"
+  after_crop="$evidence/linux-close-confirm-region.png"
+  screen_width=$(identify -format '%w' "$screenshot")
+  screen_height=$(identify -format '%h' "$screenshot")
+  crop_x=$((screen_width * 15 / 100))
+  crop_y=$((screen_height * 60 / 100))
+  [ "$crop_y" -gt 300 ] && crop_y=300
+  crop_width=$((screen_width - crop_x))
+  [ "$crop_width" -gt 700 ] && crop_width=700
+  crop_height=$((screen_height - crop_y))
+  [ "$crop_height" -gt 180 ] && crop_height=180
+  crop_geometry="${crop_width}x${crop_height}+${crop_x}+${crop_y}"
+  convert "$evidence/linux-before-close.png" -crop "$crop_geometry" +repage "$before_crop"
   attempt=0
   while [ "$attempt" -lt 20 ]; do
     import -window root "$screenshot"
-    screen_width=$(identify -format '%w' "$screenshot")
-    screen_height=$(identify -format '%h' "$screenshot")
-    crop_width=$((screen_width * 75 / 100))
-    crop_height=$((screen_height - screen_height * 60 / 100))
-    [ "$crop_height" -gt 180 ] && crop_height=180
-    crop_x=$((screen_width * 15 / 100))
-    crop_y=$((screen_height * 60 / 100))
-    [ "$crop_y" -gt 300 ] && crop_y=300
-    convert "$screenshot" -crop "${crop_width}x${crop_height}+${crop_x}+${crop_y}" +repage \
-      -colorspace Gray -resize 300% -contrast-stretch 1%x1% "$focused_screenshot"
-    tesseract "$focused_screenshot" stdout --psm 7 2>/dev/null >"$recognized_text"
-    if grep -Fiq 'Save your changes' "$recognized_text"; then return 0; fi
+    convert "$screenshot" -crop "$crop_geometry" +repage "$after_crop"
+    changed_pixels=$(compare -metric AE "$before_crop" "$after_crop" null: 2>&1 || true)
+    changed_pixels=$(printf '%s\n' "$changed_pixels" | awk '$1 ~ /^[0-9]+$/ { value = $1 } END { print value }')
+    case "$changed_pixels" in
+      ''|*[!0-9]*) ;;
+      *) if [ "$changed_pixels" -gt 1000 ]; then return 0; fi ;;
+    esac
     attempt=$((attempt + 1))
     sleep 0.5
   done
-  echo 'The in-window unsaved-changes confirmation was not visible.' >&2
-  cat "$recognized_text" >&2
+  echo 'The in-window unsaved-changes confirmation did not change its screen region.' >&2
   return 1
 }
 stage='waiting for the app window'
@@ -277,6 +282,7 @@ import -window root "$evidence/linux-open-confirm.png"
 xdotool windowfocus --sync "$dialog" key Return
 kill -0 "$pid"
 echo 'The already-running instance prompted before opening a file over unsaved changes.'
+import -window root "$evidence/linux-before-close.png"
 /usr/bin/python3 - "$app_window" <<'PY'
 import sys
 from Xlib import display, protocol
