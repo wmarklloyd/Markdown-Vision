@@ -177,11 +177,20 @@ wait_for_clipboard() {
 }
 wait_for_unsaved_changes_prompt() {
   screenshot="$evidence/unsaved-changes-prompt.png"
+  focused_screenshot="$evidence/unsaved-changes-prompt-focused.png"
   recognized_text="$evidence/unsaved-changes-prompt.txt"
   attempt=0
   while [ "$attempt" -lt 20 ]; do
     import -window root "$screenshot"
-    tesseract "$screenshot" stdout --psm 11 2>/dev/null >"$recognized_text"
+    screen_width=$(identify -format '%w' "$screenshot")
+    screen_height=$(identify -format '%h' "$screenshot")
+    crop_width=$((screen_width * 80 / 100))
+    crop_height=$((screen_height * 50 / 100))
+    crop_x=$(((screen_width - crop_width) / 2))
+    crop_y=$(((screen_height - crop_height) / 2))
+    convert "$screenshot" -crop "${crop_width}x${crop_height}+${crop_x}+${crop_y}" +repage \
+      -colorspace Gray -resize 200% -contrast-stretch 1%x1% "$focused_screenshot"
+    tesseract "$focused_screenshot" stdout --psm 6 2>/dev/null >"$recognized_text"
     if grep -Fiq 'Save your changes' "$recognized_text"; then return 0; fi
     attempt=$((attempt + 1))
     sleep 0.5
