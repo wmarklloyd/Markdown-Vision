@@ -192,7 +192,7 @@ wait_for_unsaved_changes_prompt() {
     [ "$crop_y" -gt 300 ] && crop_y=300
     convert "$screenshot" -crop "${crop_width}x${crop_height}+${crop_x}+${crop_y}" +repage \
       -colorspace Gray -resize 300% -contrast-stretch 1%x1% "$focused_screenshot"
-    tesseract "$focused_screenshot" stdout --psm 6 2>/dev/null >"$recognized_text"
+    tesseract "$focused_screenshot" stdout --psm 7 2>/dev/null >"$recognized_text"
     if grep -Fiq 'Save your changes' "$recognized_text"; then return 0; fi
     attempt=$((attempt + 1))
     sleep 0.5
