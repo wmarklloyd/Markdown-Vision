@@ -185,7 +185,7 @@ wait_for_unsaved_changes_prompt() {
     screen_width=$(identify -format '%w' "$screenshot")
     screen_height=$(identify -format '%h' "$screenshot")
     crop_width=$((screen_width * 80 / 100))
-    crop_height=$((screen_height * 50 / 100))
+    crop_height=$((screen_height * 75 / 100))
     crop_x=$(((screen_width - crop_width) / 2))
     crop_y=$(((screen_height - crop_height) / 2))
     convert "$screenshot" -crop "${crop_width}x${crop_height}+${crop_x}+${crop_y}" +repage \
