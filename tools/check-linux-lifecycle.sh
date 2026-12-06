@@ -195,12 +195,18 @@ wait_for_unsaved_changes_prompt() {
   while [ "$attempt" -lt 20 ]; do
     import -window root "$screenshot"
     convert "$screenshot" -crop "$crop_geometry" +repage "$after_crop"
-    changed_pixels=$(compare -metric AE "$before_crop" "$after_crop" null: 2>&1 || true)
-    changed_pixels=$(printf '%s\n' "$changed_pixels" | awk '$1 ~ /^[0-9]+$/ { value = $1 } END { print value }')
-    case "$changed_pixels" in
-      ''|*[!0-9]*) ;;
-      *) if [ "$changed_pixels" -gt 1000 ]; then return 0; fi ;;
-    esac
+    if command -v magick >/dev/null 2>&1; then
+      if magick compare "$before_crop" "$after_crop" null: >/dev/null 2>&1; then
+        comparison_status=0
+      else
+        comparison_status=$?
+      fi
+    elif compare "$before_crop" "$after_crop" null: >/dev/null 2>&1; then
+      comparison_status=0
+    else
+      comparison_status=$?
+    fi
+    if [ "$comparison_status" -eq 1 ]; then return 0; fi
     attempt=$((attempt + 1))
     sleep 0.5
   done
