@@ -513,7 +513,7 @@ kbd { background: var(--surface); border: 1px solid var(--faint); border-radius:
 .markdown-body img { max-width: 100%; border-radius: 5px; }
 .markdown-body hr { border: 0; border-top: 1px solid var(--faint); margin: 2.5em 0; }
 .markdown-body table { width: 100%; max-width: 100%; table-layout: auto; overflow-wrap: break-word; border-collapse: collapse; margin: 1.5em 0; font-size: .9em; font-variant-numeric: proportional-nums slashed-zero; }
-.markdown-body th, .markdown-body td { padding: .6em; border: 1px solid var(--faint); text-align: start; }
+.markdown-body th, .markdown-body td { padding: .6em; border: 1px solid var(--faint); text-align: start; overflow-wrap: anywhere; }
 .markdown-table-scroll { max-width: 100%; overflow-x: auto; margin: 1.5em 0; }
 .markdown-table-scroll > table { margin-block: 0; }
 /* Explicit scrollbar dimensions give scrollbars their own tracks in the desktop webviews. */
