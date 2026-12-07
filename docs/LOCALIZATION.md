@@ -497,6 +497,7 @@ Each JSON array contains the language name, the language label, the restart noti
 | `remove_link_editor` | Remove link | `src/web/editor-ui.js:2819` | Action in a link dialog that removes the hyperlink while keeping its visible text. |
 | `link_text_insert_default` | link text | `src/web/editor-ui.js:2457` | Initial text inserted inside a new Markdown link when no text is selected. |
 | `back_to_footnote_reference` | Back to footnote reference | `src/web/app.js` | Accessible name for the arrow returning from a footnote to its reference in the document. |
+| `large_document_loading` | Loading document… | `src/web/app.js:1691` | Status shown above a large Markdown document while it is being parsed and rendered. |
 
 ## Locale ar
 
@@ -839,6 +840,7 @@ Arabic
 | `remove_link_editor` | إزالة الرابط |
 | `link_text_insert_default` | نص الرابط |
 | `back_to_footnote_reference` | العودة إلى موضع الحاشية |
+| `large_document_loading` | جارٍ تحميل المستند… |
 
 ## Locale zh-hans
 
@@ -1181,6 +1183,7 @@ Chinese (Simplified)
 | `remove_link_editor` | 删除链接 |
 | `link_text_insert_default` | 链接文本 |
 | `back_to_footnote_reference` | 返回脚注引用处 |
+| `large_document_loading` | 正在加载文档… |
 
 ## Locale zh-hant
 
@@ -1523,6 +1526,7 @@ Chinese (Traditional)
 | `remove_link_editor` | 移除連結 |
 | `link_text_insert_default` | 連結文字 |
 | `back_to_footnote_reference` | 返回註腳引用處 |
+| `large_document_loading` | 正在載入文件… |
 
 ## Locale cs
 
@@ -1865,6 +1869,7 @@ Czech
 | `remove_link_editor` | Odebrat odkaz |
 | `link_text_insert_default` | text odkazu |
 | `back_to_footnote_reference` | Zpět na odkaz na poznámku |
+| `large_document_loading` | Načítání dokumentu… |
 
 ## Locale nl
 
@@ -2207,6 +2212,7 @@ Dutch
 | `remove_link_editor` | Link verwijderen |
 | `link_text_insert_default` | linktekst |
 | `back_to_footnote_reference` | Terug naar de voetnootverwijzing |
+| `large_document_loading` | Document laden… |
 
 ## Locale fr
 
@@ -2549,6 +2555,7 @@ French
 | `remove_link_editor` | Supprimer le lien |
 | `link_text_insert_default` | texte du lien |
 | `back_to_footnote_reference` | Retour à l’appel de note |
+| `large_document_loading` | Chargement du document… |
 
 ## Locale de
 
@@ -2891,6 +2898,7 @@ German
 | `remove_link_editor` | Link entfernen |
 | `link_text_insert_default` | Linktext |
 | `back_to_footnote_reference` | Zurück zum Fußnotenverweis |
+| `large_document_loading` | Dokument wird geladen… |
 
 ## Locale hi
 
@@ -3233,6 +3241,7 @@ Hindi
 | `remove_link_editor` | लिंक हटाएँ |
 | `link_text_insert_default` | लिंक का पाठ |
 | `back_to_footnote_reference` | पाद-टिप्पणी के संदर्भ पर वापस जाएँ |
+| `large_document_loading` | दस्तावेज़ लोड हो रहा है… |
 
 ## Locale id
 
@@ -3575,6 +3584,7 @@ Indonesian
 | `remove_link_editor` | Hapus tautan |
 | `link_text_insert_default` | teks tautan |
 | `back_to_footnote_reference` | Kembali ke rujukan catatan kaki |
+| `large_document_loading` | Memuat dokumen… |
 
 ## Locale it
 
@@ -3917,6 +3927,7 @@ Italian
 | `remove_link_editor` | Rimuovi link |
 | `link_text_insert_default` | testo del link |
 | `back_to_footnote_reference` | Torna al riferimento della nota |
+| `large_document_loading` | Caricamento del documento… |
 
 ## Locale ja
 
@@ -4259,6 +4270,7 @@ Japanese
 | `remove_link_editor` | リンクを削除 |
 | `link_text_insert_default` | リンクテキスト |
 | `back_to_footnote_reference` | 脚注の参照元に戻る |
+| `large_document_loading` | 文書を読み込み中… |
 
 ## Locale ko
 
@@ -4601,6 +4613,7 @@ Korean
 | `remove_link_editor` | 링크 제거 |
 | `link_text_insert_default` | 링크 텍스트 |
 | `back_to_footnote_reference` | 각주 참조로 돌아가기 |
+| `large_document_loading` | 문서를 불러오는 중… |
 
 ## Locale pl
 
@@ -4943,6 +4956,7 @@ Polish
 | `remove_link_editor` | Usuń link |
 | `link_text_insert_default` | tekst linku |
 | `back_to_footnote_reference` | Wróć do odwołania do przypisu |
+| `large_document_loading` | Wczytywanie dokumentu… |
 
 ## Locale pt-br
 
@@ -5285,6 +5299,7 @@ Portuguese (Brazil)
 | `remove_link_editor` | Remover link |
 | `link_text_insert_default` | texto do link |
 | `back_to_footnote_reference` | Voltar à referência da nota de rodapé |
+| `large_document_loading` | Carregando documento… |
 
 ## Locale ru
 
@@ -5627,6 +5642,7 @@ Russian
 | `remove_link_editor` | Удалить ссылку |
 | `link_text_insert_default` | текст ссылки |
 | `back_to_footnote_reference` | Вернуться к ссылке на сноску |
+| `large_document_loading` | Загрузка документа… |
 
 ## Locale es
 
@@ -5969,6 +5985,7 @@ Spanish
 | `remove_link_editor` | Quitar enlace |
 | `link_text_insert_default` | texto del enlace |
 | `back_to_footnote_reference` | Volver a la referencia de la nota al pie |
+| `large_document_loading` | Cargando documento… |
 
 ## Locale sv
 
@@ -6311,6 +6328,7 @@ Swedish
 | `remove_link_editor` | Ta bort länk |
 | `link_text_insert_default` | länktext |
 | `back_to_footnote_reference` | Tillbaka till fotnotshänvisningen |
+| `large_document_loading` | Läser in dokumentet… |
 
 ## Locale th
 
@@ -6653,6 +6671,7 @@ Thai
 | `remove_link_editor` | ลบลิงก์ |
 | `link_text_insert_default` | ข้อความลิงก์ |
 | `back_to_footnote_reference` | กลับไปยังจุดอ้างอิงเชิงอรรถ |
+| `large_document_loading` | กำลังโหลดเอกสาร… |
 
 ## Locale tr
 
@@ -6995,6 +7014,7 @@ Turkish
 | `remove_link_editor` | Bağlantıyı kaldır |
 | `link_text_insert_default` | bağlantı metni |
 | `back_to_footnote_reference` | Dipnot başvurusuna dön |
+| `large_document_loading` | Belge yükleniyor… |
 
 ## Locale uk
 
@@ -7337,6 +7357,7 @@ Ukrainian
 | `remove_link_editor` | Видалити посилання |
 | `link_text_insert_default` | текст посилання |
 | `back_to_footnote_reference` | Повернутися до посилання на виноску |
+| `large_document_loading` | Завантаження документа… |
 
 ## Locale vi
 
@@ -7679,3 +7700,4 @@ Vietnamese
 | `remove_link_editor` | Xóa liên kết |
 | `link_text_insert_default` | văn bản liên kết |
 | `back_to_footnote_reference` | Quay lại vị trí tham chiếu chú thích |
+| `large_document_loading` | Đang tải tài liệu… |
