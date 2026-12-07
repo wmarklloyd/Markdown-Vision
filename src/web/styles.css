@@ -514,6 +514,7 @@ kbd { background: var(--surface); border: 1px solid var(--faint); border-radius:
 .markdown-body hr { border: 0; border-top: 1px solid var(--faint); margin: 2.5em 0; }
 .markdown-body table { width: 100%; max-width: 100%; table-layout: auto; overflow-wrap: break-word; border-collapse: collapse; margin: 1.5em 0; font-size: .9em; font-variant-numeric: proportional-nums slashed-zero; }
 .markdown-body th, .markdown-body td { padding: .6em; border: 1px solid var(--faint); text-align: start; }
+.markdown-body table:has(td:first-child code) :is(th, td):first-child { width: fit-content(20rem); min-width: min(15rem, 24vw); }
 .markdown-body th code, .markdown-body td code { overflow-wrap: anywhere; }
 .markdown-table-scroll { max-width: 100%; overflow-x: auto; margin: 1.5em 0; }
 .markdown-table-scroll > table { margin-block: 0; }
