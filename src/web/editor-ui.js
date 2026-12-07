@@ -3488,6 +3488,7 @@
 
   function setActive(value) {
     if (!value && active) positionInEditor(window.getSelection());
+    else if (value && !active) rememberReaderPosition(window.getSelection());
     hideRestriction();
     const position = value && !active ? readerPosition : null;
     const newDocument = value && !window.markdownVisionReader.getDocument();
