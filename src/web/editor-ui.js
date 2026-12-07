@@ -58,6 +58,7 @@
   let previewTimer = null;
   let previewSource = null;
   let visualBaseline = null;
+  let visualScope = null;
   let visualBlocks = new Map();
   let visualRanges = new Map();
   let visualCodeOrigins = new Map();
@@ -81,6 +82,7 @@
   const isLargeMarkdownDocument = () => source.value.length > 1_000_000 && !/\.json$/i.test(fileName);
   const minSourceShare = Number(divider.getAttribute('aria-valuemin'));
   const maxSourceShare = Number(divider.getAttribute('aria-valuemax'));
+  const normalizeMarkdown = (text) => text.replace(/\r\n?/g, '\n');
   const listItemHint = interfaceText('Double-click or press Alt+Enter to edit this item');
   let searchQuery = '';
   let searchMatches = [];
@@ -782,7 +784,7 @@
         const codeEditor = ['code', 'indented-code'].includes(original?.kind) && node.querySelector('.visual-code-editor');
         const span = codeEditor && visualRanges.get(id);
         let text = span ? updateCodeBody(source.value.slice(span.start, span.end), codeEditor.value)
-          : original && (original.locked || node.outerHTML === original.html) ? original.source : block(node, original);
+          : original && (original.locked || node.outerHTML === original.html) ? (original.rawSource ?? original.source) : block(node, original);
         const sourceEdits = [];
         if (original?.editableLinkLabels) {
           for (const label of [...original.editableLinkLabels].reverse()) {
@@ -861,8 +863,12 @@
       previous = { original };
     }
     if (!originals.length) return markdown;
-    const trailing = baseline.slice(previous?.original?.end ?? originals.at(-1).end);
-    return markdown + (trailing.trim() ? baseline.slice(originals.at(-1).end) : trailing);
+    const represented = new Set(parts.map(({ id }) => id).filter(Boolean));
+    const lastRemoved = [...visualBlocks.entries()].reverse().find(([id, block]) => !used.has(id)
+      || (!represented.has(id) && (block.rawSource ?? block.source).trim()));
+    const trailingStart = lastRemoved?.[1].end ?? previous?.original?.end ?? originals.at(-1).end;
+    const trailing = baseline.slice(trailingStart);
+    return markdown + trailing;
   }
 
   function updateDirty(knownChanged = false) {
@@ -875,7 +881,7 @@
     window.markdownVisionReader.updatePrintButton();
     if (searchQuery && (knownChanged || source.value !== searchDraft)) {
       clearTimeout(searchRefreshTimer);
-      searchRefreshTimer = setTimeout(() => window.markdownVisionReader.refreshEditorSearch({ preserve: true, scroll: false }),
+      searchRefreshTimer = setTimeout(() => window.markdownVisionReader.refreshEditorSearch({ preserve: true }),
         isLargeMarkdownDocument() ? 500 : 100);
     }
   }
@@ -912,6 +918,97 @@
     } finally {
       showingDraft = false;
     }
+  }
+
+  function largeVisualScope(position) {
+    const output = $('#markdownOutput');
+    let start = Number.isInteger(position?.start?.sourceOffset) ? position.start.sourceOffset
+      : Number.isInteger(position?.sourceOffset) ? position.sourceOffset : null;
+    let end = Number.isInteger(position?.end?.sourceOffset) ? position.end.sourceOffset : start;
+    if (position && Number.isInteger(position.start?.blockIndex)) {
+      start = sourceOffsetForLargeReaderEndpoint(position.start, output);
+      end = sourceOffsetForLargeReaderEndpoint(position.end || position.start, output);
+    }
+    if (start === null) {
+      const sections = [...output.children].filter((node) => Number.isFinite(Number(node.dataset.sourceStart))
+        && Number.isFinite(Number(node.dataset.sourceEnd)));
+      const viewportTop = reader.getBoundingClientRect().top + 80;
+      let visible = sections[0];
+      for (const section of sections) {
+        if (section.getBoundingClientRect().top > viewportTop) break;
+        visible = section;
+      }
+      start = Number(visible?.dataset.sourceStart) || 0;
+      end = start;
+    } else {
+      start = sourceOffsetForLargeReaderEndpoint(position.start || position, output);
+      end = sourceOffsetForLargeReaderEndpoint(position.end || position, output);
+    }
+    const low = Math.min(start, end);
+    const high = Math.max(start, end);
+    const sections = [...output.children].filter((node) => Number.isFinite(Number(node.dataset.sourceStart))
+      && Number.isFinite(Number(node.dataset.sourceEnd)));
+    let first = sections.findIndex((node) => low === high
+      ? low >= Number(node.dataset.sourceStart) && low < Number(node.dataset.sourceEnd)
+      : high > Number(node.dataset.sourceStart) && low < Number(node.dataset.sourceEnd));
+    if (first < 0 && low === source.value.length && sections.length
+        && Number(sections.at(-1).dataset.sourceEnd) === source.value.length) first = sections.length - 1;
+    if (first < 0) return { start: Math.max(0, low), end: Math.min(source.value.length, high) };
+    let last = first;
+    while (last + 1 < sections.length && high > Number(sections[last].dataset.sourceEnd)) last += 1;
+    return { start: Number(sections[first].dataset.sourceStart), end: Number(sections[last].dataset.sourceEnd), first, last };
+  }
+
+  function largeReaderViewportOffset() {
+    const output = $('#markdownOutput');
+    const sections = [...output.children].filter((node) => Number.isFinite(Number(node.dataset.sourceStart))
+      && Number.isFinite(Number(node.dataset.sourceEnd)));
+    if (!sections.length) return 0;
+    const viewportTop = reader.getBoundingClientRect().top + 80;
+    let visible = sections[0];
+    for (const section of sections) {
+      if (section.getBoundingClientRect().top > viewportTop) break;
+      visible = section;
+    }
+    return Number(visible.dataset.sourceStart) || 0;
+  }
+
+  function normalizedOffsetMap(raw) {
+    const map = new Uint32Array(raw.length + 1);
+    let normalized = 0;
+    for (let index = 0; index < raw.length; index += 1) {
+      map[normalized] = index;
+      if (raw[index] === '\r' && raw[index + 1] === '\n') index += 1;
+      normalized += 1;
+      map[normalized] = index + 1;
+    }
+    return map;
+  }
+
+  function largeVisualEndpointForSourceOffset(offset, preferEnd = false) {
+    let selected = null;
+    for (const [id, block] of visualBlocks) {
+      const range = visualRanges.get(id) || { start: block.start, end: block.end };
+      if (offset >= range.start && offset <= range.end) { selected = { id, block, range }; break; }
+    }
+    if (!selected) {
+      const entries = [...visualBlocks];
+      selected = entries.reduce((best, [id, block]) => !best
+        || Math.abs(offset - (visualRanges.get(id)?.start ?? block.start))
+          < Math.abs(offset - (best.range?.start ?? best.block.start))
+        ? { id, block, range: visualRanges.get(id) || { start: block.start, end: block.end } } : best, null);
+    }
+    if (!selected) return null;
+    const { id, block, range } = selected;
+    const node = block.locked ? block.node.firstElementChild : block.node;
+    if (!node) return null;
+    const textLength = visibleTextLength(node);
+    const sourceLength = Math.max(1, range.end - range.start);
+    const target = Math.max(0, Math.min(textLength, (offset - range.start) / sourceLength * textLength));
+    const word = wordNear(source.value, offset);
+    const found = word ? visibleOccurrenceOffset(node, word.text, target) : -1;
+    return { blockIndex: Number(id), within: found >= 0 ? found + word.within : target,
+      nodeText: '', nodeOffset: 0, sourceOffset: offset, preferEnd };
   }
 
   function managedImageReferences() {
@@ -1000,18 +1097,35 @@
   function updatePreview(resetHistory = true) {
     clearTimeout(previewTimer);
     if (!active || panes.dataset.view === 'source' || source.value === previewSource) return;
-    if (isLargeMarkdownDocument()) {
-      selectView('source');
-      return;
-    }
     selectJsonField(null);
     hideRestriction();
     previewSource = source.value;
+    const scoped = isLargeMarkdownDocument();
+    const scope = scoped ? (visualScope || largeVisualScope(readerPosition)) : { start: 0, end: previewSource.length };
+    visualScope = scoped ? scope : null;
+    if (scoped && scope.end <= scope.start) {
+      editorStats.textContent = interfaceText('Markdown source');
+      selectView('source', source);
+      return;
+    }
+    const renderSource = scoped ? previewSource.slice(scope.start, scope.end) : previewSource;
+    if (scoped && renderSource.length > 120_000) {
+      editorStats.textContent = interfaceText('Markdown source');
+      selectView('source', source);
+      return;
+    }
     const draft = document.createDocumentFragment();
     visualBlocks = new Map();
     visualRanges = new Map();
     visualCodeOrigins = new Map();
-    const blocks = window.markdownVisionReader.renderBlockFragments(previewSource);
+    const normalizedSource = renderSource.replace(/\r\n?/g, '\n');
+    const normalizedOffsets = normalizedOffsetMap(renderSource);
+    const blocks = window.markdownVisionReader.renderBlockFragments(normalizedSource).map((block) => ({
+      ...block,
+      renderStart: block.start,
+      start: scope.start + normalizedOffsets[block.start],
+      end: scope.start + normalizedOffsets[block.end]
+    }));
     const mappedBlocks = [];
     const referenceLabels = new Set(blocks.filter(({ kind }) => !['code', 'indented-code'].includes(kind)).flatMap(({ source }) =>
       [...source.matchAll(/^[ \t]*\[([^\]\n]+)\]:/gm)].map((match) => match[1].trim().toLowerCase())));
@@ -1047,7 +1161,7 @@
       const id = String(index);
       node.dataset.visualBlock = id;
       draft.append(node);
-      const record = { ...block, locked: protectedBlock, node };
+      const record = { ...block, rawSource: source.value.slice(block.start, block.end), locked: protectedBlock, node };
       if (block.kind === 'list' && !protectedBlock) {
         const lines = block.source.split('\n');
         record.listItems = Array.from(node.children, (item, itemIndex) => {
@@ -1076,7 +1190,7 @@
         ? mappedTableCandidates(record, rendered) : [];
       if (protectedBlock && ((!block.kind && rendered?.tagName === 'P') || editableHtml || markdownDiv || tableCandidates.length)) {
         const candidates = tableCandidates.length ? tableCandidates : mappedInlineCandidates(record, rendered);
-        if (candidates.length) mappedBlocks.push({ block: record, rendered, candidates });
+        if (candidates.length) mappedBlocks.push({ block: record, rendered, candidates, renderStart: block.renderStart });
         if (block.kind === 'html' && candidates.length
             && (rendered?.tagName === 'PRE' || markdownDiv)) {
           node.querySelector('.visual-block-actions [data-visual-edit="source"]')?.remove();
@@ -1094,7 +1208,7 @@
       previousLocked = protectedBlock;
     }
     if (previousLocked && visualBlocks.size) appendTypingLine(draft);
-    configureMappedInlineBlocks(mappedBlocks, previewSource);
+    configureMappedInlineBlocks(mappedBlocks, normalizedSource);
     for (const block of visualBlocks.values()) {
       configureNestedTableOptions(block);
       if (block.kind !== 'table') continue;
@@ -1645,7 +1759,7 @@
     let inserted = 0;
     for (const entry of mappedBlocks) {
       const { block, rendered, candidates } = entry;
-      entry.markedStart = block.start + inserted;
+      entry.markedStart = entry.renderStart + inserted;
       candidates.sort((left, right) => left.start - right.start);
       const offsets = new Map();
       const walker = document.createTreeWalker(rendered, NodeFilter.SHOW_TEXT);
@@ -1656,7 +1770,7 @@
       }
       entry.expectedOffsets = candidates.map((candidate, index) => {
         const width = candidate.traceWidth ?? (candidate.text.codePointAt(0) > 0xffff ? 2 : 1);
-        const at = block.start + (candidate.traceAt ?? candidate.start + width);
+        const at = entry.renderStart + (candidate.traceAt ?? candidate.start + width);
         const token = marker + index + '\uE001';
         markedSource += documentSource.slice(previous, at) + token;
         inserted += token.length;
@@ -2898,7 +3012,10 @@
     const markdown = onBaseline ? visualBaseline.source : visualMarkdown(preview);
     if (onBaseline) visualRanges = new Map([...visualBlocks].map(([id, { start, end }]) => [id, { start, end }]));
     lastVisualHtml = preview.innerHTML;
-    if (markdown !== source.value) source.value = markdown;
+    if (markdown !== source.value) {
+      if (visualScope) visualScope.end += markdown.length - source.value.length;
+      source.value = markdown;
+    }
     previewSource = source.value;
     updateDirty();
     return true;
@@ -2917,10 +3034,13 @@
   function selectView(view, surface = view === 'source' ? source : preview) {
     hideRestriction();
     selectJsonField(null);
-    if (view !== 'source' && isLargeMarkdownDocument()) {
-      view = 'source';
-      surface = source;
-      editorStats.textContent = interfaceText('Markdown source');
+    const sourcePosition = view !== 'source' && isLargeMarkdownDocument() && panes.dataset.view === 'source'
+      ? { start: { sourceOffset: source.selectionStart }, end: { sourceOffset: source.selectionEnd },
+        backward: source.selectionDirection === 'backward' } : null;
+    if (sourcePosition) {
+      visualScope = largeVisualScope({ start: { sourceOffset: source.selectionStart },
+        end: { sourceOffset: source.selectionEnd } });
+      previewSource = null;
     }
     panes.dataset.view = view;
     const vertical = view === 'split-vertical';
@@ -2935,6 +3055,7 @@
     updatePreview();
     updateTools();
     if (editingSurface === source || preview.isContentEditable) editingSurface.focus({ preventScroll: true });
+    if (sourcePosition) restoreReaderPosition(sourcePosition);
     selectVisibleJsonField();
     window.markdownVisionReader.refreshEditorSearch({ preserve: true });
     if (isSplit(view)) scheduleCounterpart();
@@ -3053,9 +3174,44 @@
     return best;
   }
 
+  function mappedTextNodes(root, start, end) {
+    const markdown = source.value.slice(start, end);
+    const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT, {
+      acceptNode: (node) => visibleTextNode(node) ? NodeFilter.FILTER_ACCEPT : NodeFilter.FILTER_REJECT
+    });
+    const nodes = [];
+    let sourceCursor = 0;
+    let visibleCursor = 0;
+    while (walker.nextNode()) {
+      const node = walker.currentNode;
+      const match = markdown.indexOf(node.data, sourceCursor);
+      if (match >= 0) {
+        nodes.push({ node, sourceStart: start + match, sourceEnd: start + match + node.length, visibleStart: visibleCursor });
+        sourceCursor = match + node.length;
+      }
+      visibleCursor += node.length;
+    }
+    return nodes;
+  }
+
   function sourceOffsetForLargeReaderEndpoint(endpoint, output = $('#markdownOutput')) {
     if (Number.isInteger(endpoint.sourceOffset)) return Math.max(0, Math.min(source.value.length, endpoint.sourceOffset));
     const node = output.children[endpoint.blockIndex];
+    if (Number.isInteger(endpoint.mappedStart) && Number.isInteger(endpoint.mappedEnd)) {
+      const start = Math.max(0, Math.min(source.value.length, endpoint.mappedStart));
+      const end = Math.max(start, Math.min(source.value.length, endpoint.mappedEnd));
+      const mapped = node?.querySelector(`[data-md-start="${start}"][data-md-end="${end}"]`);
+      if (mapped) {
+        const segments = mappedTextNodes(mapped, start, end);
+        const segment = segments.find((part) => endpoint.mappedWithin >= part.visibleStart
+          && endpoint.mappedWithin <= part.visibleStart + part.node.length);
+        if (segment) return segment.sourceStart + endpoint.mappedWithin - segment.visibleStart;
+      }
+      const guess = start + Math.round((end - start) * endpoint.mappedWithin / Math.max(1, endpoint.mappedLength));
+      const exact = nearestOccurrence(source.value, endpoint.nodeText, guess - (endpoint.nodeOffset || 0), end - start);
+      if (exact >= start && exact < end) return Math.min(end, exact + (endpoint.nodeOffset || 0));
+      return Math.max(start, Math.min(end, guess));
+    }
     const sourceStart = Number(node?.dataset.sourceStart);
     const sourceEnd = Number(node?.dataset.sourceEnd);
     if (node && Number.isFinite(sourceStart) && Number.isFinite(sourceEnd) && sourceEnd >= sourceStart) {
@@ -3129,6 +3285,24 @@
       block.length = visibleTextLength(block.node);
       const sourceSpan = Math.max(1, block.sourceEnd - block.sourceStart);
       target = Math.max(0, Math.min(block.length, (clampedOffset - block.sourceStart) / sourceSpan * block.length));
+      for (const mapped of block.node.querySelectorAll('[data-md-start][data-md-end]')) {
+        const start = Number(mapped.dataset.mdStart);
+        const end = Number(mapped.dataset.mdEnd);
+        if (clampedOffset < start || clampedOffset > end) continue;
+        const base = visibleTextOffset(block.node, mapped, 0);
+        const length = visibleTextLength(mapped);
+        const localTarget = (clampedOffset - start) / Math.max(1, end - start) * length;
+        const segment = mappedTextNodes(mapped, start, end).find((part) =>
+          clampedOffset >= part.sourceStart && clampedOffset <= part.sourceEnd);
+        if (segment) {
+          return { blockIndex, within: (base || 0) + segment.visibleStart + clampedOffset - segment.sourceStart,
+            nodeText: '', nodeOffset: 0, sourceOffset: offset, preferEnd };
+        }
+        const word = wordNear(source.value, clampedOffset);
+        const found = word ? visibleOccurrenceOffset(mapped, word.text, localTarget) : -1;
+        return { blockIndex, within: (base || 0) + (found >= 0 ? found + word.within : localTarget),
+          nodeText: '', nodeOffset: 0, sourceOffset: offset, preferEnd };
+      }
     } else {
       const metrics = getReaderMetrics(output);
       if (!metrics.blocks.length || !metrics.total) return null;
@@ -3240,6 +3414,53 @@
       const contextStart = Math.max(0, offset - 24);
       nodeText = node.data.slice(contextStart, Math.min(node.length, contextStart + 48));
       nodeOffset = offset - contextStart;
+    }
+    const mapped = !visualOnly && element?.closest('[data-md-start][data-md-end]');
+    if (mapped && block.contains(mapped)) {
+      const mappedWithin = visibleTextOffset(mapped, node, offset);
+      const mappedStart = Number(mapped.dataset.mdStart);
+      const mappedEnd = Number(mapped.dataset.mdEnd);
+      if (mappedWithin !== null && Number.isInteger(mappedStart) && Number.isInteger(mappedEnd)) {
+        return { blockIndex, within, nodeText, nodeOffset, mappedStart, mappedEnd,
+          mappedWithin, mappedLength: visibleTextLength(mapped) };
+      }
+    }
+    if (!visualOnly && isLargeMarkdownDocument()) {
+      const sourceStart = Number(block.dataset.sourceStart);
+      const sourceEnd = Number(block.dataset.sourceEnd);
+      if (Number.isFinite(sourceStart) && Number.isFinite(sourceEnd) && sourceEnd >= sourceStart) {
+        const sourceSpan = Math.max(1, sourceEnd - sourceStart);
+        const visibleLength = Math.max(1, visibleTextLength(block));
+        const guess = sourceStart + Math.round(within / visibleLength * sourceSpan);
+        const radius = Math.min(64_000, Math.max(256, sourceSpan));
+        const exact = nearestOccurrence(source.value, nodeText, guess - nodeOffset, radius);
+        if (exact >= 0) return { blockIndex, within, nodeText, nodeOffset, sourceOffset: exact + nodeOffset };
+        const word = wordNear(nodeText, nodeOffset);
+        const found = word ? nearestOccurrence(source.value, word.text, guess - word.within, radius) : -1;
+        return { blockIndex, within, nodeText, nodeOffset,
+          sourceOffset: found >= 0 ? found + word.within : guess };
+      }
+    }
+    if (visualOnly && isLargeMarkdownDocument()) {
+      const record = visualBlocks.get(String(blockIndex));
+      if (record) {
+        const range = visualRanges.get(String(blockIndex)) || { start: record.start, end: record.end };
+        const currentBlockSource = source.value.slice(range.start, range.end);
+        const sourceLength = Math.max(1, currentBlockSource.length);
+        let sourceOffset = range.start + Math.round(within / Math.max(1, visibleTextLength(block)) * sourceLength);
+        if (nodeText) {
+          let best = -1;
+          let distance = Infinity;
+          const expected = within / Math.max(1, visibleTextLength(block)) * currentBlockSource.length;
+          for (let found = currentBlockSource.indexOf(nodeText); found >= 0; found = currentBlockSource.indexOf(nodeText, found + 1)) {
+            const candidate = found + nodeOffset;
+            const next = Math.abs(candidate - expected);
+            if (next < distance) { best = candidate; distance = next; }
+          }
+          if (best >= 0) sourceOffset = range.start + best;
+        }
+        return { blockIndex, within, nodeText, nodeOffset, sourceOffset };
+      }
     }
     return { blockIndex, within, nodeText, nodeOffset };
   }
@@ -3362,10 +3583,11 @@
       const end = source.selectionStart === source.selectionEnd
         ? { ...start } : sourceEndpoint(source.selectionEnd, true, blocks);
       if (start && end) {
-        if (source.selectionEnd > source.selectionStart && start.text === end.text) {
+        if (source.selectionEnd > source.selectionStart && start.blockIndex === end.blockIndex) {
           const selectedText = markdownVisibleText(source.value.slice(source.selectionStart, source.selectionEnd)).trim();
           if (selectedText) {
-            const from = start.text.indexOf(selectedText, Math.max(0, start.within - selectedText.length));
+            const text = blocks[start.blockIndex]?.text || '';
+            const from = text.indexOf(selectedText, Math.max(0, start.within - selectedText.length));
             if (from >= 0) {
               start.within = from;
               end.within = from + selectedText.length;
@@ -3407,7 +3629,34 @@
       const end = sourceOffsetForLargeReaderEndpoint(endPosition, output);
       source.focus({ preventScroll: true });
       source.setSelectionRange(start, end, position.backward ? 'backward' : 'forward');
+      const before = source.value.slice(0, start);
+      const totalLines = (source.value.match(/\n/g) || []).length + 1;
+      const currentLine = (before.match(/\n/g) || []).length;
+      source.scrollTop = Math.max(0, (source.scrollHeight - source.clientHeight) * currentLine / totalLines);
       updateCursor();
+      return;
+    }
+    if (isLargeMarkdownDocument()) {
+      const output = $('#markdownOutput');
+      const startOffset = sourceOffsetForLargeReaderEndpoint(startPosition, output);
+      const endOffset = sourceOffsetForLargeReaderEndpoint(endPosition, output);
+      const start = largeVisualEndpointForSourceOffset(startOffset);
+      const end = largeVisualEndpointForSourceOffset(endOffset, true);
+      if (!start || !end) return;
+      const startVisual = visualBlocks.get(String(start.blockIndex));
+      const endVisual = visualBlocks.get(String(end.blockIndex));
+      const startRoot = startVisual?.locked ? startVisual.node.firstElementChild : startVisual?.node;
+      const endRoot = endVisual?.locked ? endVisual.node.firstElementChild : endVisual?.node;
+      if (!startRoot || !endRoot) return;
+      const [startNode, mappedStartOffset] = visiblePointAtTextOffset(startRoot, start.within);
+      const [endNode, mappedEndOffset] = visiblePointAtTextOffset(endRoot, end.within, true);
+      preview.focus({ preventScroll: true });
+      const selection = window.getSelection();
+      selection?.setBaseAndExtent(...(position.backward
+        ? [endNode, mappedEndOffset, startNode, mappedStartOffset]
+        : [startNode, mappedStartOffset, endNode, mappedEndOffset]));
+      (startNode.nodeType === Node.ELEMENT_NODE ? startNode : startNode.parentElement)
+        ?.scrollIntoView({ block: 'center', inline: 'nearest' });
       return;
     }
     const blocks = panes.dataset.view === 'source'
@@ -3466,7 +3715,7 @@
     const output = $('#markdownOutput');
     let startPosition = position.start || position;
     let endPosition = position.end || position;
-    if (isLargeMarkdownDocument() && (!Number.isInteger(startPosition.blockIndex) || !Number.isInteger(endPosition.blockIndex))) {
+    if (isLargeMarkdownDocument()) {
       startPosition = largeReaderEndpointForSourceOffset(startPosition.sourceOffset ?? source.selectionStart, false, output);
       endPosition = largeReaderEndpointForSourceOffset(endPosition.sourceOffset ?? source.selectionEnd, true, output);
       if (!startPosition || !endPosition) return;
@@ -3487,8 +3736,22 @@
   }
 
   function setActive(value) {
-    if (!value && active) positionInEditor(window.getSelection());
-    else if (value && !active) rememberReaderPosition(window.getSelection());
+    if (!value && active) {
+      positionInEditor(window.getSelection());
+      visualScope = null;
+      previewSource = null;
+    }
+    else if (value && !active) {
+      const selection = window.getSelection();
+      const output = $('#markdownOutput');
+      const hasReaderSelection = selection?.rangeCount && output.contains(selection.anchorNode)
+        && output.contains(selection.focusNode);
+      if (hasReaderSelection) rememberReaderPosition(selection);
+      else if (isLargeMarkdownDocument()) {
+        const offset = largeReaderViewportOffset();
+        readerPosition = { start: { sourceOffset: offset }, end: { sourceOffset: offset }, backward: false };
+      }
+    }
     hideRestriction();
     const position = value && !active ? readerPosition : null;
     const newDocument = value && !window.markdownVisionReader.getDocument();
@@ -3496,6 +3759,7 @@
       window.markdownVisionReader.showDocument('', interfaceText('Untitled.md'));
     }
     active = value;
+    window.markdownVisionReader.pauseLargeDocumentRendering(value);
     if (!value) selectJsonField(null);
     if (!value) clearCounterpart();
     toggle.setAttribute('aria-pressed', String(value));
@@ -3522,8 +3786,8 @@
       if ((newDocument || !position) && window.matchMedia('(max-width: 235px)').matches) {
         requestAnimationFrame(() => { if (active) panes.scrollIntoView({ block: 'nearest', inline: 'nearest' }); });
       }
-    } else if (dirty || (saved && (window.markdownVisionReader.getDocument()?.content !== source.value
-        || window.markdownVisionReader.getDocument()?.documentId !== documentId))) {
+    } else if (normalizeMarkdown(window.markdownVisionReader.getDocument()?.content || '') !== source.value
+        || window.markdownVisionReader.getDocument()?.documentId !== documentId) {
       showDraftInReader();
       updateDirty();
     } else window.markdownVisionReader.refreshEditorSearch();
@@ -3536,6 +3800,15 @@
     window.markdownVisionReader.updatePrintButton();
   }
 
+  document.addEventListener('markdownvision:largedocumentbatch', (event) => {
+    if (active || !pendingReaderRestore) return;
+    const start = pendingReaderRestore.start?.sourceOffset;
+    const end = pendingReaderRestore.end?.sourceOffset;
+    if (!Number.isInteger(start) || !Number.isInteger(end) || Math.max(start, end) > event.detail.sourceEnd) return;
+    const position = pendingReaderRestore;
+    pendingReaderRestore = null;
+    restoreReaderSelectionInReader(position);
+  });
   document.addEventListener('markdownvision:largedocumentrendered', () => {
     if (active || !pendingReaderRestore) return;
     const position = pendingReaderRestore;
@@ -5030,6 +5303,7 @@
     source.value = event.detail.content;
     original = source.value;
     previewSource = null;
+    visualScope = null;
     updateDirty();
     if (active) setActive(true);
   });

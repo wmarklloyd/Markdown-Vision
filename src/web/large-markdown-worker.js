@@ -143,13 +143,13 @@ function begin(source, options) {
   tokens = parser.parse(source, env);
   decorate(tokens, lines);
   lineOffsets = [0];
-  for (let index = 0; index < rawSource.length; index += 1) {
-    if (rawSource[index] === '\r') {
-      if (rawSource[index + 1] === '\n') index += 1;
-      lineOffsets.push(index + 1);
-    } else if (rawSource[index] === '\n') {
-      lineOffsets.push(index + 1);
-    }
+  for (let index = 0; index < source.length; index += 1) {
+    if (source[index] === '\n') lineOffsets.push(index + 1);
+  }
+  for (const token of tokens) {
+    if (token.level !== 0 || !token.map || token.nesting !== 1 || !token.tag) continue;
+    token.attrSet('data-md-start', String(lineOffsets[token.map[0]] ?? 0));
+    token.attrSet('data-md-end', String(lineOffsets[token.map[1]] ?? source.length));
   }
   nextMappedLine = new Array(tokens.length + 1);
   let next = null;
@@ -158,7 +158,7 @@ function begin(source, options) {
     if (token.level === 0 && token.map) next = token.map[0];
     nextMappedLine[index] = next;
   }
-  sourceLength = rawSource.length;
+  sourceLength = source.length;
   sourceCursor = 0;
   cursor = 0;
   sendNextBatch();

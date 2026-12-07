@@ -485,6 +485,8 @@ let hasReaderDomSearchHighlights = false;
 let currentDocument = null;
 let preparedDocumentMarkdown = null;
 let largeMarkdownWorker = null;
+let largeMarkdownPaused = false;
+let resumeLargeMarkdownBatch = null;
 let printPreparing = false;
 let printSnapshot = null;
 let renderedForPrint = null;
@@ -801,7 +803,7 @@ const allowedHtmlTags = new Set([
 ]);
 const allowedHtmlAttributes = new Set([
   'align', 'alt', 'aria-label', 'class', 'colspan', 'dir', 'height', 'href', 'lang', 'media', 'rel', 'rowspan', 'src', 'srcset',
-  'checked', 'data-section-anchor', 'disabled', 'id', 'open', 'start', 'style', 'target', 'title', 'type', 'width'
+  'checked', 'data-section-anchor', 'data-md-start', 'data-md-end', 'disabled', 'id', 'open', 'start', 'style', 'target', 'title', 'type', 'width'
 ]);
 const allowedStyleProperties = new Set([
   'align-items', 'background', 'background-color', 'color', 'display', 'font-size', 'font-weight', 'height',
@@ -1667,6 +1669,7 @@ function addCodeCopyButtons(container) {
 }
 
 function stopLargeMarkdownRender() {
+  resumeLargeMarkdownBatch = null;
   if (!largeMarkdownWorker) return;
   largeMarkdownWorker.terminate();
   largeMarkdownWorker = null;
@@ -1700,6 +1703,10 @@ function renderLargeMarkdown(markdown) {
     const data = event.data;
     if (data.type === 'error') { fail(data.message); return; }
     if (data.type !== 'batch') return;
+    if (largeMarkdownPaused) {
+      resumeLargeMarkdownBatch = () => worker.onmessage({ data });
+      return;
+    }
     try {
       const section = document.createElement('section');
       section.className = 'large-markdown-section';
@@ -1711,6 +1718,7 @@ function renderLargeMarkdown(markdown) {
       syncPictureSourcesToTheme(section);
       section.querySelectorAll('img').forEach((image) => { image.loading = 'lazy'; });
       status.before(section);
+      document.dispatchEvent(new CustomEvent('markdownvision:largedocumentbatch', { detail: { sourceEnd: data.sourceEnd } }));
       if (data.done) {
         status.remove();
         worker.terminate();
@@ -1982,6 +1990,14 @@ window.markdownVisionReader = {
   setLocalizedAccessibleDescription,
   wordCountLabel: (count) => counterText('words', { count }),
   isLargeDocumentRendering: () => largeMarkdownWorker !== null,
+  pauseLargeDocumentRendering(paused) {
+    largeMarkdownPaused = paused;
+    if (!paused && resumeLargeMarkdownBatch) {
+      const resume = resumeLargeMarkdownBatch;
+      resumeLargeMarkdownBatch = null;
+      setTimeout(resume, 0);
+    }
+  },
   cursorLabel: (line, column) => counterText('cursor', { line, column }),
   saveStatusLabel: (status) => counterText(status),
   getDocument: () => currentDocument ? { ...currentDocument } : null,
