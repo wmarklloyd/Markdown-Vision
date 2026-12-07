@@ -1287,6 +1287,25 @@ LRESULT CALLBACK WindowProcedure(HWND window, UINT message, WPARAM wParam, LPARA
 }
 } // namespace
 
+int StartupShowCommand(int showCommand) {
+    if (showCommand == SW_SHOWDEFAULT) {
+        STARTUPINFOW startup{sizeof(startup)};
+        GetStartupInfoW(&startup);
+        if (startup.dwFlags & STARTF_USESHOWWINDOW) showCommand = startup.wShowWindow;
+    }
+    switch (showCommand) {
+    case SW_SHOWMINIMIZED:
+    case SW_MINIMIZE:
+    case SW_SHOWMINNOACTIVE:
+    case SW_FORCEMINIMIZE:
+    case SW_SHOWNOACTIVATE:
+    case SW_SHOWNA:
+        return SW_RESTORE;
+    default:
+        return showCommand;
+    }
+}
+
 int APIENTRY wWinMain(HINSTANCE instance, HINSTANCE, LPWSTR, int showCommand) {
     CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
     g_startupPath = StartupDocument();
@@ -1312,7 +1331,7 @@ int APIENTRY wWinMain(HINSTANCE instance, HINSTANCE, LPWSTR, int showCommand) {
     HWND window = CreateWindowExW(0, kClassName, kAppName, WS_OVERLAPPEDWINDOW,
         CW_USEDEFAULT, CW_USEDEFAULT, 1180, 820, nullptr, nullptr, instance, nullptr);
     if (!window) return 1;
-    ShowWindow(window, showCommand);
+    ShowWindow(window, StartupShowCommand(showCommand));
     UpdateWindow(window);
 
     MSG message{};
