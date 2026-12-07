@@ -33,6 +33,7 @@ namespace {
 constexpr wchar_t kClassName[] = L"MarkdownVisionNativeWebView";
 constexpr wchar_t kAppName[] = L"Markdown Vision";
 constexpr wchar_t kDetachedFlag[] = L"--markdown-vision-detached";
+constexpr wchar_t kAppVirtualHost[] = L"markdownvision-app.invalid";
 constexpr UINT kPrintShortcut = WM_APP + 1;
 constexpr UINT kUpdateDownloaded = WM_APP + 2;
 constexpr UINT kCloseDecision = WM_APP + 3;
@@ -763,6 +764,13 @@ std::wstring DecodeSavePayload(const std::wstring& text) {
 bool IsLocalAppMessage(ICoreWebView2WebMessageReceivedEventArgs* args) {
     LPWSTR url = nullptr;
     if (FAILED(args->get_Source(&url)) || !url) return false;
+    constexpr wchar_t appUrl[] = L"https://markdownvision-app.invalid/index.html";
+    constexpr size_t appUrlLength = std::size(appUrl) - 1;
+    if (_wcsnicmp(url, appUrl, appUrlLength) == 0 &&
+        (url[appUrlLength] == L'\0' || url[appUrlLength] == L'#' || url[appUrlLength] == L'?')) {
+        CoTaskMemFree(url);
+        return true;
+    }
     wchar_t path[32768]{};
     DWORD length = static_cast<DWORD>(std::size(path));
     const HRESULT parsed = PathCreateFromUrlW(url, path, &length, 0);
@@ -1207,10 +1215,18 @@ void InitializeWebView() {
                                         return S_OK;
                                     }).Get(), &token);
 
-                            const auto index = std::filesystem::path(g_webContentDirectory) / L"index.html";
-                            std::wstring indexUrl = L"file:///" + index.wstring();
-                            std::replace(indexUrl.begin(), indexUrl.end(), L'\\', L'/');
-                            g_webView->Navigate(indexUrl.c_str());
+                            ComPtr<ICoreWebView2_3> mappedView;
+                            if (SUCCEEDED(g_webView.As(&mappedView)) && mappedView &&
+                                SUCCEEDED(mappedView->SetVirtualHostNameToFolderMapping(
+                                    kAppVirtualHost, g_webContentDirectory.c_str(),
+                                    COREWEBVIEW2_HOST_RESOURCE_ACCESS_KIND_DENY_CORS))) {
+                                g_webView->Navigate(L"https://markdownvision-app.invalid/index.html");
+                            } else {
+                                const auto index = std::filesystem::path(g_webContentDirectory) / L"index.html";
+                                std::wstring indexUrl = L"file:///" + index.wstring();
+                                std::replace(indexUrl.begin(), indexUrl.end(), L'\\', L'/');
+                                g_webView->Navigate(indexUrl.c_str());
+                            }
                             return S_OK;
                         }).Get());
             }).Get());
