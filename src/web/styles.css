@@ -43,14 +43,14 @@
   --reader-font: 'Arboryx', serif;
   --reader-mono-font: 'Arboryx Mono', monospace;
   --interface-font: Inter, var(--locale-ui-font-fallback, system-ui), ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
-  --reader-size: clamp(1rem, calc(.875rem + .4vw), 1.375rem);
+  --reader-size: clamp(.9375rem, calc(.8125rem + .32vw), 1.25rem);
   --reader-line: 1.75;
   --reader-width: calc(var(--reader-size) * 40);
   --reading-gutter: clamp(16px, 4vw, 32px);
 }
 
 :root[data-platform="linux"] {
-  --reader-size: clamp(1.1875rem, calc(1.0625rem + .5vw), 1.625rem);
+  --reader-size: clamp(1.0625rem, calc(1rem + .42vw), 1.5rem);
   --reader-width: min(calc(var(--reader-size) * 38), 57.5rem);
 }
 
