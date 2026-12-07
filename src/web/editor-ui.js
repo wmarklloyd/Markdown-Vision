@@ -78,6 +78,7 @@
   const visitedCodeEditors = new WeakSet();
   let dividerGrabOffset = 0;
   const isSplit = (view) => view === 'split' || view === 'split-vertical';
+  const isLargeMarkdownDocument = () => source.value.length > 1_000_000 && !/\.json$/i.test(fileName);
   const minSourceShare = Number(divider.getAttribute('aria-valuemin'));
   const maxSourceShare = Number(divider.getAttribute('aria-valuemax'));
   const listItemHint = interfaceText('Double-click or press Alt+Enter to edit this item');
@@ -93,6 +94,13 @@
   let counterpartTimer = null;
   let counterpartVisualRange = null;
   let readerPosition = null;
+  let pendingReaderRestore = null;
+  let readerPositionFrame = null;
+  let readerIndexRoot = null;
+  let readerIndexSize = -1;
+  let readerBlockIndexes = new WeakMap();
+  let readerMetricsRoot = null;
+  let cachedReaderMetrics = null;
   const counterpartOverlay = document.createElement('div');
   counterpartOverlay.className = 'editor-search-overlay editor-counterpart-overlay';
   counterpartOverlay.setAttribute('aria-hidden', 'true');
@@ -857,17 +865,18 @@
     return markdown + (trailing.trim() ? baseline.slice(originals.at(-1).end) : trailing);
   }
 
-  function updateDirty() {
-    dirty = source.value !== original;
+  function updateDirty(knownChanged = false) {
+    dirty = knownChanged || source.value !== original;
     const status = saving ? 'saving' : dirty ? 'unsaved' : saved ? 'saved' : '';
     dirtyLabel.textContent = status ? window.markdownVisionReader.saveStatusLabel(status) : '';
     saveButton.disabled = saving || pictureBusy || (!dirty && !!documentId);
     saveAsButton.disabled = saving || pictureBusy;
     if (active) updateWordCount();
     window.markdownVisionReader.updatePrintButton();
-    if (searchQuery && source.value !== searchDraft) {
+    if (searchQuery && (knownChanged || source.value !== searchDraft)) {
       clearTimeout(searchRefreshTimer);
-      searchRefreshTimer = setTimeout(() => window.markdownVisionReader.refreshEditorSearch({ preserve: true, scroll: false }), 100);
+      searchRefreshTimer = setTimeout(() => window.markdownVisionReader.refreshEditorSearch({ preserve: true, scroll: false }),
+        isLargeMarkdownDocument() ? 500 : 100);
     }
   }
 
@@ -875,6 +884,10 @@
     const text = source.value;
     if (text === lastCountedSource) return;
     lastCountedSource = text;
+    if (text.length > 1_000_000 && !/\.json$/i.test(fileName)) {
+      editorStats.textContent = interfaceText('Markdown source');
+      return;
+    }
     let count = 0;
     let approximate = false;
     for (const [run] of text.matchAll(/\S+/g)) {
@@ -987,6 +1000,10 @@
   function updatePreview(resetHistory = true) {
     clearTimeout(previewTimer);
     if (!active || panes.dataset.view === 'source' || source.value === previewSource) return;
+    if (isLargeMarkdownDocument()) {
+      selectView('source');
+      return;
+    }
     selectJsonField(null);
     hideRestriction();
     previewSource = source.value;
@@ -2888,6 +2905,10 @@
   }
 
   function updateCursor() {
+    if (isLargeMarkdownDocument()) {
+      $('#editorCursor').textContent = interfaceText('Markdown source') + ': ' + source.selectionStart.toLocaleString();
+      return;
+    }
     const before = source.value.slice(0, source.selectionStart);
     const lines = before.split('\n');
     $('#editorCursor').textContent = window.markdownVisionReader.cursorLabel(lines.length, lines.at(-1).length + 1);
@@ -2896,6 +2917,11 @@
   function selectView(view, surface = view === 'source' ? source : preview) {
     hideRestriction();
     selectJsonField(null);
+    if (view !== 'source' && isLargeMarkdownDocument()) {
+      view = 'source';
+      surface = source;
+      editorStats.textContent = interfaceText('Markdown source');
+    }
     panes.dataset.view = view;
     const vertical = view === 'split-vertical';
     divider.setAttribute('aria-orientation', vertical ? 'horizontal' : 'vertical');
@@ -2938,33 +2964,255 @@
     return [...node.childNodes].map(visibleText).join('');
   }
 
+  function visibleTextNode(node) {
+    return !node.parentElement?.closest('button, input, textarea, [hidden], [aria-hidden="true"], .visual-block-actions');
+  }
+
+  function readerChildIndex(root, block) {
+    if (readerIndexRoot !== root || readerIndexSize > root.childElementCount) {
+      readerIndexRoot = root;
+      readerBlockIndexes = new WeakMap();
+      for (let index = 0; index < root.children.length; index += 1) {
+        readerBlockIndexes.set(root.children[index], index);
+      }
+      readerIndexSize = root.childElementCount;
+    } else if (readerIndexSize < root.childElementCount) {
+      const start = root.lastElementChild?.getAttribute('role') === 'status'
+        ? Math.max(0, readerIndexSize - 1) : readerIndexSize;
+      for (let index = start; index < root.children.length; index += 1) {
+        readerBlockIndexes.set(root.children[index], index);
+      }
+      readerIndexSize = root.childElementCount;
+    }
+    const cached = readerBlockIndexes.get(block);
+    if (cached !== undefined) return cached;
+    const index = Array.prototype.indexOf.call(root.children, block);
+    if (index < 0) return -1;
+    for (let current = index; current < root.children.length; current += 1) {
+      readerBlockIndexes.set(root.children[current], current);
+    }
+    readerIndexSize = root.childElementCount;
+    return index;
+  }
+
+  function visibleTextLength(root) {
+    const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT, {
+      acceptNode: (node) => visibleTextNode(node) ? NodeFilter.FILTER_ACCEPT : NodeFilter.FILTER_REJECT
+    });
+    let length = 0;
+    while (walker.nextNode()) length += walker.currentNode.length;
+    return length;
+  }
+
+  function getReaderMetrics(output = $('#markdownOutput')) {
+    if (readerMetricsRoot === output && cachedReaderMetrics?.blocks.length === output.childElementCount) {
+      return cachedReaderMetrics;
+    }
+    const blocks = [];
+    let total = 0;
+    for (let index = 0; index < output.children.length; index += 1) {
+      const node = output.children[index];
+      const length = visibleTextLength(node);
+      blocks.push({ node, index, start: total, length });
+      total += length;
+    }
+    readerMetricsRoot = output;
+    cachedReaderMetrics = { blocks, total };
+    readerIndexRoot = output;
+    readerIndexSize = output.childElementCount;
+    readerBlockIndexes = new WeakMap(blocks.map(({ node, index }) => [node, index]));
+    return cachedReaderMetrics;
+  }
+
+  function wordNear(text, offset) {
+    const from = Math.max(0, offset - 48);
+    const sample = text.slice(from, Math.min(text.length, offset + 48));
+    let best = null;
+    let distance = Infinity;
+    for (const match of sample.matchAll(/[\p{L}\p{N}_]{4,}/gu)) {
+      const start = from + match.index;
+      const nextDistance = offset < start ? start - offset : offset > start + match[0].length ? offset - start - match[0].length : 0;
+      if (nextDistance < distance || (nextDistance === distance && match[0].length > (best?.text.length || 0))) {
+        best = { text: match[0], within: Math.max(0, Math.min(match[0].length, offset - start)) };
+        distance = nextDistance;
+      }
+    }
+    return best;
+  }
+
+  function nearestOccurrence(text, needle, expected, radius) {
+    if (!needle) return -1;
+    const from = Math.max(0, Math.floor(expected - radius));
+    const to = Math.min(text.length, Math.ceil(expected + radius));
+    let best = -1;
+    let distance = Infinity;
+    for (let offset = text.indexOf(needle, from); offset >= 0 && offset <= to; offset = text.indexOf(needle, offset + 1)) {
+      const nextDistance = Math.abs(offset - expected);
+      if (nextDistance < distance) { best = offset; distance = nextDistance; }
+    }
+    return best;
+  }
+
+  function sourceOffsetForLargeReaderEndpoint(endpoint, output = $('#markdownOutput')) {
+    if (Number.isInteger(endpoint.sourceOffset)) return Math.max(0, Math.min(source.value.length, endpoint.sourceOffset));
+    const node = output.children[endpoint.blockIndex];
+    const sourceStart = Number(node?.dataset.sourceStart);
+    const sourceEnd = Number(node?.dataset.sourceEnd);
+    if (node && Number.isFinite(sourceStart) && Number.isFinite(sourceEnd) && sourceEnd >= sourceStart) {
+      const length = visibleTextLength(node);
+      const ratio = length ? Math.max(0, Math.min(1, endpoint.within / length)) : 0;
+      const guess = Math.round(sourceStart + ratio * (sourceEnd - sourceStart));
+      const radius = Math.min(64_000, Math.max(256, sourceEnd - sourceStart));
+      const nodeStart = guess - (endpoint.nodeOffset || 0);
+      const exact = nearestOccurrence(source.value, endpoint.nodeText, nodeStart, radius);
+      if (exact >= 0) return Math.max(0, Math.min(source.value.length, exact + (endpoint.nodeOffset || 0)));
+      const word = wordNear(endpoint.nodeText || '', endpoint.nodeOffset || 0);
+      if (word) {
+        const found = nearestOccurrence(source.value, word.text, guess - word.within, radius);
+        if (found >= 0) return Math.max(0, Math.min(source.value.length, found + word.within));
+      }
+      return Math.max(0, Math.min(source.value.length, guess));
+    }
+    const metrics = getReaderMetrics(output);
+    const block = metrics.blocks[endpoint.blockIndex];
+    if (!block || !metrics.total) return Math.round(source.value.length * endpoint.blockIndex / Math.max(1, metrics.blocks.length));
+    const visibleOffset = block.start + Math.max(0, Math.min(block.length, endpoint.within));
+    const guess = Math.round(visibleOffset / metrics.total * source.value.length);
+    const radius = Math.min(1_000_000, Math.max(16_000, Math.round(source.value.length * 0.03)));
+    const nodeStart = guess - (endpoint.nodeOffset || 0);
+    const exact = nearestOccurrence(source.value, endpoint.nodeText, nodeStart, radius);
+    if (exact >= 0) return Math.max(0, Math.min(source.value.length, exact + (endpoint.nodeOffset || 0)));
+    const word = wordNear(endpoint.nodeText || '', endpoint.nodeOffset || 0);
+    if (word) {
+      const found = nearestOccurrence(source.value, word.text, guess - word.within, radius);
+      if (found >= 0) return Math.max(0, Math.min(source.value.length, found + word.within));
+    }
+    return guess;
+  }
+
+  function visibleOccurrenceOffset(root, needle, expected) {
+    if (!needle) return -1;
+    const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT, {
+      acceptNode: (node) => visibleTextNode(node) ? NodeFilter.FILTER_ACCEPT : NodeFilter.FILTER_REJECT
+    });
+    let base = 0;
+    let best = -1;
+    let distance = Infinity;
+    while (walker.nextNode()) {
+      const node = walker.currentNode;
+      for (let offset = node.data.indexOf(needle); offset >= 0; offset = node.data.indexOf(needle, offset + 1)) {
+        const candidate = base + offset;
+        const nextDistance = Math.abs(candidate - expected);
+        if (nextDistance < distance) { best = candidate; distance = nextDistance; }
+      }
+      base += node.length;
+    }
+    return best;
+  }
+
+  function largeReaderEndpointForSourceOffset(offset, preferEnd, output = $('#markdownOutput')) {
+    const clampedOffset = Math.max(0, Math.min(source.value.length, offset));
+    let block = null;
+    let blockIndex = -1;
+    for (let index = 0; index < output.children.length; index += 1) {
+      const node = output.children[index];
+      const start = Number(node.dataset.sourceStart);
+      const end = Number(node.dataset.sourceEnd);
+      if (Number.isFinite(start) && Number.isFinite(end) && clampedOffset >= start && clampedOffset <= end) {
+        block = { node, index, sourceStart: start, sourceEnd: end };
+        blockIndex = index;
+        break;
+      }
+    }
+    let target;
+    if (block) {
+      block.length = visibleTextLength(block.node);
+      const sourceSpan = Math.max(1, block.sourceEnd - block.sourceStart);
+      target = Math.max(0, Math.min(block.length, (clampedOffset - block.sourceStart) / sourceSpan * block.length));
+    } else {
+      const metrics = getReaderMetrics(output);
+      if (!metrics.blocks.length || !metrics.total) return null;
+      target = Math.max(0, Math.min(metrics.total, clampedOffset / Math.max(1, source.value.length) * metrics.total));
+      let low = 0;
+      let high = metrics.blocks.length - 1;
+      while (low < high) {
+        const middle = (low + high + 1) >> 1;
+        if (metrics.blocks[middle].start <= target) low = middle;
+        else high = middle - 1;
+      }
+      const indexed = metrics.blocks[low];
+      block = { ...indexed, sourceStart: 0, sourceEnd: source.value.length };
+      blockIndex = indexed.index;
+      target = Math.max(0, Math.min(block.length, target - block.start));
+    }
+    let within = target;
+    const word = wordNear(source.value, clampedOffset);
+    if (word) {
+      let best = null;
+      const firstIndex = Math.max(0, blockIndex - 2);
+      const lastIndex = Math.min(output.children.length - 1, blockIndex + 2);
+      for (let index = firstIndex; index <= lastIndex; index += 1) {
+        const candidateNode = output.children[index];
+        const candidateStart = Number(candidateNode.dataset.sourceStart);
+        const candidateEnd = Number(candidateNode.dataset.sourceEnd);
+        if (!Number.isFinite(candidateStart) || !Number.isFinite(candidateEnd)) continue;
+        const candidateLength = visibleTextLength(candidateNode);
+        const candidateTarget = Math.max(0, Math.min(candidateLength,
+          (clampedOffset - candidateStart) / Math.max(1, candidateEnd - candidateStart) * candidateLength));
+        const found = visibleOccurrenceOffset(candidateNode, word.text, candidateTarget);
+        if (found < 0) continue;
+        const sourceDistance = Math.abs(candidateStart + found / Math.max(1, candidateLength) * (candidateEnd - candidateStart) - clampedOffset);
+        if (!best || sourceDistance < best.distance) {
+          best = { node: candidateNode, index, length: candidateLength, within: found + word.within, distance: sourceDistance };
+        }
+      }
+      if (best) { block = best; blockIndex = best.index; within = best.within; }
+    }
+    return {
+      blockIndex,
+      within: Math.max(0, Math.min(block.length, within)),
+      nodeText: '',
+      nodeOffset: 0,
+      sourceOffset: offset,
+      preferEnd
+    };
+  }
+
+  function resetReaderMetrics() {
+    readerIndexRoot = null;
+    readerIndexSize = -1;
+    readerBlockIndexes = new WeakMap();
+    readerMetricsRoot = null;
+    cachedReaderMetrics = null;
+  }
+
   function visibleTextOffset(root, container, offset) {
     if (container !== root && !root.contains(container)) return null;
-    let total = 0;
-    let found = false;
-    const visit = (node) => {
-      if (found || (node !== root && node.nodeType === Node.ELEMENT_NODE
-          && node.matches('button, input, textarea, [hidden], [aria-hidden="true"], .visual-block-actions'))) return;
-      if (node === container) {
-        if (node.nodeType === Node.TEXT_NODE) total += Math.max(0, Math.min(offset, node.length));
-        else total += [...node.childNodes].slice(0, offset).reduce((sum, child) => sum + visibleText(child).length, 0);
-        found = true;
-        return;
+    if (container.nodeType === Node.TEXT_NODE) {
+      if (!visibleTextNode(container)) return null;
+      const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT, {
+        acceptNode: (node) => visibleTextNode(node) ? NodeFilter.FILTER_ACCEPT : NodeFilter.FILTER_REJECT
+      });
+      let total = 0;
+      while (walker.nextNode()) {
+        const node = walker.currentNode;
+        if (node === container) return total + Math.max(0, Math.min(offset, node.length));
+        total += node.length;
       }
-      for (const child of node.childNodes) {
-        if (child === container || (child.nodeType === Node.ELEMENT_NODE && child.contains(container))) visit(child);
-        else total += visibleText(child).length;
-        if (found) return;
-      }
-    };
-    visit(root);
-    return found ? total : null;
+      return null;
+    }
+    try {
+      const range = document.createRange();
+      range.setStart(root, 0);
+      range.setEnd(container, offset);
+      return range.toString().length;
+    } catch { return null; }
   }
 
   function visiblePointAtTextOffset(root, offset, preferEnd = false) {
     const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT, {
       acceptNode(node) {
-        return visibleText(node) ? NodeFilter.FILTER_ACCEPT : NodeFilter.FILTER_REJECT;
+        return visibleTextNode(node) ? NodeFilter.FILTER_ACCEPT : NodeFilter.FILTER_REJECT;
       }
     });
     let last = null;
@@ -2983,13 +3231,17 @@
     let block = element;
     while (block && block.parentElement !== root) block = block.parentElement;
     if (!block || (visualOnly && !block.dataset.visualBlock)) return null;
-    const text = visibleText(block);
     const within = visibleTextOffset(block, node, offset);
     if (within === null) return null;
-    const siblings = [...root.children];
-    const index = siblings.indexOf(block);
-    const earlier = siblings.slice(0, index).filter((child) => visibleText(child) === text).length;
-    return { text, within, earlier, nodeText: node.nodeType === Node.TEXT_NODE ? node.data : '', nodeOffset: offset };
+    const blockIndex = visualOnly ? Number(block.dataset.visualBlock) : readerChildIndex(root, block);
+    let nodeText = '';
+    let nodeOffset = 0;
+    if (node.nodeType === Node.TEXT_NODE) {
+      const contextStart = Math.max(0, offset - 24);
+      nodeText = node.data.slice(contextStart, Math.min(node.length, contextStart + 48));
+      nodeOffset = offset - contextStart;
+    }
+    return { blockIndex, within, nodeText, nodeOffset };
   }
 
   function rememberReaderPosition(selection) {
@@ -3008,20 +3260,30 @@
     }
   }
 
+  function scheduleReaderPositionCapture() {
+    if (readerPositionFrame !== null) return;
+    readerPositionFrame = requestAnimationFrame(() => {
+      readerPositionFrame = null;
+      if (active) return;
+      const selection = window.getSelection();
+      if (selection?.focusNode) rememberReaderPosition(selection);
+    });
+  }
+
   function sourceOffsetForEndpoint(endpoint, block) {
     if (Number.isInteger(endpoint.sourceOffset) && endpoint.sourceOffset >= block.start && endpoint.sourceOffset <= block.end) {
       return endpoint.sourceOffset;
     }
     if (endpoint.nodeText) {
-      const beforeNode = endpoint.text.slice(0, Math.max(0, endpoint.within - endpoint.nodeOffset));
-      let occurrence = beforeNode.split(endpoint.nodeText).length - 1;
-      let offset = -1;
-      let search = 0;
-      do {
-        offset = block.source.indexOf(endpoint.nodeText, search);
-        search = offset + endpoint.nodeText.length;
-      } while (offset >= 0 && occurrence-- > 0);
-      if (offset >= 0) return Math.min(block.end, block.start + offset + endpoint.nodeOffset);
+      const approximate = Math.min(block.source.length, endpoint.within);
+      let best = -1;
+      let distance = Infinity;
+      for (let offset = block.source.indexOf(endpoint.nodeText); offset >= 0; offset = block.source.indexOf(endpoint.nodeText, offset + 1)) {
+        const candidate = offset + endpoint.nodeOffset;
+        const nextDistance = Math.abs(candidate - approximate);
+        if (nextDistance < distance) { best = candidate; distance = nextDistance; }
+      }
+      if (best >= 0) return Math.min(block.end, block.start + best);
     }
     return Math.min(block.end, block.start + endpoint.within);
   }
@@ -3041,11 +3303,9 @@
     const word = block.source.slice(Math.max(0, local - 80), Math.min(block.source.length, local + 80))
       .match(/[^\s*_[\]`()~]+/g)?.find((part) => block.source.indexOf(part) <= local && block.source.indexOf(part) + part.length >= local) || '';
     const wordStart = word ? block.source.indexOf(word, Math.max(0, local - 80)) : -1;
-    const siblings = blocks.slice(0, block.index).filter((entry) => entry.text === block.text).length;
     return {
-      text: block.text,
+      blockIndex: block.index,
       within,
-      earlier: siblings,
       nodeText: word,
       nodeOffset: wordStart >= 0 ? Math.max(0, local - wordStart) : 0,
       sourceOffset: offset
@@ -3074,24 +3334,25 @@
         : -1;
       const sourceStart = sourceRange && bodyStart >= 0 ? sourceRange.start + bodyStart : null;
       const text = code.value;
-      const earlier = [...visualBlocks.entries()]
-        .filter(([blockId, block]) => {
-          const previousCode = block.node.querySelector('.visual-code-editor');
-          const previousText = previousCode?.value || visibleText(block.node.firstElementChild || block.node);
-          return Number(blockId) < Number(id) && previousText === text;
-        }).length;
       const start = {
-        text, within: code.selectionStart, earlier, nodeText: '', nodeOffset: 0,
+        blockIndex: Number(id), within: code.selectionStart, nodeText: '', nodeOffset: 0,
         ...(sourceStart === null ? {} : { sourceOffset: sourceStart + code.selectionStart })
       };
       const end = {
-        text, within: code.selectionEnd, earlier, nodeText: '', nodeOffset: 0,
+        blockIndex: Number(id), within: code.selectionEnd, nodeText: '', nodeOffset: 0,
         ...(sourceStart === null ? {} : { sourceOffset: sourceStart + code.selectionEnd })
       };
       readerPosition = { start, end, backward: code.selectionDirection === 'backward' };
       return;
     }
     if (editingSurface === source || document.activeElement === source) {
+      if (isLargeMarkdownDocument()) {
+        const start = { sourceOffset: source.selectionStart };
+        const end = source.selectionStart === source.selectionEnd
+          ? { ...start } : { sourceOffset: source.selectionEnd };
+        readerPosition = { start, end, backward: source.selectionDirection === 'backward' };
+        return;
+      }
       const template = document.createElement('template');
       const blocks = window.markdownVisionReader.renderBlocks(source.value).map((block, index) => {
         template.innerHTML = block.html;
@@ -3130,6 +3391,8 @@
   }
 
   function resolveReaderEndpoint(endpoint, blocks) {
+    if (Number.isInteger(endpoint.blockIndex) && blocks[endpoint.blockIndex]) return blocks[endpoint.blockIndex];
+    if (endpoint.text === undefined) return null;
     const matches = blocks.filter((block) => block.text === endpoint.text);
     return matches[endpoint.earlier] || null;
   }
@@ -3138,22 +3401,35 @@
     if (!position) return;
     const startPosition = position.start || position;
     const endPosition = position.end || position;
-    const template = document.createElement('template');
-    const blocks = window.markdownVisionReader.renderBlocks(source.value).map((block, index) => {
-      template.innerHTML = block.html;
-      return { ...block, index, text: visibleText(template.content) };
-    });
-    const startBlock = resolveReaderEndpoint(startPosition, blocks);
-    const endBlock = resolveReaderEndpoint(endPosition, blocks);
+    if (panes.dataset.view === 'source' && isLargeMarkdownDocument()) {
+      const output = $('#markdownOutput');
+      const start = sourceOffsetForLargeReaderEndpoint(startPosition, output);
+      const end = sourceOffsetForLargeReaderEndpoint(endPosition, output);
+      source.focus({ preventScroll: true });
+      source.setSelectionRange(start, end, position.backward ? 'backward' : 'forward');
+      updateCursor();
+      return;
+    }
+    const blocks = panes.dataset.view === 'source'
+      ? window.markdownVisionReader.renderBlocks(source.value).map((block, index) => ({ ...block, index }))
+      : null;
+    const startBlock = panes.dataset.view === 'source'
+      ? resolveReaderEndpoint(startPosition, blocks)
+      : { index: startPosition.blockIndex };
+    const endBlock = panes.dataset.view === 'source'
+      ? resolveReaderEndpoint(endPosition, blocks)
+      : { index: endPosition.blockIndex };
     if (!startBlock || !endBlock) return;
     if (panes.dataset.view === 'source') {
       const start = sourceOffsetForEndpoint(startPosition, startBlock);
       const end = sourceOffsetForEndpoint(endPosition, endBlock);
       source.focus({ preventScroll: true });
       source.setSelectionRange(start, end, position.backward ? 'backward' : 'forward');
-      const line = source.value.slice(0, start).split('\n').length - 1;
-      const lineHeight = Number.parseFloat(getComputedStyle(source).lineHeight) || 20;
-      source.scrollTop = Math.max(0, (line - 3) * lineHeight);
+      if (!isLargeMarkdownDocument()) {
+        const line = source.value.slice(0, start).split('\n').length - 1;
+        const lineHeight = Number.parseFloat(getComputedStyle(source).lineHeight) || 20;
+        source.scrollTop = Math.max(0, (line - 3) * lineHeight);
+      }
       updateCursor();
       return;
     }
@@ -3188,16 +3464,15 @@
   function restoreReaderSelectionInReader(position) {
     if (!position) return;
     const output = $('#markdownOutput');
-    const startPosition = position.start || position;
-    const endPosition = position.end || position;
-    const startBlock = resolveReaderEndpoint(startPosition, [...output.children].map((node) => ({
-      node,
-      text: visibleText(node)
-    })));
-    const endBlock = resolveReaderEndpoint(endPosition, [...output.children].map((node) => ({
-      node,
-      text: visibleText(node)
-    })));
+    let startPosition = position.start || position;
+    let endPosition = position.end || position;
+    if (isLargeMarkdownDocument() && (!Number.isInteger(startPosition.blockIndex) || !Number.isInteger(endPosition.blockIndex))) {
+      startPosition = largeReaderEndpointForSourceOffset(startPosition.sourceOffset ?? source.selectionStart, false, output);
+      endPosition = largeReaderEndpointForSourceOffset(endPosition.sourceOffset ?? source.selectionEnd, true, output);
+      if (!startPosition || !endPosition) return;
+    }
+    const startBlock = output.children[startPosition.blockIndex] ? { node: output.children[startPosition.blockIndex] } : null;
+    const endBlock = output.children[endPosition.blockIndex] ? { node: output.children[endPosition.blockIndex] } : null;
     if (!startBlock || !endBlock) return;
     const [startNode, startOffset] = visiblePointAtTextOffset(startBlock.node, startPosition.within);
     const [endNode, endOffset] = visiblePointAtTextOffset(endBlock.node, endPosition.within, true);
@@ -3251,9 +3526,24 @@
       showDraftInReader();
       updateDirty();
     } else window.markdownVisionReader.refreshEditorSearch();
-    if (!value) restoreReaderSelectionInReader(readerPosition);
+    if (!value && isLargeMarkdownDocument() && window.markdownVisionReader.isLargeDocumentRendering?.()) {
+      pendingReaderRestore = readerPosition;
+    } else if (!value) {
+      pendingReaderRestore = null;
+      restoreReaderSelectionInReader(readerPosition);
+    }
     window.markdownVisionReader.updatePrintButton();
   }
+
+  document.addEventListener('markdownvision:largedocumentrendered', () => {
+    if (active || !pendingReaderRestore) return;
+    const position = pendingReaderRestore;
+    pendingReaderRestore = null;
+    restoreReaderSelectionInReader(position);
+  });
+  document.addEventListener('markdownvision:largedocumentrenderfailed', () => {
+    pendingReaderRestore = null;
+  });
 
   function replaceSelection(transform, block = false) {
     const start = source.selectionStart;
@@ -4272,8 +4562,7 @@
   });
   document.addEventListener('selectionchange', () => {
     if (!active) {
-      const selection = window.getSelection();
-      if (selection?.focusNode) rememberReaderPosition(selection);
+      scheduleReaderPositionCapture();
     }
     if (active && editingSurface === preview) updateTools();
     if (active) scheduleCounterpart();
@@ -4438,7 +4727,7 @@
   source.addEventListener('input', () => {
     if (/\.json$/i.test(fileName)) { selectJsonField(source); scheduleJsonValidation(source); updateStandaloneJsonColors(); }
     else selectJsonField(null);
-    updateDirty();
+    updateDirty(true);
     clearTimeout(previewTimer);
     if (isSplit(panes.dataset.view)) previewTimer = setTimeout(updatePreview, 180);
     updateCursor();
@@ -4720,7 +5009,11 @@
     }
   });
   document.addEventListener('markdownvision:documentchanged', (event) => {
-    if (!showingDraft) readerPosition = null;
+    resetReaderMetrics();
+    if (!showingDraft) {
+      readerPosition = null;
+      pendingReaderRestore = null;
+    }
     fileName = event.detail.name;
     if (showingDraft) return;
     window.markdownVisionReader.clearStagedImagePreviews?.();

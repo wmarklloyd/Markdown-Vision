@@ -17,6 +17,7 @@ const files = [
   'index.html',
   'styles.css',
   'app.js',
+  'large-markdown-worker.js',
   'editor-ui.js',
   'native-tauri/bridge.js',
   'vendor/markdown-it.js',

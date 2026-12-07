@@ -9,15 +9,15 @@ if errorlevel 1 exit /b %errorlevel%
 set "ARCH=%~2"
 if "%ARCH%"=="" set "ARCH=x64"
 if /I not "%ARCH%"=="x64" if /I not "%ARCH%"=="arm64" exit /b 1
-set "OUT_NAME=MarkdownVision-Native-Editor-2.8.54"
-if /I "%ARCH%"=="arm64" set "OUT_NAME=MarkdownVision-Native-Editor-2.8.54-arm64"
+set "OUT_NAME=MarkdownVision-Native-Editor-2.8.55"
+if /I "%ARCH%"=="arm64" set "OUT_NAME=MarkdownVision-Native-Editor-2.8.55-arm64"
 if not "%~1"=="" set "OUT_NAME=%~1"
 set "OUT=%ROOT%\dist\%OUT_NAME%"
 set "TEST_DEFINE="
 if /I "%~3"=="isolated-test" (
   if "%~1"=="" exit /b 1
-  if /I "%OUT_NAME%"=="MarkdownVision-Native-Editor-2.8.54" exit /b 1
-  if /I "%OUT_NAME%"=="MarkdownVision-Native-Editor-2.8.54-arm64" exit /b 1
+  if /I "%OUT_NAME%"=="MarkdownVision-Native-Editor-2.8.55" exit /b 1
+  if /I "%OUT_NAME%"=="MarkdownVision-Native-Editor-2.8.55-arm64" exit /b 1
   set "TEST_DEFINE=/DMARKDOWN_VISION_ISOLATED_TEST"
 )
 set "WV2=%USERPROFILE%\.nuget\packages\microsoft.web.webview2\1.0.3537.50\build\native"
@@ -72,6 +72,7 @@ if not exist "%OUT%\web" mkdir "%OUT%\web"
 copy /y "%ROOT%\src\web\index.html" "%OUT%\web\index.html" >nul
 copy /y "%ROOT%\src\web\styles.css" "%OUT%\web\styles.css" >nul
 copy /y "%ROOT%\src\web\app.js" "%OUT%\web\app.js" >nul
+copy /y "%ROOT%\src\web\large-markdown-worker.js" "%OUT%\web\large-markdown-worker.js" >nul
 copy /y "%ROOT%\src\web\editor-ui.js" "%OUT%\web\editor-ui.js" >nul
 if not exist "%OUT%\web\vendor" mkdir "%OUT%\web\vendor"
 copy /y "%ROOT%\src\web\vendor\*" "%OUT%\web\vendor\" >nul
@@ -89,7 +90,7 @@ copy /y "%ROOT%\src\web\fonts\noto-cjk\README.md" "%OUT%\web\fonts\noto-cjk\READ
 if errorlevel 1 exit /b %errorlevel%
 
 set "ARCHIVE=%ROOT%\dist\%OUT_NAME%-win-%ARCH%.zip"
-if /I "%ARCH%"=="arm64" if /I "%OUT_NAME%"=="MarkdownVision-Native-Editor-2.8.54-arm64" set "ARCHIVE=%ROOT%\dist\MarkdownVision-Native-Editor-2.8.54-win-arm64.zip"
+if /I "%ARCH%"=="arm64" if /I "%OUT_NAME%"=="MarkdownVision-Native-Editor-2.8.55-arm64" set "ARCHIVE=%ROOT%\dist\MarkdownVision-Native-Editor-2.8.55-win-arm64.zip"
 if exist "%ARCHIVE%" del "%ARCHIVE%"
 powershell.exe -NoProfile -NonInteractive -Command ^
   "Compress-Archive -Path '%OUT%\Markdown-Vision.exe' -DestinationPath '%ARCHIVE%' -CompressionLevel Optimal"

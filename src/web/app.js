@@ -478,8 +478,13 @@ const fontPickers = [
 const fontSuggestionStates = new Map(fontPickers.map((picker) => [picker.key, { items: [], activeIndex: -1, open: false }]));
 let searchMatchCount = 0;
 let activeSearchMatchIndex = -1;
+let largeSearchGeneration = 0;
+let largeSearchMatches = null;
+let largeSearchTruncated = false;
+let hasReaderDomSearchHighlights = false;
 let currentDocument = null;
 let preparedDocumentMarkdown = null;
+let largeMarkdownWorker = null;
 let printPreparing = false;
 let printSnapshot = null;
 let renderedForPrint = null;
@@ -1278,11 +1283,19 @@ function editorSearch() {
 }
 
 function clearSearchHighlights() {
-  const highlights = elements.markdownOutput.querySelectorAll('mark.search-highlight');
-  highlights.forEach((highlight) => {
-    highlight.replaceWith(document.createTextNode(highlight.textContent || ''));
-  });
-  if (highlights.length) elements.markdownOutput.normalize();
+  largeSearchGeneration += 1;
+  largeSearchMatches = null;
+  largeSearchTruncated = false;
+  window.CSS?.highlights?.delete('markdown-search');
+  window.CSS?.highlights?.delete('markdown-search-active');
+  if (hasReaderDomSearchHighlights) {
+    const highlights = elements.markdownOutput.querySelectorAll('mark.search-highlight');
+    highlights.forEach((highlight) => {
+      highlight.replaceWith(document.createTextNode(highlight.textContent || ''));
+    });
+    if (highlights.length) elements.markdownOutput.normalize();
+    hasReaderDomSearchHighlights = false;
+  }
   resetSearchPosition();
 }
 
@@ -1294,13 +1307,14 @@ function resetSearchPosition() {
 function updateSearchCount() {
   const hasQuery = Boolean(elements.searchInput.value.trim());
   const scope = editorSearch()?.scope(activeSearchMatchIndex);
+  const total = largeSearchTruncated ? `${searchMatchCount.toLocaleString()}+` : searchMatchCount;
   if (searchMatchCount && activeSearchMatchIndex >= 0) {
     const current = activeSearchMatchIndex + 1;
     elements.searchCount.textContent = scope
-      ? counterText('scopedPosition', { current, total: searchMatchCount, scope: counterText(scope) })
-      : counterText('position', { current, total: searchMatchCount });
+      ? counterText('scopedPosition', { current, total, scope: counterText(scope) })
+      : counterText('position', { current, total });
   } else {
-    elements.searchCount.textContent = counterText('search', { count: searchMatchCount });
+    elements.searchCount.textContent = counterText('search', { count: total });
   }
   elements.previousSearchMatch.disabled = !hasQuery || searchMatchCount < 1;
   elements.nextSearchMatch.disabled = !hasQuery || searchMatchCount < 1;
@@ -1316,6 +1330,29 @@ function setActiveSearchMatch(index, options = {}) {
     activeSearchMatchIndex = searchMatchCount ? (index + searchMatchCount) % searchMatchCount : -1;
     editing.show(activeSearchMatchIndex, options.scroll !== false);
     updateSearchCount();
+    return;
+  }
+  if (largeSearchMatches) {
+    if (!largeSearchMatches.length) {
+      activeSearchMatchIndex = -1;
+      updateSearchCount();
+      return;
+    }
+    activeSearchMatchIndex = (index + largeSearchMatches.length) % largeSearchMatches.length;
+    const match = largeSearchMatches[activeSearchMatchIndex];
+    const range = document.createRange();
+    range.setStart(match.node, match.start);
+    range.setEnd(match.node, match.end);
+    if (window.CSS?.highlights && window.Highlight) {
+      CSS.highlights.set('markdown-search-active', new Highlight(range));
+    }
+    updateSearchCount();
+    if (options.scroll !== false) {
+      for (let parent = match.node.parentElement; parent && parent !== elements.markdownOutput; parent = parent.parentElement) {
+        if (parent.tagName === 'DETAILS' && !parent.querySelector(':scope > summary')?.contains(match.node)) parent.open = true;
+      }
+      match.node.parentElement?.scrollIntoView({ block: 'center', behavior: 'smooth' });
+    }
     return;
   }
   const highlights = getSearchHighlights();
@@ -1437,6 +1474,92 @@ function readerSearchText(root) {
   return { text, segments };
 }
 
+function searchLargeReader(query, options, generation) {
+  const needle = query.trim();
+  if (!needle || needle.length > 32_000) {
+    largeSearchMatches = [];
+    searchMatchCount = 0;
+    activeSearchMatchIndex = -1;
+    updateSearchCount();
+    return;
+  }
+  const walker = document.createTreeWalker(elements.markdownOutput, NodeFilter.SHOW_TEXT, {
+    acceptNode(node) {
+      if (!node.parentElement || node.parentElement.closest('button,input,textarea,script,style,[hidden],[role="status"]')) {
+        return NodeFilter.FILTER_REJECT;
+      }
+      return NodeFilter.FILTER_ACCEPT;
+    }
+  });
+  const matches = [];
+  const channel = new MessageChannel();
+  let pendingNode = null;
+  let offset = 0;
+  let lastMatchStart = -1;
+  largeSearchMatches = null;
+  elements.searchCount.textContent = counterText('search', { count: '…' });
+  elements.previousSearchMatch.disabled = true;
+  elements.nextSearchMatch.disabled = true;
+
+  const scan = () => {
+    if (generation !== largeSearchGeneration) {
+      channel.port1.close();
+      channel.port2.close();
+      return;
+    }
+    const deadline = performance.now() + 8;
+    let exhausted = false;
+    while (performance.now() < deadline) {
+      if (!pendingNode) {
+        pendingNode = walker.nextNode();
+        offset = 0;
+        lastMatchStart = -1;
+        if (!pendingNode) { exhausted = true; break; }
+      }
+      const end = Math.min(pendingNode.length, offset + 32_000);
+      const overlap = Math.min(offset, needle.length - 1);
+      const chunkStart = offset - overlap;
+      const text = pendingNode.data.slice(chunkStart, end);
+      for (const match of caseInsensitivePositions(text, needle)) {
+        const start = chunkStart + match.start;
+        const finish = chunkStart + match.end;
+        if (start < offset || start <= lastMatchStart || finish > end) continue;
+        matches.push({ node: pendingNode, start, end: finish });
+        lastMatchStart = start;
+        if (matches.length >= 20_000) {
+          largeSearchTruncated = true;
+          exhausted = true;
+          break;
+        }
+      }
+      if (exhausted) break;
+      if (end >= pendingNode.length) pendingNode = null;
+      else offset = Math.max(offset + 1, end - (needle.length - 1));
+    }
+    if (exhausted) {
+      channel.port1.close();
+      channel.port2.close();
+      if (generation !== largeSearchGeneration) return;
+      largeSearchMatches = matches;
+      searchMatchCount = matches.length;
+      if (window.CSS?.highlights && window.Highlight && matches.length <= 5000) {
+        const ranges = matches.map((match) => {
+          const range = document.createRange();
+          range.setStart(match.node, match.start);
+          range.setEnd(match.node, match.end);
+          return range;
+        });
+        CSS.highlights.set('markdown-search', new Highlight(...ranges));
+      }
+      setActiveSearchMatch(0, options);
+      return;
+    }
+    channel.port2.postMessage(null);
+  };
+  channel.port1.onmessage = scan;
+  channel.port2.postMessage(null);
+}
+
 function runSearch(options = {}) {
   clearSearchHighlights();
   const query = elements.searchInput.value.trim();
@@ -1450,6 +1573,17 @@ function runSearch(options = {}) {
   window.markdownVisionEditorSearch?.clear();
   if (!query) {
     updateSearchCount();
+    return;
+  }
+
+  if (largeMarkdownWorker) {
+    elements.searchCount.textContent = counterText('search', { count: '…' });
+    elements.previousSearchMatch.disabled = true;
+    elements.nextSearchMatch.disabled = true;
+    return;
+  }
+  if (currentDocument?.content.length > 1_000_000 && !editorSearch()) {
+    searchLargeReader(query, options, largeSearchGeneration);
     return;
   }
 
@@ -1476,6 +1610,7 @@ function runSearch(options = {}) {
     matched.replaceWith(mark);
     mark.append(matched);
   }
+  hasReaderDomSearchHighlights = parts.length > 0;
   setActiveSearchMatch(0);
 }
 
@@ -1531,6 +1666,82 @@ function addCodeCopyButtons(container) {
   });
 }
 
+function stopLargeMarkdownRender() {
+  if (!largeMarkdownWorker) return;
+  largeMarkdownWorker.terminate();
+  largeMarkdownWorker = null;
+}
+
+function renderLargeMarkdown(markdown) {
+  stopLargeMarkdownRender();
+  let worker;
+  try {
+    worker = new Worker('large-markdown-worker.js');
+  } catch (error) {
+    elements.markdownOutput.textContent = interfaceText('Could not open document');
+    return;
+  }
+  largeMarkdownWorker = worker;
+  const status = document.createElement('p');
+  status.className = 'large-markdown-status';
+  status.setAttribute('role', 'status');
+  status.textContent = counterText('search', { count: '…' });
+  elements.markdownOutput.replaceChildren(status);
+  const fail = (message) => {
+    if (largeMarkdownWorker !== worker) return;
+    status.textContent = interfaceText('Could not open document');
+    worker.terminate();
+    largeMarkdownWorker = null;
+    document.dispatchEvent(new Event('markdownvision:largedocumentrenderfailed'));
+  };
+  worker.onerror = (event) => fail(event.message || 'worker error');
+  worker.onmessage = (event) => {
+    if (largeMarkdownWorker !== worker) return;
+    const data = event.data;
+    if (data.type === 'error') { fail(data.message); return; }
+    if (data.type !== 'batch') return;
+    try {
+      const section = document.createElement('section');
+      section.className = 'large-markdown-section';
+      section.dataset.sourceStart = String(data.sourceStart);
+      section.dataset.sourceEnd = String(data.sourceEnd);
+      section.append(sanitizeHtml(data.html, true));
+      containWideTables(section);
+      addCodeCopyButtons(section);
+      syncPictureSourcesToTheme(section);
+      section.querySelectorAll('img').forEach((image) => { image.loading = 'lazy'; });
+      status.before(section);
+      if (data.done) {
+        status.remove();
+        worker.terminate();
+        largeMarkdownWorker = null;
+        document.dispatchEvent(new Event('markdownvision:largedocumentrendered'));
+        if (elements.searchInput.value.trim()) runSearch();
+      } else {
+        setTimeout(() => {
+          if (largeMarkdownWorker === worker) worker.postMessage({ type: 'next' });
+        }, 0);
+      }
+    } catch (error) {
+      fail(error.message || 'rendering error');
+    }
+  };
+  const source = typeof Blob === 'function' ? new Blob([markdown], { type: 'text/plain' }) : markdown;
+  try {
+    worker.postMessage({
+      type: 'start',
+      source,
+      options: {
+        locale: counterLocale,
+        backReferenceLabel: interfaceText('Back to footnote reference'),
+        taskLabel: interfaceText('Task')
+      }
+    });
+  } catch (error) {
+    fail(error.message || 'worker could not start');
+  }
+}
+
 async function copyCodeText(text) {
   if (navigator.clipboard?.writeText) {
     try { await navigator.clipboard.writeText(text); return; } catch {}
@@ -1582,14 +1793,17 @@ document.addEventListener('click', async (event) => {
 }, true);
 
 function showDocument(markdown, name = interfaceText('Untitled.md'), documentId = null, imageBase = '', preserveStagedImages = false) {
+  stopLargeMarkdownRender();
   if (!preserveStagedImages && currentDocument && currentDocument.documentId !== documentId) clearStagedImagePreviews();
   if (markdown !== currentDocument?.content) preparedDocumentMarkdown = null;
   currentDocument = { content: markdown, name, documentId, imageBase };
   renderedForPrint = null;
-  resetSearchPosition();
+  clearSearchHighlights();
   if (/\.json$/i.test(name)) {
     elements.markdownOutput.innerHTML = '<pre><code class="syntax-code">'
       + (highlightCode(markdown, 'json') ?? escapeHtml(markdown)) + '</code></pre>';
+  } else if (markdown.length > 1_000_000) {
+    renderLargeMarkdown(markdown);
   } else {
     elements.markdownOutput.replaceChildren(parseMarkdown(markdown, { asFragment: true }));
   }
@@ -1602,7 +1816,7 @@ function showDocument(markdown, name = interfaceText('Untitled.md'), documentId 
   if (document.activeElement === elements.openButton) elements.openButton.blur();
   document.dispatchEvent(new CustomEvent('markdownvision:documentchanged', { detail: { ...currentDocument } }));
   updatePrintButton();
-  if (elements.searchInput.value.trim()) runSearch();
+  if (elements.searchInput.value.trim() && !largeMarkdownWorker) runSearch();
   else elements.readerShell.scrollTop = 0;
 }
 
@@ -1641,6 +1855,65 @@ function renderPrintDocument(document) {
   syncPictureSourcesToTheme(target, 'light');
 }
 
+function renderLargePrintDocument(draft) {
+  return new Promise((resolve, reject) => {
+    let worker;
+    try { worker = new Worker('large-markdown-worker.js'); }
+    catch (error) { reject(error); return; }
+    const target = elements.printDocument;
+    renderedForPrint = null;
+    target.replaceChildren();
+    let settled = false;
+    const fail = (error) => {
+      if (settled) return;
+      settled = true;
+      worker.terminate();
+      target.replaceChildren();
+      reject(error instanceof Error ? error : new Error(String(error)));
+    };
+    worker.onerror = (event) => fail(new Error(event.message || 'Print preparation failed'));
+    worker.onmessage = (event) => {
+      const data = event.data;
+      if (data.type === 'error') { fail(new Error(data.message)); return; }
+      if (data.type !== 'batch') return;
+      try {
+        const group = document.createElement('div');
+        group.append(sanitizeHtml(data.html, true));
+        group.querySelectorAll('details').forEach((details) => { details.open = true; });
+        group.querySelectorAll('img').forEach((image) => { image.loading = 'eager'; });
+        syncPictureSourcesToTheme(group, 'light');
+        target.append(group);
+        if (data.done) {
+          settled = true;
+          worker.terminate();
+          renderedForPrint = draft.content;
+          resolve();
+        } else {
+          setTimeout(() => {
+            if (!settled) {
+              try { worker.postMessage({ type: 'next' }); }
+              catch (error) { fail(error); }
+            }
+          }, 0);
+        }
+      } catch (error) {
+        fail(error);
+      }
+    };
+    const source = typeof Blob === 'function' ? new Blob([draft.content], { type: 'text/plain' }) : draft.content;
+    try {
+      worker.postMessage({
+        type: 'start', source,
+        options: {
+          locale: counterLocale,
+          backReferenceLabel: interfaceText('Back to footnote reference'),
+          taskLabel: interfaceText('Task')
+        }
+      });
+    } catch (error) { fail(error); }
+  });
+}
+
 async function printCurrentDocument() {
   const draft = printableDocument();
   if (printPreparing || !draft?.content.trim() || $('#visualEditDialog').open) return;
@@ -1651,7 +1924,12 @@ async function printCurrentDocument() {
   updatePrintButton();
   let timeout;
   try {
-    renderPrintDocument(draft);
+    if (draft.content.length > 1_000_000 && !/\.json$/i.test(draft.name || '')) {
+      elements.printStatus.textContent = interfaceText('Print document');
+      elements.printStatus.hidden = false;
+      await renderLargePrintDocument(draft);
+      elements.printStatus.hidden = true;
+    } else renderPrintDocument(draft);
     const images = [...elements.printDocument.querySelectorAll('img')];
     await Promise.race([
       Promise.allSettled([document.fonts?.ready, ...images.map((image) => image.decode())]),
@@ -1703,6 +1981,7 @@ window.markdownVisionReader = {
   setLocalizedAccessibleLabel,
   setLocalizedAccessibleDescription,
   wordCountLabel: (count) => counterText('words', { count }),
+  isLargeDocumentRendering: () => largeMarkdownWorker !== null,
   cursorLabel: (line, column) => counterText('cursor', { line, column }),
   saveStatusLabel: (status) => counterText(status),
   getDocument: () => currentDocument ? { ...currentDocument } : null,

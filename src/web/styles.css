@@ -229,6 +229,8 @@ body.is-editing .toolbar { width: 100%; }
 ::highlight(editor-search) { background: #f4c04b55; }
 ::highlight(editor-search-active) { background: #f4a32880; }
 ::highlight(editor-counterpart) { background: #6aabff80; }
+::highlight(markdown-search) { background: #f4c04b55; }
+::highlight(markdown-search-active) { background: #f4a32880; }
 .editor-counterpart-overlay span { background: #6aabff80; outline: 1px solid #4b87cb; }
 .editor-preview-content.markdown-body {
   flex: 1;
@@ -468,6 +470,8 @@ kbd { background: var(--surface); border: 1px solid var(--faint); border-radius:
 .document-meta span:first-child { color: var(--text); font-weight: 650; }
 .new-document { margin-left: auto; border: 0; background: transparent; color: var(--accent); cursor: pointer; font-size: 12px; }
 .markdown-body { max-width: var(--reader-width); margin: 0 auto; font-family: var(--reader-font); font-size: var(--reader-size); font-weight: 350; line-height: var(--reader-line); overflow-wrap: break-word; }
+.markdown-body .large-markdown-section { content-visibility: auto; contain-intrinsic-size: auto 1200px; }
+.large-markdown-status { color: var(--muted); text-align: center; }
 .markdown-body h1, .markdown-body h2, .markdown-body h3, .markdown-body h4 { line-height: 1.26; letter-spacing: 0; margin: 1.8em 0 .65em; }
 .markdown-body h1 { font-size: 2.55em; margin-top: 0; }
 .markdown-body h2 { font-size: 1.7em; padding-bottom: .25em; border-bottom: 1px solid var(--faint); }
