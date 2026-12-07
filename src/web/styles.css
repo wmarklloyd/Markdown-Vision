@@ -251,7 +251,7 @@ body.is-editing .toolbar { width: 100%; }
 .visual-protected-block { border: 1px dashed var(--faint); padding: 8px; margin: 0 0 1em; }
 .markdown-body pre.visual-code-frame { overflow: hidden; }
 .markdown-body pre.visual-json-frame { padding-block-end: 1.15em; }
-.preview-pane { position: relative; overflow: hidden; }
+.preview-pane { position: relative; overflow: hidden; container-type: inline-size; }
 .editor-pane .visual-code-editor {
   display: block; padding: 0 0 16px; font: inherit; font-size: .82em; tab-size: inherit;
   padding-inline-end: 16px;
@@ -458,6 +458,7 @@ kbd { background: var(--surface); border: 1px solid var(--faint); border-radius:
 
 .reader-shell {
   position: fixed;
+  container-type: inline-size;
   inset: 60px 0 0;
   overflow: auto;
   overscroll-behavior: contain;
@@ -517,6 +518,16 @@ kbd { background: var(--surface); border: 1px solid var(--faint); border-radius:
 .markdown-body table:has(td:first-child code) :is(th, td):first-child { width: fit-content(20rem); min-width: min(15rem, 24vw); }
 .markdown-body th code, .markdown-body td code { overflow-wrap: anywhere; }
 .markdown-table-scroll { max-width: 100%; overflow-x: auto; margin: 1.5em 0; }
+.reader-shell :is(.markdown-body, .large-markdown-section) > .markdown-table-scroll {
+  width: 100cqw;
+  max-width: none;
+  margin-inline: calc((100% - 100cqw) / 2);
+}
+.editor-preview-content > .markdown-table-scroll {
+  width: max(0px, calc(100cqw - 2 * var(--reading-gutter) - 14px));
+  max-width: none;
+  margin-inline: calc((100% - max(0px, calc(100cqw - 2 * var(--reading-gutter) - 14px))) / 2);
+}
 .markdown-table-scroll > table { margin-block: 0; }
 /* Explicit scrollbar dimensions give scrollbars their own tracks in the desktop webviews. */
 :is(.reader-shell, .editor-preview-content, .editor-pane textarea, .visual-edit-dialog textarea, .markdown-body pre, .markdown-table-scroll)::-webkit-scrollbar {
@@ -550,7 +561,9 @@ kbd { background: var(--surface); border: 1px solid var(--faint); border-radius:
   .print-document :is(p, li) { orphans: 3; widows: 3; }
   .print-document .syntax-code span { color: inherit; }
   .print-document pre { white-space: pre-wrap; overflow: visible; overflow-wrap: anywhere; border: 1px solid var(--faint); }
-  .print-document :is(th, td) { padding: .35em .45em; }
+  .print-document table { width: 100%; max-width: 100%; table-layout: fixed; }
+  .print-document :is(th, td) { padding: .35em .45em; overflow-wrap: anywhere; }
+  .print-document table:has(td:first-child code) :is(th, td):first-child { width: auto; min-width: 0; }
   .print-document thead { display: table-header-group; }
   .print-document tr { break-inside: avoid; }
   .print-document img { height: auto; max-height: 75vh; object-fit: contain; break-inside: avoid; }
