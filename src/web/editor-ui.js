@@ -197,7 +197,7 @@
   function updateCodeColors(field) {
     const wrapper = field.parentElement;
     const info = field.dataset.codeLanguage;
-    if (!info || !wrapper || field.classList.contains('code-composing')) return;
+    if (!wrapper || field.classList.contains('code-composing')) return;
     const highlighted = window.markdownVisionReader.highlightCode(field.value, info);
     let mirror = codeMirrors.get(field);
     if (highlighted === null) {
@@ -1335,13 +1335,11 @@
         const info = code.opener?.[2].trim().split(/\s+/, 1)[0] || '';
         const wrapper = document.createElement('span');
         wrapper.className = 'code-field';
-        if (info) {
-          field.dataset.codeLanguage = info;
-          const host = document.createElement('span');
-          host.className = 'code-color-mirror';
-          host.setAttribute('aria-hidden', 'true');
-          wrapper.append(host);
-        }
+        field.dataset.codeLanguage = info;
+        const host = document.createElement('span');
+        host.className = 'code-color-mirror';
+        host.setAttribute('aria-hidden', 'true');
+        wrapper.append(host);
         wrapper.append(field);
         rendered.classList.add('visual-code-frame');
         rendered.replaceChildren(wrapper);
@@ -2039,7 +2037,7 @@
         return;
       }
       if (node.nodeType === Node.ELEMENT_NODE
-          && node.matches('button,input,textarea,script,style,[hidden],.visual-block-actions')) return;
+          && node.matches('button,input,select,textarea,script,style,[hidden],.visual-block-actions,.code-block-controls')) return;
       if (node.tagName === 'DETAILS' && !node.open) {
         const summary = node.querySelector(':scope > summary');
         if (summary) visit(summary);
@@ -2527,6 +2525,27 @@
     rememberVisualChange(before);
     updateDirty();
   }
+
+  preview.addEventListener('markdownvision:codelanguage', (event) => {
+    const span = displayedBlock(event.target);
+    const code = span && closedCodeBlock(span.text);
+    if (!code) return;
+    const language = event.detail.language;
+    let replacement;
+    if (code.indented) {
+      replacement = fenceCode(code.body);
+      replacement = replacement.replace(/^(\x60{3,})/, '$1' + language);
+      if (span.text.includes('\r\n')) replacement = replacement.replace(/\r?\n/g, '\r\n');
+    } else {
+      const info = code.opener[2];
+      const rest = info.trim().replace(/^\S+/, '').trimStart();
+      const nextInfo = (language || (rest ? 'auto' : '')) + (rest ? ' ' + rest : '');
+      const firstNewline = span.text.indexOf('\n');
+      const newlineStart = firstNewline > 0 && span.text[firstNewline - 1] === '\r' ? firstNewline - 1 : firstNewline;
+      replacement = code.opener[1] + nextInfo + (firstNewline < 0 ? '' : span.text.slice(newlineStart));
+    }
+    applyVisualPatch(span.start, span.end, replacement);
+  });
 
   function applySourcePatch(start, end, text, selectionStart, selectionEnd) {
     source.focus();
@@ -3076,17 +3095,17 @@
 
   function visibleText(node) {
     if (node.nodeType === Node.TEXT_NODE) {
-      return node.parentElement?.closest('button, input, textarea, [hidden], [aria-hidden="true"], .visual-block-actions')
+      return node.parentElement?.closest('button, input, select, textarea, [hidden], [aria-hidden="true"], .visual-block-actions, .code-block-controls')
         ? '' : node.data;
     }
     if (node.nodeType !== Node.ELEMENT_NODE && node.nodeType !== Node.DOCUMENT_FRAGMENT_NODE) return '';
     if (node.nodeType === Node.ELEMENT_NODE
-        && node.matches('button, input, textarea, [hidden], [aria-hidden="true"], .visual-block-actions')) return '';
+        && node.matches('button, input, select, textarea, [hidden], [aria-hidden="true"], .visual-block-actions, .code-block-controls')) return '';
     return [...node.childNodes].map(visibleText).join('');
   }
 
   function visibleTextNode(node) {
-    return !node.parentElement?.closest('button, input, textarea, [hidden], [aria-hidden="true"], .visual-block-actions');
+    return !node.parentElement?.closest('button, input, select, textarea, [hidden], [aria-hidden="true"], .visual-block-actions, .code-block-controls');
   }
 
   function readerChildIndex(root, block) {
@@ -3379,7 +3398,7 @@
       const range = document.createRange();
       range.setStart(root, 0);
       range.setEnd(container, offset);
-      return range.toString().length;
+      return visibleText(range.cloneContents()).length;
     } catch { return null; }
   }
 
@@ -3401,7 +3420,7 @@
   function endpointInRoot(root, node, offset, visualOnly = false) {
     if (node !== root && !root.contains(node)) return null;
     const element = node.nodeType === Node.ELEMENT_NODE ? node : node.parentElement;
-    if (element?.closest('button, input, textarea, .visual-block-actions')) return null;
+    if (element?.closest('button, input, select, textarea, .visual-block-actions, .code-block-controls')) return null;
     let block = element;
     while (block && block.parentElement !== root) block = block.parentElement;
     if (!block || (visualOnly && !block.dataset.visualBlock)) return null;
@@ -4710,7 +4729,7 @@
       restrictionSource.focus({ preventScroll: true });
       return;
     }
-    if (event.ctrlKey || event.metaKey || event.altKey || event.target.closest('button,input,textarea')) return;
+    if (event.ctrlKey || event.metaKey || event.altKey || event.target.closest('button,input,select,textarea')) return;
     const activatingControl = ['Enter', ' '].includes(event.key) && event.target.matches('td[data-visual-edit],th[data-visual-edit],img[tabindex]');
     if (activatingControl || !(event.key.length === 1 || ['Backspace', 'Delete', 'Enter'].includes(event.key))) return;
     const target = protectedEditTarget(event.target);
@@ -5247,7 +5266,7 @@
     else runVisualEdit(event.target, event);
   });
   preview.addEventListener('dblclick', (event) => {
-    if (event.target.closest('a,img,button,input,textarea,[data-visual-edit],[data-editable-list-link]')) return;
+    if (event.target.closest('a,img,button,input,select,textarea,[data-visual-edit],[data-editable-list-link]')) return;
     const target = restrictionFor(event.target);
     if (target) showRestriction(target);
     else editDirectListItem(event.target);

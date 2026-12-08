@@ -1,5 +1,5 @@
 'use strict';
-importScripts('vendor/markdown-it.js', 'vendor/markdown-it-footnote.js', 'vendor/highlight.min.js');
+importScripts('vendor/markdown-it.js', 'vendor/markdown-it-footnote.js', 'vendor/highlight.min.js', 'code-highlighting.js');
 
 const parser = self.markdownit({ html: true, linkify: true, maxNesting: 100 }).use(self.markdownitFootnote);
 parser.renderer.rules.softbreak = () => ' ';
@@ -17,14 +17,13 @@ parser.renderer.rules.footnote_anchor = (...args) => footnoteAnchor(...args).rep
 parser.renderer.rules.fence = (tokens, index) => {
   const { content, info } = tokens[index];
   const text = content.replace(/\n$/, '');
-  const language = info.trim().split(/\s+/, 1)[0].toLowerCase();
-  const maxLength = language === 'json' ? 1_000_000 : 16_000;
-  if (/^[a-z0-9][a-z0-9_+#.-]*$/.test(language) && text.length <= maxLength && self.hljs?.getLanguage(language)) {
-    try {
-      return '<pre><code class="syntax-code">' + self.hljs.highlight(text, { language, ignoreIllegals: true }).value + '</code></pre>\n';
-    } catch { /* Render the code unhighlighted if a grammar rejects the input. */ }
-  }
-  return '<pre><code>' + escapeHtml(text) + '</code></pre>\n';
+  const detected = self.markdownVisionCode.normalize(info) ? '' : self.markdownVisionCode.detect(text);
+  const highlighted = self.markdownVisionCode.highlight(text, self.markdownVisionCode.normalize(info) ? info : (detected || 'plaintext'));
+  const codeInfo = escapeHtml(info.trim().split(/\s+/, 1)[0].slice(0, 80));
+  const attributes = ' data-code-info="' + codeInfo + '" data-code-detected="' + escapeHtml(detected) + '"';
+  return highlighted === null
+    ? '<pre' + attributes + '><code>' + escapeHtml(text) + '</code></pre>\n'
+    : '<pre' + attributes + '><code class="syntax-code">' + highlighted + '</code></pre>\n';
 };
 
 function readListItem(line) {

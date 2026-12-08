@@ -498,10 +498,18 @@ kbd { background: var(--surface); border: 1px solid var(--faint); border-radius:
 .markdown-body pre { padding: 1.15em; background: var(--code-bg); border-radius: 7px; overflow-x: auto; line-height: 1.55; font-family: var(--reader-mono-font, ui-monospace, SFMono-Regular, Consolas, monospace); }
 .markdown-body pre { padding-block-end: max(16px, 1.15em); }
 .markdown-body pre code { padding: 0; background: none; }
+.markdown-body pre .code-block-controls {
+  position: sticky; left: 0; z-index: 1; display: flex; justify-content: flex-end; gap: 6px;
+  width: 100%; margin: -4px 0 8px; direction: ltr;
+}
+.markdown-body pre .code-language-select {
+  max-width: 160px; min-width: 105px; height: 32px; padding: 3px 6px;
+  border: 1px solid var(--faint); border-radius: 5px; background: var(--surface);
+  color: var(--text); font: 12px var(--interface-font);
+}
 .markdown-body pre .code-copy-button {
-  position: sticky; left: calc(100% - 32px); z-index: 1;
   display: flex; align-items: center; justify-content: center;
-  width: 32px; height: 32px; margin: -4px 0 8px auto; padding: 6px;
+  width: 32px; height: 32px; margin: 0; padding: 6px;
   border: 1px solid var(--faint); border-radius: 5px; background: var(--surface);
   color: var(--text); cursor: pointer;
 }

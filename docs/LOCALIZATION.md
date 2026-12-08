@@ -266,6 +266,8 @@ Each JSON array contains the language name, the language label, the restart noti
 | `current_of_total_35d900` | {current} of {total} | `src/web/app.js:756` | Position among search hits, for example 3 of 10. |
 | `current_of_total_scope_94ebe5` | {current} of {total} · {scope} | `src/web/app.js:756` | Position among search hits plus the editor pane or view where searching takes place. |
 | `copy_code_49a005` | Copy code | `src/web/app.js:889`, `src/web/app.js:890` | Button that copies one code block. |
+| `code_language_16c4ef` | Code language | `src/web/app.js:1640` | Label for selecting a code block language. |
+| `no_language_52a12f` | No language | `src/web/app.js:1640` | Disable language highlighting for a code block. |
 | `clipboard_unavailable_4ff69f` | Clipboard unavailable | `src/web/app.js:923` | Error shown when the platform clipboard API cannot be accessed while copying a code block. |
 | `code_copied_39868c` | Code copied | `src/web/app.js:946` | Confirmation after successfully copying a code block. |
 | `could_not_copy_code_4a563f` | Could not copy code | `src/web/app.js:947` | Error shown after the attempt to copy a code block to the clipboard fails. |
@@ -609,6 +611,8 @@ Arabic
 | `current_of_total_35d900` | {current} من {total} |
 | `current_of_total_scope_94ebe5` | {current} من {total} · {scope} |
 | `copy_code_49a005` | نسخ التعليمات البرمجية |
+| `code_language_16c4ef` | لغة الشيفرة |
+| `no_language_52a12f` | بلا لغة |
 | `clipboard_unavailable_4ff69f` | الحافظة غير متاحة |
 | `code_copied_39868c` | تم نسخ التعليمات البرمجية |
 | `could_not_copy_code_4a563f` | تعذر نسخ التعليمات البرمجية |
@@ -952,6 +956,8 @@ Chinese (Simplified)
 | `current_of_total_35d900` | 第 {current} 个，共 {total} 个 |
 | `current_of_total_scope_94ebe5` | 第 {current} 个，共 {total} 个 · {scope} |
 | `copy_code_49a005` | 复制代码 |
+| `code_language_16c4ef` | 代码语言 |
+| `no_language_52a12f` | 无语言 |
 | `clipboard_unavailable_4ff69f` | 剪贴板不可用 |
 | `code_copied_39868c` | 代码已复制 |
 | `could_not_copy_code_4a563f` | 无法复制代码 |
@@ -1295,6 +1301,8 @@ Chinese (Traditional)
 | `current_of_total_35d900` | 第 {current} 筆，共 {total} 筆 |
 | `current_of_total_scope_94ebe5` | 第 {current} 筆，共 {total} 筆 · {scope} |
 | `copy_code_49a005` | 複製程式碼 |
+| `code_language_16c4ef` | 程式碼語言 |
+| `no_language_52a12f` | 無語言 |
 | `clipboard_unavailable_4ff69f` | 剪貼簿不可用 |
 | `code_copied_39868c` | 程式碼已複製 |
 | `could_not_copy_code_4a563f` | 無法複製程式碼 |
@@ -1638,6 +1646,8 @@ Czech
 | `current_of_total_35d900` | {current} z {total} |
 | `current_of_total_scope_94ebe5` | {current} z {total} · {scope} |
 | `copy_code_49a005` | Kopírovat kód |
+| `code_language_16c4ef` | Jazyk kódu |
+| `no_language_52a12f` | Bez jazyka |
 | `clipboard_unavailable_4ff69f` | Schránka není k dispozici |
 | `code_copied_39868c` | Kód zkopírován |
 | `could_not_copy_code_4a563f` | Kód se nepodařilo zkopírovat |
@@ -1981,6 +1991,8 @@ Dutch
 | `current_of_total_35d900` | {current} van {total} |
 | `current_of_total_scope_94ebe5` | {current} van {total} · {scope} |
 | `copy_code_49a005` | Kopieer code |
+| `code_language_16c4ef` | Codetaal |
+| `no_language_52a12f` | Geen taal |
 | `clipboard_unavailable_4ff69f` | Klembord niet beschikbaar |
 | `code_copied_39868c` | Code gekopieerd |
 | `could_not_copy_code_4a563f` | Kon de code niet kopiëren |
@@ -2324,6 +2336,8 @@ French
 | `current_of_total_35d900` | {current} sur {total} |
 | `current_of_total_scope_94ebe5` | {current} sur {total} · {scope} |
 | `copy_code_49a005` | Copier le code |
+| `code_language_16c4ef` | Langage du code |
+| `no_language_52a12f` | Aucun langage |
 | `clipboard_unavailable_4ff69f` | Presse-papiers indisponible |
 | `code_copied_39868c` | Code copié |
 | `could_not_copy_code_4a563f` | Impossible de copier le code |
@@ -2667,6 +2681,8 @@ German
 | `current_of_total_35d900` | {current} von {total} |
 | `current_of_total_scope_94ebe5` | {current} von {total} · {scope} |
 | `copy_code_49a005` | Code kopieren |
+| `code_language_16c4ef` | Codesprache |
+| `no_language_52a12f` | Keine Sprache |
 | `clipboard_unavailable_4ff69f` | Zwischenablage nicht verfügbar |
 | `code_copied_39868c` | Code kopiert |
 | `could_not_copy_code_4a563f` | Code konnte nicht kopiert werden |
@@ -3010,6 +3026,8 @@ Hindi
 | `current_of_total_35d900` | {total} में से {current} |
 | `current_of_total_scope_94ebe5` | {total} में से {current} · {scope} |
 | `copy_code_49a005` | कोड कॉपी करें |
+| `code_language_16c4ef` | कोड की भाषा |
+| `no_language_52a12f` | कोई भाषा नहीं |
 | `clipboard_unavailable_4ff69f` | क्लिपबोर्ड अनुपलब्ध |
 | `code_copied_39868c` | कोड कॉपी किया गया |
 | `could_not_copy_code_4a563f` | कोड कॉपी नहीं किया जा सका |
@@ -3353,6 +3371,8 @@ Indonesian
 | `current_of_total_35d900` | {current} dari {total} |
 | `current_of_total_scope_94ebe5` | {current} dari {total} · {scope} |
 | `copy_code_49a005` | Salin kode |
+| `code_language_16c4ef` | Bahasa kode |
+| `no_language_52a12f` | Tanpa bahasa |
 | `clipboard_unavailable_4ff69f` | Papan klip tidak tersedia |
 | `code_copied_39868c` | Kode disalin |
 | `could_not_copy_code_4a563f` | Tidak dapat menyalin kode |
@@ -3696,6 +3716,8 @@ Italian
 | `current_of_total_35d900` | {current} di {total} |
 | `current_of_total_scope_94ebe5` | {current} di {total} · {scope} |
 | `copy_code_49a005` | Copia il codice |
+| `code_language_16c4ef` | Linguaggio del codice |
+| `no_language_52a12f` | Nessun linguaggio |
 | `clipboard_unavailable_4ff69f` | Appunti non disponibili |
 | `code_copied_39868c` | Codice copiato |
 | `could_not_copy_code_4a563f` | Impossibile copiare il codice |
@@ -4039,6 +4061,8 @@ Japanese
 | `current_of_total_35d900` | {total} 件中 {current} 件目 |
 | `current_of_total_scope_94ebe5` | {total} 件中 {current} 件目 · {scope} |
 | `copy_code_49a005` | コードをコピーする |
+| `code_language_16c4ef` | コードの言語 |
+| `no_language_52a12f` | 言語なし |
 | `clipboard_unavailable_4ff69f` | クリップボードが使用できません |
 | `code_copied_39868c` | コードをコピーしました |
 | `could_not_copy_code_4a563f` | コードをコピーできませんでした |
@@ -4382,6 +4406,8 @@ Korean
 | `current_of_total_35d900` | {total}개 중 {current}번째 |
 | `current_of_total_scope_94ebe5` | {total}개 중 {current}번째 · {scope} |
 | `copy_code_49a005` | 코드 복사 |
+| `code_language_16c4ef` | 코드 언어 |
+| `no_language_52a12f` | 언어 없음 |
 | `clipboard_unavailable_4ff69f` | 클립보드를 사용할 수 없습니다 |
 | `code_copied_39868c` | 코드가 복사되었습니다 |
 | `could_not_copy_code_4a563f` | 코드를 복사할 수 없습니다 |
@@ -4725,6 +4751,8 @@ Polish
 | `current_of_total_35d900` | {current} z {total} |
 | `current_of_total_scope_94ebe5` | {current} z {total} · {scope} |
 | `copy_code_49a005` | Skopiuj kod |
+| `code_language_16c4ef` | Język kodu |
+| `no_language_52a12f` | Bez języka |
 | `clipboard_unavailable_4ff69f` | Schowek niedostępny |
 | `code_copied_39868c` | Kod skopiowany |
 | `could_not_copy_code_4a563f` | Nie udało się skopiować kodu |
@@ -5068,6 +5096,8 @@ Portuguese (Brazil)
 | `current_of_total_35d900` | {current} de {total} |
 | `current_of_total_scope_94ebe5` | {current} de {total} · {scope} |
 | `copy_code_49a005` | Copiar código |
+| `code_language_16c4ef` | Linguagem do código |
+| `no_language_52a12f` | Sem linguagem |
 | `clipboard_unavailable_4ff69f` | Área de transferência indisponível |
 | `code_copied_39868c` | Código copiado |
 | `could_not_copy_code_4a563f` | Não foi possível copiar o código |
@@ -5411,6 +5441,8 @@ Russian
 | `current_of_total_35d900` | {current} из {total} |
 | `current_of_total_scope_94ebe5` | {current} из {total} · {scope} |
 | `copy_code_49a005` | Скопировать код |
+| `code_language_16c4ef` | Язык кода |
+| `no_language_52a12f` | Без языка |
 | `clipboard_unavailable_4ff69f` | Буфер обмена недоступен |
 | `code_copied_39868c` | Код скопирован |
 | `could_not_copy_code_4a563f` | Не удалось скопировать код |
@@ -5754,6 +5786,8 @@ Spanish
 | `current_of_total_35d900` | {current} de {total} |
 | `current_of_total_scope_94ebe5` | {current} de {total} · {scope} |
 | `copy_code_49a005` | Copiar código |
+| `code_language_16c4ef` | Lenguaje del código |
+| `no_language_52a12f` | Sin lenguaje |
 | `clipboard_unavailable_4ff69f` | Portapapeles no disponible |
 | `code_copied_39868c` | Código copiado |
 | `could_not_copy_code_4a563f` | No se pudo copiar el código |
@@ -6097,6 +6131,8 @@ Swedish
 | `current_of_total_35d900` | {current} av {total} |
 | `current_of_total_scope_94ebe5` | {current} av {total} · {scope} |
 | `copy_code_49a005` | Kopiera kod |
+| `code_language_16c4ef` | Kodspråk |
+| `no_language_52a12f` | Inget språk |
 | `clipboard_unavailable_4ff69f` | Urklipp är inte tillgängligt |
 | `code_copied_39868c` | Koden kopierad |
 | `could_not_copy_code_4a563f` | Det gick inte att kopiera koden |
@@ -6440,6 +6476,8 @@ Thai
 | `current_of_total_35d900` | รายการที่ {current} จาก {total} |
 | `current_of_total_scope_94ebe5` | รายการที่ {current} จาก {total} · {scope} |
 | `copy_code_49a005` | คัดลอกโค้ด |
+| `code_language_16c4ef` | ภาษาของโค้ด |
+| `no_language_52a12f` | ไม่มีภาษา |
 | `clipboard_unavailable_4ff69f` | คลิปบอร์ดไม่พร้อมใช้งาน |
 | `code_copied_39868c` | คัดลอกโค้ดแล้ว |
 | `could_not_copy_code_4a563f` | ไม่สามารถคัดลอกโค้ดได้ |
@@ -6783,6 +6821,8 @@ Turkish
 | `current_of_total_35d900` | {current} / {total} |
 | `current_of_total_scope_94ebe5` | {current} / {total} · {scope} |
 | `copy_code_49a005` | Kodu kopyala |
+| `code_language_16c4ef` | Kod dili |
+| `no_language_52a12f` | Dil yok |
 | `clipboard_unavailable_4ff69f` | Pano kullanılamıyor |
 | `code_copied_39868c` | Kod kopyalandı |
 | `could_not_copy_code_4a563f` | Kod kopyalanamadı |
@@ -7126,6 +7166,8 @@ Ukrainian
 | `current_of_total_35d900` | {current} з {total} |
 | `current_of_total_scope_94ebe5` | {current} з {total} · {scope} |
 | `copy_code_49a005` | Скопіюйте код |
+| `code_language_16c4ef` | Мова коду |
+| `no_language_52a12f` | Без мови |
 | `clipboard_unavailable_4ff69f` | Буфер обміну недоступний |
 | `code_copied_39868c` | Код скопійовано |
 | `could_not_copy_code_4a563f` | Не вдалося скопіювати код |
@@ -7469,6 +7511,8 @@ Vietnamese
 | `current_of_total_35d900` | {current} trên {total} |
 | `current_of_total_scope_94ebe5` | {current} trên {total} · {scope} |
 | `copy_code_49a005` | Sao chép mã |
+| `code_language_16c4ef` | Ngôn ngữ mã |
+| `no_language_52a12f` | Không có ngôn ngữ |
 | `clipboard_unavailable_4ff69f` | Không có bảng nhớ tạm |
 | `code_copied_39868c` | Đã sao chép mã |
 | `could_not_copy_code_4a563f` | Không thể sao chép mã |

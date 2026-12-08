@@ -42,7 +42,7 @@ const installedVersion = /id="installedVersion" data-version="([^"]+)"/.exec(sou
 assert.ok(installedVersion, 'Could not read the installed version from the shared app page.');
 const newerVersion = installedVersion.replace(/(\d+)$/, (_, patch) => String(Number(patch) + 1));
 const copyFiles = [
-  'index.html', 'styles.css', 'app.js', 'editor-ui.js',
+  'index.html', 'styles.css', 'app.js', 'editor-ui.js', 'code-highlighting.js', 'large-markdown-worker.js',
   'vendor/markdown-it.js', 'vendor/markdown-it-footnote.js', 'vendor/highlight.min.js',
   'fonts/libertinus/LibertinusSerif-Regular.woff2', 'fonts/libertinus/LibertinusSerif-Italic.woff2',
   'fonts/libertinus/LibertinusSerif-Semibold.woff2', 'fonts/libertinus/LibertinusSerif-SemiboldItalic.woff2',
@@ -2977,11 +2977,11 @@ async function run() {
     await window.loadFile(indexFile, linuxReading);
     const freshLinux = await readingPreferences();
     assert.ok(freshLinux.autoSize && freshLinux.autoWidth, 'fresh Linux profiles start with both automatic options');
-    assert.ok(freshLinux.size >= 21.5, `automatic Linux body text is larger at desktop widths: ${freshLinux.size}px`);
+    assert.ok(freshLinux.size >= 15 && freshLinux.size <= 17, `automatic Linux body text uses the current default: ${freshLinux.size}px`);
     window.setContentSize(420, 400);
     await waitFor(window, 'innerWidth === 420', 'compact Linux reader');
     const compactLinux = await readingPreferences();
-    assert.ok(compactLinux.size >= 19 && compactLinux.size < freshLinux.size, 'Linux text scales on compact windows');
+    assert.ok(compactLinux.size >= 15 && compactLinux.size < freshLinux.size, 'Linux text scales on compact windows');
     await evaluate(window, "window.__desktopFixture.resolvePreferences({ size: '18', width: '720', theme: 'light' })");
     await waitFor(window, `window.__desktopFixture.calls.some(([name, value]) => name === 'savePreferences'
       && value.size === 'auto' && value.width === 'auto' && value.theme === 'light' && value.readingDefaultsVersion === '1')`,

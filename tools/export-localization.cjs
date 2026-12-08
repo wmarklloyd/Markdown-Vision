@@ -76,6 +76,7 @@ const previewInterfaceSources = [
   'Markdown pane width', 'Visual pane height', '{percent}% Markdown', '{percent}% Visual',
   'Save your changes?', 'Save your current document before creating a new file.', 'Cancel', 'Discard changes',
   'Could not save the draft. Your edits are still open.', 'Copy code', 'Code copied', 'Could not copy code',
+  'Code language', 'No language', 'Automatic',
   'Could not open the print dialog.', 'Back to footnote reference', 'Loading document…',
   '© 2026 Mark Lloyd', 'GNU GPLv3 license',
   'Version {version}', 'Latest version: checking…', 'Latest version: {version}',
