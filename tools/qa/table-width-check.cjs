@@ -14,10 +14,11 @@ app.whenReady().then(async () => {
       body.innerHTML = '<div class="markdown-table-scroll"><table><tr><td>Example</td></tr></table></div>';
       const table = body.firstElementChild.getBoundingClientRect();
       const pane = shell.getBoundingClientRect();
-      return { pane: pane.width, table: table.width, left: table.left - pane.left, right: pane.right - table.right };
+      return { pane: pane.width, table: table.width, left: table.left - pane.left, right: pane.right - table.right, readingWidth: parseFloat(getComputedStyle(body).maxWidth) };
     })()`);
     console.log(width, JSON.stringify(result));
     assert(result.pane > width - 40 && result.table > result.pane - 100 && result.left >= 14 && result.right >= 14);
+    assert(Math.abs(result.readingWidth - (width === 800 ? 540 : 680)) < 1);
   }
   const visual = await win.webContents.executeJavaScript(`(() => {
     document.querySelector('#editorWorkspace').hidden = false;
