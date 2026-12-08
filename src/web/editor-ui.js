@@ -43,6 +43,7 @@
   const pictureButton = $('#insertPicture');
   const pictureFile = $('#pictureFile');
   const current = window.markdownVisionReader?.getDocument();
+  let batchedMarkdown = current?.batched === true;
   let original = current?.content || '';
   let fileName = current?.name || interfaceText('Untitled.md');
   let documentId = current?.documentId || null;
@@ -59,6 +60,12 @@
   let previewSource = null;
   let visualBaseline = null;
   let visualScope = null;
+  let visualSectionIndex = null;
+  let visualReferenceRevision = null;
+  let waitingForVisualSection = false;
+  const sectionNavigation = $('#visualSectionNavigation');
+  const previousSection = $('#visualPreviousSection');
+  const nextSection = $('#visualNextSection');
   let visualBlocks = new Map();
   let visualRanges = new Map();
   let visualCodeOrigins = new Map();
@@ -69,6 +76,7 @@
   let lastFocusedCodeEditor = null;
   const visualUndo = [];
   const visualRedo = [];
+  let visualHistorySource = null;
   let visualInput = null;
   let restrictionAnchor = null;
   let visualCommandActive = false;
@@ -79,7 +87,7 @@
   const visitedCodeEditors = new WeakSet();
   let dividerGrabOffset = 0;
   const isSplit = (view) => view === 'split' || view === 'split-vertical';
-  const isLargeMarkdownDocument = () => source.value.length > 1_000_000 && !/\.json$/i.test(fileName);
+  const isLargeMarkdownDocument = () => batchedMarkdown;
   const minSourceShare = Number(divider.getAttribute('aria-valuemin'));
   const maxSourceShare = Number(divider.getAttribute('aria-valuemax'));
   const normalizeMarkdown = (text) => text.replace(/\r\n?/g, '\n');
@@ -177,19 +185,30 @@
   }
 
   const codeMirrors = new WeakMap();
+  const standaloneJsonMirror = $('#standaloneJsonColors');
+  let standaloneJsonColorsSource = null;
+
+  function scrollStandaloneJsonColors() {
+    standaloneJsonMirror.scrollTop = source.scrollTop;
+    standaloneJsonMirror.scrollLeft = source.scrollLeft;
+  }
 
   function updateStandaloneJsonColors() {
-    const mirror = $('#standaloneJsonColors');
     if (!active || !/\.json$/i.test(fileName)) return;
-    mirror.style.width = `${source.clientWidth}px`;
-    mirror.classList.add('syntax-code');
-    mirror.innerHTML = window.markdownVisionReader.highlightCode(source.value, 'json') ?? source.value.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
-    if (source.value.endsWith('\n')) mirror.append(' ');
-    mirror.scrollTop = source.scrollTop;
-    mirror.scrollLeft = source.scrollLeft;
+    standaloneJsonMirror.style.width = `${source.clientWidth}px`;
+    const value = source.value;
+    if (value !== standaloneJsonColorsSource) {
+      standaloneJsonColorsSource = value;
+      standaloneJsonMirror.classList.add('syntax-code');
+      const highlighted = window.markdownVisionReader.highlightCode(value, 'json');
+      if (highlighted === null) standaloneJsonMirror.textContent = value;
+      else standaloneJsonMirror.innerHTML = highlighted;
+      if (value.endsWith('\n')) standaloneJsonMirror.append(' ');
+    }
+    scrollStandaloneJsonColors();
   }
   source.addEventListener('scroll', () => {
-    updateStandaloneJsonColors();
+    if (!standaloneJsonMirror.hidden) scrollStandaloneJsonColors();
     if (jsonField === source) paintJsonIssues(source, jsonState(source).result?.issues);
   }, { passive: true });
   if (typeof ResizeObserver === 'function') new ResizeObserver(updateStandaloneJsonColors).observe(source);
@@ -848,17 +867,17 @@
     const parts = paragraphs.filter(({ text }) => preserveWhitespace || text.trim());
     if (root !== preview) return parts.map(({ text }) => text).join('\n\n');
     const originals = [...visualBlocks.values()];
-    const baseline = visualBaseline.source;
-    let markdown = originals.length ? baseline.slice(0, originals[0].start) : '';
+    const { start, markdown: baseline } = visualBaseline;
+    let markdown = originals.length ? baseline.slice(0, originals[0].start - start) : '';
     let previous;
     visualRanges = new Map();
     for (const { text, original, id } of parts) {
       if (previous) {
         const gap = previous.original && original && previous.original.end <= original.start
-          ? baseline.slice(previous.original.end, original.start) : null;
+          ? baseline.slice(previous.original.end - start, original.start - start) : null;
         markdown += gap !== null && !gap.trim() ? gap : '\n\n';
       }
-      if (id) visualRanges.set(id, { start: markdown.length, end: markdown.length + text.length });
+      if (id) visualRanges.set(id, { start: start + markdown.length, end: start + markdown.length + text.length });
       markdown += text;
       previous = { original };
     }
@@ -867,8 +886,14 @@
     const lastRemoved = [...visualBlocks.entries()].reverse().find(([id, block]) => !used.has(id)
       || (!represented.has(id) && (block.rawSource ?? block.source).trim()));
     const trailingStart = lastRemoved?.[1].end ?? previous?.original?.end ?? originals.at(-1).end;
-    const trailing = baseline.slice(trailingStart);
+    const trailing = baseline.slice(trailingStart - start);
     return markdown + trailing;
+  }
+
+  function replaceVisualSource(markdown) {
+    if (!visualScope) return markdown;
+    const value = source.value;
+    return value.slice(0, visualScope.start) + markdown + value.slice(visualScope.end);
   }
 
   function updateDirty(knownChanged = false) {
@@ -890,25 +915,41 @@
     const text = source.value;
     if (text === lastCountedSource) return;
     lastCountedSource = text;
-    if (text.length > 1_000_000 && !/\.json$/i.test(fileName)) {
-      editorStats.textContent = interfaceText('Markdown source');
-      return;
-    }
     let count = 0;
     let approximate = false;
-    for (const [run] of text.matchAll(/\S+/g)) {
+    const runs = text.matchAll(/\S+/g);
+    function countRun(run) {
       if (!wordSegmenter || !scriptWithoutWordSpaces.test(run)) {
         if (!wordSegmenter && scriptWithoutWordSpaces.test(run)) approximate = true;
         count += 1;
-        continue;
+        return;
       }
       // Some writing systems put several words in one run without spaces.
       for (const segment of wordSegmenter.segment(run)) {
         if (segment.isWordLike) count += 1;
       }
     }
-    editorStats.textContent = approximate ? interfaceText('Approximate word count: {count}', { count })
-      : window.markdownVisionReader.wordCountLabel(count);
+    function publishCount() {
+      editorStats.textContent = approximate ? interfaceText('Approximate word count: {count}', { count })
+        : window.markdownVisionReader.wordCountLabel(count);
+    }
+    if (text.length <= 1_000_000) {
+      for (const [run] of runs) countRun(run);
+      publishCount();
+      return;
+    }
+    // Let typing, selection and painting run between batches.
+    function countBatch() {
+      if (lastCountedSource !== text) return;
+      const deadline = performance.now() + 5;
+      do {
+        const item = runs.next();
+        if (item.done) { publishCount(); return; }
+        countRun(item.value[0]);
+      } while (performance.now() < deadline);
+      setTimeout(countBatch, 0);
+    }
+    setTimeout(countBatch, 120);
   }
 
   function showDraftInReader() {
@@ -919,6 +960,100 @@
       showingDraft = false;
     }
   }
+
+  function largeVisualSections() {
+    if (!visualSectionIndex) {
+      const sections = [...$('#markdownOutput').querySelectorAll(':scope > .large-markdown-section')]
+        .map((node) => ({ start: Number(node.dataset.sourceStart), end: Number(node.dataset.sourceEnd) }))
+        .filter(({ start, end }) => end > start);
+      visualSectionIndex = { source: normalizeMarkdown(window.markdownVisionReader.getDocument()?.content || ''), sections };
+    }
+    const before = visualSectionIndex.source;
+    const after = source.value;
+    if (before === after) return visualSectionIndex.sections;
+    let start = 0;
+    while (start < before.length && start < after.length && before[start] === after[start]) start++;
+    let oldEnd = before.length;
+    let newEnd = after.length;
+    while (oldEnd > start && newEnd > start && before[oldEnd - 1] === after[newEnd - 1]) {
+      oldEnd--;
+      newEnd--;
+    }
+    const delta = newEnd - oldEnd;
+    const sections = visualSectionIndex.sections;
+    const boundaries = sections.length ? [sections[0].start, ...sections.map(({ end }) => end)] : [];
+    // Merge sections when a replacement crosses their boundary.
+    const mapped = boundaries.filter((offset, index) => index === 0 || offset === before.length
+      || offset <= start || offset >= oldEnd)
+      .map((offset, index) => index === 0 ? offset : offset === before.length ? after.length
+        : offset > start ? offset + delta : offset);
+    visualSectionIndex = { source: after, sections: mapped.slice(1)
+      .map((end, index) => ({ start: mapped[index], end })).filter(({ start, end }) => end > start) };
+    return visualSectionIndex.sections;
+  }
+
+  function updateVisualSectionNavigation() {
+    sectionNavigation.hidden = !visualScope || !isLargeMarkdownDocument();
+    if (sectionNavigation.hidden) return;
+    const sections = largeVisualSections();
+    const first = sections.findIndex(({ end }) => end > visualScope.start);
+    const last = sections.findIndex(({ end }) => end >= visualScope.end);
+    previousSection.disabled = first <= 0;
+    nextSection.disabled = last < 0 || last >= sections.length - 1;
+    const position = first === last ? String(first + 1) : [first + 1, last + 1].join('–');
+    $('#visualSectionPosition').textContent = first < 0 || last < 0 ? '' : position + ' / ' + sections.length;
+  }
+
+  function resizeVisualScope(nextSource) {
+    if (!visualScope) return;
+    const currentSource = source.value;
+    const delta = nextSource.length - currentSource.length;
+    const references = referencesForVisualSource(currentSource);
+    if (references) {
+      const { start, end } = visualScope;
+      const definitionLines = (text) => text.match(/^[ \t]*\[[^\n]+\]:[^\n]*/gm)?.join('\n') || '';
+      if (definitionLines(currentSource.slice(start, end)) === definitionLines(nextSource.slice(start, end + delta))) {
+        visualReferenceRevision = { source: nextSource, references };
+      }
+    }
+    if (visualSectionIndex?.source === currentSource) {
+      const { start, end } = visualScope;
+      const sections = visualSectionIndex.sections;
+      const first = sections.findIndex((section) => section.start === start);
+      const last = sections.findIndex((section) => section.end === end);
+      if (first >= 0 && last >= first) {
+        sections.splice(first, last - first + 1, { start, end: end + delta });
+        for (let index = first + 1; index < sections.length; index++) {
+          sections[index].start += delta;
+          sections[index].end += delta;
+        }
+        visualSectionIndex.source = nextSource;
+      }
+    }
+    visualScope.end += delta;
+  }
+
+  function referencesForVisualSource(markdown) {
+    return visualReferenceRevision?.source === markdown ? visualReferenceRevision.references
+      : window.markdownVisionReader.documentReferencesFor(markdown);
+  }
+
+  function moveVisualSection(direction) {
+    if (!active || !visualScope || !preview.isContentEditable) return;
+    const sections = largeVisualSections();
+    const target = direction < 0
+      ? sections.findLast(({ end }) => end <= visualScope.start)
+      : sections.find(({ start }) => start >= visualScope.end);
+    if (!target) return;
+    visualScope = { ...target };
+    previewSource = null;
+    updatePreview();
+    const endpoint = { sourceOffset: target.start };
+    restoreReaderPosition({ start: endpoint, end: endpoint });
+  }
+
+  previousSection.addEventListener('click', () => moveVisualSection(-1));
+  nextSection.addEventListener('click', () => moveVisualSection(1));
 
   function largeVisualScope(position) {
     const output = $('#markdownOutput');
@@ -946,17 +1081,16 @@
     }
     const low = Math.min(start, end);
     const high = Math.max(start, end);
-    const sections = [...output.children].filter((node) => Number.isFinite(Number(node.dataset.sourceStart))
-      && Number.isFinite(Number(node.dataset.sourceEnd)));
-    let first = sections.findIndex((node) => low === high
-      ? low >= Number(node.dataset.sourceStart) && low < Number(node.dataset.sourceEnd)
-      : high > Number(node.dataset.sourceStart) && low < Number(node.dataset.sourceEnd));
+    const sections = largeVisualSections();
+    let first = sections.findIndex(({ start, end }) => low === high
+      ? low >= start && low < end
+      : high > start && low < end);
     if (first < 0 && low === source.value.length && sections.length
-        && Number(sections.at(-1).dataset.sourceEnd) === source.value.length) first = sections.length - 1;
+        && sections.at(-1).end === source.value.length) first = sections.length - 1;
     if (first < 0) return { start: Math.max(0, low), end: Math.min(source.value.length, high) };
     let last = first;
-    while (last + 1 < sections.length && high > Number(sections[last].dataset.sourceEnd)) last += 1;
-    return { start: Number(sections[first].dataset.sourceStart), end: Number(sections[last].dataset.sourceEnd), first, last };
+    while (last + 1 < sections.length && high > sections[last].end) last += 1;
+    return { start: sections[first].start, end: sections[last].end };
   }
 
   function largeReaderViewportOffset() {
@@ -1017,7 +1151,7 @@
     const seen = new Set();
     const pathPattern = /assets\/(mv-[\da-f]{8}-[\da-f]{4}-[\da-f]{4}-[\da-f]{4}-[\da-f]{12}\.(?:png|jpg|gif|webp|bmp))/gi;
     const history = [...visualUndo].reverse().concat([...visualRedo].reverse());
-    for (const text of [source.value, ...history.map((snapshot) => snapshot.markdown)]) {
+    for (const text of [source.value, ...history.flatMap(({ before, after }) => [before.markdown, after.markdown])]) {
       for (const match of text.matchAll(pathPattern)) {
         if (seen.has(match[1])) continue;
         seen.add(match[1]);
@@ -1029,6 +1163,7 @@
   }
 
   async function saveDraft(saveAs = false) {
+    if (window.markdownVisionReader.isOpeningDocument()) return;
     if (!active || saving || pictureBusy || (!saveAs && !dirty && documentId) || !window.desktop?.saveMarkdownFile) return;
     const snapshot = source.value;
     const generation = documentGeneration;
@@ -1100,10 +1235,24 @@
     selectJsonField(null);
     hideRestriction();
     previewSource = source.value;
-    const scoped = isLargeMarkdownDocument();
-    const scope = scoped ? (visualScope || largeVisualScope(readerPosition)) : { start: 0, end: previewSource.length };
+    let scoped = isLargeMarkdownDocument();
+    let scope = scoped ? (visualScope || largeVisualScope(readerPosition)) : { start: 0, end: previewSource.length };
+    if (scoped && previewSource.length <= 1_000_000 && scope.end - scope.start > 120_000) {
+      // A dense document may use the worker for reading while remaining eligible
+      // for normal Visual editing when one indivisible block fills the section.
+      scoped = false;
+      scope = { start: 0, end: previewSource.length };
+    }
     visualScope = scoped ? scope : null;
     if (scoped && scope.end <= scope.start) {
+      if (window.markdownVisionReader.isLargeDocumentRendering()) {
+        waitingForVisualSection = true;
+        preview.contentEditable = 'false';
+        preview.replaceChildren();
+        sectionNavigation.hidden = true;
+        window.markdownVisionReader.pauseLargeDocumentRendering(false);
+        return;
+      }
       editorStats.textContent = interfaceText('Markdown source');
       selectView('source', source);
       return;
@@ -1120,7 +1269,8 @@
     visualCodeOrigins = new Map();
     const normalizedSource = renderSource.replace(/\r\n?/g, '\n');
     const normalizedOffsets = normalizedOffsetMap(renderSource);
-    const blocks = window.markdownVisionReader.renderBlockFragments(normalizedSource).map((block) => ({
+    const documentReferences = scoped ? referencesForVisualSource(previewSource) : null;
+    const blocks = window.markdownVisionReader.renderBlockFragments(normalizedSource, documentReferences).map((block) => ({
       ...block,
       renderStart: block.start,
       start: scope.start + normalizedOffsets[block.start],
@@ -1129,6 +1279,7 @@
     const mappedBlocks = [];
     const referenceLabels = new Set(blocks.filter(({ kind }) => !['code', 'indented-code'].includes(kind)).flatMap(({ source }) =>
       [...source.matchAll(/^[ \t]*\[([^\]\n]+)\]:/gm)].map((match) => match[1].trim().toLowerCase())));
+    for (const label of Object.keys(documentReferences || {})) referenceLabels.add(label.toLowerCase());
     let previousLocked = true;
     for (const [index, { fragment, ...block }] of blocks.entries()) {
       const previous = blocks[index - 1];
@@ -1226,14 +1377,12 @@
     for (const block of visualBlocks.values()) block.html = block.node.outerHTML;
     preview.contentEditable = 'true';
     preview.tabIndex = 0;
-    visualBaseline = { html: preview.innerHTML, source: previewSource };
+    visualBaseline = { html: preview.innerHTML, start: scope.start, markdown: renderSource };
     lastVisualHtml = visualBaseline.html;
-    if (resetHistory) {
-      visualUndo.length = 0;
-      visualRedo.length = 0;
-    }
+    if (resetHistory && previewSource !== visualHistorySource) clearVisualHistory();
     visualInput = null;
     lastTyping = null;
+    updateVisualSectionNavigation();
     updateTools();
     scheduleCounterpart();
   }
@@ -2357,7 +2506,13 @@
       }
     }
     if (!word?.text || !word.text.trim()) return;
-    const raw = occurrences(source.value, word.text).map((hit) => ({ source: hit, order: hit.start }));
+    const start = visualScope?.start ?? 0;
+    const end = visualScope?.end ?? source.value.length;
+    if (fromSource && (word.start < start || word.end > end)) return;
+    const raw = occurrences(source.value.slice(start, end), word.text).map((hit) => ({
+      source: { start: hit.start + start, end: hit.end + start },
+      order: hit.start + start
+    }));
     if (raw.length > 2000) return;
     const matches = addVisualSearchMatches(word.text, raw);
     let match;
@@ -2518,7 +2673,9 @@
     if (source.value.slice(start, end) === text) return;
     const before = visualSnapshot();
     const top = preview.scrollTop;
-    source.value = source.value.slice(0, start) + text + source.value.slice(end);
+    const nextSource = source.value.slice(0, start) + text + source.value.slice(end);
+    resizeVisualScope(nextSource);
+    source.value = nextSource;
     updatePreview(false);
     preview.scrollTop = top;
     preview.focus();
@@ -3028,11 +3185,11 @@
         const baseline = visualBlocks.get(field.closest('[data-visual-block]').dataset.visualBlock);
         return !baseline || field.value !== closedCodeBlock(baseline.source)?.body;
       });
-    const markdown = onBaseline ? visualBaseline.source : visualMarkdown(preview);
+    const markdown = replaceVisualSource(onBaseline ? visualBaseline.markdown : visualMarkdown(preview));
     if (onBaseline) visualRanges = new Map([...visualBlocks].map(([id, { start, end }]) => [id, { start, end }]));
     lastVisualHtml = preview.innerHTML;
     if (markdown !== source.value) {
-      if (visualScope) visualScope.end += markdown.length - source.value.length;
+      resizeVisualScope(markdown);
       source.value = markdown;
     }
     previewSource = source.value;
@@ -3051,6 +3208,11 @@
   }
 
   function selectView(view, surface = view === 'source' ? source : preview) {
+    if (view === 'source' && waitingForVisualSection) {
+      waitingForVisualSection = false;
+      visualScope = null;
+      previewSource = null;
+    }
     hideRestriction();
     selectJsonField(null);
     const sourcePosition = view !== 'source' && isLargeMarkdownDocument() && panes.dataset.view === 'source'
@@ -3756,8 +3918,11 @@
 
   function setActive(value) {
     if (!value && active) {
+      waitingForVisualSection = false;
       positionInEditor(window.getSelection());
       visualScope = null;
+      visualSectionIndex = null;
+      visualReferenceRevision = null;
       previewSource = null;
     }
     else if (value && !active) {
@@ -3820,6 +3985,17 @@
   }
 
   document.addEventListener('markdownvision:largedocumentbatch', (event) => {
+    if (active && waitingForVisualSection) {
+      waitingForVisualSection = false;
+      visualSectionIndex = null;
+      visualScope = null;
+      previewSource = null;
+      updatePreview();
+      if (!waitingForVisualSection) {
+        window.markdownVisionReader.pauseLargeDocumentRendering(true);
+        restoreReaderPosition(readerPosition);
+      }
+    }
     if (active || !pendingReaderRestore) return;
     const start = pendingReaderRestore.start?.sourceOffset;
     const end = pendingReaderRestore.end?.sourceOffset;
@@ -3829,6 +4005,7 @@
     restoreReaderSelectionInReader(position);
   });
   document.addEventListener('markdownvision:largedocumentrendered', () => {
+    if (active && waitingForVisualSection) selectView('source', source);
     if (active || !pendingReaderRestore) return;
     const position = pendingReaderRestore;
     pendingReaderRestore = null;
@@ -3836,6 +4013,7 @@
   });
   document.addEventListener('markdownvision:largedocumentrenderfailed', () => {
     pendingReaderRestore = null;
+    if (active && waitingForVisualSection) selectView('source', source);
   });
 
   function replaceSelection(transform, block = false) {
@@ -4229,9 +4407,14 @@
     const point = (node, offset) => preview.contains(node) ? textOffset(preview, node, offset) : 0;
     const field = document.activeElement.closest('.visual-code-editor');
     const cell = tableCellAt(selection.anchorNode);
+    const value = source.value;
     return {
       html,
-      markdown: source.value,
+      markdown: visualScope ? value.slice(visualScope.start, visualScope.end) : value,
+      scope: visualScope ? { ...visualScope } : null,
+      followsHistory: value === visualHistorySource,
+      scrollTop: preview.scrollTop,
+      scrollLeft: preview.scrollLeft,
       imageBase,
       blocks: visualBlocks,
       ranges: visualRanges,
@@ -4269,11 +4452,14 @@
 
   function restoreVisualSnapshot(snapshot) {
     preview.innerHTML = rebaseSnapshotHtml(snapshot.html, snapshot.imageBase);
-    source.value = snapshot.markdown;
+    const markdown = replaceVisualSource(snapshot.markdown);
+    resizeVisualScope(markdown);
+    source.value = markdown;
     previewSource = source.value;
     lastVisualHtml = preview.innerHTML;
+    const nodes = new Map([...preview.children].map((node) => [node.dataset.visualBlock, node]));
     visualBlocks = new Map([...snapshot.blocks].flatMap(([id, block]) => {
-      const node = [...preview.children].find((element) => element.dataset.visualBlock === id);
+      const node = nodes.get(id);
       return node ? [[id, { ...block, html: rebaseSnapshotHtml(block.html, snapshot.imageBase), node }]] : [];
     }));
     visualRanges = snapshot.ranges;
@@ -4303,28 +4489,43 @@
       selectTextOffsets(preview, Math.min(snapshot.anchor, snapshot.focus), Math.max(snapshot.anchor, snapshot.focus),
         snapshot.anchor > snapshot.focus);
     }
+    preview.scrollTop = snapshot.scrollTop;
+    preview.scrollLeft = snapshot.scrollLeft;
+  }
+
+  function clearVisualHistory() {
+    visualUndo.length = 0;
+    visualRedo.length = 0;
+    visualHistorySource = null;
+    lastTyping = null;
   }
 
   function rememberVisualChange(before, inputType = '') {
-    if (before.html === lastVisualHtml && before.markdown === source.value) return;
+    const value = source.value;
+    const markdown = visualScope ? value.slice(visualScope.start, visualScope.end) : value;
+    if (before.html === lastVisualHtml && before.markdown === markdown) return;
+    if (!before.followsHistory) clearVisualHistory();
     const time = performance.now();
     const typing = /^(insertText|insertCompositionText|deleteContentBackward|deleteContentForward)$/.test(inputType);
     const start = before.codeSelection?.start ?? before.anchor;
     const end = before.codeSelection?.end ?? before.focus;
     const merge = typing && lastTyping?.type === inputType && time - lastTyping.time < 700
       && lastTyping.codeId === before.codeSelection?.id && lastTyping.position === start && start === end;
-    if (!merge) visualUndo.push(before);
-    let bytes = 0;
+    const after = visualSnapshot(lastVisualHtml);
+    if (merge && visualUndo.length) visualUndo.at(-1).after = after;
+    else visualUndo.push({ before, after });
+    let size = 0;
     for (let i = visualUndo.length - 1; i >= 0; i -= 1) {
-      bytes += visualUndo[i].html.length + visualUndo[i].markdown.length;
-      if (i < visualUndo.length - 1 && (bytes > 4_000_000 || visualUndo.length - i > 100)) {
+      const entry = visualUndo[i];
+      size += entry.before.html.length + entry.before.markdown.length + entry.after.html.length + entry.after.markdown.length;
+      if (i < visualUndo.length - 1 && (size > 4_000_000 || visualUndo.length - i > 100)) {
         visualUndo.splice(0, i + 1);
         break;
       }
     }
+    visualHistorySource = value;
     visualRedo.length = 0;
-    const after = typing ? visualSnapshot() : null;
-    lastTyping = after ? { type: inputType, time, codeId: after.codeSelection?.id,
+    lastTyping = typing ? { type: inputType, time, codeId: after.codeSelection?.id,
       position: after.codeSelection?.start ?? after.anchor } : null;
   }
 
@@ -4344,14 +4545,28 @@
   }
 
   function stepVisualHistory(command) {
-    const from = command === 'undo' ? visualUndo : visualRedo;
-    const to = command === 'undo' ? visualRedo : visualUndo;
-    const snapshot = from.pop();
-    if (!snapshot) return;
+    const undo = command === 'undo';
+    const from = undo ? visualUndo : visualRedo;
+    const to = undo ? visualRedo : visualUndo;
+    const entry = from.at(-1);
+    if (!entry) return;
+    const expected = undo ? entry.after : entry.before;
+    const snapshot = undo ? entry.before : entry.after;
+    const value = source.value;
+    const current = expected.scope ? value.slice(expected.scope.start, expected.scope.end) : value;
+    if (value !== visualHistorySource || current !== expected.markdown) {
+      clearVisualHistory();
+      return;
+    }
     hideRestriction();
-    to.push(visualSnapshot());
+    visualScope = expected.scope ? { ...expected.scope } : null;
+    if (visualScope) largeVisualSections();
     restoreVisualSnapshot(snapshot);
+    from.pop();
+    to.push(entry);
+    visualHistorySource = source.value;
     lastTyping = null;
+    updateVisualSectionNavigation();
     updateDirty();
     updateTools();
   }
@@ -4801,6 +5016,7 @@
     startNewFile();
   });
   function startNewFile() {
+    if (window.markdownVisionReader.isOpeningDocument()) return;
     window.markdownVisionReader.showDocument('', interfaceText('Untitled.md'));
     reader.hidden = true;
     selectView(panes.dataset.view);
@@ -4814,6 +5030,10 @@
   document.addEventListener('keydown', (event) => {
     if (editDialog.open || newFileDialog.open || event.isComposing || !(event.ctrlKey || event.metaKey) || event.altKey) return;
     const key = event.key.toLowerCase();
+    if (window.markdownVisionReader.isOpeningDocument() && (key === 'n' || key === 's')) {
+      event.preventDefault();
+      return;
+    }
     if (key === 'n' && !event.shiftKey) {
       event.preventDefault();
       if (event.repeat) return;
@@ -5308,6 +5528,7 @@
       pendingReaderRestore = null;
     }
     fileName = event.detail.name;
+    batchedMarkdown = event.detail.batched === true;
     if (showingDraft) return;
     window.markdownVisionReader.clearStagedImagePreviews?.();
     if (!saving) void Promise.resolve(window.desktop?.clearStagedImages?.()).catch(() => {});
@@ -5320,9 +5541,13 @@
     saveError.hidden = true;
     pictureErrorVisible = false;
     source.value = event.detail.content;
+    clearVisualHistory();
     original = source.value;
     previewSource = null;
     visualScope = null;
+    visualSectionIndex = null;
+    visualReferenceRevision = null;
+    waitingForVisualSection = false;
     updateDirty();
     if (active) setActive(true);
   });

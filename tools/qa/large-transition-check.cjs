@@ -34,12 +34,13 @@ app.whenReady().then(async () => {
       let addition = fixture + '\\n\\n';
       for (const [marker, point] of [[firstMarker, 0.5], [nextMarker, 0.8]]) {
         if (!inserted.has(marker) && markdown.length + addition.length >= targetLength * point) {
-          addition = marker + '\\n\\n' + addition;
+          addition = marker + '\\n\\n' + (marker === firstMarker ? '[Cross-section guide][transition-ref]\\n\\n' : '') + addition;
           inserted.add(marker);
         }
       }
       markdown += addition;
     }
+    markdown += '\\n[transition-ref]: https://example.org/guide\\n';
     window.__transitionOriginal = markdown;
     window.__transitionMarkers = { firstMarker, nextMarker };
     window.markdownVisionReader.showDocument(markdown, '10mb-transition-torture.md');
@@ -57,15 +58,29 @@ app.whenReady().then(async () => {
   }
 
   try {
+    const earlyEdit = await run(`(() => {
+      const hasProgress = !document.querySelector('#documentOpenStatus').hidden;
+      document.querySelector('#editorToggle').click();
+      return { hasProgress, view: document.querySelector('#editorPanes').dataset.view };
+    })()`);
+    assert.deepEqual(earlyEdit, { hasProgress: true, view: 'visual' },
+      'opening the editor during loading stays in Visual view');
+    const editorDeadline = Date.now() + 45000;
+    while (!(await run('document.querySelector("#editorPreview").isContentEditable'))) {
+      if (Date.now() > editorDeadline) throw Error('Visual editing did not become ready during loading');
+      await wait(100);
+    }
+    await run("document.querySelector('#editorToggle').click()");
     await waitForReader();
     const renderState = await run(`(() => ({
       documentLength: window.markdownVisionReader.getDocument().content.length,
       sectionCount: document.querySelectorAll('#markdownOutput .large-markdown-section').length,
-      status: document.querySelector('#markdownOutput .large-markdown-status')?.textContent || null,
+      statusHidden: document.querySelector('#documentOpenStatus').hidden,
       hasFirstMarker: document.querySelector('#markdownOutput').textContent.includes(${JSON.stringify(firstMarker)}),
       outputStart: document.querySelector('#markdownOutput').textContent.slice(0, 120)
     }))()`);
     assert.equal(renderState.hasFirstMarker, true, `torture render contains its landmark: ${JSON.stringify(renderState)}`);
+    assert.equal(renderState.statusHidden, true, 'loading indicator is dismissed when rendering finishes');
     const selected = await run(`(async () => {
       const marker = ${JSON.stringify(firstMarker)};
       const section = [...document.querySelectorAll('#markdownOutput .large-markdown-section')]
@@ -96,6 +111,7 @@ app.whenReady().then(async () => {
         anchorText: selection.anchorNode?.data || '', anchorOffset: selection.anchorOffset,
         focusText: selection.focusNode?.data || '', focusOffset: selection.focusOffset,
         markerVisible: document.querySelector('#editorPreview').textContent.includes(marker),
+        crossSectionLink: !!document.querySelector('#editorPreview a[href="https://example.org/guide"]'),
         inEditor: document.querySelector('#editorPreview').contains(selection.focusNode),
         previewTextLength: document.querySelector('#editorPreview').textContent.length,
         previewBlockCount: document.querySelector('#editorPreview').children.length
@@ -104,6 +120,7 @@ app.whenReady().then(async () => {
     assert.equal(selected.view, 'visual', 'a 10 MB document opens in the Visual editor');
     assert.equal(selected.actual, firstMarker, 'Reader selection is preserved in Visual editing');
     assert.equal(selected.inEditor, true, 'selection focus is inside the Visual editor');
+    assert.equal(selected.crossSectionLink, true, 'Visual resolves a link defined in another section');
     assert.ok(selected.previewTextLength < 120000, `Visual editing stays bounded (${selected.previewTextLength} rendered characters)`);
     assert.ok(selected.previewBlockCount < 1000, `Visual editing stays bounded (${selected.previewBlockCount} blocks)`);
     assert.ok(selected.elapsed < 1500, `Reader-to-Visual transition stays responsive (${selected.elapsed.toFixed(0)} ms)`);
@@ -114,6 +131,18 @@ app.whenReady().then(async () => {
       'returned selection is inside the Reader');
     await run(`document.querySelector('#editorToggle').click()`);
     assert.equal(await run('window.getSelection().toString()'), firstMarker, 'selection survives a repeated transition');
+
+    const sectionNavigation = await run(`(() => {
+      const preview = document.querySelector('#editorPreview');
+      const next = document.querySelector('#visualNextSection');
+      const previous = document.querySelector('#visualPreviousSection');
+      next.click();
+      const moved = !preview.textContent.includes(${JSON.stringify(firstMarker)}) && preview.isContentEditable;
+      previous.click();
+      return { moved, returned: preview.textContent.includes(${JSON.stringify(firstMarker)}),
+        intact: document.querySelector('#markdownSource').value === window.__transitionOriginal.replace(/\\r\\n?/g, '\\n') };
+    })()`);
+    assert.deepEqual(sectionNavigation, { moved: true, returned: true, intact: true });
 
     const edit = await run(`(() => {
       try {
@@ -126,6 +155,51 @@ app.whenReady().then(async () => {
       const start = text.data.indexOf(marker);
       window.getSelection().setBaseAndExtent(text, start, text, start + marker.length);
       document.execCommand('insertText', false, replacement);
+      const sourceField = document.querySelector('#markdownSource');
+      const preview = document.querySelector('#editorPreview');
+      const undo = () => document.querySelector('[data-command="undo"]').click();
+      const redo = () => document.querySelector('[data-command="redo"]').click();
+      const original = window.__transitionOriginal.replace(/\\r\\n?/g, '\\n');
+      const firstEdit = sourceField.value;
+      document.querySelector('#visualNextSection').click();
+      const secondParagraph = [...preview.querySelectorAll('p[data-visual-block]')]
+        .find(p => p.firstChild?.nodeType === Node.TEXT_NODE && p.firstChild.length > 4);
+      if (!secondParagraph) return { error: 'No editable paragraph in the neighboring section' };
+      window.getSelection().collapse(secondParagraph.firstChild, 2);
+      document.execCommand('insertText', false, ' neighboring section edit ');
+      const bothEdits = sourceField.value;
+      if (bothEdits === firstEdit) return { error: 'The neighboring edit did not reach Markdown' };
+      document.querySelector('#visualPreviousSection').click();
+      undo();
+      if (sourceField.value !== firstEdit || preview.textContent.includes(replacement)) {
+        return { error: 'Undo did not return to and restore the neighboring section' };
+      }
+      undo();
+      if (sourceField.value !== original || !preview.textContent.includes(marker)) {
+        return { error: 'Undo did not restore the original 10 MB document and first section' };
+      }
+      redo();
+      if (sourceField.value !== firstEdit || !preview.textContent.includes(replacement)) {
+        return { error: 'Redo did not restore the first edit and section' };
+      }
+      redo();
+      if (sourceField.value !== bothEdits || !preview.textContent.includes('neighboring section edit')) {
+        return { error: 'Redo did not restore the neighboring edit and section' };
+      }
+      undo();
+      document.querySelector('#visualPreviousSection').click();
+      const afterNavigation = document.createTreeWalker(document.querySelector('#editorPreview'), NodeFilter.SHOW_TEXT);
+      let editedText;
+      while (afterNavigation.nextNode()) {
+        if (!afterNavigation.currentNode.data.includes(replacement)) continue;
+        editedText = afterNavigation.currentNode;
+        break;
+      }
+      if (!editedText) return { error: 'Edited section missing after navigation' };
+      if (!document.querySelector('#editorPreview a[href="https://example.org/guide"]')) {
+        return { error: 'Cross-section reference missing after Visual edit' };
+      }
+      window.getSelection().collapse(editedText, editedText.data.indexOf(replacement) + replacement.length);
       document.querySelector('#editorToggle').click();
       const source = document.querySelector('#markdownSource').value;
       const expected = window.__transitionOriginal.replace(/\\r\\n?/g, '\\n').replace(marker, ${JSON.stringify(serializedEditedMarker)});
@@ -275,6 +349,74 @@ app.whenReady().then(async () => {
     await run("document.querySelector('#editorToggle').click()");
     assert.equal(await run('window.getSelection().toString()'), largeCodeMarker,
       'the oversized block selection returns to Reader');
+
+    const denseTable = await run([
+      '(() => {',
+      'const dense = "| A | B | C |\\n|---|---|---|\\n" + "| a | b | c |\\n".repeat(10000) + "| end | b | c |\\n";',
+      'window.markdownVisionReader.showDocument(dense, "dense.md");',
+      'return window.markdownVisionReader.getDocument().batched && dense.length < 1_000_000;',
+      '})()'
+    ].join('\n'));
+    assert.equal(denseTable, true, 'dense Markdown uses batched rendering below the size cutoff');
+    await waitForReader();
+    const tableContents = await run(`(() => {
+      const tables = document.querySelectorAll('#markdownOutput table');
+      const body = tables[0]?.tBodies[0];
+      return { tables: tables.length, rows: body?.rows.length, last: body?.rows[body.rows.length - 1]?.cells[0].textContent };
+    })()`);
+    assert.deepEqual(tableContents, { tables: 1, rows: 10001, last: 'end' });
+
+    const jsonScroll = await run([
+      '(() => {',
+      'const json = JSON.stringify(Array.from({ length: 250 }, (_, i) => ({ entry: i })), null, 2);',
+      'window.markdownVisionReader.showDocument(json, "scroll.json");',
+      'document.querySelector("#editorToggle").click();',
+      'const source = document.querySelector("#markdownSource");',
+      'const mirror = document.querySelector("#standaloneJsonColors");',
+      'const originalNode = mirror.firstChild;',
+      'source.scrollTop = 120;',
+      'source.dispatchEvent(new Event("scroll"));',
+      'return { reusedJson: !!originalNode && mirror.firstChild === originalNode,',
+      '  scrollSynced: source.scrollTop > 0 && mirror.scrollTop === source.scrollTop };',
+      '})()'
+    ].join('\n'));
+    assert.deepEqual(jsonScroll, { reusedJson: true, scrollSynced: true });
+
+    const pendingOpen = await run(`(async () => {
+      const source = document.querySelector('#markdownSource');
+      const oldText = source.value;
+      document.querySelector('#editorToggle').click();
+      window.desktop = { openMarkdownFile: () => new Promise(resolve => { window.__finishOpen = resolve; }) };
+      document.querySelector('#openButton').click();
+      await new Promise(resolve => setTimeout(resolve, 230));
+      const status = document.querySelector('#documentOpenStatus');
+      const pending = !status.hidden && document.querySelector('#editorWorkspace').inert && source.value === oldText;
+      const position = () => {
+        const { x, y, width, height } = status.getBoundingClientRect();
+        return JSON.stringify([x, y, width, height]);
+      };
+      const originalPosition = position();
+      let steady = true;
+      let visibleBatches = 0;
+      const checkPosition = () => {
+        if (status.hidden) { steady = false; return; }
+        steady &&= position() === originalPosition;
+        visibleBatches++;
+      };
+      document.addEventListener('markdownvision:largedocumentbatch', checkPosition);
+      const finished = new Promise((resolve, reject) => {
+        document.addEventListener('markdownvision:largedocumentrendered', resolve, { once: true });
+        document.addEventListener('markdownvision:largedocumentrenderfailed', () => reject(Error('Render failed')), { once: true });
+      });
+      const markdown = 'A paragraph of words. '.repeat(45).concat('\\n\\n').repeat(1100);
+      window.__finishOpen({ content: markdown, name: 'new.md' });
+      await finished;
+      document.removeEventListener('markdownvision:largedocumentbatch', checkPosition);
+      return { pending, completed: status.hidden && !document.querySelector('#editorWorkspace').inert
+        && source.value === markdown && !document.querySelector('#openButton').disabled,
+        steady: steady && visibleBatches > 1 };
+    })()`);
+    assert.deepEqual(pendingOpen, { pending: true, completed: true, steady: true });
 
     console.log('10 MB Reader ↔ Visual transitions passed', {
       sourceLength: generatedLength,

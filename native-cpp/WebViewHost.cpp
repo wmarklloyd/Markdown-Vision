@@ -12,6 +12,7 @@
 #include <WebView2.h>
 
 #include <algorithm>
+#include <atomic>
 #include <filesystem>
 #include <fstream>
 #include <initializer_list>
@@ -37,6 +38,7 @@ constexpr wchar_t kAppVirtualHost[] = L"markdownvision-app.invalid";
 constexpr UINT kPrintShortcut = WM_APP + 1;
 constexpr UINT kUpdateDownloaded = WM_APP + 2;
 constexpr UINT kCloseDecision = WM_APP + 3;
+constexpr UINT_PTR kDocumentOpenTimer = 1;
 
 HWND g_window = nullptr;
 ComPtr<ICoreWebView2Controller> g_controller;
@@ -72,6 +74,14 @@ struct OpenDocument {
     bool validUtf8 = true;
 };
 
+struct PendingDocumentOpen {
+    std::wstring requestId;
+    std::optional<OpenDocument> document;
+    std::wstring response;
+    std::atomic<bool> ready{false};
+};
+
+std::shared_ptr<PendingDocumentOpen> g_pendingDocumentOpen;
 std::optional<OpenDocument> g_document;
 std::vector<std::pair<std::wstring, std::string>> g_stagedImages;
 std::wstring Lower(std::wstring value);
@@ -412,27 +422,19 @@ std::wstring JsonString(const std::wstring& value) {
     return output;
 }
 
-std::wstring DocumentJson(const std::wstring& path) {
-    if (path.empty()) return L"null";
-    OpenDocument document;
-    if (!ReadFileBytes(path, document.bytes) ||
-        document.bytes.size() > static_cast<size_t>((std::numeric_limits<int>::max)())) {
-        MessageBoxW(g_window, g_fileDialogLabels.readError.c_str(), kAppName, MB_OK | MB_ICONERROR |
-            (g_fileDialogLabels.rightToLeft ? MB_RTLREADING | MB_RIGHT : 0));
-        return L"null";
-    }
-    document.id = std::to_wstring(++g_documentSequence);
-    document.path = path;
+void ReadDocumentForOpen(PendingDocumentOpen& pending, OpenDocument document) {
+    if (!ReadFileBytes(document.path, document.bytes) ||
+        document.bytes.size() > static_cast<size_t>((std::numeric_limits<int>::max)())) return;
     const auto text = DecodeText(document);
-    auto json = L"{\"name\":" + JsonString(std::filesystem::path(path).filename().wstring()) +
+    auto json = L"{\"id\":" + JsonString(pending.requestId) + L",\"result\":{\"name\":" +
+        JsonString(std::filesystem::path(document.path).filename().wstring()) +
         L",\"documentId\":" + JsonString(document.id) + L",\"imageBase\":" +
         JsonString(MapDocumentImages(document)) + L",\"content\":";
-    json.reserve(json.size() + text.size() + 3);
+    json.reserve(json.size() + text.size() + 4);
     AppendJsonString(json, text);
-    json.push_back(L'}');
-    g_document = std::move(document);
-    g_stagedImages.clear();
-    return json;
+    json += L"}}";
+    pending.response = std::move(json);
+    pending.document = std::move(document);
 }
 
 void SetDocumentTitle(const std::wstring& path) {
@@ -811,6 +813,56 @@ void Resolve(const std::wstring& id, const std::wstring& result) {
     g_webView->PostWebMessageAsJson(message.c_str());
 }
 
+void ReportDocumentReadFailure(const std::wstring& requestId) {
+    MessageBoxW(g_window, g_fileDialogLabels.readError.c_str(), kAppName, MB_OK | MB_ICONERROR |
+        (g_fileDialogLabels.rightToLeft ? MB_RTLREADING | MB_RIGHT : 0));
+    Resolve(requestId, L"null");
+}
+
+void BeginDocumentOpen(const std::wstring& requestId, std::wstring path) {
+    if (path.empty() || g_pendingDocumentOpen) {
+        Resolve(requestId, L"null");
+        return;
+    }
+    try {
+        auto pending = std::make_shared<PendingDocumentOpen>();
+        pending->requestId = requestId;
+        OpenDocument document;
+        document.path = std::move(path);
+        document.id = std::to_wstring(++g_documentSequence);
+        if (!SetTimer(g_window, kDocumentOpenTimer, 20, nullptr)) {
+            ReportDocumentReadFailure(requestId);
+            return;
+        }
+        g_pendingDocumentOpen = pending;
+        std::thread([pending, document = std::move(document)]() mutable {
+            try {
+                ReadDocumentForOpen(*pending, std::move(document));
+            } catch (...) {
+                // A failed read or allocation leaves the current document intact.
+            }
+            pending->ready.store(true, std::memory_order_release);
+        }).detach();
+    } catch (...) {
+        KillTimer(g_window, kDocumentOpenTimer);
+        g_pendingDocumentOpen.reset();
+        ReportDocumentReadFailure(requestId);
+    }
+}
+
+void FinishDocumentOpen() {
+    if (!g_pendingDocumentOpen || !g_pendingDocumentOpen->ready.load(std::memory_order_acquire)) return;
+    KillTimer(g_window, kDocumentOpenTimer);
+    auto pending = std::move(g_pendingDocumentOpen);
+    if (!pending->document) {
+        ReportDocumentReadFailure(pending->requestId);
+        return;
+    }
+    g_document = std::move(pending->document);
+    g_stagedImages.clear();
+    if (g_webView) g_webView->PostWebMessageAsJson(pending->response.c_str());
+}
+
 struct UpdateResult {
     std::wstring id;
     std::wstring path;
@@ -890,8 +942,9 @@ void HandleMessage(ICoreWebView2WebMessageReceivedEventArgs* args) {
     const size_t argument = message.find(L'|', separator + 1);
     const auto method = message.substr(separator + 1, argument == std::wstring::npos ? argument : argument - separator - 1);
     if (method == L"document.initial") {
-        Resolve(id, g_initialTaken ? L"null" : DocumentJson(g_startupPath));
+        const bool alreadyTaken = g_initialTaken;
         g_initialTaken = true;
+        BeginDocumentOpen(id, alreadyTaken ? L"" : g_startupPath);
     } else if (method == L"document.labels") {
         if (argument == std::wstring::npos || !IsLocalAppMessage(args)) { Resolve(id, L"false"); return; }
         std::vector<std::wstring> labels;
@@ -910,12 +963,12 @@ void HandleMessage(ICoreWebView2WebMessageReceivedEventArgs* args) {
             && labels[6].front() != L'.' && labels[6].find_first_of(L"<>:\"/\\|?*") == std::wstring::npos;
         if (valid) g_fileDialogLabels = { labels[0], labels[1], labels[2], labels[3], labels[4], labels[5], labels[6], labels[7] == L"rtl" };
         Resolve(id, valid ? L"true" : L"false");
-    } else if (method == L"document.open") Resolve(id, g_saving ? L"null" : DocumentJson(PickDocument()));
+    } else if (method == L"document.open") BeginDocumentOpen(id, g_saving || g_pendingDocumentOpen ? L"" : PickDocument());
     else if (method == L"document.save" || method == L"document.saveAs") {
         const size_t references = argument == std::wstring::npos ? argument : message.find(L'|', argument + 1);
         const size_t body = references == std::wstring::npos ? references : message.find(L'|', references + 1);
         std::vector<std::wstring> imageReferences;
-        if (g_saving || body == std::wstring::npos || !IsLocalAppMessage(args)
+        if (g_saving || g_pendingDocumentOpen || body == std::wstring::npos || !IsLocalAppMessage(args)
             || !ParseManagedImageReferences(message.substr(references + 1, body - references - 1), imageReferences)) {
             Resolve(id, SaveError(L"The save request could not be completed."));
             return;
@@ -1246,6 +1299,12 @@ LRESULT CALLBACK WindowProcedure(HWND window, UINT message, WPARAM wParam, LPARA
     case WM_SIZE:
         ResizeWebView();
         return 0;
+    case WM_TIMER:
+        if (wParam == kDocumentOpenTimer) {
+            FinishDocumentOpen();
+            return 0;
+        }
+        break;
     case WM_CLOSE:
         if (g_closePending) return 0;
         if (!g_webView) {
@@ -1278,6 +1337,8 @@ LRESULT CALLBACK WindowProcedure(HWND window, UINT message, WPARAM wParam, LPARA
         reinterpret_cast<MINMAXINFO*>(lParam)->ptMinTrackSize = {680, 520};
         return 0;
     case WM_DESTROY:
+        KillTimer(window, kDocumentOpenTimer);
+        g_pendingDocumentOpen.reset();
         g_webView.Reset();
         g_controller.Reset();
         PostQuitMessage(0);

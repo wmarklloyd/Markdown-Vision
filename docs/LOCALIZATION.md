@@ -211,6 +211,8 @@ Each JSON array contains the language name, the language label, the restart noti
 | `count_matches_43682a` | {count} matches | `src/web/app.js:757`, `src/web/index.html:78` | Plural reference for the document search hit count. |
 | `previous_match_daa2f8` | Previous match | `src/web/index.html:79` | Navigate to the preceding text search hit. |
 | `next_match_825e5a` | Next match | `src/web/index.html:82` | Navigate to the next text search hit. |
+| `previous_visual_section` | Previous section | `src/web/index.html:164`, `src/web/editor-ui.js:995` | Move to the preceding section in the Visual editor. |
+| `next_visual_section` | Next section | `src/web/index.html:166`, `src/web/editor-ui.js:995` | Move to the following section in the Visual editor. |
 | `close_search_55656b` | Close search | `src/web/index.html:85` | Accessible name for the button that closes the document-search panel. |
 | `close_settings_0ccfef` | Close settings | `src/web/index.html:92` | Accessible name for the button that closes the app’s settings panel. |
 | `variable_width_font_0836b2` | Variable-width font | `src/web/index.html:95` | Text font with proportional character widths. |
@@ -556,6 +558,8 @@ Arabic
 | `count_matches_43682a` | عدد نتائج البحث: {count} |
 | `previous_match_daa2f8` | نتيجة البحث السابقة |
 | `next_match_825e5a` | نتيجة البحث التالية |
+| `previous_visual_section` | القسم السابق |
+| `next_visual_section` | القسم التالي |
 | `close_search_55656b` | إغلاق البحث |
 | `close_settings_0ccfef` | إغلاق الإعدادات |
 | `variable_width_font_0836b2` | الخط ذو العرض المتغير |
@@ -901,6 +905,8 @@ Chinese (Simplified)
 | `count_matches_43682a` | {count}个搜索结果 |
 | `previous_match_daa2f8` | 上一个搜索结果 |
 | `next_match_825e5a` | 下一个搜索结果 |
+| `previous_visual_section` | 上一节 |
+| `next_visual_section` | 下一节 |
 | `close_search_55656b` | 关闭搜索 |
 | `close_settings_0ccfef` | 关闭设置 |
 | `variable_width_font_0836b2` | 比例字体 |
@@ -1246,6 +1252,8 @@ Chinese (Traditional)
 | `count_matches_43682a` | {count}筆搜尋結果 |
 | `previous_match_daa2f8` | 上一筆搜尋結果 |
 | `next_match_825e5a` | 下一筆搜尋結果 |
+| `previous_visual_section` | 上一節 |
+| `next_visual_section` | 下一節 |
 | `close_search_55656b` | 關閉搜尋 |
 | `close_settings_0ccfef` | 關閉設定 |
 | `variable_width_font_0836b2` | 比例字型 |
@@ -1591,6 +1599,8 @@ Czech
 | `count_matches_43682a` | {count} výsledky hledání |
 | `previous_match_daa2f8` | Předchozí výsledek hledání |
 | `next_match_825e5a` | Další výsledek hledání |
+| `previous_visual_section` | Předchozí oddíl |
+| `next_visual_section` | Další oddíl |
 | `close_search_55656b` | Zavřít vyhledávání |
 | `close_settings_0ccfef` | Zavřít nastavení |
 | `variable_width_font_0836b2` | Proporcionální písmo |
@@ -1936,6 +1946,8 @@ Dutch
 | `count_matches_43682a` | {count} zoekresultaten |
 | `previous_match_daa2f8` | Vorig zoekresultaat |
 | `next_match_825e5a` | Volgend zoekresultaat |
+| `previous_visual_section` | Vorige sectie |
+| `next_visual_section` | Volgende sectie |
 | `close_search_55656b` | Zoekopdracht sluiten |
 | `close_settings_0ccfef` | Instellingen sluiten |
 | `variable_width_font_0836b2` | Lettertype met variabele breedte |
@@ -2281,6 +2293,8 @@ French
 | `count_matches_43682a` | {count} résultats de recherche |
 | `previous_match_daa2f8` | Résultat précédent |
 | `next_match_825e5a` | Résultat suivant |
+| `previous_visual_section` | Section précédente |
+| `next_visual_section` | Section suivante |
 | `close_search_55656b` | Fermer la recherche |
 | `close_settings_0ccfef` | Fermer les paramètres |
 | `variable_width_font_0836b2` | Police proportionnelle |
@@ -2626,6 +2640,8 @@ German
 | `count_matches_43682a` | {count} Suchtreffer |
 | `previous_match_daa2f8` | Vorheriger Suchtreffer |
 | `next_match_825e5a` | Nächster Suchtreffer |
+| `previous_visual_section` | Vorheriger Abschnitt |
+| `next_visual_section` | Nächster Abschnitt |
 | `close_search_55656b` | Suche schließen |
 | `close_settings_0ccfef` | Einstellungen schließen |
 | `variable_width_font_0836b2` | Schriftart mit variabler Breite |
@@ -2971,6 +2987,8 @@ Hindi
 | `count_matches_43682a` | {count} खोज परिणाम |
 | `previous_match_daa2f8` | पिछला खोज परिणाम |
 | `next_match_825e5a` | अगला खोज परिणाम |
+| `previous_visual_section` | पिछला अनुभाग |
+| `next_visual_section` | अगला अनुभाग |
 | `close_search_55656b` | खोज बंद करें |
 | `close_settings_0ccfef` | सेटिंग्स बंद करें |
 | `variable_width_font_0836b2` | अनुपाती फ़ॉन्ट |
@@ -3316,6 +3334,8 @@ Indonesian
 | `count_matches_43682a` | {count} hasil pencarian |
 | `previous_match_daa2f8` | Hasil pencarian sebelumnya |
 | `next_match_825e5a` | Hasil pencarian berikutnya |
+| `previous_visual_section` | Bagian sebelumnya |
+| `next_visual_section` | Bagian berikutnya |
 | `close_search_55656b` | Tutup pencarian |
 | `close_settings_0ccfef` | Tutup pengaturan |
 | `variable_width_font_0836b2` | Font dengan lebar variabel |
@@ -3661,6 +3681,8 @@ Italian
 | `count_matches_43682a` | {count} risultati della ricerca |
 | `previous_match_daa2f8` | Risultato precedente |
 | `next_match_825e5a` | Risultato successivo |
+| `previous_visual_section` | Sezione precedente |
+| `next_visual_section` | Sezione successiva |
 | `close_search_55656b` | Chiudi la ricerca |
 | `close_settings_0ccfef` | Chiudi le impostazioni |
 | `variable_width_font_0836b2` | Font proporzionale |
@@ -4006,6 +4028,8 @@ Japanese
 | `count_matches_43682a` | {count}件の検索結果 |
 | `previous_match_daa2f8` | 前の検索結果 |
 | `next_match_825e5a` | 次の検索結果 |
+| `previous_visual_section` | 前のセクション |
+| `next_visual_section` | 次のセクション |
 | `close_search_55656b` | 検索を閉じる |
 | `close_settings_0ccfef` | 設定を閉じる |
 | `variable_width_font_0836b2` | プロポーショナルフォント |
@@ -4351,6 +4375,8 @@ Korean
 | `count_matches_43682a` | {count}개의 검색 결과 |
 | `previous_match_daa2f8` | 이전 검색 결과 |
 | `next_match_825e5a` | 다음 검색 결과 |
+| `previous_visual_section` | 이전 섹션 |
+| `next_visual_section` | 다음 섹션 |
 | `close_search_55656b` | 검색 닫기 |
 | `close_settings_0ccfef` | 설정 닫기 |
 | `variable_width_font_0836b2` | 가변 너비 글꼴 |
@@ -4696,6 +4722,8 @@ Polish
 | `count_matches_43682a` | {count} wyniki wyszukiwania |
 | `previous_match_daa2f8` | Poprzedni wynik wyszukiwania |
 | `next_match_825e5a` | Następny wynik wyszukiwania |
+| `previous_visual_section` | Poprzednia sekcja |
+| `next_visual_section` | Następna sekcja |
 | `close_search_55656b` | Zamknij wyszukiwanie |
 | `close_settings_0ccfef` | Zamknij ustawienia |
 | `variable_width_font_0836b2` | Czcionka o zmiennej szerokości |
@@ -5041,6 +5069,8 @@ Portuguese (Brazil)
 | `count_matches_43682a` | {count} resultados da busca |
 | `previous_match_daa2f8` | Resultado anterior |
 | `next_match_825e5a` | Próximo resultado |
+| `previous_visual_section` | Seção anterior |
+| `next_visual_section` | Próxima seção |
 | `close_search_55656b` | Fechar busca |
 | `close_settings_0ccfef` | Fechar configurações |
 | `variable_width_font_0836b2` | Fonte de largura variável |
@@ -5386,6 +5416,8 @@ Russian
 | `count_matches_43682a` | {count} результатов поиска |
 | `previous_match_daa2f8` | Предыдущий результат поиска |
 | `next_match_825e5a` | Следующий результат поиска |
+| `previous_visual_section` | Предыдущий раздел |
+| `next_visual_section` | Следующий раздел |
 | `close_search_55656b` | Закрыть поиск |
 | `close_settings_0ccfef` | Закрыть настройки |
 | `variable_width_font_0836b2` | Пропорциональный шрифт |
@@ -5731,6 +5763,8 @@ Spanish
 | `count_matches_43682a` | {count} resultados de búsqueda |
 | `previous_match_daa2f8` | Resultado anterior |
 | `next_match_825e5a` | Resultado siguiente |
+| `previous_visual_section` | Sección anterior |
+| `next_visual_section` | Sección siguiente |
 | `close_search_55656b` | Cerrar búsqueda |
 | `close_settings_0ccfef` | Cerrar configuración |
 | `variable_width_font_0836b2` | Fuente proporcional |
@@ -6076,6 +6110,8 @@ Swedish
 | `count_matches_43682a` | {count} sökresultat |
 | `previous_match_daa2f8` | Föregående sökresultat |
 | `next_match_825e5a` | Nästa sökresultat |
+| `previous_visual_section` | Föregående avsnitt |
+| `next_visual_section` | Nästa avsnitt |
 | `close_search_55656b` | Stäng sökning |
 | `close_settings_0ccfef` | Stäng inställningarna |
 | `variable_width_font_0836b2` | Teckensnitt med variabel bredd |
@@ -6421,6 +6457,8 @@ Thai
 | `count_matches_43682a` | ผลการค้นหา {count} รายการ |
 | `previous_match_daa2f8` | ผลการค้นหาก่อนหน้า |
 | `next_match_825e5a` | ผลการค้นหาถัดไป |
+| `previous_visual_section` | ส่วนก่อนหน้า |
+| `next_visual_section` | ส่วนถัดไป |
 | `close_search_55656b` | ปิดการค้นหา |
 | `close_settings_0ccfef` | ปิดการตั้งค่า |
 | `variable_width_font_0836b2` | แบบอักษรที่มีความกว้างแปรผัน |
@@ -6766,6 +6804,8 @@ Turkish
 | `count_matches_43682a` | {count} arama sonucu |
 | `previous_match_daa2f8` | Önceki arama sonucu |
 | `next_match_825e5a` | Sonraki arama sonucu |
+| `previous_visual_section` | Önceki bölüm |
+| `next_visual_section` | Sonraki bölüm |
 | `close_search_55656b` | Aramayı kapat |
 | `close_settings_0ccfef` | Ayarları kapat |
 | `variable_width_font_0836b2` | Değişken genişlikli yazı tipi |
@@ -7111,6 +7151,8 @@ Ukrainian
 | `count_matches_43682a` | {count} результатів пошуку |
 | `previous_match_daa2f8` | Попередній результат пошуку |
 | `next_match_825e5a` | Наступний результат пошуку |
+| `previous_visual_section` | Попередній розділ |
+| `next_visual_section` | Наступний розділ |
 | `close_search_55656b` | Закрити пошук |
 | `close_settings_0ccfef` | Закрити налаштування |
 | `variable_width_font_0836b2` | Пропорційний шрифт |
@@ -7456,6 +7498,8 @@ Vietnamese
 | `count_matches_43682a` | {count} kết quả tìm kiếm |
 | `previous_match_daa2f8` | Kết quả tìm kiếm trước |
 | `next_match_825e5a` | Kết quả tìm kiếm tiếp theo |
+| `previous_visual_section` | Phần trước |
+| `next_visual_section` | Phần tiếp theo |
 | `close_search_55656b` | Đóng tìm kiếm |
 | `close_settings_0ccfef` | Đóng cài đặt |
 | `variable_width_font_0836b2` | Phông chữ có chiều rộng thay đổi |

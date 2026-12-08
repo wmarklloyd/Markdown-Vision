@@ -11,6 +11,7 @@ $assets = @(
     @{ RelativePath = 'app.js'; SourcePath = Join-Path (Join-Path $rootPath 'src/web') 'app.js' },
     @{ RelativePath = 'large-markdown-worker.js'; SourcePath = Join-Path (Join-Path $rootPath 'src/web') 'large-markdown-worker.js' },
     @{ RelativePath = 'code-highlighting.js'; SourcePath = Join-Path (Join-Path $rootPath 'src/web') 'code-highlighting.js' },
+    @{ RelativePath = 'markdown-rendering.js'; SourcePath = Join-Path (Join-Path $rootPath 'src/web') 'markdown-rendering.js' },
     @{ RelativePath = 'editor-ui.js'; SourcePath = Join-Path (Join-Path $rootPath 'src/web') 'editor-ui.js' },
     @{ RelativePath = 'vendor/markdown-it.js'; SourcePath = Join-Path (Join-Path $rootPath 'src/web') 'vendor/markdown-it.js' },
     @{ RelativePath = 'vendor/markdown-it-footnote.js'; SourcePath = Join-Path (Join-Path $rootPath 'src/web') 'vendor/markdown-it-footnote.js' },

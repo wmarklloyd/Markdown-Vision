@@ -1,6 +1,6 @@
 {
   "name": "markdown-vision",
-  "version": "2.8.72",
+  "version": "2.8.73",
   "description": "Markdown Vision",
   "main": "src/electron/main.cjs",
   "author": "Markdown Vision",
@@ -35,13 +35,19 @@
       "src/web/app.js",
       "src/web/large-markdown-worker.js",
       "src/web/code-highlighting.js",
+      "src/web/markdown-rendering.js",
       "src/web/editor-ui.js",
       "src/electron/main.cjs",
       "src/electron/preload.cjs"
     ],
     "fileAssociations": [
       {
-        "ext": ["md", "markdown", "mdown", "mkd"],
+        "ext": [
+          "md",
+          "markdown",
+          "mdown",
+          "mkd"
+        ],
         "name": "Markdown document",
         "role": "Viewer"
       }

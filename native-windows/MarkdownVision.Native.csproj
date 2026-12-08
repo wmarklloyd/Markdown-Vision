@@ -7,7 +7,7 @@
     <ImplicitUsings>enable</ImplicitUsings>
     <AssemblyName>Markdown Vision Native</AssemblyName>
     <RootNamespace>MarkdownVision.Native</RootNamespace>
-    <Version>2.8.41</Version>
+    <Version>2.8.73</Version>
     <ApplicationManifest>app.manifest</ApplicationManifest>
   </PropertyGroup>
 
@@ -23,6 +23,8 @@
     <Content Include="..\src\web\fonts\arboryx\*" Link="web\fonts\arboryx\%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" />
     <Content Include="..\src\web\fonts\noto-cjk\*" Link="web\fonts\noto-cjk\%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" />
     <Content Include="..\src\web\app.js" Link="web\app.js" CopyToOutputDirectory="PreserveNewest" />
+    <Content Include="..\src\web\code-highlighting.js" Link="web\code-highlighting.js" CopyToOutputDirectory="PreserveNewest" />
+    <Content Include="..\src\web\markdown-rendering.js" Link="web\markdown-rendering.js" CopyToOutputDirectory="PreserveNewest" />
     <Content Include="..\src\web\large-markdown-worker.js" Link="web\large-markdown-worker.js" CopyToOutputDirectory="PreserveNewest" />
     <Content Include="..\src\web\editor-ui.js" Link="web\editor-ui.js" CopyToOutputDirectory="PreserveNewest" />
     <Content Include="..\LICENSE" Link="LICENSE" CopyToOutputDirectory="PreserveNewest" />

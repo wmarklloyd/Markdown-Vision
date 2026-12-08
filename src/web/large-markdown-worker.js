@@ -1,5 +1,6 @@
 'use strict';
-importScripts('vendor/markdown-it.js', 'vendor/markdown-it-footnote.js', 'vendor/highlight.min.js', 'vendor/highlight-powershell.min.js', 'code-highlighting.js');
+importScripts('vendor/markdown-it.js', 'vendor/markdown-it-footnote.js', 'vendor/highlight.min.js', 'vendor/highlight-powershell.min.js', 'code-highlighting.js', 'markdown-rendering.js');
+const { renderFence, decorateMarkdown } = self.markdownVisionRendering;
 
 const parser = self.markdownit({ html: true, linkify: true, maxNesting: 100 }).use(self.markdownitFootnote);
 parser.renderer.rules.softbreak = () => ' ';
@@ -14,94 +15,100 @@ const footnoteAnchor = parser.renderer.rules.footnote_anchor;
 parser.renderer.rules.footnote_anchor = (...args) => footnoteAnchor(...args).replace(
   '<a ', `<a lang="${escapeHtml(locale)}" aria-label="${escapeHtml(backReferenceLabel)}" `
 );
-parser.renderer.rules.fence = (tokens, index) => {
-  const { content, info } = tokens[index];
-  const text = content.replace(/\n$/, '');
-  const detected = self.markdownVisionCode.normalize(info) ? '' : self.markdownVisionCode.detect(text);
-  const highlighted = self.markdownVisionCode.highlight(text, self.markdownVisionCode.normalize(info) ? info : (detected || 'plaintext'));
-  const codeInfo = escapeHtml(info.trim().split(/\s+/, 1)[0].slice(0, 80));
-  const attributes = ' data-code-info="' + codeInfo + '" data-code-detected="' + escapeHtml(detected) + '"';
-  return highlighted === null
-    ? '<pre' + attributes + '><code>' + escapeHtml(text) + '</code></pre>\n'
-    : '<pre' + attributes + '><code class="syntax-code">' + highlighted + '</code></pre>\n';
-};
-
-function readListItem(line) {
-  const item = line.match(/^([ \t]*)([-+*]|\d+[.)])([ \t]+)(?:(\[[ xX]\])([ \t]+|$))?(.*)$/);
-  if (!item) return null;
-  const [, indent, marker, spacing, task, taskSpacing, body] = item;
-  return { indent, marker, spacing, task, taskSpacing, body };
-}
-
-function decorate(tokens, lines) {
-  const aliases = new Map();
-  const usedIds = new Set();
-  const nextSuffix = new Map();
-  for (const token of tokens) {
-    if (token.type !== 'inline') continue;
-    const children = token.children;
-    for (let index = 0; index < children.length - 2; index += 1) {
-      const link = children[index];
-      const label = children[index + 1];
-      const href = link.type === 'link_open' && link.attrGet('href');
-      if (href && /^#[\w-]+$/.test(href) && label.type === 'text' && children[index + 2].type === 'link_close') {
-        aliases.set(label.content.toLowerCase(), href.slice(1));
-      }
-    }
-  }
-  for (const [index, token] of tokens.entries()) {
-    if (token.type === 'heading_open') {
-      const text = tokens[index + 1].children.map(({ type, content }) =>
-        ['text', 'code_inline', 'image'].includes(type) ? content : '').join('').trim().toLowerCase();
-      const slug = text.replace(/[^\p{L}\p{N}_ -]/gu, '').replace(/\s+/g, '-');
-      const section = text.match(/^(\d+)\.\s/);
-      const base = aliases.get(text) || slug || 'section';
-      let id = base;
-      if (usedIds.has(id)) {
-        let suffix = nextSuffix.get(base) ?? 1;
-        do { id = base + '-' + suffix++; } while (usedIds.has(id));
-        nextSuffix.set(base, suffix);
-      }
-      usedIds.add(id);
-      token.attrSet('id', id);
-      if (section) {
-        const shortId = 'section-' + section[1];
-        if (!usedIds.has(shortId)) {
-          usedIds.add(shortId);
-          token.attrSet('data-section-anchor', shortId);
-        }
-      }
-    }
-    if (token.type !== 'list_item_open' || !token.map) continue;
-    const item = readListItem(lines[token.map[0]] || '');
-    const inline = tokens[index + 2];
-    const text = inline?.children?.[0];
-    if (!item?.task || tokens[index + 1]?.type !== 'paragraph_open' || text?.type !== 'text'
-        || !text.content.startsWith(item.task)) continue;
-    token.attrJoin('class', 'markdown-task');
-    text.content = text.content.slice(item.task.length).trimStart();
-    const checkbox = Object.assign(new token.constructor('html_inline', '', 0), {
-      content: `<input type="checkbox" lang="${escapeHtml(locale)}" aria-label="${escapeHtml(taskLabel)}" disabled`
-        + (item.task === '[ ]' ? '' : ' checked') + '> '
-    });
-    inline.children.unshift(checkbox);
-  }
-}
+parser.renderer.rules.fence = renderFence;
 
 let tokens = null;
 let env = null;
 let cursor = 0;
 let sourceLength = 0;
 let sourceCursor = 0;
-let nextMappedLine = [];
-let lineOffsets = [];
+let nextMappedLine = null;
+let lineOffsets = null;
+let table = null;
+
+function isOversizedFence(token) {
+  // All supported highlighters decline input above this size.
+  return token.type === 'fence' && token.level === 0 && token.content.length > 1_000_001;
+}
+
+function startsLargeTable(token) {
+  return token.type === 'table_open' && token.level === 0 && token.map
+    && token.map[1] - token.map[0] >= 1000;
+}
+
+function streamableTable(first) {
+  let body = -1;
+  for (let index = first + 1; index < tokens.length; index++) {
+    const token = tokens[index];
+    // Raw HTML can change the browser's table parsing context across rows.
+    if (token.children?.some(({ type }) => type === 'html_inline')) return null;
+    if (token.type === 'tbody_open') body = index;
+    if (token.type === 'table_close' && token.level === 0) return body < 0 ? null : { body, end: index };
+  }
+  return null;
+}
+
+function renderTokens(first, last) {
+  return parser.renderer.render(tokens.slice(first, last), parser.options, env);
+}
+
+function publishBatch(first, data, sourceEnd) {
+  const start = sourceCursor;
+  sourceCursor = Math.max(start, sourceEnd);
+  const done = cursor >= tokens.length;
+  self.postMessage({
+    type: 'batch', ...data, sourceStart: start, sourceEnd: sourceCursor,
+    ...(first === 0 ? { references: env.references || {} } : {}),
+    progress: cursor / Math.max(1, tokens.length), done
+  });
+  if (done) {
+    tokens = null;
+    env = null;
+    lineOffsets = null;
+    nextMappedLine = null;
+  }
+}
+
+function sendTableRows() {
+  const first = cursor;
+  let size = 0;
+  while (cursor < table.end - 1) {
+    const token = tokens[cursor++];
+    size += token.content?.length || 24;
+    if (size >= 24_000 && token.type === 'tr_close') break;
+  }
+  const rows = renderTokens(first, cursor);
+  const tableDone = cursor >= table.end - 1;
+  if (tableDone) {
+    cursor = table.end + 1;
+    table = null;
+  }
+  publishBatch(first, { rows, tableDone }, sourceCursor);
+}
 
 function sendNextBatch() {
+  if (table) { sendTableRows(); return; }
   const first = cursor;
+  if (cursor < tokens.length && startsLargeTable(tokens[cursor])) {
+    table = streamableTable(cursor);
+    if (table) {
+      const end = lineOffsets[tokens[cursor].map[1]] ?? sourceLength;
+      cursor = table.body + 1;
+      publishBatch(first, { html: renderTokens(first, cursor) + '</tbody></table>', tableStart: true }, end);
+      return;
+    }
+  }
   let count = 0;
   let nesting = 0;
   let htmlDepth = 0;
-  while (cursor < tokens.length) {
+  let code = null;
+  if (cursor < tokens.length && isOversizedFence(tokens[cursor])) {
+    const { content, info } = tokens[cursor++];
+    code = { text: content.replace(/\n$/, ''), info: info.trim().split(/\s+/, 1)[0].slice(0, 80) };
+  }
+  while (!code && cursor < tokens.length) {
+    if (cursor > first && nesting === 0 && htmlDepth === 0
+        && (isOversizedFence(tokens[cursor]) || startsLargeTable(tokens[cursor]))) break;
     const token = tokens[cursor++];
     nesting += token.nesting;
     count += token.content?.length || 24;
@@ -114,44 +121,34 @@ function sendNextBatch() {
     if (count >= 24_000 && nesting === 0 && htmlDepth === 0) break;
   }
 
-  const html = parser.renderer.render(tokens.slice(first, cursor), parser.options, env);
-  const nextLine = nextMappedLine[cursor] ?? null;
-  const end = nextLine === null ? sourceLength : (lineOffsets[nextLine] ?? sourceLength);
-  const start = sourceCursor;
-  sourceCursor = Math.max(start, end);
-  self.postMessage({
-    type: 'batch', html, sourceStart: start, sourceEnd: sourceCursor,
-    progress: cursor / Math.max(1, tokens.length), done: cursor >= tokens.length
-  });
-  if (cursor >= tokens.length) {
-    tokens = null;
-    env = null;
-    lineOffsets = [];
-    nextMappedLine = [];
-  }
+  const nextLine = nextMappedLine[cursor];
+  const end = nextLine < 0 ? sourceLength : (lineOffsets[nextLine] ?? sourceLength);
+  publishBatch(first, code ? { code } : { html: renderTokens(first, cursor) }, end);
 }
 
 function begin(source, options) {
   locale = options.locale || 'en';
   backReferenceLabel = options.backReferenceLabel || 'Back to footnote reference';
   taskLabel = options.taskLabel || 'Task';
-  const rawSource = source;
-  source = rawSource.replace(/\r\n?/g, '\n');
+  source = source.replace(/\r\n?/g, '\n');
   const lines = source.split('\n');
   env = {};
   tokens = parser.parse(source, env);
-  decorate(tokens, lines);
-  lineOffsets = [0];
-  for (let index = 0; index < source.length; index += 1) {
-    if (source[index] === '\n') lineOffsets.push(index + 1);
+  decorateMarkdown(tokens, lines, locale, taskLabel);
+  lineOffsets = new Uint32Array(lines.length);
+  let offset = 0;
+  for (let index = 0; index < lines.length; index += 1) {
+    lineOffsets[index] = offset;
+    offset += lines[index].length + 1;
   }
   for (const token of tokens) {
     if (token.level !== 0 || !token.map || token.nesting !== 1 || !token.tag) continue;
     token.attrSet('data-md-start', String(lineOffsets[token.map[0]] ?? 0));
     token.attrSet('data-md-end', String(lineOffsets[token.map[1]] ?? source.length));
   }
-  nextMappedLine = new Array(tokens.length + 1);
-  let next = null;
+  nextMappedLine = new Int32Array(tokens.length + 1);
+  let next = -1;
+  nextMappedLine[tokens.length] = next;
   for (let index = tokens.length - 1; index >= 0; index -= 1) {
     const token = tokens[index];
     if (token.level === 0 && token.map) next = token.map[0];
@@ -160,6 +157,7 @@ function begin(source, options) {
   sourceLength = source.length;
   sourceCursor = 0;
   cursor = 0;
+  table = null;
   sendNextBatch();
 }
 

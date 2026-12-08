@@ -19,6 +19,7 @@ const files = [
   'app.js',
   'large-markdown-worker.js',
   'code-highlighting.js',
+  'markdown-rendering.js',
   'editor-ui.js',
   'native-tauri/bridge.js',
   'vendor/markdown-it.js',
