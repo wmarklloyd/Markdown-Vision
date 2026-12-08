@@ -24,7 +24,7 @@ fn validate(value: &Value) -> Result<Value, String> {
             "font" | "monoFont" => text.len() <= 256 && !text.chars().any(char::is_control),
             "size" => text == "auto" || text.parse::<f64>().is_ok_and(|n| (14.0..=26.0).contains(&n)),
             "line" => text.parse::<f64>().is_ok_and(|n| (1.35..=2.1).contains(&n)),
-            "width" => text == "auto" || text.parse::<f64>().is_ok_and(|n| (540.0..=920.0).contains(&n)),
+            "width" => text == "auto" || text.parse::<f64>().is_ok_and(|n| (540.0..=1600.0).contains(&n)),
             "language" => is_supported_language(text),
             "readingDefaultsVersion" => text == "1",
             _ => false,

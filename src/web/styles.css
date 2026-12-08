@@ -45,13 +45,13 @@
   --interface-font: Inter, var(--locale-ui-font-fallback, system-ui), ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
   --reader-size: clamp(.875rem, calc(.8125rem + .15vw), 1rem);
   --reader-line: 1.75;
-  --reader-width: calc(var(--reader-size) * 40);
+  --reader-width: calc(var(--reader-size) * 70);
   --reading-gutter: clamp(16px, 4vw, 32px);
 }
 
 :root[data-platform="linux"] {
   --reader-size: clamp(.875rem, calc(.8125rem + .15vw), 1rem);
-  --reader-width: min(calc(var(--reader-size) * 38), 57.5rem);
+  --reader-width: calc(var(--reader-size) * 70);
 }
 
 [data-theme="light"] {

@@ -1,6 +1,6 @@
 {
   "name": "markdown-vision",
-  "version": "2.8.67",
+  "version": "2.8.68",
   "description": "Markdown Vision",
   "main": "src/electron/main.cjs",
   "author": "Markdown Vision",
