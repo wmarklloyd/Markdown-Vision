@@ -528,7 +528,7 @@ kbd { background: var(--surface); border: 1px solid var(--faint); border-radius:
   max-width: none;
   margin-inline: calc((100% - max(0px, calc(100cqw - 2 * var(--reading-gutter) - 14px))) / 2);
 }
-.markdown-table-scroll > table { margin-block: 0; }
+.markdown-table-scroll > table { margin-block: 0; margin-inline: auto; }
 /* Explicit scrollbar dimensions give scrollbars their own tracks in the desktop webviews. */
 :is(.reader-shell, .editor-preview-content, .editor-pane textarea, .visual-edit-dialog textarea, .markdown-body pre, .markdown-table-scroll)::-webkit-scrollbar {
   width: 14px;
