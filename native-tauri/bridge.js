@@ -118,7 +118,12 @@
         setTimeout(window.__markdownVisionProcessOpenQueue, 0);
       }
     },
-    openMarkdownFile: () => invoke('open_document', { labels: fileDialogLabels() }),
+    deferOpenStatus: true,
+    openMarkdownFile: async (_labels, onSelected) => {
+      window.__markdownVisionDocumentSelected = onSelected;
+      try { return await invoke('open_document', { labels: fileDialogLabels() }); }
+      finally { delete window.__markdownVisionDocumentSelected; }
+    },
     stageImage: (name, bytes) => invoke('stage_image', { name, bytes: Array.from(bytes) }),
     clearStagedImages: () => invoke('clear_staged_images'),
     discardStagedImage: (name) => invoke('discard_staged_image', { name }),

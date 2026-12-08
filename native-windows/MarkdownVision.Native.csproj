@@ -7,7 +7,7 @@
     <ImplicitUsings>enable</ImplicitUsings>
     <AssemblyName>Markdown Vision Native</AssemblyName>
     <RootNamespace>MarkdownVision.Native</RootNamespace>
-    <Version>2.8.73</Version>
+    <Version>2.8.74</Version>
     <ApplicationManifest>app.manifest</ApplicationManifest>
   </PropertyGroup>
 

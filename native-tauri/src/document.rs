@@ -230,7 +230,7 @@ fn save_dialog_filename(current: Option<&OpenDocument>, labels: &Option<Value>) 
 }
 
 #[tauri::command]
-pub async fn open_document(state: State<'_, Mutex<Documents>>, labels: Option<Value>) -> Result<Option<Value>, String> {
+pub async fn open_document(window: tauri::WebviewWindow, state: State<'_, Mutex<Documents>>, labels: Option<Value>) -> Result<Option<Value>, String> {
     let sequence = state.lock().map_err(|error| error.to_string())?.sequence;
     let file = rfd::AsyncFileDialog::new()
         .set_title(dialog_label(&labels, "open", "Open Markdown file"))
@@ -238,6 +238,7 @@ pub async fn open_document(state: State<'_, Mutex<Documents>>, labels: Option<Va
         .add_filter("JSON", &["json"])
         .pick_file().await;
     let Some(file) = file else { return Ok(None) };
+    let _ = window.eval("window.__markdownVisionDocumentSelected?.()");
     read_and_register(state.inner(), file.path().to_path_buf(), sequence).await
 }
 

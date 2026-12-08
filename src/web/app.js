@@ -2108,7 +2108,7 @@ async function reportDocumentOpenError(error) {
   if (!dialog.open) dialog.showModal();
 }
 
-async function duringDocumentOpen(open) {
+async function duringDocumentOpen(open, deferStatus = false) {
   if (openingDocument) return;
   openingDocument = true;
   const workspace = $('#editorWorkspace');
@@ -2116,13 +2116,18 @@ async function duringDocumentOpen(open) {
   const buttons = [elements.openButton, $('#editorToggle'), $('#newFileButton')];
   workspace.inert = editorTools.inert = true;
   for (const button of buttons) button.disabled = true;
-  const timer = setTimeout(() => {
-    if (!largeMarkdownWorker) elements.documentOpenProgress.removeAttribute('value');
-    showOpeningDocumentStatus = true;
-    updateDocumentOpenStatus();
-  }, 180);
+  let timer = null;
+  const startStatus = () => {
+    if (timer !== null || showOpeningDocumentStatus) return;
+    timer = setTimeout(() => {
+      if (!largeMarkdownWorker) elements.documentOpenProgress.removeAttribute('value');
+      showOpeningDocumentStatus = true;
+      updateDocumentOpenStatus();
+    }, 180);
+  };
+  if (!deferStatus) startStatus();
   try {
-    await open();
+    await open(startStatus);
   } finally {
     clearTimeout(timer);
     showOpeningDocumentStatus = false;
@@ -2149,18 +2154,18 @@ async function openPicker() {
     elements.fileInput.click();
     return;
   }
-  await duringDocumentOpen(async () => {
+  await duringDocumentOpen(async (startStatus) => {
     try {
       const document = await window.desktop.openMarkdownFile({
         open: interfaceText('Open Markdown file'),
         markdown: interfaceText('Markdown files'),
         text: interfaceText('Text files'),
-      });
+      }, startStatus);
       if (document) showDocument(document.content, document.name, document.documentId, document.imageBase);
     } catch (error) {
       await reportDocumentOpenError(error);
     }
-  });
+  }, window.desktop.deferOpenStatus === true);
 }
 
 elements.openButton.addEventListener('click', openPicker);
