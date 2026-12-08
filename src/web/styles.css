@@ -495,6 +495,10 @@ kbd { background: var(--surface); border: 1px solid var(--faint); border-radius:
 .syntax-code :is(.hljs-title, .hljs-name, .hljs-type, .hljs-selector-tag),
 .code-color-mirror::part(hljs-title), .code-color-mirror::part(hljs-name),
 .code-color-mirror::part(hljs-type), .code-color-mirror::part(hljs-selector-tag) { color: var(--syntax-name); }
+.syntax-code :is(.hljs-addition, .hljs-selector-class, .hljs-selector-id, .hljs-symbol),
+.code-color-mirror::part(hljs-addition), .code-color-mirror::part(hljs-selector-class),
+.code-color-mirror::part(hljs-selector-id), .code-color-mirror::part(hljs-symbol) { color: var(--syntax-number); }
+.syntax-code .hljs-deletion, .code-color-mirror::part(hljs-deletion) { color: var(--syntax-string); }
 .markdown-body pre { padding: 1.15em; background: var(--code-bg); border-radius: 7px; overflow-x: auto; line-height: 1.55; font-family: var(--reader-mono-font, ui-monospace, SFMono-Regular, Consolas, monospace); }
 .markdown-body pre { padding-block-end: max(16px, 1.15em); }
 .markdown-body pre code { padding: 0; background: none; }

@@ -26,6 +26,7 @@ const files = [
   'vendor/markdown-it.LICENSE.txt',
   'vendor/markdown-it-footnote.LICENSE.txt',
   'vendor/highlight.min.js',
+  'vendor/highlight-powershell.min.js',
   'vendor/highlight.LICENSE.txt',
   'fonts/libertinus/LibertinusSerif-Regular.woff2',
   'fonts/libertinus/LibertinusSerif-Italic.woff2',

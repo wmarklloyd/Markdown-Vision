@@ -15,7 +15,17 @@ app.whenReady().then(async () => {
     csharp: 'using System;\nclass Example { static void Main() { Console.WriteLine("hello"); } }',
     go: 'package main\nimport "fmt"\nfunc main() { fmt.Println("hello") }',
     rust: 'fn main() { let value = 42; println!("{}", value); }',
-    ruby: 'class Greeter\n  def greet(name)\n    puts "hello #{name}"\n  end\nend'
+    ruby: 'class Greeter\n  def greet(name)\n    puts "hello #{name}"\n  end\nend',
+    php: '<?php\nfunction greet($name) { return "Hello, " . $name; }',
+    swift: 'import SwiftUI\nfunc greet(name: String) -> String { return "Hello, " + name }',
+    kotlin: 'fun main() { val message: String = "hello"; println(message) }',
+    powershell: 'Get-Process | Where-Object { $_.CPU -gt 10 } | Select-Object Name, CPU',
+    xml: '<!DOCTYPE html>\n<html><body><div>Hello</div></body></html>',
+    sql: 'SELECT id, name FROM users WHERE active = TRUE ORDER BY name;',
+    bash: '#!/bin/bash\nfor item in *.txt; do\n  echo "$item"\ndone',
+    yaml: 'apiVersion: v1\nkind: Pod\nmetadata:\n  name: example\nspec:\n  containers: []',
+    diff: 'diff --git a/a b/a\n--- a/a\n+++ b/a\n@@ -1 +1 @@\n-old\n+new',
+    json: '{"message": "hello", "items": [1, 2, 3]}'
   };
   for (const [language, text] of Object.entries(samples)) {
     assert(await evaluate(`window.markdownVisionCode.highlight(${JSON.stringify(text)}, ${JSON.stringify(language)})?.includes('hljs-')`), language);
@@ -27,6 +37,10 @@ app.whenReady().then(async () => {
   assert.equal(await evaluate(`window.markdownVisionCode.highlight('x'.repeat(16001), 'python')`), null);
   assert.equal(await evaluate(`window.markdownVisionCode.highlight('const x = 42;', 'plaintext')`), null);
   assert.equal(await evaluate(`window.markdownVisionCode.normalize('C++ extra')`), 'cpp');
+  for (const [alias, language] of Object.entries({ html: 'xml', svg: 'xml', toml: 'ini', yml: 'yaml', sh: 'bash', ps1: 'powershell', kt: 'kotlin', patch: 'diff' })) {
+    assert.equal(await evaluate(`window.markdownVisionCode.normalize(${JSON.stringify(alias)})`), language, alias);
+  }
+  assert.equal(await evaluate(`window.hljs.listLanguages().filter(name => name !== 'plaintext' && !window.markdownVisionCode.languages.some(([id]) => id === name)).join(',')`), '', 'every bundled grammar appears in the menu');
   await evaluate(`window.markdownVisionReader.showDocument(${JSON.stringify('```python\nprint("hello")\n```')}, 'test.md')`);
   assert.equal(await evaluate(`document.querySelector('#markdownOutput .code-language-select').value`), 'python');
   await evaluate(`(() => { const menu = document.querySelector('#markdownOutput .code-language-select'); menu.value = 'plaintext'; menu.dispatchEvent(new Event('change', {bubbles:true})); })()`);

@@ -15,6 +15,7 @@ $assets = @(
     @{ RelativePath = 'vendor/markdown-it.js'; SourcePath = Join-Path (Join-Path $rootPath 'src/web') 'vendor/markdown-it.js' },
     @{ RelativePath = 'vendor/markdown-it-footnote.js'; SourcePath = Join-Path (Join-Path $rootPath 'src/web') 'vendor/markdown-it-footnote.js' },
     @{ RelativePath = 'vendor/highlight.min.js'; SourcePath = Join-Path $rootPath 'src/web/vendor/highlight.min.js' },
+    @{ RelativePath = 'vendor/highlight-powershell.min.js'; SourcePath = Join-Path $rootPath 'src/web/vendor/highlight-powershell.min.js' },
     @{ RelativePath = 'vendor/highlight.LICENSE.txt'; SourcePath = Join-Path $rootPath 'src/web/vendor/highlight.LICENSE.txt' },
     @{ RelativePath = 'fonts/libertinus/LibertinusSerif-Regular.woff2'; SourcePath = Join-Path $rootPath 'src/web/fonts/libertinus/LibertinusSerif-Regular.woff2' },
     @{ RelativePath = 'fonts/libertinus/LibertinusSerif-Italic.woff2'; SourcePath = Join-Path $rootPath 'src/web/fonts/libertinus/LibertinusSerif-Italic.woff2' },
