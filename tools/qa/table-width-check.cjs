@@ -29,6 +29,20 @@ app.whenReady().then(async () => {
   })()`);
   console.log('visual', JSON.stringify(visual));
   assert(visual.table > visual.pane - 120 && visual.left >= 14 && visual.right >= 14);
+  const sizes = await win.webContents.executeJavaScript(`(() => {
+    const body = document.querySelector('#markdownOutput');
+    const measure = text => {
+      body.innerHTML = '<div class="markdown-table-scroll"><table><tr><td>' + text + '</td><td>Value</td></tr></table></div>';
+      const wrapper = body.firstElementChild;
+      return { table: wrapper.firstElementChild.getBoundingClientRect().width, available: wrapper.clientWidth };
+    };
+    return { small: measure('Hi'), medium: measure('medium '.repeat(20)), wide: measure('medium '.repeat(80)), identifier: measure('<code>' + 'identifier_'.repeat(300) + '</code>') };
+  })()`);
+  console.log('content sizes', JSON.stringify(sizes));
+  assert(sizes.small.table < sizes.small.available / 2);
+  assert(sizes.medium.table > 600 && sizes.medium.table < sizes.medium.available - 100);
+  assert(sizes.wide.table > sizes.small.table && sizes.wide.table <= sizes.wide.available + 1);
+  assert(sizes.identifier.table > sizes.small.table && sizes.identifier.table < sizes.identifier.available / 2);
   win.webContents.debugger.attach('1.3');
   await win.webContents.debugger.sendCommand('Emulation.setEmulatedMedia', { media: 'print' });
   const printed = await win.webContents.executeJavaScript(`(() => {
