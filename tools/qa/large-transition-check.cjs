@@ -240,18 +240,37 @@ app.whenReady().then(async () => {
       const source = document.querySelector('#markdownSource');
       const marker = ${JSON.stringify(nextMarker)};
       const start = source.value.indexOf(marker);
+      const preview = document.querySelector('#editorPreview');
+      const edited = ${JSON.stringify(editedMarker)};
+      const walker = document.createTreeWalker(preview, NodeFilter.SHOW_TEXT);
+      let node;
+      while ((node = walker.nextNode()) && !node.data.includes(edited)) {}
+      if (!node) throw new Error('Edited Visual text is missing');
+      const offset = node.data.indexOf(edited);
+      preview.focus();
+      window.getSelection().setBaseAndExtent(node, offset + edited.length, node, offset);
+      document.querySelector('.editor-views [data-view="source"]').click();
+      const transferred = source.value.slice(source.selectionStart, source.selectionEnd);
+      const direction = source.selectionDirection;
+      source.setSelectionRange(start, start + marker.length);
+      document.querySelector('.editor-views [data-view="split"]').click();
       source.focus();
       source.setSelectionRange(start, start + marker.length);
       document.querySelector('.editor-views [data-view="source"]').click();
+      const retained = source.value.slice(source.selectionStart, source.selectionEnd);
       document.querySelector('.editor-views [data-view="visual"]').click();
       const selection = window.getSelection();
       return {
+        transferred, direction, retained,
         selected: selection.toString(),
         inEditor: document.querySelector('#editorPreview').contains(selection.focusNode),
         markerVisible: document.querySelector('#editorPreview').textContent.includes(marker),
         blockCount: document.querySelector('#editorPreview').children.length
       };
     })()`);
+    assert.equal(navigation.transferred, serializedEditedMarker, 'large Visual selection transfers to Markdown');
+    assert.equal(navigation.direction, 'backward', 'large Visual selection keeps its direction');
+    assert.equal(navigation.retained, nextMarker, 'switching from Split keeps the active Markdown selection');
     assert.equal(navigation.selected, nextMarker, 'source selection moves the Visual window and is restored');
     assert.equal(navigation.inEditor, true, 'navigated selection is inside the Visual editor');
     assert.equal(navigation.markerVisible, true, 'the selected source passage is shown in Visual mode');

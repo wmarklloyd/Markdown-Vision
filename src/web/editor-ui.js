@@ -2484,6 +2484,62 @@
     const field = focused?.matches('.visual-code-editor') ? focused : null;
     let word;
     let selectedRange;
+    const selection = window.getSelection();
+    const range = !fromSource && !field && selection?.rangeCount ? selection.getRangeAt(0) : null;
+    const hasSourceSelection = fromSource && source.selectionEnd > source.selectionStart;
+    const hasVisualSelection = range && !range.collapsed && preview.contains(range.startContainer)
+      && preview.contains(range.endContainer);
+    if (hasSourceSelection || hasVisualSelection) {
+      const blocks = [...visualBlocks].map(([id, block]) => {
+        const span = visualRanges.get(id) || { start: block.start, end: block.end };
+        const node = block.locked ? block.node.firstElementChild : block.node;
+        return { ...span, index: Number(id), source: source.value.slice(span.start, span.end),
+          text: node ? visibleText(node) : '', node };
+      }).filter((block) => block.node).sort((a, b) => a.start - b.start);
+      if (hasSourceSelection) {
+        const start = sourceEndpoint(source.selectionStart, false, blocks);
+        const end = sourceEndpoint(source.selectionEnd, true, blocks);
+        const first = blocks.find((block) => block.index === start?.blockIndex);
+        const last = blocks.find((block) => block.index === end?.blockIndex);
+        if (first && last && source.selectionStart >= first.start && source.selectionEnd <= last.end) {
+          const [startNode, startOffset] = visiblePointAtTextOffset(first.node, start.within);
+          const [endNode, endOffset] = visiblePointAtTextOffset(last.node, end.within, true);
+          const target = document.createRange();
+          target.setStart(startNode, startOffset);
+          target.setEnd(endNode, endOffset);
+          if (!target.collapsed) {
+            counterpartVisualRange = target;
+            const rect = target.getBoundingClientRect(), bounds = preview.getBoundingClientRect();
+            if (rect.top < bounds.top || rect.bottom > bounds.bottom) centerVisualMatch(target);
+            paintCounterpartField();
+            return;
+          }
+        }
+      } else {
+        const start = endpointInRoot(preview, range.startContainer, range.startOffset, true);
+        const end = endpointInRoot(preview, range.endContainer, range.endOffset, true);
+        const first = blocks.find((block) => block.index === start?.blockIndex);
+        const last = blocks.find((block) => block.index === end?.blockIndex);
+        if (first && last) {
+          const from = sourceOffsetForEndpoint(start, first), to = sourceOffsetForEndpoint(end, last);
+          if (to > from) {
+            counterpartFieldMark = { field: source, start: from, end: to };
+            withTextareaLayout(source, (text, origin) => {
+              const target = document.createRange();
+              target.setStart(text, from); target.setEnd(text, to);
+              const rect = target.getBoundingClientRect(), bounds = source.getBoundingClientRect();
+              const y = bounds.top + rect.top - origin.top - source.scrollTop;
+              if (y < bounds.top || y > bounds.bottom) centerFieldMatch(source, { rects: [{
+                top: rect.top - origin.top, bottom: rect.bottom - origin.top,
+                left: rect.left - origin.left, right: rect.right - origin.left
+              }] });
+            });
+            paintCounterpartField();
+            return;
+          }
+        }
+      }
+    }
     if (fromSource || field) {
       const current = fromSource ? source : field;
       word = wordAt(current.value, current.selectionStart, current.selectionEnd);
@@ -2649,24 +2705,24 @@
       focusSource(span);
       return;
     }
-    const code = closedCodeBlock(span.text);
-    if (code?.indented) {
-      const sourcePosition = (position) => {
-        const preceding = field.value.slice(0, position).split('\n');
-        const line = preceding.length - 1;
-        const sourceLines = blockLines(span.text);
-        const target = sourceLines[line];
-        return span.start + target.start + codeIndentWidth(target.text) + preceding.at(-1).length;
-      };
-      const line = field.value.slice(0, field.selectionStart).split('\n').length - 1;
-      const lineOffset = line * parseFloat(getComputedStyle(field).lineHeight) - field.scrollTop;
-      focusSource({ start: sourcePosition(field.selectionStart), end: sourcePosition(field.selectionEnd) }, field, lineOffset);
+    const start = codeSelectionSourceOffset(span, field, field.selectionStart);
+    const end = codeSelectionSourceOffset(span, field, field.selectionEnd);
+    if (start === null || end === null) {
+      focusSource(span);
       return;
     }
-    const bodyStart = span.start + span.text.indexOf('\n') + 1;
     const line = field.value.slice(0, field.selectionStart).split('\n').length - 1;
     const lineOffset = line * parseFloat(getComputedStyle(field).lineHeight) - field.scrollTop;
-    focusSource({ start: bodyStart + field.selectionStart, end: bodyStart + field.selectionEnd }, field, lineOffset);
+    focusSource({ start, end }, field, lineOffset);
+  }
+
+  function codeSelectionSourceOffset(span, field, offset) {
+    const code = closedCodeBlock(span.text);
+    if (!code) return null;
+    if (!code.indented) return span.start + span.text.indexOf('\n') + 1 + offset;
+    const preceding = field.value.slice(0, offset).split('\n');
+    const line = blockLines(span.text)[preceding.length - 1];
+    return line ? span.start + line.start + codeIndentWidth(line.text) + preceding.at(-1).length : null;
   }
 
   function applyVisualPatch(start, end, text) {
@@ -3215,13 +3271,28 @@
     }
     hideRestriction();
     selectJsonField(null);
-    const sourcePosition = view !== 'source' && isLargeMarkdownDocument() && panes.dataset.view === 'source'
-      ? { start: { sourceOffset: source.selectionStart }, end: { sourceOffset: source.selectionEnd },
-        backward: source.selectionDirection === 'backward' } : null;
-    if (sourcePosition) {
-      visualScope = largeVisualScope({ start: { sourceOffset: source.selectionStart },
-        end: { sourceOffset: source.selectionEnd } });
-      previewSource = null;
+    let sourcePosition = null;
+    if (active && view === 'source' && panes.dataset.view !== 'source'
+        && editingSurface === preview && document.activeElement !== source) {
+      const selection = window.getSelection();
+      if (lastFocusedCodeEditor?.isConnected
+          && lastFocusedCodeEditor.selectionStart !== lastFocusedCodeEditor.selectionEnd) {
+        sourcePosition = visualCodePosition(lastFocusedCodeEditor);
+      } else if (selection && !selection.isCollapsed) {
+        sourcePosition = visualSelectionPosition(selection);
+      }
+    }
+    if (view !== 'source' && panes.dataset.view === 'source') {
+      if (isLargeMarkdownDocument()) {
+        sourcePosition = { start: { sourceOffset: source.selectionStart }, end: { sourceOffset: source.selectionEnd },
+          backward: source.selectionDirection === 'backward' };
+        visualScope = largeVisualScope(sourcePosition);
+        previewSource = null;
+      } else {
+        editingSurface = source;
+        positionInEditor(window.getSelection());
+        sourcePosition = readerPosition;
+      }
     }
     panes.dataset.view = view;
     const vertical = view === 'split-vertical';
@@ -3371,6 +3442,16 @@
         sourceCursor = match + node.length;
       }
       visibleCursor += node.length;
+    }
+    // A final punctuation node may also appear inside a link destination.
+    // Prefer the occurrence at the end of the block when it is the last visible node.
+    const last = nodes.at(-1);
+    if (last && last.visibleStart + last.node.length === visibleCursor) {
+      const finalMatch = markdown.lastIndexOf(last.node.data);
+      if (finalMatch >= 0 && !markdown.slice(finalMatch + last.node.length).trim()) {
+        last.sourceStart = start + finalMatch;
+        last.sourceEnd = last.sourceStart + last.node.length;
+      }
     }
     return nodes;
   }
@@ -3622,6 +3703,14 @@
           sourceOffset: found >= 0 ? found + word.within : guess };
       }
     }
+    if (visualOnly && node.nodeType === Node.TEXT_NODE) {
+      const record = visualBlocks.get(String(blockIndex));
+      const span = visualRanges.get(String(blockIndex)) || (record && { start: record.start, end: record.end });
+      if (span && Number.isInteger(span.start) && Number.isInteger(span.end)) {
+        const match = mappedTextNodes(block, span.start, span.end).find((part) => part.node === node);
+        if (match) return { blockIndex, within, nodeText, nodeOffset, sourceOffset: match.sourceStart + offset };
+      }
+    }
     if (visualOnly && isLargeMarkdownDocument()) {
       const record = visualBlocks.get(String(blockIndex));
       if (record) {
@@ -3722,29 +3811,27 @@
     }).join('');
   }
 
+  function visualCodePosition(code) {
+    if (!code || !preview.contains(code)) return null;
+    const visual = code.closest('[data-visual-block]');
+    const id = visual?.dataset.visualBlock;
+    const span = displayedBlock(code);
+    if (!span) return null;
+    const startOffset = codeSelectionSourceOffset(span, code, code.selectionStart);
+    const endOffset = codeSelectionSourceOffset(span, code, code.selectionEnd);
+    if (startOffset === null || endOffset === null) return null;
+    const start = { blockIndex: Number(id), within: code.selectionStart, sourceOffset: startOffset };
+    const end = { blockIndex: Number(id), within: code.selectionEnd, sourceOffset: endOffset };
+    return { start, end, backward: code.selectionDirection === 'backward' };
+  }
+
   function positionInEditor(selection) {
     const code = document.activeElement?.matches('.visual-code-editor') ? document.activeElement
-      : lastFocusedCodeEditor?.isConnected ? lastFocusedCodeEditor : null;
-    if (code && preview.contains(code)) {
-      const visual = code.closest('[data-visual-block]');
-      const id = visual?.dataset.visualBlock;
-      const block = visualBlocks.get(id);
-      const sourceRange = visualRanges.get(id);
-      const codeSource = block && closedCodeBlock(block.source);
-      const bodyStart = codeSource && !codeSource.indented
-        ? (codeSource.body ? block.source.indexOf(codeSource.body) : block.source.indexOf('\n') + 1)
-        : -1;
-      const sourceStart = sourceRange && bodyStart >= 0 ? sourceRange.start + bodyStart : null;
-      const text = code.value;
-      const start = {
-        blockIndex: Number(id), within: code.selectionStart, nodeText: '', nodeOffset: 0,
-        ...(sourceStart === null ? {} : { sourceOffset: sourceStart + code.selectionStart })
-      };
-      const end = {
-        blockIndex: Number(id), within: code.selectionEnd, nodeText: '', nodeOffset: 0,
-        ...(sourceStart === null ? {} : { sourceOffset: sourceStart + code.selectionEnd })
-      };
-      readerPosition = { start, end, backward: code.selectionDirection === 'backward' };
+      : editingSurface !== source && document.activeElement !== source && lastFocusedCodeEditor?.isConnected
+        ? lastFocusedCodeEditor : null;
+    const codePosition = visualCodePosition(code);
+    if (codePosition) {
+      readerPosition = codePosition;
       return;
     }
     if (editingSurface === source || document.activeElement === source) {
@@ -3779,18 +3866,21 @@
       }
       return;
     }
-    if (!selection?.rangeCount) return;
+    readerPosition = visualSelectionPosition(selection) || readerPosition;
+  }
+
+  function visualSelectionPosition(selection) {
+    if (!selection?.rangeCount) return null;
     const range = selection.getRangeAt(0);
-    if (!preview.contains(range.startContainer) || !preview.contains(range.endContainer)) return;
+    if (!preview.contains(range.startContainer) || !preview.contains(range.endContainer)) return null;
     const start = endpointInRoot(preview, range.startContainer, range.startOffset, true);
     const end = endpointInRoot(preview, range.endContainer, range.endOffset, true);
-    if (start && end) {
-      readerPosition = {
-        start,
-        end,
-        backward: selection.anchorNode === range.endContainer && selection.anchorOffset === range.endOffset
-      };
-    }
+    if (!start || !end) return null;
+    return {
+      start,
+      end,
+      backward: selection.anchorNode === range.endContainer && selection.anchorOffset === range.endOffset
+    };
   }
 
   function resolveReaderEndpoint(endpoint, blocks) {
@@ -5236,7 +5326,10 @@
     const command = event.target.closest('[data-command]')?.dataset.command;
     if (command) runCommand(command);
   });
-  document.querySelectorAll('.editor-views [data-view]').forEach((button) => button.addEventListener('click', () => selectView(button.dataset.view)));
+  document.querySelectorAll('.editor-views [data-view]').forEach((button) => {
+    button.addEventListener('mousedown', (event) => { if (event.button === 0) event.preventDefault(); });
+    button.addEventListener('click', () => selectView(button.dataset.view));
+  });
   source.addEventListener('input', () => {
     if (/\.json$/i.test(fileName)) { selectJsonField(source); scheduleJsonValidation(source); updateStandaloneJsonColors(); }
     else selectJsonField(null);

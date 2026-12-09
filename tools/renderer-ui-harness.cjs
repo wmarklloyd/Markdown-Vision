@@ -2537,7 +2537,7 @@ async function run() {
         fieldWidth: source.getBoundingClientRect().width, clientWidth: source.clientWidth,
         lineHeight: getComputedStyle(source).lineHeight, font: getComputedStyle(source).font,
         mirrorFont: getComputedStyle(text.parentElement).fontFamily }));
-      return { match, painted, heights };
+      return { match, painted, heights, visual: counterpartVisualRange?.toString() ?? null };
     };
   })();`));
   fs.copyFileSync(path.join(sourceRoot, 'tools/desktop-bridge-fixture.cjs'), path.join(fixtureRoot, 'desktop-bridge-fixture.js'));
@@ -3018,6 +3018,32 @@ async function run() {
     assert.equal(counterpart.painted, true, 'the matching text is visible in the Markdown pane');
     assert.ok(Math.abs(counterpart.heights.mirror - counterpart.heights.native) <= 1,
       'highlight measurement matches the native textarea wrapping: ' + JSON.stringify(counterpart.heights));
+    const selectionCases = await evaluate(window, `(() => {
+      const line = 'Alpha '.repeat(20) + 'omega';
+      const markdown = line + '\\n\\nSecond paragraph has **bold text** and a [link](https://example.com).';
+      window.markdownVisionReader.showDocument(markdown, 'selection.md');
+      document.querySelector('#editorToggle').click();
+      document.querySelector('[data-view="split"]').click();
+      const source = document.querySelector('#markdownSource');
+      const preview = document.querySelector('#editorPreview');
+      source.focus(); source.setSelectionRange(0, line.length);
+      const long = window.__testCounterpart().visual;
+      const bold = [...preview.querySelectorAll('strong')].find(n => n.textContent === 'bold text').firstChild;
+      preview.focus(); window.getSelection().setBaseAndExtent(bold, 0, bold, bold.length);
+      const formatted = window.__testCounterpart().match;
+      const first = preview.querySelector('p').firstChild;
+      const last = [...preview.querySelectorAll('p')].at(-1).lastChild;
+      preview.focus(); window.getSelection().setBaseAndExtent(first, 0, last, last.length);
+      const multiline = window.__testCounterpart().match;
+      document.querySelector('[data-view="source"]').click();
+      const switched = source.value.slice(source.selectionStart, source.selectionEnd);
+      document.querySelector('#editorToggle').click();
+      return {line, markdown, long, formatted, multiline, switched};
+    })()`);
+    assert.equal(selectionCases.long, selectionCases.line, 'long source selection maps to Visual');
+    assert.equal(selectionCases.formatted, 'bold text', 'formatted Visual selection maps to Markdown');
+    assert.equal(selectionCases.multiline, selectionCases.markdown, 'multiline Visual selection maps to Markdown');
+    assert.equal(selectionCases.switched, selectionCases.markdown, 'switching to Markdown keeps the selection');
     await checkLocalizedInterface(window, indexFile);
     await window.loadFile(indexFile, { query: { previewLocale: 'en' } });
     await waitFor(window, 'window.markdownVisionReader && window.__desktopFixture.calls.some(([name]) => name === "getInitialDocument")', 'picture fixture initialization');
