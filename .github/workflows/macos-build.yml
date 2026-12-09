@@ -33,7 +33,7 @@ permissions:
 
 jobs:
   dispatch-guard:
-    if: github.event_name == 'workflow_dispatch' && inputs.release_tag != ''
+    if: ${{ false }}
     runs-on: ubuntu-latest
     permissions:
       actions: read
@@ -62,7 +62,7 @@ jobs:
   macos:
     needs: dispatch-guard
     if: ${{ always() && (needs.dispatch-guard.result == 'skipped' || (needs.dispatch-guard.result == 'success' && needs.dispatch-guard.outputs.skip != 'true')) }}
-    runs-on: macos-latest
+    runs-on: macos-15-intel
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
@@ -157,4 +157,4 @@ jobs:
           test -n "$dmg"
           asset="$RUNNER_TEMP/Markdown-Vision-${version}-macos-universal.dmg"
           cp "$dmg" "$asset"
-          gh release upload "$release_tag" "$asset" --clobber
+          gh release upload "$release_tag" "$asset"
