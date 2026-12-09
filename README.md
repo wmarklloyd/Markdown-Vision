@@ -4,30 +4,30 @@ Markdown Vision is a high performance Markdown reader and editor for Windows, Li
 
 ## Download for Windows
 
-**Current Windows version: v2.8.75**
+**Current Windows version: v2.8.76**
 
-**[Windows installer — Intel/AMD x64 (.exe)](https://github.com/wmarklloyd/Markdown-Vision/releases/download/v2.8.75/Markdown-Vision-Native-Setup-2.8.75-Intel-AMD-x64.exe)** · **[Windows installer — ARM64 (.exe)](https://github.com/wmarklloyd/Markdown-Vision/releases/download/v2.8.75/Markdown-Vision-Native-Setup-2.8.75-Windows-ARM64.exe)**
+**[Windows installer — Intel/AMD x64 (.exe)](https://github.com/wmarklloyd/Markdown-Vision/releases/download/v2.8.76/Markdown-Vision-Native-Setup-2.8.76-Intel-AMD-x64.exe)** · **[Windows installer — ARM64 (.exe)](https://github.com/wmarklloyd/Markdown-Vision/releases/download/v2.8.76/Markdown-Vision-Native-Setup-2.8.76-Windows-ARM64.exe)**
 
-Portable ZIPs: [Windows x64](https://github.com/wmarklloyd/Markdown-Vision/releases/download/v2.8.75/MarkdownVision-Native-Editor-2.8.75-win-x64.zip) · [Windows ARM64](https://github.com/wmarklloyd/Markdown-Vision/releases/download/v2.8.75/MarkdownVision-Native-Editor-2.8.75-win-arm64.zip)
+Portable ZIPs: [Windows x64](https://github.com/wmarklloyd/Markdown-Vision/releases/download/v2.8.76/MarkdownVision-Native-Editor-2.8.76-win-x64.zip) · [Windows ARM64](https://github.com/wmarklloyd/Markdown-Vision/releases/download/v2.8.76/MarkdownVision-Native-Editor-2.8.76-win-arm64.zip)
 
-## Linux downloads (v2.8.75)
+## Linux downloads (v2.8.76)
 
 Choose the DEB or RPM for a package-manager install, or use an AppImage built and checked on Ubuntu or Fedora 44. AppImages are available for x86_64 and ARM64.
 
-- Ubuntu x86_64: [DEB package](https://github.com/wmarklloyd/Markdown-Vision/releases/download/v2.8.75/Markdown-Vision-2.8.75-ubuntu-x86_64.deb) · [AppImage](https://github.com/wmarklloyd/Markdown-Vision/releases/download/v2.8.75/Markdown-Vision-2.8.75-ubuntu-x86_64.AppImage)
-- Ubuntu ARM64: [DEB package](https://github.com/wmarklloyd/Markdown-Vision/releases/download/v2.8.75/Markdown-Vision-2.8.75-ubuntu-aarch64.deb) · [AppImage](https://github.com/wmarklloyd/Markdown-Vision/releases/download/v2.8.75/Markdown-Vision-2.8.75-ubuntu-aarch64.AppImage)
-- Fedora x86_64: [RPM package](https://github.com/wmarklloyd/Markdown-Vision/releases/download/v2.8.75/Markdown-Vision-2.8.75-fedora-x86_64.rpm) · [AppImage](https://github.com/wmarklloyd/Markdown-Vision/releases/download/v2.8.75/Markdown-Vision-2.8.75-fedora-x86_64.AppImage)
-- Fedora ARM64: [RPM package](https://github.com/wmarklloyd/Markdown-Vision/releases/download/v2.8.75/Markdown-Vision-2.8.75-fedora-aarch64.rpm) · [AppImage](https://github.com/wmarklloyd/Markdown-Vision/releases/download/v2.8.75/Markdown-Vision-2.8.75-fedora-aarch64.AppImage)
+- Ubuntu x86_64: [DEB package](https://github.com/wmarklloyd/Markdown-Vision/releases/download/v2.8.76/Markdown-Vision-2.8.76-ubuntu-x86_64.deb) · [AppImage](https://github.com/wmarklloyd/Markdown-Vision/releases/download/v2.8.76/Markdown-Vision-2.8.76-ubuntu-x86_64.AppImage)
+- Ubuntu ARM64: [DEB package](https://github.com/wmarklloyd/Markdown-Vision/releases/download/v2.8.76/Markdown-Vision-2.8.76-ubuntu-aarch64.deb) · [AppImage](https://github.com/wmarklloyd/Markdown-Vision/releases/download/v2.8.76/Markdown-Vision-2.8.76-ubuntu-aarch64.AppImage)
+- Fedora x86_64: [RPM package](https://github.com/wmarklloyd/Markdown-Vision/releases/download/v2.8.76/Markdown-Vision-2.8.76-fedora-x86_64.rpm) · [AppImage](https://github.com/wmarklloyd/Markdown-Vision/releases/download/v2.8.76/Markdown-Vision-2.8.76-fedora-x86_64.AppImage)
+- Fedora ARM64: [RPM package](https://github.com/wmarklloyd/Markdown-Vision/releases/download/v2.8.76/Markdown-Vision-2.8.76-fedora-aarch64.rpm) · [AppImage](https://github.com/wmarklloyd/Markdown-Vision/releases/download/v2.8.76/Markdown-Vision-2.8.76-fedora-aarch64.AppImage)
 
-The links download the packages directly from the GitHub release. Choose a package that matches your processor architecture. To install the x86_64 DEB, run `sudo apt install ./Markdown-Vision-2.8.75-ubuntu-x86_64.deb`. Fedora systems may need FUSE 2 support for AppImages: `sudo dnf install fuse fuse-libs`.
+The links download the packages directly from the GitHub release. Choose a package that matches your processor architecture. To install the x86_64 DEB, run `sudo apt install ./Markdown-Vision-2.8.76-ubuntu-x86_64.deb`. Fedora systems may need FUSE 2 support for AppImages: `sudo dnf install fuse fuse-libs`.
 
-## macOS download (v2.8.75)
+## macOS download (v2.8.76)
 
 Download the universal macOS disk image. This build is unsigned, so macOS may ask you to approve opening it in Privacy & Security settings:
 
-- [macOS universal DMG](https://github.com/wmarklloyd/Markdown-Vision/releases/download/v2.8.75/Markdown-Vision-2.8.75-macos-universal.dmg)
+- [macOS universal DMG](https://github.com/wmarklloyd/Markdown-Vision/releases/download/v2.8.76/Markdown-Vision-2.8.76-macos-universal.dmg)
 
-SHA-256 checksums for all 13 packages: [SHA256SUMS-2.8.75.txt](https://github.com/wmarklloyd/Markdown-Vision/releases/download/v2.8.75/SHA256SUMS-2.8.75.txt).
+SHA-256 checksums for all 13 packages: [SHA256SUMS-2.8.76.txt](https://github.com/wmarklloyd/Markdown-Vision/releases/download/v2.8.76/SHA256SUMS-2.8.76.txt).
 
 ## Reading and editing
 

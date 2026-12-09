@@ -467,6 +467,7 @@ const fontCacheTtlMs = 7 * 24 * 60 * 60 * 1000;
 const linuxReadingDefaults = window.__markdownVisionPlatform === 'linux';
 if (linuxReadingDefaults) root.dataset.platform = 'linux';
 const preferences = mergePreferences(readLocalPreferences());
+let fittedReadingLayout = null;
 let preferenceLoadPending = Boolean(window.desktop?.getPreferences);
 let preferenceNativeAvailable = true;
 let preferenceSnapshot = { ...preferences };
@@ -613,9 +614,9 @@ function applyPreferences() {
   root.dataset.theme = preferences.theme;
   applyFontStyle('font');
   applyFontStyle('monoFont');
-  root.style.setProperty('--reader-size', preferences.size === 'auto' ? '' : `${preferences.size}px`);
+  root.style.setProperty('--reader-size', preferences.size === 'auto' ? fittedReadingLayout?.size || '' : `${preferences.size}px`);
   root.style.setProperty('--reader-line', preferences.line);
-  root.style.setProperty('--reader-width', preferences.width === 'auto' ? '' : `${preferences.width}px`);
+  root.style.setProperty('--reader-width', preferences.width === 'auto' ? fittedReadingLayout?.width || '' : `${preferences.width}px`);
   elements.fontInput.value = preferences.font;
   elements.monoFontInput.value = preferences.monoFont;
   elements.lineHeight.value = preferences.line;
@@ -2309,6 +2310,7 @@ fontPickers.forEach(bindFontPicker);
 elements.fontSize.addEventListener('input', () => { preferences.size = elements.fontSize.value; applyPreferences(); savePreferences(); });
 elements.lineHeight.addEventListener('input', () => { preferences.line = elements.lineHeight.value; applyPreferences(); savePreferences(); });
 elements.readingWidth.addEventListener('input', () => { preferences.width = elements.readingWidth.value; applyPreferences(); savePreferences(); });
+elements.readingWidth.addEventListener('change', () => { void fitReadingWindow(); });
 for (const [automatic, slider, key] of [
   [elements.autoFontSize, elements.fontSize, 'size'],
   [elements.autoReadingWidth, elements.readingWidth, 'width']
@@ -2317,6 +2319,7 @@ for (const [automatic, slider, key] of [
     preferences[key] = automatic.checked ? 'auto' : slider.value;
     applyPreferences();
     savePreferences();
+    if (key === 'width' && automatic.checked) void fitReadingWindow();
   });
 }
 window.addEventListener('resize', updateReadingControls);
@@ -2386,7 +2389,44 @@ if (window.desktop?.onFullscreenChange) {
 }
 
 applyPreferences();
-void loadPreferences();
+const preferencesReady = loadPreferences();
+
+async function fitReadingWindow({ initial = false } = {}) {
+  if (!window.desktop?.fitReadingWidth) return;
+  const automatic = preferences.width === 'auto';
+  if (initial && !automatic) return;
+
+  const { maxWidth, fontSize } = getComputedStyle(elements.markdownOutput);
+  const shell = elements.readerShell;
+  const wasHidden = shell.hidden;
+  const display = shell.style.display;
+  shell.hidden = false;
+  shell.style.display = 'block';
+  const gutter = parseFloat(getComputedStyle(shell).getPropertyValue('--reader-fit-gutter'));
+  const scrollbarSpace = window.innerWidth - shell.clientWidth;
+  shell.style.display = display;
+  shell.hidden = wasHidden;
+  const targetWidth = parseFloat(maxWidth) + 2 * gutter + scrollbarSpace;
+  if (!Number.isFinite(targetWidth) || (initial && targetWidth >= window.innerWidth)) return;
+
+  // Keep the reading measure calculated before the window shrinks.
+  const snapshot = automatic && !fittedReadingLayout
+    ? { width: maxWidth, size: preferences.size === 'auto' ? fontSize : '' }
+    : null;
+  if (snapshot) {
+    fittedReadingLayout = snapshot;
+    applyPreferences();
+  }
+  try {
+    if (await window.desktop.fitReadingWidth(Math.ceil(targetWidth * window.devicePixelRatio))) return;
+  } catch {
+    // The reader can still open at its original size.
+  }
+  if (snapshot && fittedReadingLayout === snapshot) {
+    fittedReadingLayout = null;
+    applyPreferences();
+  }
+}
 
 let availableUpdate = null;
 let linuxUpdate = null;
@@ -2639,6 +2679,10 @@ async function offerMarkdownAssociationDuringSetup() {
 
 window.addEventListener('load', async () => {
   try {
+    if (window.desktop?.fitReadingWidth) {
+      await preferencesReady;
+      await fitReadingWindow({ initial: true });
+    }
     if (window.desktop?.getInitialDocument) {
       await duringDocumentOpen(async () => {
         const initialDocument = await window.desktop.getInitialDocument();

@@ -931,6 +931,27 @@ void DownloadUpdate(std::wstring id, std::wstring version, std::wstring digest, 
     if (PostMessageW(window, kUpdateDownloaded, 0, reinterpret_cast<LPARAM>(result.get()))) result.release();
 }
 
+void ResizeWebView();
+
+bool FitReadingWindow(const std::wstring& width) {
+    if (width.empty() || width.size() > 4 || width.find_first_not_of(L"0123456789") != std::wstring::npos ||
+        IsZoomed(g_window) || IsIconic(g_window)) return false;
+    const int targetClientWidth = std::stoi(width);
+    RECT frame{}, client{};
+    MONITORINFO monitor{sizeof(monitor)};
+    if (!GetWindowRect(g_window, &frame) || !GetClientRect(g_window, &client) ||
+        !GetMonitorInfoW(MonitorFromWindow(g_window, MONITOR_DEFAULTTONEAREST), &monitor)) return false;
+    const auto& work = monitor.rcWork;
+    const LONG currentWidth = frame.right - frame.left;
+    const LONG targetWidth = std::min(currentWidth + targetClientWidth - client.right, work.right - work.left);
+    if (targetClientWidth < 200 || targetWidth == currentWidth || targetWidth <= currentWidth - client.right) return false;
+    const LONG left = std::clamp(frame.left + (currentWidth - targetWidth) / 2, work.left, work.right - targetWidth);
+    if (!SetWindowPos(g_window, nullptr, left, frame.top, targetWidth, frame.bottom - frame.top,
+        SWP_NOACTIVATE | SWP_NOZORDER)) return false;
+    ResizeWebView();
+    return true;
+}
+
 void HandleMessage(ICoreWebView2WebMessageReceivedEventArgs* args) {
     LPWSTR raw = nullptr;
     if (FAILED(args->TryGetWebMessageAsString(&raw)) || !raw) return;
@@ -941,7 +962,11 @@ void HandleMessage(ICoreWebView2WebMessageReceivedEventArgs* args) {
     const auto id = message.substr(0, separator);
     const size_t argument = message.find(L'|', separator + 1);
     const auto method = message.substr(separator + 1, argument == std::wstring::npos ? argument : argument - separator - 1);
-    if (method == L"document.initial") {
+    if (method == L"window.fitReadingWidth") {
+        const bool fitted = argument != std::wstring::npos && IsLocalAppMessage(args)
+            && FitReadingWindow(message.substr(argument + 1));
+        Resolve(id, fitted ? L"true" : L"false");
+    } else if (method == L"document.initial") {
         const bool alreadyTaken = g_initialTaken;
         g_initialTaken = true;
         BeginDocumentOpen(id, alreadyTaken ? L"" : g_startupPath);
@@ -1173,6 +1198,7 @@ void InitializeWebView() {
     return request('document.labels', '|' + values.join('|'));
   };
   window.desktop = {
+    fitReadingWidth: (width) => request('window.fitReadingWidth', '|' + width),
     getInitialDocument: async () => {
       await updateFileDialogLabels();
       return request('document.initial');

@@ -466,6 +466,8 @@ main { min-height: 100vh; }
 kbd { background: var(--surface); border: 1px solid var(--faint); border-radius: 4px; box-shadow: 0 1px 0 var(--faint); padding: 3px 7px; font-family: inherit; }
 
 .reader-shell {
+  --reader-fit-gutter: 52px;
+  --reading-gutter: clamp(16px, calc(12vw - 30px), var(--reader-fit-gutter));
   position: fixed;
   container-type: inline-size;
   inset: 60px 0 0;

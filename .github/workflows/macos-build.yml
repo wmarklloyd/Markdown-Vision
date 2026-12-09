@@ -62,7 +62,7 @@ jobs:
   macos:
     needs: dispatch-guard
     if: ${{ always() && (needs.dispatch-guard.result == 'skipped' || (needs.dispatch-guard.result == 'success' && needs.dispatch-guard.outputs.skip != 'true')) }}
-    runs-on: macos-latest
+    runs-on: macos-15-intel
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
