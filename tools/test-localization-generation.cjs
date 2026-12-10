@@ -12,14 +12,6 @@ const generated = [
   'native-windows/StartupTranslations.cs', 'native-tauri/launcher.desktop',
 ];
 const bundledFonts = [
-  'src/web/fonts/libertinus/LibertinusSerif-Regular.woff2',
-  'src/web/fonts/libertinus/LibertinusSerif-Italic.woff2',
-  'src/web/fonts/libertinus/LibertinusSerif-Semibold.woff2',
-  'src/web/fonts/libertinus/LibertinusSerif-SemiboldItalic.woff2',
-  'src/web/fonts/libertinus/LibertinusSerif-Bold.woff2',
-  'src/web/fonts/libertinus/LibertinusSerif-BoldItalic.woff2',
-  'src/web/fonts/libertinus/LibertinusMono-Regular.woff2',
-  'src/web/fonts/libertinus/OFL.txt',
   'src/web/fonts/arboryx/Arboryx-Bold.ttf',
   'src/web/fonts/arboryx/Arboryx-BoldItalic.ttf',
   'src/web/fonts/arboryx/Arboryx-Italic.ttf',
@@ -29,9 +21,6 @@ const bundledFonts = [
   'src/web/fonts/arboryx/ArboryxMono-Italic.ttf',
   'src/web/fonts/arboryx/ArboryxMono-Regular.ttf',
   'src/web/fonts/arboryx/OFL.txt',
-  'src/web/fonts/noto-cjk/NotoSansCJKsc-Regular.otf',
-  'src/web/fonts/noto-cjk/OFL.txt',
-  'src/web/fonts/noto-cjk/README.md',
 ];
 for (const entry of fs.readdirSync(path.join(root, 'native-tauri', 'macos-localizations'))) {
   if (entry.endsWith('.lproj')) generated.push(`native-tauri/macos-localizations/${entry}/InfoPlist.strings`);

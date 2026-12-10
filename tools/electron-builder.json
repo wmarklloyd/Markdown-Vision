@@ -9,8 +9,6 @@
     "src/web/styles.css",
     "src/web/vendor/**/*",
     "src/web/fonts/arboryx/**/*",
-    "src/web/fonts/libertinus/**/*",
-    "src/web/fonts/noto-cjk/**/*",
     "src/web/app.js",
     "src/web/large-markdown-worker.js",
     "src/web/code-highlighting.js",

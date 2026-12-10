@@ -9,15 +9,15 @@ if errorlevel 1 exit /b %errorlevel%
 set "ARCH=%~2"
 if "%ARCH%"=="" set "ARCH=x64"
 if /I not "%ARCH%"=="x64" if /I not "%ARCH%"=="arm64" exit /b 1
-set "OUT_NAME=MarkdownVision-Native-Editor-2.8.77"
-if /I "%ARCH%"=="arm64" set "OUT_NAME=MarkdownVision-Native-Editor-2.8.77-arm64"
+set "OUT_NAME=MarkdownVision-Native-Editor-2.8.78"
+if /I "%ARCH%"=="arm64" set "OUT_NAME=MarkdownVision-Native-Editor-2.8.78-arm64"
 if not "%~1"=="" set "OUT_NAME=%~1"
 set "OUT=%ROOT%\dist\%OUT_NAME%"
 set "TEST_DEFINE="
 if /I "%~3"=="isolated-test" (
   if "%~1"=="" exit /b 1
-  if /I "%OUT_NAME%"=="MarkdownVision-Native-Editor-2.8.77" exit /b 1
-  if /I "%OUT_NAME%"=="MarkdownVision-Native-Editor-2.8.77-arm64" exit /b 1
+  if /I "%OUT_NAME%"=="MarkdownVision-Native-Editor-2.8.78" exit /b 1
+  if /I "%OUT_NAME%"=="MarkdownVision-Native-Editor-2.8.78-arm64" exit /b 1
   set "TEST_DEFINE=/DMARKDOWN_VISION_ISOLATED_TEST"
 )
 set "WV2=%USERPROFILE%\.nuget\packages\microsoft.web.webview2\1.0.3537.50\build\native"
@@ -27,8 +27,6 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File "%~dp0embed-web-assets.p
 if errorlevel 1 exit /b %errorlevel%
 
 call "C:\Program Files\Microsoft Visual Studio\18\Community\Common7\Tools\VsDevCmd.bat" -arch=%ARCH% -host_arch=x64
-if errorlevel 1 exit /b %errorlevel%
-rc /nologo /fo "%OUT%\EmbeddedNotoCjkFont.res" "%OUT%\EmbeddedNotoCjkFont.rc"
 if errorlevel 1 exit /b %errorlevel%
 
 if /I "%ARCH%"=="x64" (
@@ -48,7 +46,7 @@ rc /nologo /fo "%OUT%\MarkdownVision.res" "%~dp0MarkdownVision.rc"
 if errorlevel 1 exit /b %errorlevel%
 
 cl /nologo /std:c++17 /O2 /EHsc /W4 /DUNICODE /D_UNICODE /DNOMINMAX %TEST_DEFINE% ^
-  /I"%WV2%\include" "%~dp0WebViewHost.cpp" "%OUT%\MarkdownVision.res" "%OUT%\EmbeddedNotoCjkFont.res" ^
+  /I"%WV2%\include" "%~dp0WebViewHost.cpp" "%OUT%\MarkdownVision.res" ^
   /I"%OUT%" ^
   /Fo:"%OUT%\MarkdownVision.obj" ^
   /Fe:"%OUT%\Markdown-Vision.exe" ^
@@ -79,20 +77,13 @@ copy /y "%ROOT%\src\web\editor-ui.js" "%OUT%\web\editor-ui.js" >nul
 if not exist "%OUT%\web\vendor" mkdir "%OUT%\web\vendor"
 copy /y "%ROOT%\src\web\vendor\*" "%OUT%\web\vendor\" >nul
 if errorlevel 1 exit /b %errorlevel%
-if not exist "%OUT%\web\fonts\libertinus" mkdir "%OUT%\web\fonts\libertinus"
-copy /y "%ROOT%\src\web\fonts\libertinus\*" "%OUT%\web\fonts\libertinus\" >nul
-if errorlevel 1 exit /b %errorlevel%
+if exist "%OUT%\web\fonts" rmdir /s /q "%OUT%\web\fonts"
+if exist "%OUT%\web\fonts" exit /b 1
 if not exist "%OUT%\web\fonts\arboryx" mkdir "%OUT%\web\fonts\arboryx"
 copy /y "%ROOT%\src\web\fonts\arboryx\*" "%OUT%\web\fonts\arboryx\" >nul
 if errorlevel 1 exit /b %errorlevel%
-if not exist "%OUT%\web\fonts\noto-cjk" mkdir "%OUT%\web\fonts\noto-cjk"
-copy /y "%ROOT%\src\web\fonts\noto-cjk\OFL.txt" "%OUT%\web\fonts\noto-cjk\OFL.txt" >nul
-if errorlevel 1 exit /b %errorlevel%
-copy /y "%ROOT%\src\web\fonts\noto-cjk\README.md" "%OUT%\web\fonts\noto-cjk\README.md" >nul
-if errorlevel 1 exit /b %errorlevel%
-
 set "ARCHIVE=%ROOT%\dist\%OUT_NAME%-win-%ARCH%.zip"
-if /I "%ARCH%"=="arm64" if /I "%OUT_NAME%"=="MarkdownVision-Native-Editor-2.8.77-arm64" set "ARCHIVE=%ROOT%\dist\MarkdownVision-Native-Editor-2.8.77-win-arm64.zip"
+if /I "%ARCH%"=="arm64" if /I "%OUT_NAME%"=="MarkdownVision-Native-Editor-2.8.78-arm64" set "ARCHIVE=%ROOT%\dist\MarkdownVision-Native-Editor-2.8.78-win-arm64.zip"
 if exist "%ARCHIVE%" del "%ARCHIVE%"
 powershell.exe -NoProfile -NonInteractive -Command ^
   "Compress-Archive -Path '%OUT%\Markdown-Vision.exe' -DestinationPath '%ARCHIVE%' -CompressionLevel Optimal"

@@ -1,6 +1,6 @@
 {
   "name": "markdown-vision",
-  "version": "2.8.77",
+  "version": "2.8.78",
   "description": "Markdown Vision",
   "main": "src/electron/main.cjs",
   "author": "Markdown Vision",
@@ -30,8 +30,6 @@
       "src/web/styles.css",
       "src/web/vendor/**/*",
       "src/web/fonts/arboryx/**/*",
-      "src/web/fonts/libertinus/**/*",
-      "src/web/fonts/noto-cjk/**/*",
       "src/web/app.js",
       "src/web/large-markdown-worker.js",
       "src/web/code-highlighting.js",

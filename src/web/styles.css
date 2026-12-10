@@ -1,11 +1,3 @@
-@font-face { font-family: 'Libertinus Serif'; src: url('fonts/libertinus/LibertinusSerif-Regular.woff2') format('woff2'); font-style: normal; font-weight: 400; font-display: swap; }
-@font-face { font-family: 'Libertinus Serif'; src: url('fonts/libertinus/LibertinusSerif-Italic.woff2') format('woff2'); font-style: italic; font-weight: 400; font-display: swap; }
-@font-face { font-family: 'Libertinus Serif'; src: url('fonts/libertinus/LibertinusSerif-Semibold.woff2') format('woff2'); font-style: normal; font-weight: 600; font-display: swap; }
-@font-face { font-family: 'Libertinus Serif'; src: url('fonts/libertinus/LibertinusSerif-SemiboldItalic.woff2') format('woff2'); font-style: italic; font-weight: 600; font-display: swap; }
-@font-face { font-family: 'Libertinus Serif'; src: url('fonts/libertinus/LibertinusSerif-Bold.woff2') format('woff2'); font-style: normal; font-weight: 700; font-display: swap; }
-@font-face { font-family: 'Libertinus Serif'; src: url('fonts/libertinus/LibertinusSerif-BoldItalic.woff2') format('woff2'); font-style: italic; font-weight: 700; font-display: swap; }
-@font-face { font-family: 'Libertinus Mono'; src: url('fonts/libertinus/LibertinusMono-Regular.woff2') format('woff2'); font-style: normal; font-weight: 400; font-display: swap; }
-@font-face { font-family: 'Markdown Vision Noto Sans CJK'; src: url('fonts/noto-cjk/NotoSansCJKsc-Regular.otf') format('opentype'); font-style: normal; font-weight: 400; font-display: swap; }
 
 @font-face { font-family: 'Arboryx'; src: url('fonts/arboryx/Arboryx-Bold.ttf') format('truetype'); font-style: normal; font-weight: 700; font-display: swap; }
 @font-face { font-family: 'Arboryx'; src: url('fonts/arboryx/Arboryx-BoldItalic.ttf') format('truetype'); font-style: italic; font-weight: 700; font-display: swap; }

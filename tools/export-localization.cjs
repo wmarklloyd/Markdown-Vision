@@ -43,7 +43,7 @@ const untranslatedPhraseStopWords = new Set([
   'this', 'to', 'use', 'with', 'you', 'your',
 ]);
 const preservedEnglishTerms = new Set([
-  'Alt', 'Ctrl', 'DEB', 'Edge', 'Font', 'GNU', 'GPL', 'HTTP', 'HTTPS', 'License', 'Libertinus',
+  'Alt', 'Ctrl', 'DEB', 'Edge', 'Font', 'GNU', 'GPL', 'HTTP', 'HTTPS', 'License',
   'Linux', 'Lloyd', 'Markdown', 'Mark', 'Microsoft', 'Native', 'Open', 'RPM', 'SIL', 'URL',
   'UTF', 'Vision', 'WebView2', 'Windows', 'macOS',
 ].map(term => term.toLowerCase()));
