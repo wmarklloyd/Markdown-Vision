@@ -2126,10 +2126,12 @@ async function duringDocumentOpen(open, deferStatus = false) {
       updateDocumentOpenStatus();
     }, 180);
   };
+  window.__markdownVisionStartDocumentLoading = startStatus;
   if (!deferStatus) startStatus();
   try {
     await open(startStatus);
   } finally {
+    delete window.__markdownVisionStartDocumentLoading;
     clearTimeout(timer);
     showOpeningDocumentStatus = false;
     updateDocumentOpenStatus();

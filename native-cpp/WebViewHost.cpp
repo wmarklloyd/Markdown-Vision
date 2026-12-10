@@ -824,6 +824,11 @@ void BeginDocumentOpen(const std::wstring& requestId, std::wstring path) {
         Resolve(requestId, L"null");
         return;
     }
+    // The open dialog can remain active while the user browses. Start the
+    // loading indicator only after a path is selected and file reading starts.
+    if (g_webView) {
+        g_webView->ExecuteScript(L"window.__markdownVisionStartDocumentLoading?.()", nullptr);
+    }
     try {
         auto pending = std::make_shared<PendingDocumentOpen>();
         pending->requestId = requestId;
@@ -1198,6 +1203,7 @@ void InitializeWebView() {
     return request('document.labels', '|' + values.join('|'));
   };
   window.desktop = {
+    deferOpenStatus: true,
     fitReadingWidth: (width) => request('window.fitReadingWidth', '|' + width),
     getInitialDocument: async () => {
       await updateFileDialogLabels();
