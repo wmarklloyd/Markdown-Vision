@@ -200,7 +200,6 @@ function localeFontFallbacks(style) {
       : (families[style] || families.sans || []);
     names.push(...localeFamilies);
   }
-  names.push('Markdown Vision Noto Sans CJK');
   return fontFamilyList(names);
 }
 const localeUiFontFallback = localeFontFallbacks('sans');
@@ -654,7 +653,7 @@ function normalizeFontName(value) {
 function getFontSuggestions(picker, query) {
   const normalizedQuery = normalizeFontName(query);
   const expectedWidthKind = picker.key === 'mono' ? 'Fixed-width' : 'Variable-width';
-  const bundledFonts = picker.key === 'mono' ? ['Arboryx Mono', 'Libertinus Mono'] : ['Arboryx', 'Libertinus Serif'];
+  const bundledFonts = picker.key === 'mono' ? ['Arboryx Mono'] : ['Arboryx'];
   const genericFont = picker.key === 'mono' ? 'monospace' : 'system-ui';
   const availableFonts = [...bundledFonts, genericFont, ...installedFonts.filter((font) =>
     !bundledFonts.includes(font) && font !== genericFont && getFontWidthKind(font) === expectedWidthKind)];

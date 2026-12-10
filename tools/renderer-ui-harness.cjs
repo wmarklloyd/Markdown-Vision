@@ -45,10 +45,6 @@ const copyFiles = [
   'index.html', 'styles.css', 'app.js', 'editor-ui.js', 'code-highlighting.js', 'large-markdown-worker.js',
   'markdown-rendering.js',
   'vendor/markdown-it.js', 'vendor/markdown-it-footnote.js', 'vendor/highlight.min.js', 'vendor/highlight-powershell.min.js',
-  'fonts/libertinus/LibertinusSerif-Regular.woff2', 'fonts/libertinus/LibertinusSerif-Italic.woff2',
-  'fonts/libertinus/LibertinusSerif-Semibold.woff2', 'fonts/libertinus/LibertinusSerif-SemiboldItalic.woff2',
-  'fonts/libertinus/LibertinusSerif-Bold.woff2', 'fonts/libertinus/LibertinusSerif-BoldItalic.woff2',
-  'fonts/libertinus/LibertinusMono-Regular.woff2',
   'fonts/arboryx/Arboryx-Bold.ttf',
   'fonts/arboryx/Arboryx-BoldItalic.ttf',
   'fonts/arboryx/Arboryx-Italic.ttf',
@@ -58,7 +54,6 @@ const copyFiles = [
   'fonts/arboryx/ArboryxMono-Italic.ttf',
   'fonts/arboryx/ArboryxMono-Regular.ttf',
   'fonts/arboryx/OFL.txt',
-  'fonts/noto-cjk/NotoSansCJKsc-Regular.otf',
 ];
 const wait = (ms = 40) => new Promise((resolve) => setTimeout(resolve, ms));
 
@@ -1124,7 +1119,7 @@ async function checkLocalizedInterface(window, indexFile) {
       }
     })()`);
     for (const result of fontCountLabels) {
-      assert.equal(result.count, 5, `${locale}: deterministic ${result.name} font count`);
+      assert.equal(result.count, 4, `${locale}: deterministic ${result.name} font count`);
       assert.equal(result.label, result.expected, `${locale}: rendered ${result.name} count label`);
       assert.ok(result.label.includes(result.number), `${locale}: ${result.name} count is formatted locally`);
       assert.ok(!result.label.includes('{count}'), `${locale}: ${result.name} count placeholder is replaced`);
@@ -1138,14 +1133,14 @@ async function checkLocalizedInterface(window, indexFile) {
       await loadSystemFonts();
       input.focus();
       await Promise.resolve();
-      input.value = 'Libertinus';
+      input.value = 'Arboryx';
       input.dispatchEvent(new Event('input', { bubbles: true }));
     })()`);
     await waitFor(window, '!document.querySelector("#fontSuggestions").hidden', `${locale} font suggestions`);
     if (locale === 'ar') {
-      await waitFor(window, 'document.querySelector("#fontStatus").textContent.includes("Libertinus")', 'Arabic filtered font feedback');
+      await waitFor(window, 'document.querySelector("#fontStatus").textContent.includes("Arboryx")', 'Arabic filtered font feedback');
       const status = await evaluate(window, 'document.querySelector("#fontStatus").textContent');
-      assert.ok(status.includes('\u2068Libertinus\u2069'), 'Arabic font feedback isolates a Latin query');
+      assert.ok(status.includes('\u2068Arboryx\u2069'), 'Arabic font feedback isolates a Latin query');
       const localizedOne = await evaluate(window, "new Intl.NumberFormat('ar').format(1)");
       assert.ok(status.includes(`\u2068${localizedOne}\u2069`), 'Arabic font feedback isolates the localized count');
     }
@@ -1171,7 +1166,7 @@ async function checkLocalizedInterface(window, indexFile) {
     assert.equal(selection.expanded, 'false');
     const syntheticSelection = await evaluate(window, `(() => {
       const input = document.querySelector('#fontInput');
-      input.value = 'Libertinus';
+      input.value = 'Arboryx';
       input.dispatchEvent(new Event('input', { bubbles: true }));
       const option = document.querySelector('#fontSuggestions [role=option]');
       const expected = option.dataset.font;

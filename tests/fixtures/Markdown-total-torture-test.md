@@ -573,8 +573,8 @@ This nested JSON fixture exercises indentation, long property names, escaped str
       "theme": "dark",
       "page": {"width": 920, "margin": {"top": 28, "right": 36, "bottom": 32, "left": 36}},
       "fonts": {
-        "proportional": {"family": "Libertinus Serif", "fallbacks": ["Georgia", "serif"]},
-        "monospace": {"family": "Libertinus Mono", "fallbacks": ["Consolas", "monospace"]}
+        "proportional": {"family": "Arboryx", "fallbacks": ["Georgia", "serif"]},
+        "monospace": {"family": "Arboryx Mono", "fallbacks": ["Consolas", "monospace"]}
       },
       "breakpoints": [
         {"name": "compact", "min": 0, "max": 640},

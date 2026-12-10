@@ -29,14 +29,6 @@ const files = [
   'vendor/highlight.min.js',
   'vendor/highlight-powershell.min.js',
   'vendor/highlight.LICENSE.txt',
-  'fonts/libertinus/LibertinusSerif-Regular.woff2',
-  'fonts/libertinus/LibertinusSerif-Italic.woff2',
-  'fonts/libertinus/LibertinusSerif-Semibold.woff2',
-  'fonts/libertinus/LibertinusSerif-SemiboldItalic.woff2',
-  'fonts/libertinus/LibertinusSerif-Bold.woff2',
-  'fonts/libertinus/LibertinusSerif-BoldItalic.woff2',
-  'fonts/libertinus/LibertinusMono-Regular.woff2',
-  'fonts/libertinus/OFL.txt',
   'fonts/arboryx/Arboryx-Bold.ttf',
   'fonts/arboryx/Arboryx-BoldItalic.ttf',
   'fonts/arboryx/Arboryx-Italic.ttf',
@@ -46,9 +38,6 @@ const files = [
   'fonts/arboryx/ArboryxMono-Italic.ttf',
   'fonts/arboryx/ArboryxMono-Regular.ttf',
   'fonts/arboryx/OFL.txt',
-  'fonts/noto-cjk/NotoSansCJKsc-Regular.otf',
-  'fonts/noto-cjk/OFL.txt',
-  'fonts/noto-cjk/README.md',
 ];
 
 const supportedLocalAsset = (url) => {
