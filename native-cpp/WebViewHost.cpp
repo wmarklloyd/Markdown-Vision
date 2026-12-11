@@ -411,15 +411,27 @@ void SetDocumentTitle(const std::wstring& path) {
 }
 
 std::wstring PickDocument() {
+    static std::wstring lastSelectedDirectory;
     ComPtr<IFileOpenDialog> dialog;
     if (FAILED(CoCreateInstance(CLSID_FileOpenDialog, nullptr, CLSCTX_INPROC_SERVER,
         IID_PPV_ARGS(&dialog)))) return {};
-    // Use a new persisted-state bucket so Windows cannot restore search text
-    // from the older picker implementation into this filtered Markdown dialog.
+    // The shell can persist a search-results location even in our own bucket.
+    // Clear it before each open; otherwise a previous *.md search can recur.
     constexpr GUID kMarkdownOpenDialogClientGuid = {
         0x6f35b868, 0xc793, 0x4e72, { 0x90, 0xc6, 0xa6, 0xbd, 0x1e, 0xf5, 0xa4, 0x2e }
     };
     if (FAILED(dialog->SetClientGuid(kMarkdownOpenDialogClientGuid))) return {};
+    // A fresh client can return E_FAIL when it has no saved state yet.
+    // Still open the dialog, using an explicit normal folder below.
+    dialog->ClearClientData();
+    ComPtr<IShellItem> folder;
+    if (!lastSelectedDirectory.empty()) {
+        SHCreateItemFromParsingName(lastSelectedDirectory.c_str(), nullptr, IID_PPV_ARGS(&folder));
+    }
+    if (!folder) {
+        SHGetKnownFolderItem(FOLDERID_Documents, KF_FLAG_DEFAULT, nullptr, IID_PPV_ARGS(&folder));
+    }
+    if (folder) dialog->SetFolder(folder.Get());
 
     const std::wstring markdownPattern = L"*.md;*.markdown;*.mdown;*.mkd";
     const std::wstring textPattern = L"*.txt";
@@ -448,6 +460,7 @@ std::wstring PickDocument() {
     }
     std::wstring selectedPath(path);
     CoTaskMemFree(path);
+    lastSelectedDirectory = std::filesystem::path(selectedPath).parent_path().wstring();
     return selectedPath;
 }
 

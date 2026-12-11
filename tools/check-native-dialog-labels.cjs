@@ -19,6 +19,12 @@ assert.ok(openDialog, 'Windows open dialog implementation not found');
 assert.match(openDialog, /COMDLG_FILTERSPEC filters\[\]/);
 assert.match(openDialog, /SetClientGuid\(kMarkdownOpenDialogClientGuid\)/,
   'The Markdown open picker must not restore state from an older dialog');
+assert.match(openDialog, /SetClientGuid\(kMarkdownOpenDialogClientGuid\)[\s\S]*ClearClientData\(\)/,
+  'The picker must clear its own persisted search state before opening');
+assert.doesNotMatch(openDialog, /if\s*\(FAILED\(dialog->ClearClientData\(\)\)\)\s*return/,
+  'A missing saved state must not prevent the picker opening');
+assert.match(openDialog, /SetFolder\(folder\.Get\(\)\)[\s\S]*lastSelectedDirectory = std::filesystem::path\(selectedPath\)\.parent_path\(\)\.wstring\(\)/,
+  'The picker should reuse the last selected folder during this session');
 assert.match(openDialog, /g_fileDialogLabels\.markdown\.c_str\(\)/);
 assert.match(openDialog, /g_fileDialogLabels\.text\.c_str\(\)/);
 assert.match(openDialog, /SetFileTypeIndex\(1\)/, 'Markdown files must be the initial file type');
