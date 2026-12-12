@@ -613,7 +613,7 @@ kbd { background: var(--surface); border: 1px solid var(--faint); border-radius:
   body.is-editing .editor-views button { padding-inline: 8px; }
 }
 
-@media (max-width: 800px) {
+@media (max-width: 600px) {
   body.is-editing .topbar { height: 104px; }
   body.is-editing .toolbar { flex-wrap: wrap; justify-content: flex-end; align-content: center; }
   body.is-editing .editor-views { flex: 0 0 100%; }
