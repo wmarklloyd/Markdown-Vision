@@ -3097,6 +3097,27 @@ async function run() {
     await waitFor(window, 'document.querySelector("#markdownSource").value.includes("assets/mv-")', 'picture removal undo');
     await visualHistoryKey('y');
     await waitFor(window, '!document.querySelector("#markdownSource").value.includes("assets/mv-")', 'picture removal redo');
+    await window.loadFile(indexFile);
+    await waitFor(window, 'window.markdownVisionReader && window.__desktopFixture.calls.some(([name]) => name === "getInitialDocument")', 'GFM renderer initialization');
+    const gfmFormatting = await evaluate(window, `(() => {
+      const reader = window.markdownVisionReader, toggle = document.querySelector('#editorToggle');
+      const source = document.querySelector('#markdownSource'), preview = document.querySelector('#editorPreview');
+      reader.showDocument('alpha beta', 'gfm.md'); toggle.click();
+      let text = preview.querySelector('p').firstChild;
+      preview.focus(); window.getSelection().setBaseAndExtent(text, 0, text, 5);
+      document.querySelector('[data-command="underline"]').click();
+      text = preview.querySelector('p').lastChild;
+      window.getSelection().setBaseAndExtent(text, 1, text, 5);
+      document.querySelector('[data-command="subscript"]').click();
+      const markdown = source.value;
+      toggle.click(); reader.showDocument(markdown, 'gfm.md'); toggle.click();
+      const underline = preview.querySelector('ins'), subscript = preview.querySelector('sub');
+      return { markdown, underline: underline?.textContent, subscript: subscript?.textContent,
+        editable: !!underline?.isContentEditable && !!subscript?.isContentEditable,
+        protected: !!underline?.closest('.visual-protected-block') };
+    })()`);
+    assert.deepEqual(gfmFormatting, { markdown: '<ins>alpha</ins> <sub>beta</sub>', underline: 'alpha',
+      subscript: 'beta', editable: true, protected: false }, 'GitHub HTML formatting survives reopening in Visual mode');
     writeLocaleScreenshotGallery();
     console.log('Renderer UI harness passed: Open/cancel/error, Save/Save As/cancel/error, picture insert/replace/remove and image undo/redo, Print, Search, Windows/macOS/Linux shortcut labels, toolbar/keyboard parity, async preference merge/persistence, About offline/current/newer states, Close/Quit menu prompts, and localized link dialogs and update status.');
   } finally {

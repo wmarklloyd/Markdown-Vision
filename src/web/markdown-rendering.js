@@ -5,6 +5,30 @@
   }
 
   function configureGfmLinks(parser) {
+    parser.inline.ruler.before('strikethrough', 'gfm_single_strikethrough', (state, silent) => {
+      if (silent || state.src.charCodeAt(state.pos) !== 0x7e) return false;
+      const delimiter = state.scanDelims(state.pos, true);
+      if (delimiter.length !== 1) return false;
+      const token = state.push('text', '', 0);
+      token.content = '~';
+      state.delimiters.push({ marker: 0xe000, length: 0, token: state.tokens.length - 1,
+        end: -1, open: delimiter.can_open, close: delimiter.can_close });
+      state.pos++;
+      return true;
+    });
+    parser.inline.ruler2.after('strikethrough', 'gfm_single_strikethrough', (state) => {
+      const process = (delimiters) => {
+        for (const delimiter of delimiters || []) {
+          if (delimiter.marker !== 0xe000 || delimiter.end === -1) continue;
+          const open = state.tokens[delimiter.token];
+          const close = state.tokens[delimiters[delimiter.end].token];
+          Object.assign(open, { type: 's_open', tag: 's', nesting: 1, markup: '~', content: '' });
+          Object.assign(close, { type: 's_close', tag: 's', nesting: -1, markup: '~', content: '' });
+        }
+      };
+      process(state.delimiters);
+      for (const meta of state.tokens_meta) process(meta?.delimiters);
+    });
     parser.linkify.set({ fuzzyLink: true });
     parser.linkify.add('www.', {
       validate(text, position) {

@@ -12,6 +12,11 @@ function render(source) {
 assert.match(render('> - [x] completed'), /<blockquote>[\s\S]*<input[^>]*checked[^>]*> completed/);
 assert.match(render('- [ ] *todo*'), /<input[^>]*disabled[^>]*> <em>todo<\/em>/);
 assert.doesNotMatch(render('- \\[x] literal'), /type="checkbox"/);
+assert.equal((render('- [x] parent\n  - [ ] child\n  - [x] done').match(/type="checkbox"/g) || []).length, 3);
+const table = render('| A | B |\n| :- | -: |\n| a \\| b | **bold** |');
+assert.match(table, /<th style="text-align:left">A<\/th>/);
+assert.match(table, /<td style="text-align:left">a \| b<\/td>/);
+assert.match(table, /<td style="text-align:right"><strong>bold<\/strong><\/td>/);
 const links = render('www.example.com example.com https://example.org');
 assert.match(links, /<a href="http:\/\/www\.example\.com">www\.example\.com<\/a>/);
 assert.match(links, /<\/a> example\.com <a href="https:\/\/example\.org">/);
@@ -20,6 +25,13 @@ assert.match(render('www.google.com/search?q=(business))+ok'), /href="http:\/\/w
 assert.match(render('www.google.com/search?q=commonmark&hl;'), /commonmark<\/a>&amp;hl;/);
 assert.doesNotMatch(render('hello@mail+xyz.example'), /<a /);
 assert.match(render('hello+xyz@mail.example'), /href="mailto:hello\+xyz@mail\.example"/);
+assert.match(render('~old **bold** text~'), /<s>old <strong>bold<\/strong> text<\/s>/);
+assert.match(render('~~old~~'), /<s>old<\/s>/);
+assert.doesNotMatch(render('~ spaced ~'), /<s>/);
+assert.match(render('~one `a~b` end~'), /<s>one <code>a~b<\/code> end<\/s>/);
+assert.match(render('[~one~](https://example.com) ~two~'), /<a[^>]*><s>one<\/s><\/a> <s>two<\/s>/);
+assert.match(render('~foo ~~bar~~ baz~'), /<s>foo <s>bar<\/s> baz<\/s>/);
+assert.match(render('\\~literal~'), /~literal~/);
 assert.match(render('before <script>alert(1)</script> after'), /&lt;script>alert\(1\)&lt;\/script>/);
 assert.match(render('<iframe src="https://example.com"></iframe>'), /&lt;iframe[^>]*>&lt;\/iframe>/);
 assert.match(render('<span><iframe src="https://www.youtube-nocookie.com/embed/12345678901"></iframe></span>'), /<iframe src="https:\/\/www\.youtube-nocookie\.com\/embed\/12345678901"><\/iframe>/);

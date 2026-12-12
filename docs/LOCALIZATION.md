@@ -390,6 +390,8 @@ Each JSON array contains the language name, the language label, the restart noti
 | `edit_image_d9d12b` | Edit image | `src/web/editor-ui.js:2061` | Action for editing the Markdown image syntax and its alternative text. |
 | `insert_picture_draft` | Insert picture | `src/web/index.html:29` | Toolbar command to insert a picture. |
 | `superscript_formatting` | Superscript | `src/web/index.html:20` | Markdown formatting toolbar label. |
+| `subscript_formatting` | Subscript | `src/web/index.html` | Markdown formatting toolbar label. |
+| `underline_formatting` | Underline | `src/web/index.html` | Markdown formatting toolbar label. |
 | `highlight_formatting` | Highlight | `src/web/index.html` | Markdown formatting toolbar label. |
 | `horizontal_rule_formatting` | Horizontal rule | `src/web/index.html` | Markdown formatting toolbar label. |
 | `spoiler_formatting` | Spoiler | `src/web/index.html:25` | Markdown formatting toolbar label. |
@@ -745,6 +747,8 @@ Arabic
 | `edit_image_d9d12b` | تحرير الصورة |
 | `insert_picture_draft` | إدراج صورة |
 | `superscript_formatting` | مرتفع |
+| `subscript_formatting` | منخفض |
+| `underline_formatting` | تسطير |
 | `highlight_formatting` | تمييز |
 | `horizontal_rule_formatting` | خط أفقي |
 | `spoiler_formatting` | نص مخفي |
@@ -1100,6 +1104,8 @@ Chinese (Simplified)
 | `edit_image_d9d12b` | 编辑图像 |
 | `insert_picture_draft` | 插入图片 |
 | `superscript_formatting` | 上标 |
+| `subscript_formatting` | 下标 |
+| `underline_formatting` | 下划线 |
 | `highlight_formatting` | 高亮 |
 | `horizontal_rule_formatting` | 水平分隔线 |
 | `spoiler_formatting` | 隐藏文本 |
@@ -1455,6 +1461,8 @@ Chinese (Traditional)
 | `edit_image_d9d12b` | 編輯影像 |
 | `insert_picture_draft` | 插入圖片 |
 | `superscript_formatting` | 上標 |
+| `subscript_formatting` | 下標 |
+| `underline_formatting` | 底線 |
 | `highlight_formatting` | 醒目提示 |
 | `horizontal_rule_formatting` | 水平分隔線 |
 | `spoiler_formatting` | 隱藏文字 |
@@ -1810,6 +1818,8 @@ Czech
 | `edit_image_d9d12b` | Upravit obrázek |
 | `insert_picture_draft` | Vložit obrázek |
 | `superscript_formatting` | Horní index |
+| `subscript_formatting` | Dolní index |
+| `underline_formatting` | Podtržení |
 | `highlight_formatting` | Zvýraznění |
 | `horizontal_rule_formatting` | Vodorovná čára |
 | `spoiler_formatting` | Skrytý text |
@@ -2165,6 +2175,8 @@ Dutch
 | `edit_image_d9d12b` | Afbeelding bewerken |
 | `insert_picture_draft` | Afbeelding invoegen |
 | `superscript_formatting` | Superschrift |
+| `subscript_formatting` | Onderindex |
+| `underline_formatting` | Onderstrepen |
 | `highlight_formatting` | Markeren |
 | `horizontal_rule_formatting` | Horizontale lijn |
 | `spoiler_formatting` | Verborgen tekst |
@@ -2520,6 +2532,8 @@ French
 | `edit_image_d9d12b` | Modifier l’image |
 | `insert_picture_draft` | Insérer une image |
 | `superscript_formatting` | Exposant |
+| `subscript_formatting` | Indice |
+| `underline_formatting` | Souligner |
 | `highlight_formatting` | Surligner |
 | `horizontal_rule_formatting` | Ligne horizontale |
 | `spoiler_formatting` | Texte masqué |
@@ -2875,6 +2889,8 @@ German
 | `edit_image_d9d12b` | Bild bearbeiten |
 | `insert_picture_draft` | Bild einfügen |
 | `superscript_formatting` | Hochgestellt |
+| `subscript_formatting` | Tiefgestellt |
+| `underline_formatting` | Unterstreichen |
 | `highlight_formatting` | Hervorheben |
 | `horizontal_rule_formatting` | Horizontale Linie |
 | `spoiler_formatting` | Verborgener Text |
@@ -3230,6 +3246,8 @@ Hindi
 | `edit_image_d9d12b` | छवि संपादित करें |
 | `insert_picture_draft` | चित्र सम्मिलित करें |
 | `superscript_formatting` | अधिलेख |
+| `subscript_formatting` | अधोलिपि |
+| `underline_formatting` | रेखांकित |
 | `highlight_formatting` | हाइलाइट |
 | `horizontal_rule_formatting` | क्षैतिज रेखा |
 | `spoiler_formatting` | छिपा पाठ |
@@ -3585,6 +3603,8 @@ Indonesian
 | `edit_image_d9d12b` | Sunting gambar |
 | `insert_picture_draft` | Sisipkan gambar |
 | `superscript_formatting` | Teks pangkat |
+| `subscript_formatting` | Subskrip |
+| `underline_formatting` | Garis bawah |
 | `highlight_formatting` | Sorot |
 | `horizontal_rule_formatting` | Garis horizontal |
 | `spoiler_formatting` | Teks tersembunyi |
@@ -3940,6 +3960,8 @@ Italian
 | `edit_image_d9d12b` | Modifica immagine |
 | `insert_picture_draft` | Inserisci immagine |
 | `superscript_formatting` | Apice |
+| `subscript_formatting` | Pedice |
+| `underline_formatting` | Sottolineato |
 | `highlight_formatting` | Evidenzia |
 | `horizontal_rule_formatting` | Linea orizzontale |
 | `spoiler_formatting` | Testo nascosto |
@@ -4295,6 +4317,8 @@ Japanese
 | `edit_image_d9d12b` | 画像の編集 |
 | `insert_picture_draft` | 画像を挿入 |
 | `superscript_formatting` | 上付き文字 |
+| `subscript_formatting` | 下付き文字 |
+| `underline_formatting` | 下線 |
 | `highlight_formatting` | ハイライト |
 | `horizontal_rule_formatting` | 水平線 |
 | `spoiler_formatting` | 隠しテキスト |
@@ -4650,6 +4674,8 @@ Korean
 | `edit_image_d9d12b` | 이미지 편집 |
 | `insert_picture_draft` | 그림 삽입 |
 | `superscript_formatting` | 위 첨자 |
+| `subscript_formatting` | 아래 첨자 |
+| `underline_formatting` | 밑줄 |
 | `highlight_formatting` | 강조 표시 |
 | `horizontal_rule_formatting` | 가로선 |
 | `spoiler_formatting` | 숨긴 텍스트 |
@@ -5005,6 +5031,8 @@ Polish
 | `edit_image_d9d12b` | Edytuj obraz |
 | `insert_picture_draft` | Wstaw obraz |
 | `superscript_formatting` | Indeks górny |
+| `subscript_formatting` | Indeks dolny |
+| `underline_formatting` | Podkreślenie |
 | `highlight_formatting` | Wyróżnienie |
 | `horizontal_rule_formatting` | Linia pozioma |
 | `spoiler_formatting` | Ukryty tekst |
@@ -5360,6 +5388,8 @@ Portuguese (Brazil)
 | `edit_image_d9d12b` | Editar imagem |
 | `insert_picture_draft` | Inserir imagem |
 | `superscript_formatting` | Sobrescrito |
+| `subscript_formatting` | Subscrito |
+| `underline_formatting` | Sublinhado |
 | `highlight_formatting` | Realçar |
 | `horizontal_rule_formatting` | Linha horizontal |
 | `spoiler_formatting` | Texto oculto |
@@ -5715,6 +5745,8 @@ Russian
 | `edit_image_d9d12b` | Редактировать изображение |
 | `insert_picture_draft` | Вставить изображение |
 | `superscript_formatting` | Надстрочный текст |
+| `subscript_formatting` | Нижний индекс |
+| `underline_formatting` | Подчёркивание |
 | `highlight_formatting` | Выделить |
 | `horizontal_rule_formatting` | Горизонтальная линия |
 | `spoiler_formatting` | Скрытый текст |
@@ -6070,6 +6102,8 @@ Spanish
 | `edit_image_d9d12b` | Editar imagen |
 | `insert_picture_draft` | Insertar imagen |
 | `superscript_formatting` | Superíndice |
+| `subscript_formatting` | Subíndice |
+| `underline_formatting` | Subrayado |
 | `highlight_formatting` | Resaltar |
 | `horizontal_rule_formatting` | Línea horizontal |
 | `spoiler_formatting` | Texto oculto |
@@ -6425,6 +6459,8 @@ Swedish
 | `edit_image_d9d12b` | Redigera bild |
 | `insert_picture_draft` | Infoga bild |
 | `superscript_formatting` | Upphöjd text |
+| `subscript_formatting` | Nedsänkt |
+| `underline_formatting` | Understruken |
 | `highlight_formatting` | Markera |
 | `horizontal_rule_formatting` | Horisontell linje |
 | `spoiler_formatting` | Dold text |
@@ -6780,6 +6816,8 @@ Thai
 | `edit_image_d9d12b` | แก้ไขภาพ |
 | `insert_picture_draft` | แทรกรูปภาพ |
 | `superscript_formatting` | ตัวยก |
+| `subscript_formatting` | ตัวห้อย |
+| `underline_formatting` | ขีดเส้นใต้ |
 | `highlight_formatting` | เน้นข้อความ |
 | `horizontal_rule_formatting` | เส้นแนวนอน |
 | `spoiler_formatting` | ข้อความซ่อน |
@@ -7135,6 +7173,8 @@ Turkish
 | `edit_image_d9d12b` | Resmi düzenle |
 | `insert_picture_draft` | Resim ekle |
 | `superscript_formatting` | Üst simge |
+| `subscript_formatting` | Alt simge |
+| `underline_formatting` | Altı çizili |
 | `highlight_formatting` | Vurgula |
 | `horizontal_rule_formatting` | Yatay çizgi |
 | `spoiler_formatting` | Gizli metin |
@@ -7490,6 +7530,8 @@ Ukrainian
 | `edit_image_d9d12b` | Редагувати зображення |
 | `insert_picture_draft` | Вставити зображення |
 | `superscript_formatting` | Надрядковий текст |
+| `subscript_formatting` | Нижній індекс |
+| `underline_formatting` | Підкреслення |
 | `highlight_formatting` | Виділити |
 | `horizontal_rule_formatting` | Горизонтальна лінія |
 | `spoiler_formatting` | Прихований текст |
@@ -7845,6 +7887,8 @@ Vietnamese
 | `edit_image_d9d12b` | Chỉnh sửa hình ảnh |
 | `insert_picture_draft` | Chèn hình ảnh |
 | `superscript_formatting` | Chỉ số trên |
+| `subscript_formatting` | Chỉ số dưới |
+| `underline_formatting` | Gạch chân |
 | `highlight_formatting` | Tô sáng |
 | `horizontal_rule_formatting` | Đường kẻ ngang |
 | `spoiler_formatting` | Văn bản ẩn |

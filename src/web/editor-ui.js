@@ -747,6 +747,8 @@
         case 'A': return '[' + value + '](' + node.getAttribute('href') + ')';
         case 'IMG': return '![' + escape(node.alt) + '](' + window.markdownVisionReader.imageMarkdownUrl(node.getAttribute('src')) + ')';
         case 'SUP': return '<sup>' + value + '</sup>';
+        case 'SUB': return '<sub>' + value + '</sub>';
+        case 'INS': case 'U': return '<ins>' + value + '</ins>';
         case 'MARK': return '<mark>' + value + '</mark>';
         case 'SPAN': return node.classList.contains('markdown-spoiler')
           ? '<span class="markdown-spoiler">' + value + '</span>' : value;
@@ -1236,7 +1238,7 @@
 
   function needsMarkdown(text, referenceLabels, table = false) {
     let inline = window.markdownVisionReader.withoutInlineCode(text);
-    inline = inline.replace(/<\/?mark>/gi, '');
+    inline = inline.replace(/<\/?(?:mark|ins|sub)>/gi, '');
     if (table) inline = inline.replace(/<br[ \t]*\/?>/gi, '');
     return /<\/?[a-z][\w:-]*(?=[ \t/>])[^>\n]*>|^[ \t]*\[[^\]]+\]:|\[[^\]\n]+\]\[[^\]\n]*\]/im.test(inline)
       || (referenceLabels.size > 0 && [...inline.matchAll(/\[([^\]\n]+)\](?!\()/g)]
@@ -4489,6 +4491,8 @@
 
   const commands = {
     superscript: () => sourceHtmlMark('<sup>', '</sup>'),
+    subscript: () => sourceHtmlMark('<sub>', '</sub>'),
+    underline: () => sourceHtmlMark('<ins>', '</ins>'),
     highlight: () => sourceHtmlMark('<mark>', '</mark>'),
     spoiler: () => sourceHtmlMark('<span class="markdown-spoiler">', '</span>'),
     divider: () => {
@@ -4525,7 +4529,7 @@
   };
   const visualBlocksByCommand = { heading: 'h1,h2,h3,h4,h5,h6', quote: 'blockquote', codeblock: 'pre' };
   const visualMarks = { bold: 'b,strong', italic: 'i,em', strike: 's,del,strike', code: 'code', link: 'a',
-    superscript: 'sup:not(.footnote-ref)', highlight: 'mark', spoiler: 'span.markdown-spoiler' };
+    superscript: 'sup:not(.footnote-ref)', subscript: 'sub', underline: 'ins,u', highlight: 'mark', spoiler: 'span.markdown-spoiler' };
   const visualListTypes = { list: 'ul', ordered: 'ol' };
   const removeLinkAction = 'remove';
 
@@ -4840,7 +4844,7 @@
           const part = node.splitText(at);
           part.splitText(until - at);
           const mark = document.createElement(({ bold: 'strong', italic: 'em', strike: 'del', code: 'code',
-            superscript: 'sup', highlight: 'mark', spoiler: 'span' })[command]);
+            superscript: 'sup', subscript: 'sub', underline: 'ins', highlight: 'mark', spoiler: 'span' })[command]);
           if (command === 'spoiler') mark.className = 'markdown-spoiler';
           part.replaceWith(mark);
           mark.append(part);
