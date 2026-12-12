@@ -70,6 +70,12 @@
           if (open.type !== 'link_open' || open.markup !== 'linkify' || label.type !== 'text'
               || close.type !== 'link_close') continue;
           const href = open.attrGet('href') || '';
+          const previous = children[i - 1];
+          if (/^(?:https?:\/\/|ftp:\/\/|www\.)/i.test(label.content) && previous?.type === 'text'
+              && previous.content && !/[\s*_~(]$/.test(previous.content)) {
+            children.splice(i, 3, label);
+            continue;
+          }
           if (href.startsWith('http://') && !/^https?:\/\//i.test(label.content)
               && !/^www\./i.test(label.content)) {
             children.splice(i, 3, label);
@@ -123,11 +129,12 @@
 
   function renderFence(tokens, index) {
     const { content, info } = tokens[index];
-    const text = content.replace(/\n$/, '');
+    const text = content;
     const detected = root.markdownVisionCode.normalize(info) ? '' : root.markdownVisionCode.detect(text);
     const highlighted = root.markdownVisionCode.highlight(text, root.markdownVisionCode.normalize(info) ? info : (detected || 'plaintext'));
     const codeInfo = escapeHtml(info.trim().split(/\s+/, 1)[0].slice(0, 80));
-    const attributes = ' data-code-info="' + codeInfo + '" data-code-detected="' + escapeHtml(detected) + '"';
+    const attributes = ' data-code-info="' + codeInfo + '" data-code-detected="' + escapeHtml(detected) + '"'
+      + (content.endsWith('\n') ? ' data-code-terminal-newline="true"' : '');
     return highlighted === null
       ? '<pre' + attributes + '><code>' + escapeHtml(text) + '</code></pre>\n'
       : '<pre' + attributes + '><code class="syntax-code">' + highlighted + '</code></pre>\n';
@@ -141,6 +148,9 @@
     for (const token of tokens) {
       if (token.type !== 'inline') continue;
       const children = token.children;
+      for (const child of children) {
+        if (child.type === 's_open' || child.type === 's_close') child.tag = 'del';
+      }
       for (let index = 0; index < children.length - 2; index += 1) {
         const link = children[index];
         const label = children[index + 1];

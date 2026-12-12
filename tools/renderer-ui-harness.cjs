@@ -736,7 +736,7 @@ async function checkLocalizedInterface(window, indexFile) {
     return result;
   })()`);
   assert.deepEqual(readerLinksAndCode, { count: 2, href: 'https://example.invalid', linkText: 'café',
-    codeText: 'café', copied: 'café', copyButton: true, restoredLink: 'café', restoredCode: 'café' },
+    codeText: 'café\n', copied: 'café', copyButton: true, restoredLink: 'café', restoredCode: 'café\n' },
     'reader search preserves links and code blocks');
   await evaluate(window, `(() => {
     window.markdownVisionReader.showDocument('<details><summary>Section</summary>hidden target</details>', 'details.md');
@@ -2800,7 +2800,7 @@ async function run() {
             const number = code.querySelector('.hljs-number');
             const color = node => getComputedStyle(node).color;
             return {
-              readerMatchesSource: code.textContent === field.value && mirror.textContent === field.value,
+              readerMatchesSource: code.textContent === field.value + '\\n' && mirror.textContent === field.value,
               editorMatchesReader: color(mirror.querySelector('.hljs-attr')) === color(key),
               numberDiffersFromKey: color(number) !== color(key),
               keyColor: color(key),
@@ -3215,6 +3215,22 @@ async function run() {
     })()`);
     assert.deepEqual(alertTask, { enabled: true, source: '> [!TIP]\n> - [x] task' },
       'tasks inside an alert remain editable in Visual mode');
+    const codeBlankLines = await evaluate(window, `(async () => {
+      const reader = window.markdownVisionReader, toggle = document.querySelector('#editorToggle');
+      const preview = document.querySelector('#editorPreview'), source = document.querySelector('#markdownSource');
+      if (toggle.getAttribute('aria-pressed') === 'true') toggle.click();
+      reader.showDocument('\x60\x60\x60\\nA\\n\\n\\n\x60\x60\x60', 'code-lines.md');
+      const pre = document.querySelector('#markdownOutput pre'), rendered = pre.querySelector('code').textContent;
+      const descriptor = Object.getOwnPropertyDescriptor(navigator, 'clipboard'); let copied;
+      Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText: async (text) => { copied = text; } } });
+      pre.querySelector('.code-copy-button').click(); await new Promise((resolve) => setTimeout(resolve, 0));
+      if (descriptor) Object.defineProperty(navigator, 'clipboard', descriptor); else delete navigator.clipboard;
+      toggle.click(); const code = preview.querySelector('pre code'), text = code.firstChild;
+      code.focus(); window.getSelection().setBaseAndExtent(text, 1, text, 1); document.execCommand('insertText', false, '!');
+      return { rendered, copied, edited: source.value };
+    })()`);
+    assert.deepEqual(codeBlankLines, { rendered: 'A\n\n\n', copied: 'A\n\n', edited: '```\nA!\n\n\n```' },
+      'fenced code retains blank lines when displayed, copied, and edited without toolbar text entering the document');
     const workerGfm = await evaluate(window, `new Promise((resolve, reject) => {
       const worker = new Worker('large-markdown-worker.js');
       let html = '';
@@ -3226,13 +3242,29 @@ async function run() {
         else worker.postMessage({type: 'next'});
       };
       worker.onerror = (event) => { worker.terminate(); reject(new Error(event.message)); };
-      worker.postMessage({type: 'start', source: '> - [x] task\\n\\n~old~ www.example.notarealtld\\n\\n<iframe src="https://example.com"></iframe>\\n\\n> [!TIP]\\n> useful', options: {locale: 'en', alertLabels: {tip: 'Tip'}}});
+      worker.postMessage({type: 'start', source: '> - [x] task\\n\\n~old~ www.example.notarealtld\\n\\n<iframe src="https://example.com"></iframe>\\n\\n> [!TIP]\\n> useful\\n\\n~~~\\nline\\n\\n\\n~~~', options: {locale: 'en', alertLabels: {tip: 'Tip'}}});
     })`);
     assert.match(workerGfm, /<input[^>]*checked/, 'large-document worker decorates quoted tasks');
-    assert.match(workerGfm, /<s>old<\/s>/, 'large-document worker parses single-tilde strikethrough');
+    assert.match(workerGfm, /<del>old<\/del>/, 'large-document worker parses single-tilde strikethrough');
     assert.match(workerGfm, /href="http:\/\/www\.example\.notarealtld"/, 'large-document worker recognizes GFM autolinks');
     assert.match(workerGfm, /&lt;iframe/, 'large-document worker applies GFM HTML filtering');
     assert.match(workerGfm, /markdown-alert-tip/, 'large-document worker renders GitHub alerts');
+    assert.match(workerGfm, /<code>line\n\n\n<\/code>/, 'large-document worker retains trailing code blank lines');
+    const oversizedFence = await evaluate(window, `new Promise((resolve, reject) => {
+      const worker = new Worker('large-markdown-worker.js');
+      worker.onmessage = ({data}) => {
+        if (data.type === 'error') { worker.terminate(); reject(new Error(data.message)); return; }
+        if (data.code) {
+          const result = { terminal: data.code.terminalNewline, trailing: data.code.text.endsWith('\\n\\n\\n'), length: data.code.text.length };
+          worker.terminate(); resolve(result);
+        } else if (data.done) { worker.terminate(); reject(new Error('Oversized code block was not streamed')); }
+        else worker.postMessage({type: 'next'});
+      };
+      worker.onerror = (event) => { worker.terminate(); reject(new Error(event.message)); };
+      worker.postMessage({type: 'start', source: '\x60\x60\x60\\n' + 'x'.repeat(1000002) + '\\n\\n\\n\x60\x60\x60'});
+    })`);
+    assert.deepEqual(oversizedFence, { terminal: true, trailing: true, length: 1000005 },
+      'oversized streamed code blocks retain trailing blank lines');
     await window.loadFile(indexFile, { query: { previewLocale: 'fr' } });
     await waitFor(window, 'window.markdownVisionReader && window.__desktopFixture.calls.some(([name]) => name === "getInitialDocument")', 'localized alert initialization');
     const localizedAlert = await evaluate(window, `(() => {

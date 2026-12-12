@@ -87,3 +87,11 @@ jobs:
           }
       - name: Exercise localized interface
         run: node tools/run-renderer-ui-harness.cjs
+      - name: Audit the reader and Visual editor against the GFM examples
+        shell: pwsh
+        run: |
+          $spec = Join-Path $env:RUNNER_TEMP 'gfm-spec.txt'
+          Invoke-WebRequest -Uri 'https://raw.githubusercontent.com/github/cmark-gfm/7fe8904ee31fa24b772ae565c4908b1394850de6/test/spec.txt' -OutFile $spec
+          if ((Get-FileHash $spec -Algorithm SHA256).Hash.ToLowerInvariant() -ne '7d8e5814befec287ac116786d81ff14e0adc9b13295b4494649e995408fd871c') { throw 'Unexpected GFM specification checksum.' }
+          node tools/run-gfm-browser-audits.cjs $spec
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }

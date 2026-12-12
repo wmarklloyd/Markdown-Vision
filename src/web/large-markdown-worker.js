@@ -4,7 +4,7 @@ const { renderFence, decorateMarkdown } = self.markdownVisionRendering;
 
 const parser = self.markdownit({ html: true, linkify: true, maxNesting: 100 }).use(self.markdownitFootnote);
 self.markdownVisionRendering.configureGfmLinks(parser);
-parser.renderer.rules.softbreak = () => ' ';
+parser.renderer.rules.softbreak = () => '\n';
 const escapeHtml = (value) => value.replace(/[&<>"']/g, (character) => ({
   '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#039;'
 })[character]);
@@ -105,7 +105,7 @@ function sendNextBatch() {
   let code = null;
   if (cursor < tokens.length && isOversizedFence(tokens[cursor])) {
     const { content, info } = tokens[cursor++];
-    code = { text: content.replace(/\n$/, ''), info: info.trim().split(/\s+/, 1)[0].slice(0, 80) };
+    code = { text: content, terminalNewline: content.endsWith('\n'), info: info.trim().split(/\s+/, 1)[0].slice(0, 80) };
   }
   while (!code && cursor < tokens.length) {
     if (cursor > first && nesting === 0 && htmlDepth === 0

@@ -810,7 +810,7 @@ const allowedHtmlTags = new Set([
 ]);
 const allowedHtmlAttributes = new Set([
   'align', 'alt', 'aria-label', 'class', 'colspan', 'dir', 'height', 'href', 'lang', 'media', 'rel', 'rowspan', 'src', 'srcset',
-  'checked', 'data-section-anchor', 'data-md-start', 'data-md-end', 'data-code-info', 'data-code-detected', 'disabled', 'id', 'open', 'start', 'style', 'target', 'title', 'type', 'width'
+  'checked', 'data-section-anchor', 'data-md-start', 'data-md-end', 'data-code-info', 'data-code-detected', 'data-code-terminal-newline', 'disabled', 'id', 'open', 'start', 'style', 'target', 'title', 'type', 'width'
 ]);
 const allowedStyleProperties = new Set([
   'align-items', 'background', 'background-color', 'color', 'display', 'font-size', 'font-weight', 'height',
@@ -1071,7 +1071,7 @@ const renderFootnoteAnchor = markdownParser.renderer.rules.footnote_anchor;
 markdownParser.renderer.rules.footnote_anchor = (...args) => renderFootnoteAnchor(...args).replace(
   '<a ', `<a lang="${escapeHtml(counterLocale)}" aria-label="${escapeHtml(interfaceText('Back to footnote reference'))}" `,
 );
-markdownParser.renderer.rules.softbreak = () => ' ';
+markdownParser.renderer.rules.softbreak = () => '\n';
 function highlightCode(text, info = '') {
   return window.markdownVisionCode.highlight(text, info);
 }
@@ -1720,6 +1720,7 @@ function appendMarkdownBatch(target, data) {
   const pre = document.createElement('pre');
   pre.dataset.codeInfo = data.code.info;
   pre.dataset.codeDetected = '';
+  if (data.code.terminalNewline) pre.dataset.codeTerminalNewline = 'true';
   const code = document.createElement('code');
   code.textContent = data.code.text;
   pre.append(code);
@@ -1856,7 +1857,8 @@ document.addEventListener('click', async (event) => {
   const editor = pre.querySelector('.visual-code-editor');
   const clone = pre.cloneNode(true);
   clone.querySelector(':scope > .code-block-controls')?.remove();
-  const text = editor ? editor.value : (clone.textContent || '');
+  let text = editor ? editor.value : (clone.textContent || '');
+  if (!editor && pre.dataset.codeTerminalNewline === 'true') text = text.replace(/\n$/, '');
   let status = document.getElementById('codeCopyStatus');
   if (!status) {
     status = document.createElement('div');

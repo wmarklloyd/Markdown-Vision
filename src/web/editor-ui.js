@@ -662,7 +662,9 @@
     const editor = block.querySelector('.visual-code-editor');
     if (editor) return editor.value;
     // Chromium uses line-break elements when code is edited, and text newlines when it is loaded.
-    return block.querySelector('br,div') ? block.innerText : block.textContent;
+    const code = block.querySelector(':scope > code') || block;
+    const text = code.querySelector('br,div') ? code.innerText : code.textContent;
+    return block.dataset.codeTerminalNewline === 'true' ? text.replace(/\n$/, '') : text;
   }
 
   const cellEmphasis = 'strong,b,em,i';
