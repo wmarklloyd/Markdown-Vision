@@ -229,6 +229,16 @@ fn save_dialog_filename(current: Option<&OpenDocument>, labels: &Option<Value>) 
         .unwrap_or_else(|| suggested_filename(labels).to_owned())
 }
 
+fn read_open_directory(path: &std::path::Path) -> Option<PathBuf> {
+    fs::read_to_string(path).ok().map(PathBuf::from).filter(|directory| directory.is_dir())
+}
+
+fn remember_open_directory(path: &std::path::Path, directory: &std::path::Path) -> std::io::Result<()> {
+    let parent = path.parent().ok_or_else(|| std::io::Error::new(std::io::ErrorKind::InvalidInput, "Missing parent directory"))?;
+    fs::create_dir_all(parent)?;
+    fs::write(path, directory.to_string_lossy().as_bytes())
+}
+
 #[tauri::command]
 pub async fn open_document(app: tauri::AppHandle, window: tauri::WebviewWindow, state: State<'_, Mutex<Documents>>, labels: Option<Value>) -> Result<Option<Value>, String> {
     let sequence = state.lock().map_err(|error| error.to_string())?.sequence;
@@ -237,17 +247,13 @@ pub async fn open_document(app: tauri::AppHandle, window: tauri::WebviewWindow, 
         .set_title(dialog_label(&labels, "open", "Open Markdown file"))
         .add_filter(dialog_label(&labels, "markdown", "Markdown files"), &["md", "markdown", "mdown", "mkd"])
         .add_filter("JSON", &["json"]);
-    if let Some(directory) = location_file.as_ref().and_then(|path| fs::read_to_string(path).ok()).map(PathBuf::from).filter(|path| path.is_dir()) {
+    if let Some(directory) = location_file.as_ref().and_then(|path| read_open_directory(path)) {
         dialog = dialog.set_directory(directory);
     }
     let file = dialog.pick_file().await;
     let Some(file) = file else { return Ok(None) };
     if let (Some(location_file), Some(directory)) = (location_file, file.path().parent()) {
-        if let Some(parent) = location_file.parent() {
-            if fs::create_dir_all(parent).is_ok() {
-                let _ = fs::write(location_file, directory.to_string_lossy().as_bytes());
-            }
-        }
+        let _ = remember_open_directory(&location_file, directory);
     }
     let _ = window.eval("window.__markdownVisionDocumentSelected?.()");
     read_and_register(state.inner(), file.path().to_path_buf(), sequence).await
@@ -405,6 +411,18 @@ fn replace_document(path: &std::path::Path, bytes: &[u8], previous: Option<&[u8]
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn open_directory_survives_reloads_and_ignores_missing_folders() {
+        let temp = tempfile::tempdir().unwrap();
+        let stored = temp.path().join("config").join("last-open-directory");
+        let folder = temp.path().join("documents");
+        std::fs::create_dir(&folder).unwrap();
+        assert!(super::read_open_directory(&stored).is_none());
+        super::remember_open_directory(&stored, &folder).unwrap();
+        assert_eq!(super::read_open_directory(&stored), Some(folder.clone()));
+        std::fs::remove_dir(&folder).unwrap();
+        assert!(super::read_open_directory(&stored).is_none());
+    }
     use super::*;
 
     #[test]
