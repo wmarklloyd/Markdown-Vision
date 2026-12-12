@@ -1,6 +1,6 @@
 use serde_json::{json, Value};
 use std::{collections::VecDeque, fs, io::Write, path::PathBuf, sync::Mutex};
-use tauri::State;
+use tauri::{Manager, State};
 
 #[derive(Default)]
 pub struct Documents {
@@ -230,14 +230,25 @@ fn save_dialog_filename(current: Option<&OpenDocument>, labels: &Option<Value>) 
 }
 
 #[tauri::command]
-pub async fn open_document(window: tauri::WebviewWindow, state: State<'_, Mutex<Documents>>, labels: Option<Value>) -> Result<Option<Value>, String> {
+pub async fn open_document(app: tauri::AppHandle, window: tauri::WebviewWindow, state: State<'_, Mutex<Documents>>, labels: Option<Value>) -> Result<Option<Value>, String> {
     let sequence = state.lock().map_err(|error| error.to_string())?.sequence;
-    let file = rfd::AsyncFileDialog::new()
+    let location_file = app.path().app_config_dir().ok().map(|dir| dir.join("last-open-directory"));
+    let mut dialog = rfd::AsyncFileDialog::new()
         .set_title(dialog_label(&labels, "open", "Open Markdown file"))
         .add_filter(dialog_label(&labels, "markdown", "Markdown files"), &["md", "markdown", "mdown", "mkd"])
-        .add_filter("JSON", &["json"])
-        .pick_file().await;
+        .add_filter("JSON", &["json"]);
+    if let Some(directory) = location_file.as_ref().and_then(|path| fs::read_to_string(path).ok()).map(PathBuf::from).filter(|path| path.is_dir()) {
+        dialog = dialog.set_directory(directory);
+    }
+    let file = dialog.pick_file().await;
     let Some(file) = file else { return Ok(None) };
+    if let (Some(location_file), Some(directory)) = (location_file, file.path().parent()) {
+        if let Some(parent) = location_file.parent() {
+            if fs::create_dir_all(parent).is_ok() {
+                let _ = fs::write(location_file, directory.to_string_lossy().as_bytes());
+            }
+        }
+    }
     let _ = window.eval("window.__markdownVisionDocumentSelected?.()");
     read_and_register(state.inner(), file.path().to_path_buf(), sequence).await
 }

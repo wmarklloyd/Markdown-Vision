@@ -412,6 +412,17 @@ void SetDocumentTitle(const std::wstring& path) {
 
 std::wstring PickDocument() {
     static std::wstring lastSelectedDirectory;
+#ifndef MARKDOWN_VISION_ISOLATED_TEST
+    if (lastSelectedDirectory.empty()) {
+        wchar_t stored[32768]{};
+        DWORD size = sizeof(stored);
+        if (RegGetValueW(HKEY_CURRENT_USER, L"Software\\Markdown Vision", L"LastOpenDirectory",
+            RRF_RT_REG_SZ, nullptr, stored, &size) == ERROR_SUCCESS) {
+            const DWORD attributes = GetFileAttributesW(stored);
+            if (attributes != INVALID_FILE_ATTRIBUTES && (attributes & FILE_ATTRIBUTE_DIRECTORY)) lastSelectedDirectory = stored;
+        }
+    }
+#endif
     ComPtr<IFileOpenDialog> dialog;
     if (FAILED(CoCreateInstance(CLSID_FileOpenDialog, nullptr, CLSCTX_INPROC_SERVER,
         IID_PPV_ARGS(&dialog)))) return {};
@@ -461,6 +472,16 @@ std::wstring PickDocument() {
     std::wstring selectedPath(path);
     CoTaskMemFree(path);
     lastSelectedDirectory = std::filesystem::path(selectedPath).parent_path().wstring();
+#ifndef MARKDOWN_VISION_ISOLATED_TEST
+    HKEY key = nullptr;
+    if (RegCreateKeyExW(HKEY_CURRENT_USER, L"Software\\Markdown Vision", 0, nullptr, 0, KEY_SET_VALUE,
+        nullptr, &key, nullptr) == ERROR_SUCCESS) {
+        RegSetValueExW(key, L"LastOpenDirectory", 0, REG_SZ,
+            reinterpret_cast<const BYTE*>(lastSelectedDirectory.c_str()),
+            static_cast<DWORD>((lastSelectedDirectory.size() + 1) * sizeof(wchar_t)));
+        RegCloseKey(key);
+    }
+#endif
     return selectedPath;
 }
 

@@ -2653,6 +2653,7 @@ async function run() {
       const lineWidth = code.getBoundingClientRect().width;
       pre.style.width = (lineWidth + parseFloat(getComputedStyle(pre).paddingLeft) + parseFloat(getComputedStyle(pre).paddingRight) + 4) + 'px';
       const near = { button: button.getBoundingClientRect().toJSON(), code: code.getBoundingClientRect().toJSON(), overflow: pre.scrollWidth > pre.clientWidth };
+      pre.style.minWidth = '0';
       pre.style.width = '160px';
       const before = button.getBoundingClientRect().toJSON();
       const codeTop = code.getBoundingClientRect().top;

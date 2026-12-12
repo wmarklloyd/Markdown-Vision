@@ -747,6 +747,7 @@
         case 'A': return '[' + value + '](' + node.getAttribute('href') + ')';
         case 'IMG': return '![' + escape(node.alt) + '](' + window.markdownVisionReader.imageMarkdownUrl(node.getAttribute('src')) + ')';
         case 'SUP': return '<sup>' + value + '</sup>';
+        case 'MARK': return '<mark>' + value + '</mark>';
         case 'SPAN': return node.classList.contains('markdown-spoiler')
           ? '<span class="markdown-spoiler">' + value + '</span>' : value;
         case 'VIDEO': return '<video controls src="' + escapeMediaAttribute(node.getAttribute('src') || '') + '"></video>';
@@ -4477,6 +4478,7 @@
 
   const commands = {
     superscript: () => sourceHtmlMark('<sup>', '</sup>'),
+    highlight: () => sourceHtmlMark('<mark>', '</mark>'),
     spoiler: () => sourceHtmlMark('<span class="markdown-spoiler">', '</span>'),
     video: () => insertVideo(),
     table: () => {
@@ -4504,7 +4506,7 @@
   };
   const visualBlocksByCommand = { heading: 'h1,h2,h3,h4,h5,h6', quote: 'blockquote', codeblock: 'pre' };
   const visualMarks = { bold: 'b,strong', italic: 'i,em', strike: 's,del,strike', code: 'code', link: 'a',
-    superscript: 'sup:not(.footnote-ref)', spoiler: 'span.markdown-spoiler' };
+    superscript: 'sup:not(.footnote-ref)', highlight: 'mark', spoiler: 'span.markdown-spoiler' };
   const visualListTypes = { list: 'ul', ordered: 'ol' };
   const removeLinkAction = 'remove';
 
@@ -4819,7 +4821,7 @@
           const part = node.splitText(at);
           part.splitText(until - at);
           const mark = document.createElement(({ bold: 'strong', italic: 'em', strike: 'del', code: 'code',
-            superscript: 'sup', spoiler: 'span' })[command]);
+            superscript: 'sup', highlight: 'mark', spoiler: 'span' })[command]);
           if (command === 'spoiler') mark.className = 'markdown-spoiler';
           part.replaceWith(mark);
           mark.append(part);

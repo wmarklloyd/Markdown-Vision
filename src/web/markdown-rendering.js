@@ -4,6 +4,34 @@
     return value.replace(/[&<>"']/g, (char) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#039;' })[char]);
   }
 
+  function configureGfmLinks(parser) {
+    parser.linkify.set({ fuzzyLink: true });
+    parser.core.ruler.after('linkify', 'gfm_fuzzy_links', (state) => {
+      for (const token of state.tokens) {
+        if (token.type !== 'inline' || !token.children) continue;
+        const children = token.children;
+        for (let i = children.length - 3; i >= 0; i--) {
+          const open = children[i], label = children[i + 1], close = children[i + 2];
+          if (open.type !== 'link_open' || open.markup !== 'linkify' || label.type !== 'text'
+              || close.type !== 'link_close') continue;
+          const href = open.attrGet('href') || '';
+          if (href.startsWith('http://') && !/^https?:\/\//i.test(label.content)
+              && !/^www\./i.test(label.content)) children.splice(i, 3, label);
+        }
+      }
+    });
+  }
+
+  function filterGfmHtml(tokens) {
+    const disallowed = /<(?=\/?(?:title|textarea|style|xmp|noembed|noframes|script|plaintext)(?=[\t\n\f\r />]))/gi;
+    for (const token of tokens) {
+      if (token.type === 'html_inline' || token.type === 'html_block') {
+        token.content = token.content.replace(disallowed, '&lt;');
+      }
+      if (token.children) filterGfmHtml(token.children);
+    }
+  }
+
   function readListItem(line) {
     const item = line.match(/^([ \t]*)([-+*]|\d+[.)])([ \t]+)(?:(\[[ xX]\])([ \t]+|$))?(.*)$/);
     if (!item) return null;
@@ -25,6 +53,7 @@
   }
 
   function decorateMarkdown(tokens, lines, locale, taskLabel) {
+    filterGfmHtml(tokens);
     const aliases = new Map();
     const usedIds = new Set();
     const nextSuffix = new Map();
@@ -66,16 +95,16 @@
       }
 
       if (token.type !== 'list_item_open' || !token.map) continue;
-      const item = readListItem(lines[token.map[0]] || '');
       const inline = tokens[index + 2];
       const text = inline?.children?.[0];
-      if (!item?.task || tokens[index + 1]?.type !== 'paragraph_open' || text?.type !== 'text'
-          || !text.content.startsWith(item.task)) continue;
+      const task = inline?.content.match(/^\[([ xX])\](?=[ \t\n]|$)/);
+      if (!task || tokens[index + 1]?.type !== 'paragraph_open' || text?.type !== 'text'
+          || !text.content.startsWith(task[0])) continue;
       token.attrJoin('class', 'markdown-task');
-      text.content = text.content.slice(item.task.length).trimStart();
+      text.content = text.content.slice(task[0].length).replace(/^[ \t]+/, '');
       const checkbox = Object.assign(new token.constructor('html_inline', '', 0), {
         content: `<input type="checkbox" lang="${escapeHtml(locale)}" aria-label="${escapeHtml(taskLabel)}" disabled`
-          + (item.task === '[ ]' ? '' : ' checked') + '> '
+          + (task[1] === ' ' ? '' : ' checked') + '> '
       });
       inline.children.unshift(checkbox);
     }
@@ -94,5 +123,5 @@
     return true;
   }
 
-  root.markdownVisionRendering = { readListItem, renderFence, decorateMarkdown, usesBatchedMarkdown };
+  root.markdownVisionRendering = { readListItem, renderFence, decorateMarkdown, usesBatchedMarkdown, configureGfmLinks };
 })(typeof self === 'undefined' ? globalThis : self);

@@ -635,12 +635,19 @@ kbd { background: var(--surface); border: 1px solid var(--faint); border-radius:
 @media (max-width: 400px) {
   .toolbar > button:not(.editor-toggle), .about-menu { margin-inline-start: 1px; }
   .toolbar > .icon-button, .toolbar > .theme-button, .about-menu summary { width: 25px; height: 36px; }
+  body.is-editing .toolbar > .icon-button, body.is-editing .toolbar > .theme-button, body.is-editing .about-menu summary { width: 25px; }
   body.is-editing .topbar { height: 104px; }
   body.is-editing .toolbar { flex-wrap: wrap; justify-content: flex-end; align-content: center; }
   body.is-editing .editor-views { flex: 0 0 100%; }
   body.is-editing .editor-workspace { top: 104px; }
   body.is-editing :is(.search-panel, .settings, .about-panel) { top: 96px; }
   body.is-editing :is(.search-panel, .settings, .about-panel) { max-height: calc(100vh - 96px); overflow-y: auto; }
+}
+
+@media (max-width: 300px) {
+  body.is-editing .topbar { height: 140px; }
+  body.is-editing .editor-workspace { top: 140px; }
+  body.is-editing :is(.search-panel, .settings, .about-panel) { top: 132px; max-height: calc(100vh - 132px); }
 }
 
 @media (max-width: 235px) {

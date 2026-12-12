@@ -133,6 +133,15 @@ public partial class MainWindow : Window
 
     private DocumentData? OpenDocument(JsonElement labels)
     {
+        var locationPath = Path.Combine(Path.GetDirectoryName(PreferencesPath)!, "last-open-directory");
+        string? directory = null;
+        try
+        {
+            var saved = File.ReadAllText(locationPath);
+            if (Directory.Exists(saved)) directory = saved;
+        }
+        catch (IOException) { }
+        catch (UnauthorizedAccessException) { }
         var markdown = FileDialogLabel(labels, "markdown", "Markdown files");
         var text = FileDialogLabel(labels, "text", "Text files");
         var dialog = new OpenFileDialog
@@ -140,9 +149,18 @@ public partial class MainWindow : Window
             Title = FileDialogLabel(labels, "open", "Open Markdown file"),
             Filter = $"{markdown} (*.md;*.markdown;*.mdown;*.mkd)|*.md;*.markdown;*.mdown;*.mkd|JSON (*.json)|*.json|{text} (*.txt)|*.txt",
             CheckFileExists = true,
+            InitialDirectory = directory,
             Multiselect = false
         };
-        return dialog.ShowDialog(this) == true ? ReadDocument(dialog.FileName) : null;
+        if (dialog.ShowDialog(this) != true) return null;
+        try
+        {
+            Directory.CreateDirectory(Path.GetDirectoryName(locationPath)!);
+            File.WriteAllText(locationPath, Path.GetDirectoryName(dialog.FileName)!);
+        }
+        catch (IOException) { }
+        catch (UnauthorizedAccessException) { }
+        return ReadDocument(dialog.FileName);
     }
 
     private static DocumentData ReadDocument(string filePath)

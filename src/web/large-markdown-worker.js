@@ -3,6 +3,7 @@ importScripts('vendor/markdown-it.js', 'vendor/markdown-it-footnote.js', 'vendor
 const { renderFence, decorateMarkdown } = self.markdownVisionRendering;
 
 const parser = self.markdownit({ html: true, linkify: true, maxNesting: 100 }).use(self.markdownitFootnote);
+self.markdownVisionRendering.configureGfmLinks(parser);
 parser.renderer.rules.softbreak = () => ' ';
 const escapeHtml = (value) => value.replace(/[&<>"']/g, (character) => ({
   '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#039;'

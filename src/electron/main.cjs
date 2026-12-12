@@ -174,8 +174,15 @@ ipcMain.handle('document:open', async (event, labels) => {
     const text = labels?.[key];
     return typeof text === 'string' && text.trim() && !/[\u0000-\u001f\u007f]/.test(text) ? text : fallback;
   };
+  const locationPath = path.join(app.getPath('appData'), 'Markdown Vision', 'last-open-directory');
+  let defaultPath;
+  try {
+    const directory = fs.readFileSync(locationPath, 'utf8');
+    if (fs.statSync(directory).isDirectory()) defaultPath = directory;
+  } catch { /* Use the platform default when no saved folder is available. */ }
   const result = await dialog.showOpenDialog(targetWindow, {
     title: label('open', 'Open Markdown file'),
+    defaultPath,
     properties: ['openFile'],
     filters: [
       { name: label('markdown', 'Markdown files'), extensions: ['md', 'markdown', 'mdown', 'mkd'] },
@@ -184,6 +191,10 @@ ipcMain.handle('document:open', async (event, labels) => {
     ]
   });
   if (result.canceled) return null;
+  try {
+    fs.mkdirSync(path.dirname(locationPath), { recursive: true });
+    fs.writeFileSync(locationPath, path.dirname(result.filePaths[0]), 'utf8');
+  } catch { /* A folder preference should not prevent opening a document. */ }
   const document = readDocument(result.filePaths[0]);
   targetWindow?.setTitle(getDocumentTitle(document.name));
   return document;
