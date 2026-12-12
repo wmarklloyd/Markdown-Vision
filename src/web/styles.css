@@ -250,6 +250,11 @@ body.is-editing .toolbar { width: 100%; }
   padding-inline-end: 16px;
 }
 .code-field { display: block; position: relative; direction: ltr; text-align: left; }
+.code-width-mirror {
+  display: block; inline-size: max-content; max-inline-size: 100%; block-size: 0;
+  overflow: hidden; visibility: hidden; white-space: pre; tab-size: inherit;
+  font: inherit; font-size: .82em; font-variant-ligatures: none; padding-inline-end: 16px;
+}
 .code-field .visual-code-editor, .code-color-mirror { font-variant-ligatures: none; }
 .code-color-mirror {
   position: absolute; inset: 0; overflow: hidden; pointer-events: none; visibility: hidden;
@@ -543,6 +548,25 @@ kbd { background: var(--surface); border: 1px solid var(--faint); border-radius:
   margin-inline: calc((100% - max(0px, calc(100cqw - 2 * var(--reading-gutter) - 14px))) / 2);
 }
 .markdown-table-scroll > table { margin-block: 0; margin-inline: auto; }
+
+.reader-shell :is(.markdown-body, .large-markdown-section) > pre {
+  --code-available-width: 100cqw;
+}
+.editor-preview-content > :is(pre, .visual-protected-block:has(> pre)) {
+  --code-available-width: max(0px, calc(100cqw - 2 * var(--reading-gutter) - 14px));
+}
+@media screen {
+  .reader-shell :is(.markdown-body, .large-markdown-section) > pre,
+  .editor-preview-content > :is(pre, .visual-protected-block:has(> pre)) {
+    inline-size: max-content;
+    min-inline-size: min(100%, var(--code-available-width));
+    max-inline-size: var(--code-available-width);
+    justify-self: unsafe center;
+  }
+  .editor-preview-content > :is(pre, .visual-protected-block:has(> pre)) {
+    margin-inline: min(0px, calc((100% - var(--code-available-width)) / 2));
+  }
+}
 /* Explicit scrollbar dimensions give scrollbars their own tracks in the desktop webviews. */
 :is(.reader-shell, .editor-preview-content, .editor-pane textarea, .visual-edit-dialog textarea, .markdown-body pre, .markdown-table-scroll)::-webkit-scrollbar {
   width: 14px;
@@ -629,3 +653,8 @@ kbd { background: var(--surface); border: 1px solid var(--faint); border-radius:
 }
 
 @media (prefers-reduced-motion: reduce) { *, *::before, *::after { scroll-behavior: auto !important; transition: none !important; } }
+.markdown-body video, .markdown-body iframe.youtube-embed { display: block; max-width: 100%; border-radius: 5px; }
+.markdown-body iframe.youtube-embed { width: 100%; min-height: 200px; aspect-ratio: 16 / 9; border: 0; }
+.markdown-body:not([contenteditable="true"]) .markdown-spoiler { border-radius: 3px; background: var(--text); color: transparent; cursor: pointer; }
+.markdown-body:not([contenteditable="true"]) .markdown-spoiler.revealed,
+.markdown-body[contenteditable="true"] .markdown-spoiler { background: var(--code-bg); color: inherit; }

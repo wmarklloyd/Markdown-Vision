@@ -4,11 +4,11 @@ Markdown Vision is a high performance Markdown reader and editor for Windows, Li
 
 ## Download for Windows
 
-**Current Windows version: v2.8.80**
+**Current Windows version: v2.8.81**
 
-**[Windows installer — Intel/AMD x64 (.exe)](https://github.com/wmarklloyd/Markdown-Vision/releases/download/v2.8.80/Markdown-Vision-Native-Setup-2.8.80-Intel-AMD-x64.exe)** · **[Windows installer — ARM64 (.exe)](https://github.com/wmarklloyd/Markdown-Vision/releases/download/v2.8.80/Markdown-Vision-Native-Setup-2.8.80-Windows-ARM64.exe)**
+**[Windows installer — Intel/AMD x64 (.exe)](https://github.com/wmarklloyd/Markdown-Vision/releases/download/v2.8.81/Markdown-Vision-Native-Setup-2.8.81-Intel-AMD-x64.exe)** · **[Windows installer — ARM64 (.exe)](https://github.com/wmarklloyd/Markdown-Vision/releases/download/v2.8.81/Markdown-Vision-Native-Setup-2.8.81-Windows-ARM64.exe)**
 
-Portable ZIPs: [Windows x64](https://github.com/wmarklloyd/Markdown-Vision/releases/download/v2.8.80/MarkdownVision-Native-Editor-2.8.80-win-x64.zip) · [Windows ARM64](https://github.com/wmarklloyd/Markdown-Vision/releases/download/v2.8.80/MarkdownVision-Native-Editor-2.8.80-win-arm64.zip)
+Portable ZIPs: [Windows x64](https://github.com/wmarklloyd/Markdown-Vision/releases/download/v2.8.81/MarkdownVision-Native-Editor-2.8.81-win-x64.zip) · [Windows ARM64](https://github.com/wmarklloyd/Markdown-Vision/releases/download/v2.8.81/MarkdownVision-Native-Editor-2.8.81-win-arm64.zip)
 
 ## Linux downloads (v2.8.80)
 
@@ -27,7 +27,7 @@ Download the universal macOS disk image. This build is unsigned, so macOS may as
 
 - [macOS universal DMG](https://github.com/wmarklloyd/Markdown-Vision/releases/download/v2.8.80/Markdown-Vision-2.8.80-macos-universal.dmg)
 
-SHA-256 checksums for all 13 packages: [SHA256SUMS-2.8.80.txt](https://github.com/wmarklloyd/Markdown-Vision/releases/download/v2.8.80/SHA256SUMS-2.8.80.txt).
+SHA-256 checksums for the four Windows v2.8.81 packages: [SHA256SUMS-2.8.81.txt](https://github.com/wmarklloyd/Markdown-Vision/releases/download/v2.8.81/SHA256SUMS-2.8.81.txt).
 
 ## Reading and editing
 

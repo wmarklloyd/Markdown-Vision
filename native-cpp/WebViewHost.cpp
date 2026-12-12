@@ -1136,11 +1136,28 @@ void InitializeWebView() {
                             controller->get_CoreWebView2(&g_webView);
                             g_webView->AddWebResourceRequestedFilter(L"https://markdownvision-images.invalid/*",
                                 COREWEBVIEW2_WEB_RESOURCE_CONTEXT_IMAGE);
+                            ComPtr<ICoreWebView2_22> frameResources;
+                            if (SUCCEEDED(g_webView.As(&frameResources))) {
+                                frameResources->AddWebResourceRequestedFilterWithRequestSourceKinds(
+                                    L"https://www.youtube-nocookie.com/embed/*", COREWEBVIEW2_WEB_RESOURCE_CONTEXT_DOCUMENT,
+                                    COREWEBVIEW2_WEB_RESOURCE_REQUEST_SOURCE_KINDS_DOCUMENT);
+                            }
                             EventRegistrationToken imageToken{};
                             g_webView->add_WebResourceRequested(
                                 Callback<ICoreWebView2WebResourceRequestedEventHandler>(
                                     [](ICoreWebView2*, ICoreWebView2WebResourceRequestedEventArgs* args) -> HRESULT {
-                                        ServeDocumentImage(args);
+                                        COREWEBVIEW2_WEB_RESOURCE_CONTEXT context{};
+                                        args->get_ResourceContext(&context);
+                                        if (context == COREWEBVIEW2_WEB_RESOURCE_CONTEXT_IMAGE) {
+                                            ServeDocumentImage(args);
+                                        } else if (context == COREWEBVIEW2_WEB_RESOURCE_CONTEXT_DOCUMENT) {
+                                            ComPtr<ICoreWebView2WebResourceRequest> request;
+                                            ComPtr<ICoreWebView2HttpRequestHeaders> headers;
+                                            if (SUCCEEDED(args->get_Request(&request)) && request
+                                                && SUCCEEDED(request->get_Headers(&headers)) && headers) {
+                                                headers->SetHeader(L"Referer", L"https://com.markdownvision.desktop/");
+                                            }
+                                        }
                                         return S_OK;
                                     }).Get(), &imageToken);
                             ResizeWebView();
@@ -1158,6 +1175,7 @@ void InitializeWebView() {
 
                             const wchar_t* bridge = LR"JS(
 (() => {
+  if (window.top !== window) return;
   let nextId = 1;
   const pending = new Map();
   chrome.webview.addEventListener('message', ({ data }) => {

@@ -389,6 +389,12 @@ Each JSON array contains the language name, the language label, the restart noti
 | `edit_linked_image_2f9456` | Edit linked image | `src/web/editor-ui.js:2061` | Action for editing an image that is embedded by a Markdown URL. |
 | `edit_image_d9d12b` | Edit image | `src/web/editor-ui.js:2061` | Action for editing the Markdown image syntax and its alternative text. |
 | `insert_picture_draft` | Insert picture | `src/web/index.html:29` | Toolbar command to insert a picture. |
+| `superscript_formatting` | Superscript | `src/web/index.html:20` | Markdown formatting toolbar label. |
+| `spoiler_formatting` | Spoiler | `src/web/index.html:25` | Markdown formatting toolbar label. |
+| `insert_video_formatting` | Insert video | `src/web/index.html:32` | Markdown formatting toolbar label. |
+| `video_url_formatting` | Video URL | `src/web/editor-ui.js:4425` | Video insertion or playback text. |
+| `invalid_video_url_formatting` | Invalid video URL. | `src/web/editor-ui.js:4428` | Video insertion or playback text. |
+| `watch_on_youtube_formatting` | Watch on YouTube | `src/web/editor-ui.js:4434` | Video insertion or playback text. |
 | `edit_link_94026c` | Edit link | `src/web/editor-ui.js:2061` | Action for editing a Markdown link’s visible text or destination URL. |
 | `enter_text_without_a_closing_bracket_0e7315` | Enter text without a closing bracket. | `src/web/editor-ui.js:2062` | Prompt for link text; the editor adds the Markdown closing bracket automatically, so users should not type one. |
 | `enter_an_http_or_https_url_without_spaces_or_parenthese_0f4abf` | Enter an HTTP or HTTPS URL without spaces or parentheses. | `src/web/editor-ui.js:2066` | Validation hint for a link or image address. Preserve HTTP and HTTPS and do not add spaces or parentheses. |
@@ -736,6 +742,12 @@ Arabic
 | `edit_linked_image_2f9456` | تحرير الصورة المرتبطة |
 | `edit_image_d9d12b` | تحرير الصورة |
 | `insert_picture_draft` | إدراج صورة |
+| `superscript_formatting` | مرتفع |
+| `spoiler_formatting` | نص مخفي |
+| `insert_video_formatting` | إدراج فيديو |
+| `video_url_formatting` | عنوان URL للفيديو |
+| `invalid_video_url_formatting` | عنوان URL للفيديو غير صالح. |
+| `watch_on_youtube_formatting` | المشاهدة على YouTube |
 | `edit_link_94026c` | تعديل الرابط |
 | `enter_text_without_a_closing_bracket_0e7315` | أدخل نصًا بدون قوس إغلاق. |
 | `enter_an_http_or_https_url_without_spaces_or_parenthese_0f4abf` | أدخل عنوان URL HTTP أو HTTPS بدون مسافات أو أقواس. |
@@ -1083,6 +1095,12 @@ Chinese (Simplified)
 | `edit_linked_image_2f9456` | 编辑链接图像 |
 | `edit_image_d9d12b` | 编辑图像 |
 | `insert_picture_draft` | 插入图片 |
+| `superscript_formatting` | 上标 |
+| `spoiler_formatting` | 隐藏文本 |
+| `insert_video_formatting` | 插入视频 |
+| `video_url_formatting` | 视频 URL |
+| `invalid_video_url_formatting` | 视频 URL 无效。 |
+| `watch_on_youtube_formatting` | 在 YouTube 上观看 |
 | `edit_link_94026c` | 编辑链接 |
 | `enter_text_without_a_closing_bracket_0e7315` | 输入不带右括号的文本。 |
 | `enter_an_http_or_https_url_without_spaces_or_parenthese_0f4abf` | 输入不带空格或括号的 HTTP 或 HTTPS URL。 |
@@ -1430,6 +1448,12 @@ Chinese (Traditional)
 | `edit_linked_image_2f9456` | 編輯連結圖像 |
 | `edit_image_d9d12b` | 編輯影像 |
 | `insert_picture_draft` | 插入圖片 |
+| `superscript_formatting` | 上標 |
+| `spoiler_formatting` | 隱藏文字 |
+| `insert_video_formatting` | 插入影片 |
+| `video_url_formatting` | 影片 URL |
+| `invalid_video_url_formatting` | 影片 URL 無效。 |
+| `watch_on_youtube_formatting` | 在 YouTube 上觀看 |
 | `edit_link_94026c` | 編輯連結 |
 | `enter_text_without_a_closing_bracket_0e7315` | 輸入不帶右括號的文字。 |
 | `enter_an_http_or_https_url_without_spaces_or_parenthese_0f4abf` | 輸入不含空格或括號的 HTTP 或 HTTPS URL。 |
@@ -1777,6 +1801,12 @@ Czech
 | `edit_linked_image_2f9456` | Upravit propojený obrázek |
 | `edit_image_d9d12b` | Upravit obrázek |
 | `insert_picture_draft` | Vložit obrázek |
+| `superscript_formatting` | Horní index |
+| `spoiler_formatting` | Skrytý text |
+| `insert_video_formatting` | Vložit video |
+| `video_url_formatting` | Adresa URL videa |
+| `invalid_video_url_formatting` | Neplatná adresa URL videa. |
+| `watch_on_youtube_formatting` | Přehrát na YouTube |
 | `edit_link_94026c` | Upravit odkaz |
 | `enter_text_without_a_closing_bracket_0e7315` | Zadejte text bez uzavírací závorky. |
 | `enter_an_http_or_https_url_without_spaces_or_parenthese_0f4abf` | Zadejte adresu URL HTTP nebo HTTPS bez mezer nebo závorek. |
@@ -2124,6 +2154,12 @@ Dutch
 | `edit_linked_image_2f9456` | Gekoppelde afbeelding bewerken |
 | `edit_image_d9d12b` | Afbeelding bewerken |
 | `insert_picture_draft` | Afbeelding invoegen |
+| `superscript_formatting` | Superschrift |
+| `spoiler_formatting` | Verborgen tekst |
+| `insert_video_formatting` | Video invoegen |
+| `video_url_formatting` | Video-URL |
+| `invalid_video_url_formatting` | Ongeldige video-URL. |
+| `watch_on_youtube_formatting` | Bekijken op YouTube |
 | `edit_link_94026c` | Link bewerken |
 | `enter_text_without_a_closing_bracket_0e7315` | Voer tekst in zonder haakje sluiten. |
 | `enter_an_http_or_https_url_without_spaces_or_parenthese_0f4abf` | Voer een HTTP- of HTTPS-URL in zonder spaties of haakjes. |
@@ -2471,6 +2507,12 @@ French
 | `edit_linked_image_2f9456` | Modifier l’image liée |
 | `edit_image_d9d12b` | Modifier l’image |
 | `insert_picture_draft` | Insérer une image |
+| `superscript_formatting` | Exposant |
+| `spoiler_formatting` | Texte masqué |
+| `insert_video_formatting` | Insérer une vidéo |
+| `video_url_formatting` | URL de la vidéo |
+| `invalid_video_url_formatting` | URL de vidéo non valide. |
+| `watch_on_youtube_formatting` | Regarder sur YouTube |
 | `edit_link_94026c` | Modifier le lien |
 | `enter_text_without_a_closing_bracket_0e7315` | Saisissez le texte sans crochet fermant. |
 | `enter_an_http_or_https_url_without_spaces_or_parenthese_0f4abf` | Saisissez une URL HTTP ou HTTPS sans espaces ni parenthèses. |
@@ -2818,6 +2860,12 @@ German
 | `edit_linked_image_2f9456` | Verlinktes Bild bearbeiten |
 | `edit_image_d9d12b` | Bild bearbeiten |
 | `insert_picture_draft` | Bild einfügen |
+| `superscript_formatting` | Hochgestellt |
+| `spoiler_formatting` | Verborgener Text |
+| `insert_video_formatting` | Video einfügen |
+| `video_url_formatting` | Video-URL |
+| `invalid_video_url_formatting` | Ungültige Video-URL. |
+| `watch_on_youtube_formatting` | Auf YouTube ansehen |
 | `edit_link_94026c` | Link bearbeiten |
 | `enter_text_without_a_closing_bracket_0e7315` | Geben Sie Text ohne schließende Klammer ein. |
 | `enter_an_http_or_https_url_without_spaces_or_parenthese_0f4abf` | Geben Sie eine HTTP- oder HTTPS-URL ohne Leerzeichen oder Klammern ein. |
@@ -3165,6 +3213,12 @@ Hindi
 | `edit_linked_image_2f9456` | लिंक की गई छवि संपादित करें |
 | `edit_image_d9d12b` | छवि संपादित करें |
 | `insert_picture_draft` | चित्र सम्मिलित करें |
+| `superscript_formatting` | अधिलेख |
+| `spoiler_formatting` | छिपा पाठ |
+| `insert_video_formatting` | वीडियो डालें |
+| `video_url_formatting` | वीडियो का URL |
+| `invalid_video_url_formatting` | वीडियो का URL अमान्य है। |
+| `watch_on_youtube_formatting` | YouTube पर देखें |
 | `edit_link_94026c` | लिंक संपादित करें |
 | `enter_text_without_a_closing_bracket_0e7315` | समापन कोष्ठक के बिना पाठ दर्ज करें। |
 | `enter_an_http_or_https_url_without_spaces_or_parenthese_0f4abf` | रिक्त स्थान या कोष्ठक के बिना HTTP या HTTPS URL दर्ज करें। |
@@ -3512,6 +3566,12 @@ Indonesian
 | `edit_linked_image_2f9456` | Sunting gambar tertaut |
 | `edit_image_d9d12b` | Sunting gambar |
 | `insert_picture_draft` | Sisipkan gambar |
+| `superscript_formatting` | Teks pangkat |
+| `spoiler_formatting` | Teks tersembunyi |
+| `insert_video_formatting` | Sisipkan video |
+| `video_url_formatting` | URL video |
+| `invalid_video_url_formatting` | URL video tidak valid. |
+| `watch_on_youtube_formatting` | Tonton di YouTube |
 | `edit_link_94026c` | Sunting tautan |
 | `enter_text_without_a_closing_bracket_0e7315` | Masukkan teks tanpa tanda kurung tutup. |
 | `enter_an_http_or_https_url_without_spaces_or_parenthese_0f4abf` | Masukkan URL HTTP atau HTTPS tanpa spasi atau tanda kurung. |
@@ -3859,6 +3919,12 @@ Italian
 | `edit_linked_image_2f9456` | Modifica l'immagine collegata |
 | `edit_image_d9d12b` | Modifica immagine |
 | `insert_picture_draft` | Inserisci immagine |
+| `superscript_formatting` | Apice |
+| `spoiler_formatting` | Testo nascosto |
+| `insert_video_formatting` | Inserisci video |
+| `video_url_formatting` | URL del video |
+| `invalid_video_url_formatting` | URL del video non valido. |
+| `watch_on_youtube_formatting` | Guarda su YouTube |
 | `edit_link_94026c` | Modifica collegamento |
 | `enter_text_without_a_closing_bracket_0e7315` | Inserisci il testo senza parentesi di chiusura. |
 | `enter_an_http_or_https_url_without_spaces_or_parenthese_0f4abf` | Inserisci un URL HTTP o HTTPS senza spazi o parentesi. |
@@ -4206,6 +4272,12 @@ Japanese
 | `edit_linked_image_2f9456` | リンクされた画像を編集する |
 | `edit_image_d9d12b` | 画像の編集 |
 | `insert_picture_draft` | 画像を挿入 |
+| `superscript_formatting` | 上付き文字 |
+| `spoiler_formatting` | 隠しテキスト |
+| `insert_video_formatting` | 動画を挿入 |
+| `video_url_formatting` | 動画の URL |
+| `invalid_video_url_formatting` | 動画の URL が無効です。 |
+| `watch_on_youtube_formatting` | YouTube で見る |
 | `edit_link_94026c` | リンクを編集 |
 | `enter_text_without_a_closing_bracket_0e7315` | 右括弧を付けずにテキストを入力します。 |
 | `enter_an_http_or_https_url_without_spaces_or_parenthese_0f4abf` | HTTP または HTTPS URL をスペースや括弧なしで入力します。 |
@@ -4553,6 +4625,12 @@ Korean
 | `edit_linked_image_2f9456` | 연결된 이미지 편집 |
 | `edit_image_d9d12b` | 이미지 편집 |
 | `insert_picture_draft` | 그림 삽입 |
+| `superscript_formatting` | 위 첨자 |
+| `spoiler_formatting` | 숨긴 텍스트 |
+| `insert_video_formatting` | 동영상 삽입 |
+| `video_url_formatting` | 동영상 URL |
+| `invalid_video_url_formatting` | 잘못된 동영상 URL입니다. |
+| `watch_on_youtube_formatting` | YouTube에서 보기 |
 | `edit_link_94026c` | 링크 수정 |
 | `enter_text_without_a_closing_bracket_0e7315` | 닫는 괄호 없이 텍스트를 입력하세요. |
 | `enter_an_http_or_https_url_without_spaces_or_parenthese_0f4abf` | 공백이나 괄호 없이 HTTP 또는 HTTPS URL을 입력하세요. |
@@ -4900,6 +4978,12 @@ Polish
 | `edit_linked_image_2f9456` | Edytuj połączony obraz |
 | `edit_image_d9d12b` | Edytuj obraz |
 | `insert_picture_draft` | Wstaw obraz |
+| `superscript_formatting` | Indeks górny |
+| `spoiler_formatting` | Ukryty tekst |
+| `insert_video_formatting` | Wstaw film |
+| `video_url_formatting` | Adres URL filmu |
+| `invalid_video_url_formatting` | Nieprawidłowy adres URL filmu. |
+| `watch_on_youtube_formatting` | Obejrzyj w YouTube |
 | `edit_link_94026c` | Edytuj link |
 | `enter_text_without_a_closing_bracket_0e7315` | Wprowadź tekst bez nawiasu zamykającego. |
 | `enter_an_http_or_https_url_without_spaces_or_parenthese_0f4abf` | Wprowadź adres URL HTTP lub HTTPS bez spacji i nawiasów. |
@@ -5247,6 +5331,12 @@ Portuguese (Brazil)
 | `edit_linked_image_2f9456` | Editar imagem vinculada |
 | `edit_image_d9d12b` | Editar imagem |
 | `insert_picture_draft` | Inserir imagem |
+| `superscript_formatting` | Sobrescrito |
+| `spoiler_formatting` | Texto oculto |
+| `insert_video_formatting` | Inserir vídeo |
+| `video_url_formatting` | URL do vídeo |
+| `invalid_video_url_formatting` | URL do vídeo inválido. |
+| `watch_on_youtube_formatting` | Assistir no YouTube |
 | `edit_link_94026c` | Editar link |
 | `enter_text_without_a_closing_bracket_0e7315` | Insira o texto sem colchete de fechamento. |
 | `enter_an_http_or_https_url_without_spaces_or_parenthese_0f4abf` | Insira um URL HTTP ou HTTPS sem espaços ou parênteses. |
@@ -5594,6 +5684,12 @@ Russian
 | `edit_linked_image_2f9456` | Изменить связанное изображение |
 | `edit_image_d9d12b` | Редактировать изображение |
 | `insert_picture_draft` | Вставить изображение |
+| `superscript_formatting` | Надстрочный текст |
+| `spoiler_formatting` | Скрытый текст |
+| `insert_video_formatting` | Вставить видео |
+| `video_url_formatting` | URL видео |
+| `invalid_video_url_formatting` | Недопустимый URL видео. |
+| `watch_on_youtube_formatting` | Смотреть на YouTube |
 | `edit_link_94026c` | Изменить ссылку |
 | `enter_text_without_a_closing_bracket_0e7315` | Введите текст без закрывающей скобки. |
 | `enter_an_http_or_https_url_without_spaces_or_parenthese_0f4abf` | Введите URL-адрес HTTP или HTTPS без пробелов и круглых скобок. |
@@ -5941,6 +6037,12 @@ Spanish
 | `edit_linked_image_2f9456` | Editar imagen vinculada |
 | `edit_image_d9d12b` | Editar imagen |
 | `insert_picture_draft` | Insertar imagen |
+| `superscript_formatting` | Superíndice |
+| `spoiler_formatting` | Texto oculto |
+| `insert_video_formatting` | Insertar vídeo |
+| `video_url_formatting` | URL del vídeo |
+| `invalid_video_url_formatting` | La URL del vídeo no es válida. |
+| `watch_on_youtube_formatting` | Ver en YouTube |
 | `edit_link_94026c` | Editar enlace |
 | `enter_text_without_a_closing_bracket_0e7315` | Escriba texto sin corchetes de cierre. |
 | `enter_an_http_or_https_url_without_spaces_or_parenthese_0f4abf` | Escriba una URL HTTP o HTTPS sin espacios ni paréntesis. |
@@ -6288,6 +6390,12 @@ Swedish
 | `edit_linked_image_2f9456` | Redigera länkad bild |
 | `edit_image_d9d12b` | Redigera bild |
 | `insert_picture_draft` | Infoga bild |
+| `superscript_formatting` | Upphöjd text |
+| `spoiler_formatting` | Dold text |
+| `insert_video_formatting` | Infoga video |
+| `video_url_formatting` | Videons URL |
+| `invalid_video_url_formatting` | Ogiltig video-URL. |
+| `watch_on_youtube_formatting` | Titta på YouTube |
 | `edit_link_94026c` | Redigera länk |
 | `enter_text_without_a_closing_bracket_0e7315` | Skriv in text utan avslutande parentes. |
 | `enter_an_http_or_https_url_without_spaces_or_parenthese_0f4abf` | Ange en HTTP- eller HTTPS-URL utan mellanslag eller parentes. |
@@ -6635,6 +6743,12 @@ Thai
 | `edit_linked_image_2f9456` | แก้ไขภาพที่เชื่อมโยง |
 | `edit_image_d9d12b` | แก้ไขภาพ |
 | `insert_picture_draft` | แทรกรูปภาพ |
+| `superscript_formatting` | ตัวยก |
+| `spoiler_formatting` | ข้อความซ่อน |
+| `insert_video_formatting` | แทรกวิดีโอ |
+| `video_url_formatting` | URL ของวิดีโอ |
+| `invalid_video_url_formatting` | URL ของวิดีโอไม่ถูกต้อง |
+| `watch_on_youtube_formatting` | ดูบน YouTube |
 | `edit_link_94026c` | แก้ไขลิงค์ |
 | `enter_text_without_a_closing_bracket_0e7315` | ป้อนข้อความโดยไม่มีวงเล็บปิด |
 | `enter_an_http_or_https_url_without_spaces_or_parenthese_0f4abf` | ป้อน HTTP หรือ HTTPS URL โดยไม่ต้องเว้นวรรคหรือวงเล็บ |
@@ -6982,6 +7096,12 @@ Turkish
 | `edit_linked_image_2f9456` | Bağlantılı resmi düzenle |
 | `edit_image_d9d12b` | Resmi düzenle |
 | `insert_picture_draft` | Resim ekle |
+| `superscript_formatting` | Üst simge |
+| `spoiler_formatting` | Gizli metin |
+| `insert_video_formatting` | Video ekle |
+| `video_url_formatting` | Video adresi |
+| `invalid_video_url_formatting` | Geçersiz video adresi. |
+| `watch_on_youtube_formatting` | YouTube’da izle |
 | `edit_link_94026c` | Bağlantıyı düzenle |
 | `enter_text_without_a_closing_bracket_0e7315` | Metni kapanış parantezi olmadan girin. |
 | `enter_an_http_or_https_url_without_spaces_or_parenthese_0f4abf` | Boşluk veya parantez olmadan bir HTTP veya HTTPS URL'si girin. |
@@ -7329,6 +7449,12 @@ Ukrainian
 | `edit_linked_image_2f9456` | Редагувати пов'язане зображення |
 | `edit_image_d9d12b` | Редагувати зображення |
 | `insert_picture_draft` | Вставити зображення |
+| `superscript_formatting` | Надрядковий текст |
+| `spoiler_formatting` | Прихований текст |
+| `insert_video_formatting` | Вставити відео |
+| `video_url_formatting` | URL відео |
+| `invalid_video_url_formatting` | Недійсний URL відео. |
+| `watch_on_youtube_formatting` | Дивитися на YouTube |
 | `edit_link_94026c` | Редагувати посилання |
 | `enter_text_without_a_closing_bracket_0e7315` | Введіть текст без закриваючої дужки. |
 | `enter_an_http_or_https_url_without_spaces_or_parenthese_0f4abf` | Введіть URL-адресу HTTP або HTTPS без пробілів і дужок. |
@@ -7676,6 +7802,12 @@ Vietnamese
 | `edit_linked_image_2f9456` | Chỉnh sửa hình ảnh được liên kết |
 | `edit_image_d9d12b` | Chỉnh sửa hình ảnh |
 | `insert_picture_draft` | Chèn hình ảnh |
+| `superscript_formatting` | Chỉ số trên |
+| `spoiler_formatting` | Văn bản ẩn |
+| `insert_video_formatting` | Chèn video |
+| `video_url_formatting` | URL của video |
+| `invalid_video_url_formatting` | URL của video không hợp lệ. |
+| `watch_on_youtube_formatting` | Xem trên YouTube |
 | `edit_link_94026c` | Chỉnh sửa liên kết |
 | `enter_text_without_a_closing_bracket_0e7315` | Nhập văn bản không có dấu ngoặc đóng. |
 | `enter_an_http_or_https_url_without_spaces_or_parenthese_0f4abf` | Nhập URL HTTP hoặc HTTPS không có dấu cách hoặc dấu ngoặc đơn. |

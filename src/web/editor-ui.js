@@ -245,6 +245,12 @@
 
   function resizeCodeEditor(field) {
     field.rows = field.value.split('\n').length;
+    const widthMirror = field.parentElement.querySelector('.code-width-mirror');
+    if (widthMirror) {
+      // Keep measurement text out of editable snapshots and search offsets.
+      const content = widthMirror.shadowRoot ?? widthMirror.attachShadow({ mode: 'open' });
+      content.textContent = field.value;
+    }
     updateCodeColors(field);
   }
 
@@ -740,6 +746,12 @@
         case 'BR': return '\n';
         case 'A': return '[' + value + '](' + node.getAttribute('href') + ')';
         case 'IMG': return '![' + escape(node.alt) + '](' + window.markdownVisionReader.imageMarkdownUrl(node.getAttribute('src')) + ')';
+        case 'SUP': return '<sup>' + value + '</sup>';
+        case 'SPAN': return node.classList.contains('markdown-spoiler')
+          ? '<span class="markdown-spoiler">' + value + '</span>' : value;
+        case 'VIDEO': return '<video controls src="' + escapeMediaAttribute(node.getAttribute('src') || '') + '"></video>';
+        case 'IFRAME': return node.classList.contains('youtube-embed')
+          ? '<span><iframe src="' + escapeMediaAttribute(node.getAttribute('src') || '') + '"></iframe></span>' : '';
         default: return value;
       }
     };
@@ -1488,8 +1500,10 @@
         const host = document.createElement('span');
         host.className = 'code-color-mirror';
         host.setAttribute('aria-hidden', 'true');
-        wrapper.append(host);
-        wrapper.append(field);
+        const widthMirror = document.createElement('span');
+        widthMirror.className = 'code-width-mirror';
+        widthMirror.setAttribute('aria-hidden', 'true');
+        wrapper.append(host, field, widthMirror);
         rendered.classList.add('visual-code-frame');
         rendered.replaceChildren(wrapper);
         resizeCodeEditor(field);
@@ -4381,7 +4395,90 @@
     }, existing ? [[removeLinkAction, 'Remove link']] : []);
   }
 
+  function escapeMediaAttribute(value) {
+    return value.replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+  }
+
+  function readVideoUrl(value) {
+    let url;
+    try { url = new URL(value); } catch { return null; }
+    if (!['http:', 'https:'].includes(url.protocol) || url.username || url.password) return null;
+    const host = url.hostname.replace(/^(?:www|m)\./, '');
+    if (['youtube.com', 'youtu.be', 'youtube-nocookie.com'].includes(host)) {
+      const id = host === 'youtu.be' ? url.pathname.slice(1)
+        : url.pathname === '/watch' ? url.searchParams.get('v')
+          : url.pathname.match(/^\/(?:embed|shorts|live)\/([\w-]+)\/?$/)?.[1];
+      if (!id || !/^[\w-]{11}$/.test(id) || url.port) return null;
+      const timestamp = url.searchParams.get('start') ?? url.searchParams.get('t') ?? url.hash.slice(1).replace(/^t=/, '');
+      const duration = /^(?:(\d+)h)?(?:(\d+)m)?(?:(\d+)s)?$/i.exec(timestamp);
+      const seconds = /^\d+$/.test(timestamp) ? Number(timestamp)
+        : duration ? Number(duration[1] || 0) * 3600 + Number(duration[2] || 0) * 60 + Number(duration[3] || 0) : 0;
+      const start = Number.isSafeInteger(seconds) && seconds > 0 ? seconds : 0;
+      return {
+        embed: `https://www.youtube-nocookie.com/embed/${id}${start ? `?start=${start}` : ''}`,
+        watch: `https://www.youtube.com/watch?v=${id}${start ? `&t=${start}s` : ''}`
+      };
+    }
+    return /\.(?:mp4|webm|ogv)$/i.test(url.pathname) ? { direct: url.href } : null;
+  }
+
+  function insertVideo(range) {
+    const url = window.prompt(interfaceText('Video URL'), 'https://');
+    if (url === null) return;
+    const media = readVideoUrl(url.trim());
+    if (!media) {
+      window.alert(interfaceText('Invalid video URL.'));
+      return;
+    }
+    if (!range) {
+      const markup = media.embed
+        ? `<iframe src="${media.embed}"></iframe>\n\n[${interfaceText('Watch on YouTube')}](${media.watch})`
+        : `<video controls src="${escapeMediaAttribute(media.direct)}"></video>`;
+      const text = '\n\n' + markup + '\n\n';
+      replaceSelection(() => ({ text, start: text.length, end: text.length }));
+      return;
+    }
+    const player = document.createElement(media.embed ? 'iframe' : 'video');
+    if (media.embed) {
+      player.className = 'youtube-embed';
+      player.title = interfaceText('Watch on YouTube');
+      player.referrerPolicy = 'strict-origin-when-cross-origin';
+      player.allow = 'encrypted-media; picture-in-picture';
+      player.allowFullscreen = true;
+    } else {
+      player.controls = true;
+      player.preload = 'metadata';
+    }
+    player.src = media.embed ?? media.direct;
+    const fragment = document.createDocumentFragment();
+    fragment.append(document.createElement('br'), player);
+    if (media.watch) {
+      const link = document.createElement('a');
+      link.href = media.watch;
+      link.textContent = interfaceText('Watch on YouTube');
+      fragment.append(document.createElement('br'), link);
+    }
+    fragment.append(document.createElement('br'));
+    const end = fragment.lastChild;
+    range.deleteContents();
+    range.insertNode(fragment);
+    window.getSelection().collapse(end.parentNode, [...end.parentNode.childNodes].indexOf(end) + 1);
+  }
+
+  function sourceHtmlMark(open, close) {
+    replaceSelection((selected) => {
+      const text = selected.startsWith(open) && selected.endsWith(close)
+        ? selected.slice(open.length, -close.length) : selected.split('\n')
+          .map((line) => line ? open + line + close : line).join('\n');
+      return selected ? { text, start: 0, end: text.length }
+        : { text: open + close, start: open.length, end: open.length };
+    });
+  }
+
   const commands = {
+    superscript: () => sourceHtmlMark('<sup>', '</sup>'),
+    spoiler: () => sourceHtmlMark('<span class="markdown-spoiler">', '</span>'),
+    video: () => insertVideo(),
     table: () => {
       const columns = parseTableColumnCount(window.prompt(interfaceText('Number of columns (2–8)'), '3'));
       if (columns === null) return;
@@ -4406,7 +4503,8 @@
     list: ['insertUnorderedList'], ordered: ['insertOrderedList'],
   };
   const visualBlocksByCommand = { heading: 'h1,h2,h3,h4,h5,h6', quote: 'blockquote', codeblock: 'pre' };
-  const visualMarks = { bold: 'b,strong', italic: 'i,em', strike: 's,del,strike', code: 'code', link: 'a' };
+  const visualMarks = { bold: 'b,strong', italic: 'i,em', strike: 's,del,strike', code: 'code', link: 'a',
+    superscript: 'sup:not(.footnote-ref)', spoiler: 'span.markdown-spoiler' };
   const visualListTypes = { list: 'ul', ordered: 'ol' };
   const removeLinkAction = 'remove';
 
@@ -4720,7 +4818,9 @@
           if (node.parentElement.closest(selector + ',pre') || !node.data.slice(at, until).trim()) continue;
           const part = node.splitText(at);
           part.splitText(until - at);
-          const mark = document.createElement(({ bold: 'strong', italic: 'em', strike: 'del', code: 'code', link: 'a' })[command]);
+          const mark = document.createElement(({ bold: 'strong', italic: 'em', strike: 'del', code: 'code',
+            superscript: 'sup', spoiler: 'span' })[command]);
+          if (command === 'spoiler') mark.className = 'markdown-spoiler';
           part.replaceWith(mark);
           mark.append(part);
         }
@@ -4911,7 +5011,8 @@
       const history = command === 'undo' || command === 'redo';
       button.disabled = editingSurface === preview && (!preview.isContentEditable
         || (!history && (inCode || (inTable && (!tableFormatCell(range) || !['bold', 'italic'].includes(command)))
-          || !(command in visualCommands || command in visualMarks || command in visualBlocksByCommand))));
+          || !(command in visualCommands || command in visualMarks || command in visualBlocksByCommand || command === 'video'))));
+      if (editingSurface === preview && command === 'video' && !acceptablePictureRange(range)) button.disabled = true;
       if (command in visualMarks || command in visualBlocksByCommand || command in sourceBlockFormats) {
         if (editingSurface === preview && !button.disabled) {
           button.setAttribute('aria-pressed', String(visualFormatState(command, range)));
@@ -4973,7 +5074,9 @@
     const before = visualSnapshot();
     visualCommandActive = true;
     try {
-      if (command in visualBlocksByCommand) {
+      if (command === 'video' && acceptablePictureRange(range)) {
+        insertVideo(range);
+      } else if (command in visualBlocksByCommand) {
         toggleVisualBlock(command, range);
       } else if (command in visualListTypes) {
         toggleVisualList(command, range);

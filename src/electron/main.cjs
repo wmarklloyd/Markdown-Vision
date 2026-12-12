@@ -1,4 +1,4 @@
-const { app, BrowserWindow, dialog, ipcMain, shell } = require('electron');
+const { app, BrowserWindow, dialog, ipcMain, session, shell } = require('electron');
 const fs = require('node:fs');
 const path = require('node:path');
 const { execFile, spawn } = require('node:child_process');
@@ -207,6 +207,14 @@ ipcMain.handle('fonts:list', async () => {
 });
 
 app.whenReady().then(() => {
+  session.defaultSession.webRequest.onBeforeSendHeaders({ urls: ['https://www.youtube-nocookie.com/embed/*'] },
+    (details, callback) => {
+      const { requestHeaders } = details;
+      if (details.resourceType === 'subFrame' && /^https:\/\/www\.youtube-nocookie\.com\/embed\/[\w-]{11}(?:\?start=\d+)?$/.test(details.url)) {
+        requestHeaders.Referer = 'https://com.markdownvision.desktop/';
+      }
+      callback({ requestHeaders });
+    });
   createWindow(startupDocumentPath);
   app.on('activate', () => { if (BrowserWindow.getAllWindows().length === 0) createWindow(); });
 });
