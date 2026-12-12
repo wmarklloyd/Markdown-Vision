@@ -3180,10 +3180,14 @@ async function run() {
       document.querySelector('[data-view="source"]').click(); source.focus(); source.setSelectionRange(4, 7);
       document.querySelector('[data-command="alert"]').click();
       dialog.querySelector('[name="operation"]').value = 'TIP'; dialog.querySelector('form').requestSubmit();
-      return {opened, visual, title, undo, source: source.value};
+      const sourceResult = source.value;
+      source.value = '\\ntext'; source.dispatchEvent(new Event('input', {bubbles: true}));
+      source.focus(); source.setSelectionRange(0, 0); document.querySelector('[data-command="alert"]').click();
+      dialog.querySelector('form').requestSubmit();
+      return {opened, visual, title, undo, source: sourceResult, leadingBlank: source.value};
     })()`);
     assert.deepEqual(insertAlerts, { opened: true, visual: '> [!WARNING]\n> alpha\n\nbeta', title: 'Warning',
-      undo: 'alpha\n\nbeta', source: 'one\n\n> [!TIP]\n> two\n\nthree' },
+      undo: 'alpha\n\nbeta', source: 'one\n\n> [!TIP]\n> two\n\nthree', leadingBlank: '> [!NOTE]\n> \n\ntext' },
     'alert command preserves selected text, boundaries, and Visual undo');
     const emptyAlert = await evaluate(window, `(() => {
       const reader = window.markdownVisionReader, toggle = document.querySelector('#editorToggle');

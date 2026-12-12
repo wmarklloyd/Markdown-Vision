@@ -4358,7 +4358,7 @@
     const inSource = editingSurface === source;
     let start, end;
     if (inSource) {
-      start = source.value.lastIndexOf('\n', source.selectionStart - 1) + 1;
+      start = source.selectionStart === 0 ? 0 : source.value.lastIndexOf('\n', source.selectionStart - 1) + 1;
       const selectionEnd = source.selectionEnd > source.selectionStart && source.value[source.selectionEnd - 1] === '\n'
         ? source.selectionEnd - 1 : source.selectionEnd;
       const next = source.value.indexOf('\n', selectionEnd);
