@@ -38,6 +38,7 @@ const requests = [];
 const window = {
   markdownVisionReader: { interfaceText: text => 'translated ' + text, interfaceDirection: 'rtl' },
 };
+window.top = window;
 let handleNativeMessage;
 const opened = { name: 'Document.md', content: 'Markup with "quotes", \\ and \n' };
 const chrome = { webview: {
