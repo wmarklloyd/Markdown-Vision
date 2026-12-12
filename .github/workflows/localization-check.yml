@@ -86,6 +86,7 @@ jobs:
             throw 'Published Windows host is missing generated locale data.'
           }
       - name: Exercise localized interface
+        timeout-minutes: 5
         run: node tools/run-renderer-ui-harness.cjs
       - name: Audit the reader and Visual editor against the GFM examples
         shell: pwsh

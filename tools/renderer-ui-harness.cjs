@@ -3040,7 +3040,9 @@ async function run() {
     assert.equal(selectionCases.formatted, 'bold text', 'formatted Visual selection maps to Markdown');
     assert.equal(selectionCases.multiline, selectionCases.markdown, 'multiline Visual selection maps to Markdown');
     assert.equal(selectionCases.switched, selectionCases.markdown, 'switching to Markdown keeps the selection');
+    console.log('Checking localized interfaces.');
     await checkLocalizedInterface(window, indexFile);
+    console.log('Localized interface checks passed.');
     await window.loadFile(indexFile, { query: { previewLocale: 'en' } });
     await waitFor(window, 'window.markdownVisionReader && window.__desktopFixture.calls.some(([name]) => name === "getInitialDocument")', 'picture fixture initialization');
     await evaluate(window, `window.markdownVisionReader.showDocument('Place picture here.', 'pictures.md', 'picture-document', 'mvimage://localhost/picture-document/');`);
@@ -3099,6 +3101,7 @@ async function run() {
     await waitFor(window, '!document.querySelector("#markdownSource").value.includes("assets/mv-")', 'picture removal redo');
     await window.loadFile(indexFile);
     await waitFor(window, 'window.markdownVisionReader && window.__desktopFixture.calls.some(([name]) => name === "getInitialDocument")', 'GFM renderer initialization');
+    console.log('Checking GFM editing and alerts.');
     const gfmFormatting = await evaluate(window, `(() => {
       const reader = window.markdownVisionReader, toggle = document.querySelector('#editorToggle');
       const source = document.querySelector('#markdownSource'), preview = document.querySelector('#editorPreview');
@@ -3231,17 +3234,19 @@ async function run() {
     })()`);
     assert.deepEqual(codeBlankLines, { rendered: 'A\n\n\n', copied: 'A\n\n', edited: '```\nA!\n\n\n```' },
       'fenced code retains blank lines when displayed, copied, and edited without toolbar text entering the document');
+    console.log('Checking large-document GFM rendering.');
     const workerGfm = await evaluate(window, `new Promise((resolve, reject) => {
       const worker = new Worker('large-markdown-worker.js');
+      const timer = setTimeout(() => { worker.terminate(); reject(new Error('GFM worker timed out')); }, 20000);
       let html = '';
       worker.onmessage = ({data}) => {
-        if (data.type === 'error') { worker.terminate(); reject(new Error(data.message)); return; }
+        if (data.type === 'error') { clearTimeout(timer); worker.terminate(); reject(new Error(data.message)); return; }
         if (data.type !== 'batch') return;
         html += data.html || '';
-        if (data.done) { worker.terminate(); resolve(html); }
+        if (data.done) { clearTimeout(timer); worker.terminate(); resolve(html); }
         else worker.postMessage({type: 'next'});
       };
-      worker.onerror = (event) => { worker.terminate(); reject(new Error(event.message)); };
+      worker.onerror = (event) => { clearTimeout(timer); worker.terminate(); reject(new Error(event.message)); };
       worker.postMessage({type: 'start', source: '> - [x] task\\n\\n~old~ www.example.notarealtld\\n\\n<iframe src="https://example.com"></iframe>\\n\\n> [!TIP]\\n> useful\\n\\n~~~\\nline\\n\\n\\n~~~', options: {locale: 'en', alertLabels: {tip: 'Tip'}}});
     })`);
     assert.match(workerGfm, /<input[^>]*checked/, 'large-document worker decorates quoted tasks');
@@ -3250,17 +3255,19 @@ async function run() {
     assert.match(workerGfm, /&lt;iframe/, 'large-document worker applies GFM HTML filtering');
     assert.match(workerGfm, /markdown-alert-tip/, 'large-document worker renders GitHub alerts');
     assert.match(workerGfm, /<code>line\n\n\n<\/code>/, 'large-document worker retains trailing code blank lines');
+    console.log('Checking oversized code blocks.');
     const oversizedFence = await evaluate(window, `new Promise((resolve, reject) => {
       const worker = new Worker('large-markdown-worker.js');
+      const timer = setTimeout(() => { worker.terminate(); reject(new Error('Oversized code worker timed out')); }, 20000);
       worker.onmessage = ({data}) => {
-        if (data.type === 'error') { worker.terminate(); reject(new Error(data.message)); return; }
+        if (data.type === 'error') { clearTimeout(timer); worker.terminate(); reject(new Error(data.message)); return; }
         if (data.code) {
           const result = { terminal: data.code.terminalNewline, trailing: data.code.text.endsWith('\\n\\n\\n'), length: data.code.text.length };
-          worker.terminate(); resolve(result);
-        } else if (data.done) { worker.terminate(); reject(new Error('Oversized code block was not streamed')); }
+          clearTimeout(timer); worker.terminate(); resolve(result);
+        } else if (data.done) { clearTimeout(timer); worker.terminate(); reject(new Error('Oversized code block was not streamed')); }
         else worker.postMessage({type: 'next'});
       };
-      worker.onerror = (event) => { worker.terminate(); reject(new Error(event.message)); };
+      worker.onerror = (event) => { clearTimeout(timer); worker.terminate(); reject(new Error(event.message)); };
       worker.postMessage({type: 'start', source: '\x60\x60\x60\\n' + 'x'.repeat(1000002) + '\\n\\n\\n\x60\x60\x60'});
     })`);
     assert.deepEqual(oversizedFence, { terminal: true, trailing: true, length: 1000005 },
