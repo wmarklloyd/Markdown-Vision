@@ -1236,6 +1236,7 @@
 
   function needsMarkdown(text, referenceLabels, table = false) {
     let inline = window.markdownVisionReader.withoutInlineCode(text);
+    inline = inline.replace(/<\/?mark>/gi, '');
     if (table) inline = inline.replace(/<br[ \t]*\/?>/gi, '');
     return /<\/?[a-z][\w:-]*(?=[ \t/>])[^>\n]*>|^[ \t]*\[[^\]]+\]:|\[[^\]\n]+\]\[[^\]\n]*\]/im.test(inline)
       || (referenceLabels.size > 0 && [...inline.matchAll(/\[([^\]\n]+)\](?!\()/g)]
