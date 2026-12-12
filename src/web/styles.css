@@ -488,6 +488,18 @@ kbd { background: var(--surface); border: 1px solid var(--faint); border-radius:
 .markdown-body p, .markdown-body ul, .markdown-body ol, .markdown-body blockquote, .markdown-body pre { margin: 0 0 1.35em; }
 .markdown-body a { color: var(--accent); text-decoration-thickness: 1px; text-underline-offset: 3px; }
 .markdown-body blockquote { margin-left: 0; padding: .2em 0 .2em 1.25em; border-left: 3px solid var(--accent); color: var(--muted); font-style: italic; }
+.markdown-body blockquote.markdown-alert { color: var(--text); font-style: normal; border-left: 0; border-inline-start: 3px solid var(--alert-color); padding-inline: 1.25em 0; }
+.markdown-alert-title { display: block; margin-bottom: .25em; color: var(--alert-color); }
+.markdown-alert-note { --alert-color: #82bfff; }
+.markdown-alert-tip { --alert-color: #70cf94; }
+.markdown-alert-important { --alert-color: #d1a3f0; }
+.markdown-alert-warning { --alert-color: #e6bd68; }
+.markdown-alert-caution { --alert-color: #ff9c94; }
+[data-theme="light"] .markdown-alert-note { --alert-color: #165f9b; }
+[data-theme="light"] .markdown-alert-tip { --alert-color: #196739; }
+[data-theme="light"] .markdown-alert-important { --alert-color: #75418e; }
+[data-theme="light"] .markdown-alert-warning { --alert-color: #795410; }
+[data-theme="light"] .markdown-alert-caution { --alert-color: #a23330; }
 .markdown-body code { font-family: var(--reader-mono-font, ui-monospace, SFMono-Regular, Consolas, monospace); font-size: .82em; padding: .14em .35em; border-radius: 4px; background: var(--code-bg); }
 .syntax-code :is(.hljs-attr, .hljs-attribute, .hljs-property, .hljs-variable),
 .code-color-mirror::part(hljs-attr), .code-color-mirror::part(hljs-attribute),

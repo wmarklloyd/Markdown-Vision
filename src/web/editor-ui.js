@@ -2025,6 +2025,29 @@
       element.replaceChildren(field);
       labels.push({ ...matching[0], index, quote: true });
     }
+    const title = rendered.querySelector(':scope > p > .markdown-alert-title');
+    if (title) {
+      const body = title.nextSibling;
+      const plainBody = body?.nodeType === Node.TEXT_NODE && !body.nextSibling ? body.data.trim() : '';
+      const matching = plainBody ? candidates.filter((candidate) => candidate.text === plainBody) : [];
+      const emptyLine = !plainBody && (!body || (body.nodeType === Node.TEXT_NODE && !body.data.trim()))
+        && lines.length === 2 && /^ {0,3}>[ \t]?$/.test(lines[1].text) ? lines[1] : null;
+      const target = matching.length === 1 ? matching[0] : emptyLine
+        ? { start: emptyLine.end, end: emptyLine.end, text: '' } : null;
+      if (target) {
+        const field = document.createElement('span');
+        field.textContent = target.text;
+        field.contentEditable = 'plaintext-only';
+        field.dataset.editableListLink = String(labels.length);
+        field.tabIndex = 0;
+        setLocalizedAccessibleLabel(field, 'Edit quoted text');
+        field.setAttribute('role', 'textbox');
+        field.spellcheck = true;
+        if (body) body.replaceWith(document.createTextNode(' '), field);
+        else title.after(document.createTextNode(' '), field);
+        labels.push({ ...target, index: labels.length, quote: true });
+      }
+    }
     if (labels.length) {
       block.editableLinkLabels = labels;
       block.node.dataset.visualRestriction = 'Edit the plain text directly. Edit the quote structure in Markdown.';
@@ -2809,7 +2832,7 @@
     updateCursor();
   }
 
-  function showVisualEdit(title, fields, apply, extraActions = []) {
+  function showVisualEdit(title, fields, apply, extraActions = [], actionChoices = null) {
     hideRestriction();
     stopOperationSelection();
     stopOperationSelection = () => {};
@@ -2846,13 +2869,13 @@
       group.append(interfaceText(label), input);
       inputs.append(group);
     }
-    if (extraActions.length) {
+    if (extraActions.length || actionChoices?.length) {
       const label = document.createElement('label');
       const select = document.createElement('select');
       select.name = 'operation';
       const saveLabel = ['Link', 'Edit link'].includes(title) ? 'Edit link'
         : fields.length ? 'Update text' : 'Keep unchanged';
-      for (const [value, text] of [['save', saveLabel], ...extraActions]) {
+      for (const [value, text] of actionChoices || [['save', saveLabel], ...extraActions]) {
         select.add(new Option(interfaceText(text), value));
       }
       const fullSelection = document.createElement('span');
@@ -4331,6 +4354,57 @@
     return !/^[a-z][a-z\d+.-]*:/i.test(value);
   }
 
+  function insertAlert(range = null) {
+    const inSource = editingSurface === source;
+    let start, end;
+    if (inSource) {
+      start = source.value.lastIndexOf('\n', source.selectionStart - 1) + 1;
+      const selectionEnd = source.selectionEnd > source.selectionStart && source.value[source.selectionEnd - 1] === '\n'
+        ? source.selectionEnd - 1 : source.selectionEnd;
+      const next = source.value.indexOf('\n', selectionEnd);
+      end = next < 0 ? source.value.length : next;
+    } else {
+      const targets = range && visualTargets(range);
+      const spans = targets?.map((node) => visualRanges.get(node.dataset.visualBlock));
+      if (!spans?.length && !source.value && range?.collapsed) start = end = 0;
+      else {
+        if (!spans?.length || spans.some((span) => !span)) return;
+        start = spans[0].start;
+        end = spans.at(-1).end;
+      }
+    }
+    const original = source.value.slice(start, end);
+    const choices = [['NOTE', 'Note'], ['TIP', 'Tip'], ['IMPORTANT', 'Important'],
+      ['WARNING', 'Warning'], ['CAUTION', 'Caution']];
+    showVisualEdit('Insert alert', [], (_data, type) => {
+      if (!choices.some(([value]) => value === type)) return 'Invalid destination';
+      let lines = original.split('\n');
+      const nonblank = lines.filter((line) => line.trim());
+      if (nonblank.length && nonblank.every((line) => /^ {0,3}>[ \t]?/.test(line))) {
+        lines = lines.map((line) => line.replace(/^ {0,3}>[ \t]?/, ''));
+      }
+      if (/^\[!(?:NOTE|TIP|IMPORTANT|WARNING|CAUTION)\][ \t]*$/.test(lines[0])) lines.shift();
+      const before = source.value.slice(0, start), after = source.value.slice(end);
+      const prefix = before && !/(?:^|\n)[ \t]*\n$/.test(before) ? '\n' : '';
+      const suffix = after && !/^\n[ \t]*(?:\n|$)/.test(after) ? '\n' : '';
+      const text = prefix + '> [!' + type + ']\n' + (lines.length ? lines.map((line) => line ? '> ' + line : '> ').join('\n') : '> ') + suffix;
+      const caret = text.length - suffix.length;
+      if (inSource) return { sourcePatch: [start, end, text, caret, caret] };
+      return { applyVisual: () => {
+        applyVisualPatch(start, end, text);
+        const node = [...preview.children].find((child) => visualRanges.get(child.dataset.visualBlock)?.start === start + prefix.length);
+        const field = node?.querySelector('.markdown-alert [data-editable-list-link]');
+        if (field) {
+          field.focus();
+          const selection = window.getSelection(), selected = document.createRange();
+          selected.selectNodeContents(field);
+          selection.removeAllRanges();
+          selection.addRange(selected);
+        }
+      } };
+    }, [], choices);
+  }
+
   function sourceLinkCommand() {
     const start = source.selectionStart;
     const end = source.selectionEnd;
@@ -5065,7 +5139,7 @@
       const history = command === 'undo' || command === 'redo';
       button.disabled = editingSurface === preview && (!preview.isContentEditable
         || (!history && (inCode || (inTable && (!tableFormatCell(range) || !['bold', 'italic'].includes(command)))
-          || !(command in visualCommands || command in visualMarks || command in visualBlocksByCommand || command === 'video'))));
+          || !(command in visualCommands || command in visualMarks || command in visualBlocksByCommand || command === 'video' || command === 'alert'))));
       if (editingSurface === preview && command === 'video' && !acceptablePictureRange(range)) button.disabled = true;
       if (command in visualMarks || command in visualBlocksByCommand || command in sourceBlockFormats) {
         if (editingSurface === preview && !button.disabled) {
@@ -5085,7 +5159,8 @@
   function runCommand(command) {
     if (editingSurface === source) {
       source.focus();
-      if (command in sourceMarkers) sourceInlineToggle(command);
+      if (command === 'alert') insertAlert();
+      else if (command in sourceMarkers) sourceInlineToggle(command);
       else if (command in sourceBlockFormats) sourceBlockToggle(command);
       else if (command === 'codeblock') sourceFenceToggle();
       else commands[command]?.();
@@ -5123,6 +5198,10 @@
     if (!range) return;
     if (command === 'link') {
       visualLinkCommand(range);
+      return;
+    }
+    if (command === 'alert') {
+      insertAlert(range);
       return;
     }
     const before = visualSnapshot();

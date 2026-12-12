@@ -394,6 +394,12 @@ Each JSON array contains the language name, the language label, the restart noti
 | `underline_formatting` | Underline | `src/web/index.html` | Markdown formatting toolbar label. |
 | `highlight_formatting` | Highlight | `src/web/index.html` | Markdown formatting toolbar label. |
 | `horizontal_rule_formatting` | Horizontal rule | `src/web/index.html` | Markdown formatting toolbar label. |
+| `github_alert_note` | Note | `src/web/app.js` | GitHub alert type label. |
+| `insert_github_alert` | Insert alert | `src/web/index.html` | Insert a GitHub alert block. |
+| `github_alert_tip` | Tip | `src/web/app.js` | GitHub alert type label. |
+| `github_alert_important` | Important | `src/web/app.js` | GitHub alert type label. |
+| `github_alert_warning` | Warning | `src/web/app.js` | GitHub alert type label. |
+| `github_alert_caution` | Caution | `src/web/app.js` | GitHub alert type label. |
 | `spoiler_formatting` | Spoiler | `src/web/index.html:25` | Markdown formatting toolbar label. |
 | `insert_video_formatting` | Insert video | `src/web/index.html:32` | Markdown formatting toolbar label. |
 | `video_url_formatting` | Video URL | `src/web/editor-ui.js:4425` | Video insertion or playback text. |
@@ -751,6 +757,12 @@ Arabic
 | `underline_formatting` | تسطير |
 | `highlight_formatting` | تمييز |
 | `horizontal_rule_formatting` | خط أفقي |
+| `github_alert_note` | ملاحظة |
+| `insert_github_alert` | إدراج تنبيه |
+| `github_alert_tip` | نصيحة |
+| `github_alert_important` | مهم |
+| `github_alert_warning` | تحذير |
+| `github_alert_caution` | تنبيه |
 | `spoiler_formatting` | نص مخفي |
 | `insert_video_formatting` | إدراج فيديو |
 | `video_url_formatting` | عنوان URL للفيديو |
@@ -1108,6 +1120,12 @@ Chinese (Simplified)
 | `underline_formatting` | 下划线 |
 | `highlight_formatting` | 高亮 |
 | `horizontal_rule_formatting` | 水平分隔线 |
+| `github_alert_note` | 注意 |
+| `insert_github_alert` | 插入提示框 |
+| `github_alert_tip` | 提示 |
+| `github_alert_important` | 重要 |
+| `github_alert_warning` | 警告 |
+| `github_alert_caution` | 小心 |
 | `spoiler_formatting` | 隐藏文本 |
 | `insert_video_formatting` | 插入视频 |
 | `video_url_formatting` | 视频 URL |
@@ -1465,6 +1483,12 @@ Chinese (Traditional)
 | `underline_formatting` | 底線 |
 | `highlight_formatting` | 醒目提示 |
 | `horizontal_rule_formatting` | 水平分隔線 |
+| `github_alert_note` | 注意 |
+| `insert_github_alert` | 插入提示框 |
+| `github_alert_tip` | 提示 |
+| `github_alert_important` | 重要 |
+| `github_alert_warning` | 警告 |
+| `github_alert_caution` | 小心 |
 | `spoiler_formatting` | 隱藏文字 |
 | `insert_video_formatting` | 插入影片 |
 | `video_url_formatting` | 影片 URL |
@@ -1822,6 +1846,12 @@ Czech
 | `underline_formatting` | Podtržení |
 | `highlight_formatting` | Zvýraznění |
 | `horizontal_rule_formatting` | Vodorovná čára |
+| `github_alert_note` | Poznámka |
+| `insert_github_alert` | Vložit upozornění |
+| `github_alert_tip` | Tip pro čtenáře |
+| `github_alert_important` | Důležité |
+| `github_alert_warning` | Varování |
+| `github_alert_caution` | Upozornění |
 | `spoiler_formatting` | Skrytý text |
 | `insert_video_formatting` | Vložit video |
 | `video_url_formatting` | Adresa URL videa |
@@ -2179,6 +2209,12 @@ Dutch
 | `underline_formatting` | Onderstrepen |
 | `highlight_formatting` | Markeren |
 | `horizontal_rule_formatting` | Horizontale lijn |
+| `github_alert_note` | Opmerking |
+| `insert_github_alert` | Melding invoegen |
+| `github_alert_tip` | Advies |
+| `github_alert_important` | Belangrijk |
+| `github_alert_warning` | Waarschuwing |
+| `github_alert_caution` | Let op |
 | `spoiler_formatting` | Verborgen tekst |
 | `insert_video_formatting` | Video invoegen |
 | `video_url_formatting` | Video-URL |
@@ -2536,6 +2572,12 @@ French
 | `underline_formatting` | Souligner |
 | `highlight_formatting` | Surligner |
 | `horizontal_rule_formatting` | Ligne horizontale |
+| `github_alert_note` | Remarque |
+| `insert_github_alert` | Insérer une alerte |
+| `github_alert_tip` | Conseil |
+| `github_alert_important` | Important à savoir |
+| `github_alert_warning` | Avertissement |
+| `github_alert_caution` | Prudence |
 | `spoiler_formatting` | Texte masqué |
 | `insert_video_formatting` | Insérer une vidéo |
 | `video_url_formatting` | URL de la vidéo |
@@ -2893,6 +2935,12 @@ German
 | `underline_formatting` | Unterstreichen |
 | `highlight_formatting` | Hervorheben |
 | `horizontal_rule_formatting` | Horizontale Linie |
+| `github_alert_note` | Hinweis |
+| `insert_github_alert` | Hinweis einfügen |
+| `github_alert_tip` | Empfehlung |
+| `github_alert_important` | Wichtig |
+| `github_alert_warning` | Warnung |
+| `github_alert_caution` | Vorsicht |
 | `spoiler_formatting` | Verborgener Text |
 | `insert_video_formatting` | Video einfügen |
 | `video_url_formatting` | Video-URL |
@@ -3250,6 +3298,12 @@ Hindi
 | `underline_formatting` | रेखांकित |
 | `highlight_formatting` | हाइलाइट |
 | `horizontal_rule_formatting` | क्षैतिज रेखा |
+| `github_alert_note` | टिप्पणी |
+| `insert_github_alert` | अलर्ट डालें |
+| `github_alert_tip` | सुझाव |
+| `github_alert_important` | महत्वपूर्ण |
+| `github_alert_warning` | चेतावनी |
+| `github_alert_caution` | सावधानी |
 | `spoiler_formatting` | छिपा पाठ |
 | `insert_video_formatting` | वीडियो डालें |
 | `video_url_formatting` | वीडियो का URL |
@@ -3607,6 +3661,12 @@ Indonesian
 | `underline_formatting` | Garis bawah |
 | `highlight_formatting` | Sorot |
 | `horizontal_rule_formatting` | Garis horizontal |
+| `github_alert_note` | Catatan |
+| `insert_github_alert` | Sisipkan peringatan |
+| `github_alert_tip` | Saran |
+| `github_alert_important` | Penting |
+| `github_alert_warning` | Peringatan |
+| `github_alert_caution` | Perhatian |
 | `spoiler_formatting` | Teks tersembunyi |
 | `insert_video_formatting` | Sisipkan video |
 | `video_url_formatting` | URL video |
@@ -3964,6 +4024,12 @@ Italian
 | `underline_formatting` | Sottolineato |
 | `highlight_formatting` | Evidenzia |
 | `horizontal_rule_formatting` | Linea orizzontale |
+| `github_alert_note` | Nota |
+| `insert_github_alert` | Inserisci avviso |
+| `github_alert_tip` | Suggerimento |
+| `github_alert_important` | Importante |
+| `github_alert_warning` | Avviso |
+| `github_alert_caution` | Attenzione |
 | `spoiler_formatting` | Testo nascosto |
 | `insert_video_formatting` | Inserisci video |
 | `video_url_formatting` | URL del video |
@@ -4321,6 +4387,12 @@ Japanese
 | `underline_formatting` | 下線 |
 | `highlight_formatting` | ハイライト |
 | `horizontal_rule_formatting` | 水平線 |
+| `github_alert_note` | 注記 |
+| `insert_github_alert` | アラートを挿入 |
+| `github_alert_tip` | ヒント |
+| `github_alert_important` | 重要 |
+| `github_alert_warning` | 警告 |
+| `github_alert_caution` | 注意 |
 | `spoiler_formatting` | 隠しテキスト |
 | `insert_video_formatting` | 動画を挿入 |
 | `video_url_formatting` | 動画の URL |
@@ -4678,6 +4750,12 @@ Korean
 | `underline_formatting` | 밑줄 |
 | `highlight_formatting` | 강조 표시 |
 | `horizontal_rule_formatting` | 가로선 |
+| `github_alert_note` | 참고 |
+| `insert_github_alert` | 알림 삽입 |
+| `github_alert_tip` | 도움말 |
+| `github_alert_important` | 중요 |
+| `github_alert_warning` | 경고 |
+| `github_alert_caution` | 주의 |
 | `spoiler_formatting` | 숨긴 텍스트 |
 | `insert_video_formatting` | 동영상 삽입 |
 | `video_url_formatting` | 동영상 URL |
@@ -5035,6 +5113,12 @@ Polish
 | `underline_formatting` | Podkreślenie |
 | `highlight_formatting` | Wyróżnienie |
 | `horizontal_rule_formatting` | Linia pozioma |
+| `github_alert_note` | Uwaga |
+| `insert_github_alert` | Wstaw alert |
+| `github_alert_tip` | Wskazówka |
+| `github_alert_important` | Ważne |
+| `github_alert_warning` | Ostrzeżenie |
+| `github_alert_caution` | Przestroga |
 | `spoiler_formatting` | Ukryty tekst |
 | `insert_video_formatting` | Wstaw film |
 | `video_url_formatting` | Adres URL filmu |
@@ -5392,6 +5476,12 @@ Portuguese (Brazil)
 | `underline_formatting` | Sublinhado |
 | `highlight_formatting` | Realçar |
 | `horizontal_rule_formatting` | Linha horizontal |
+| `github_alert_note` | Observação |
+| `insert_github_alert` | Inserir alerta |
+| `github_alert_tip` | Dica |
+| `github_alert_important` | Importante |
+| `github_alert_warning` | Aviso |
+| `github_alert_caution` | Cuidado |
 | `spoiler_formatting` | Texto oculto |
 | `insert_video_formatting` | Inserir vídeo |
 | `video_url_formatting` | URL do vídeo |
@@ -5749,6 +5839,12 @@ Russian
 | `underline_formatting` | Подчёркивание |
 | `highlight_formatting` | Выделить |
 | `horizontal_rule_formatting` | Горизонтальная линия |
+| `github_alert_note` | Примечание |
+| `insert_github_alert` | Вставить блок уведомления |
+| `github_alert_tip` | Совет |
+| `github_alert_important` | Важно |
+| `github_alert_warning` | Предупреждение |
+| `github_alert_caution` | Осторожно |
 | `spoiler_formatting` | Скрытый текст |
 | `insert_video_formatting` | Вставить видео |
 | `video_url_formatting` | URL видео |
@@ -6106,6 +6202,12 @@ Spanish
 | `underline_formatting` | Subrayado |
 | `highlight_formatting` | Resaltar |
 | `horizontal_rule_formatting` | Línea horizontal |
+| `github_alert_note` | Nota |
+| `insert_github_alert` | Insertar aviso |
+| `github_alert_tip` | Consejo |
+| `github_alert_important` | Importante |
+| `github_alert_warning` | Advertencia |
+| `github_alert_caution` | Precaución |
 | `spoiler_formatting` | Texto oculto |
 | `insert_video_formatting` | Insertar vídeo |
 | `video_url_formatting` | URL del vídeo |
@@ -6463,6 +6565,12 @@ Swedish
 | `underline_formatting` | Understruken |
 | `highlight_formatting` | Markera |
 | `horizontal_rule_formatting` | Horisontell linje |
+| `github_alert_note` | Anmärkning |
+| `insert_github_alert` | Infoga meddelande |
+| `github_alert_tip` | Råd |
+| `github_alert_important` | Viktigt |
+| `github_alert_warning` | Varning |
+| `github_alert_caution` | Försiktighet |
 | `spoiler_formatting` | Dold text |
 | `insert_video_formatting` | Infoga video |
 | `video_url_formatting` | Videons URL |
@@ -6820,6 +6928,12 @@ Thai
 | `underline_formatting` | ขีดเส้นใต้ |
 | `highlight_formatting` | เน้นข้อความ |
 | `horizontal_rule_formatting` | เส้นแนวนอน |
+| `github_alert_note` | หมายเหตุ |
+| `insert_github_alert` | แทรกข้อความแจ้งเตือน |
+| `github_alert_tip` | เคล็ดลับ |
+| `github_alert_important` | สำคัญ |
+| `github_alert_warning` | คำเตือน |
+| `github_alert_caution` | ข้อควรระวัง |
 | `spoiler_formatting` | ข้อความซ่อน |
 | `insert_video_formatting` | แทรกวิดีโอ |
 | `video_url_formatting` | URL ของวิดีโอ |
@@ -7177,6 +7291,12 @@ Turkish
 | `underline_formatting` | Altı çizili |
 | `highlight_formatting` | Vurgula |
 | `horizontal_rule_formatting` | Yatay çizgi |
+| `github_alert_note` | Not |
+| `insert_github_alert` | Uyarı ekle |
+| `github_alert_tip` | Öneri |
+| `github_alert_important` | Önemli |
+| `github_alert_warning` | Uyarı |
+| `github_alert_caution` | Dikkat |
 | `spoiler_formatting` | Gizli metin |
 | `insert_video_formatting` | Video ekle |
 | `video_url_formatting` | Video adresi |
@@ -7534,6 +7654,12 @@ Ukrainian
 | `underline_formatting` | Підкреслення |
 | `highlight_formatting` | Виділити |
 | `horizontal_rule_formatting` | Горизонтальна лінія |
+| `github_alert_note` | Примітка |
+| `insert_github_alert` | Вставити сповіщення |
+| `github_alert_tip` | Порада |
+| `github_alert_important` | Важливо |
+| `github_alert_warning` | Попередження |
+| `github_alert_caution` | Обережно |
 | `spoiler_formatting` | Прихований текст |
 | `insert_video_formatting` | Вставити відео |
 | `video_url_formatting` | URL відео |
@@ -7891,6 +8017,12 @@ Vietnamese
 | `underline_formatting` | Gạch chân |
 | `highlight_formatting` | Tô sáng |
 | `horizontal_rule_formatting` | Đường kẻ ngang |
+| `github_alert_note` | Ghi chú |
+| `insert_github_alert` | Chèn thông báo |
+| `github_alert_tip` | Mẹo |
+| `github_alert_important` | Quan trọng |
+| `github_alert_warning` | Cảnh báo |
+| `github_alert_caution` | Thận trọng |
 | `spoiler_formatting` | Văn bản ẩn |
 | `insert_video_formatting` | Chèn video |
 | `video_url_formatting` | URL của video |

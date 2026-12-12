@@ -135,7 +135,7 @@ function begin(source, options) {
   const lines = source.split('\n');
   env = {};
   tokens = parser.parse(source, env);
-  decorateMarkdown(tokens, lines, locale, taskLabel);
+  decorateMarkdown(tokens, lines, locale, taskLabel, options.alertLabels);
   lineOffsets = new Uint32Array(lines.length);
   let offset = 0;
   for (let index = 0; index < lines.length; index += 1) {

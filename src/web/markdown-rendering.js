@@ -133,7 +133,7 @@
       : '<pre' + attributes + '><code class="syntax-code">' + highlighted + '</code></pre>\n';
   }
 
-  function decorateMarkdown(tokens, lines, locale, taskLabel) {
+  function decorateMarkdown(tokens, lines, locale, taskLabel, alertLabels = {}) {
     filterGfmHtml(tokens);
     const aliases = new Map();
     const usedIds = new Set();
@@ -152,6 +152,26 @@
     }
 
     for (const [index, token] of tokens.entries()) {
+      if (token.type === 'blockquote_open' && token.level === 0 && tokens[index + 1]?.type === 'paragraph_open') {
+        const inline = tokens[index + 2];
+        const first = inline?.children?.[0];
+        const marker = first?.type === 'text' && /^\[!(NOTE|TIP|IMPORTANT|WARNING|CAUTION)\]$/.exec(first.content);
+        const next = inline?.children?.[1];
+        if (marker && (!next || next.type === 'softbreak' || next.type === 'hardbreak')) {
+          const type = marker[1].toLowerCase();
+          token.attrJoin('class', 'markdown-alert markdown-alert-' + type);
+          const open = new token.constructor('strong_open', 'strong', 1);
+          open.attrSet('class', 'markdown-alert-title');
+          open.attrSet('lang', locale);
+          open.attrSet('dir', 'auto');
+          const label = new token.constructor('text', '', 0);
+          label.content = alertLabels[type] || type[0].toUpperCase() + type.slice(1);
+          const close = new token.constructor('strong_close', 'strong', -1);
+          const separator = new token.constructor('text', '', 0);
+          separator.content = ' ';
+          inline.children.splice(0, next ? 2 : 1, open, label, close, ...(next ? [separator] : []));
+        }
+      }
       if (token.type === 'heading_open') {
         const text = tokens[index + 1].children.map(({ type, content }) =>
           ['text', 'code_inline', 'image'].includes(type) ? content : '').join('').trim().toLowerCase();

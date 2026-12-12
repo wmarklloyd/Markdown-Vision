@@ -41,4 +41,15 @@ assert.match(render('**outer _emphasis **strong** text_**'), /<strong>outer <em>
 assert.match(render('before <script>alert(1)</script> after'), /&lt;script>alert\(1\)&lt;\/script>/);
 assert.match(render('<iframe src="https://example.com"></iframe>'), /&lt;iframe[^>]*>&lt;\/iframe>/);
 assert.match(render('<span><iframe src="https://www.youtube-nocookie.com/embed/12345678901"></iframe></span>'), /<iframe src="https:\/\/www\.youtube-nocookie\.com\/embed\/12345678901"><\/iframe>/);
+for (const type of ['NOTE', 'TIP', 'IMPORTANT', 'WARNING', 'CAUTION']) {
+  const alert = render(`> [!${type}]\n> Text with **emphasis**.`);
+  assert.match(alert, new RegExp(`class="markdown-alert markdown-alert-${type.toLowerCase()}"`));
+  assert.match(alert, /class="markdown-alert-title"/);
+  assert.match(alert, /Text with <strong>emphasis<\/strong>\./);
+  assert.doesNotMatch(alert, new RegExp(`\\[!${type}\\]`));
+}
+assert.doesNotMatch(render('> [!UNKNOWN]\n> normal quote'), /markdown-alert/);
+assert.doesNotMatch(render('> [!NOTE] same line'), /markdown-alert/);
+assert.doesNotMatch(render('- > [!NOTE]\n  > nested quote'), /markdown-alert/);
+assert.match(render('> [!NOTE]  \n> Text'), /markdown-alert-note/);
 console.log('GFM nested tasks and automatic links passed.');

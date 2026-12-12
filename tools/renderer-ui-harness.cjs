@@ -3136,7 +3136,7 @@ async function run() {
         '\x60\x60\x60js\\nconst x = 1;\\n\x60\x60\x60',
         '<details><summary>Title</summary>\\n\\nText\\n\\n</details>',
         'Use <ins>underlined</ins> and <sub>lower</sub>.', 'www.example.notarealtld and x@y.example',
-        'A footnote[^1].\\n\\n[^1]: The note.'];
+        'A footnote[^1].\\n\\n[^1]: The note.', '> [!NOTE]\\n> A **useful** note.'];
       const reader = window.markdownVisionReader, toggle = document.querySelector('#editorToggle');
       const preview = document.querySelector('#editorPreview'), source = document.querySelector('#markdownSource');
       return examples.flatMap((markdown) => {
@@ -3151,6 +3151,66 @@ async function run() {
       });
     })()`);
     assert.deepEqual(gfmRoundTrips, [], 'editing adjacent text preserves representative GFM Markdown');
+    const githubAlert = await evaluate(window, `(() => {
+      const reader = window.markdownVisionReader, html = reader.render('> [!WARNING]\\n> **Careful** with this.');
+      const container = document.createElement('div'); container.innerHTML = html;
+      return { type: container.querySelector('blockquote')?.className,
+        title: container.querySelector('.markdown-alert-title')?.textContent,
+        content: container.querySelector('blockquote')?.textContent };
+    })()`);
+    assert.equal(githubAlert.type, 'markdown-alert markdown-alert-warning');
+    assert.equal(githubAlert.title, 'Warning');
+    assert.match(githubAlert.content, /Careful with this\./);
+    const insertAlerts = await evaluate(window, `(() => {
+      const reader = window.markdownVisionReader, toggle = document.querySelector('#editorToggle');
+      const preview = document.querySelector('#editorPreview'), source = document.querySelector('#markdownSource');
+      if (toggle.getAttribute('aria-pressed') === 'true') toggle.click();
+      reader.showDocument('alpha\\n\\nbeta', 'alerts.md'); toggle.click();
+      const text = preview.querySelector('p').firstChild;
+      preview.focus(); window.getSelection().setBaseAndExtent(text, 0, text, 5);
+      document.querySelector('[data-command="alert"]').click();
+      const dialog = document.querySelector('#visualEditDialog');
+      const opened = dialog.open;
+      dialog.querySelector('[name="operation"]').value = 'WARNING';
+      dialog.querySelector('form').requestSubmit();
+      const visual = source.value, title = preview.querySelector('.markdown-alert-title')?.textContent;
+      preview.dispatchEvent(new KeyboardEvent('keydown', {key: 'z', ctrlKey: true, bubbles: true, cancelable: true}));
+      const undo = source.value;
+      toggle.click(); reader.showDocument('one\\ntwo\\nthree', 'alerts.md'); toggle.click();
+      document.querySelector('[data-view="source"]').click(); source.focus(); source.setSelectionRange(4, 7);
+      document.querySelector('[data-command="alert"]').click();
+      dialog.querySelector('[name="operation"]').value = 'TIP'; dialog.querySelector('form').requestSubmit();
+      return {opened, visual, title, undo, source: source.value};
+    })()`);
+    assert.deepEqual(insertAlerts, { opened: true, visual: '> [!WARNING]\n> alpha\n\nbeta', title: 'Warning',
+      undo: 'alpha\n\nbeta', source: 'one\n\n> [!TIP]\n> two\n\nthree' },
+    'alert command preserves selected text, boundaries, and Visual undo');
+    const emptyAlert = await evaluate(window, `(() => {
+      const reader = window.markdownVisionReader, toggle = document.querySelector('#editorToggle');
+      const preview = document.querySelector('#editorPreview'), source = document.querySelector('#markdownSource');
+      toggle.click(); reader.showDocument('', 'empty-alert.md'); toggle.click();
+      document.querySelector('[data-view="visual"]').click(); preview.focus();
+      const range = document.createRange(), selection = window.getSelection();
+      range.selectNodeContents(preview); range.collapse(true); selection.removeAllRanges(); selection.addRange(range);
+      document.querySelector('[data-command="alert"]').click();
+      const dialog = document.querySelector('#visualEditDialog'), opened = dialog.open;
+      dialog.querySelector('form').requestSubmit();
+      const focused = document.activeElement.matches('.markdown-alert [data-editable-list-link]');
+      document.execCommand('insertText', false, 'hello');
+      return { opened, focused, source: source.value };
+    })()`);
+    assert.deepEqual(emptyAlert, { opened: true, focused: true, source: '> [!NOTE]\n> hello' },
+      'a new alert in an empty document can be typed into in Visual mode');
+    const alertTask = await evaluate(window, `(() => {
+      const reader = window.markdownVisionReader, toggle = document.querySelector('#editorToggle');
+      toggle.click(); reader.showDocument('> [!TIP]\\n> - [ ] task', 'alert-task.md'); toggle.click();
+      const checkbox = document.querySelector('#editorPreview .markdown-alert input[type="checkbox"]');
+      const enabled = !!checkbox && !checkbox.disabled;
+      checkbox?.click();
+      return { enabled, source: document.querySelector('#markdownSource').value };
+    })()`);
+    assert.deepEqual(alertTask, { enabled: true, source: '> [!TIP]\n> - [x] task' },
+      'tasks inside an alert remain editable in Visual mode');
     const workerGfm = await evaluate(window, `new Promise((resolve, reject) => {
       const worker = new Worker('large-markdown-worker.js');
       let html = '';
@@ -3162,12 +3222,22 @@ async function run() {
         else worker.postMessage({type: 'next'});
       };
       worker.onerror = (event) => { worker.terminate(); reject(new Error(event.message)); };
-      worker.postMessage({type: 'start', source: '> - [x] task\\n\\n~old~ www.example.notarealtld\\n\\n<iframe src="https://example.com"></iframe>', options: {locale: 'en'}});
+      worker.postMessage({type: 'start', source: '> - [x] task\\n\\n~old~ www.example.notarealtld\\n\\n<iframe src="https://example.com"></iframe>\\n\\n> [!TIP]\\n> useful', options: {locale: 'en', alertLabels: {tip: 'Tip'}}});
     })`);
     assert.match(workerGfm, /<input[^>]*checked/, 'large-document worker decorates quoted tasks');
     assert.match(workerGfm, /<s>old<\/s>/, 'large-document worker parses single-tilde strikethrough');
     assert.match(workerGfm, /href="http:\/\/www\.example\.notarealtld"/, 'large-document worker recognizes GFM autolinks');
     assert.match(workerGfm, /&lt;iframe/, 'large-document worker applies GFM HTML filtering');
+    assert.match(workerGfm, /markdown-alert-tip/, 'large-document worker renders GitHub alerts');
+    await window.loadFile(indexFile, { query: { previewLocale: 'fr' } });
+    await waitFor(window, 'window.markdownVisionReader && window.__desktopFixture.calls.some(([name]) => name === "getInitialDocument")', 'localized alert initialization');
+    const localizedAlert = await evaluate(window, `(() => {
+      const wrapper = document.createElement('div');
+      wrapper.innerHTML = window.markdownVisionReader.render('> [!WARNING]\\n> contenu');
+      const title = wrapper.querySelector('.markdown-alert-title');
+      return { text: title?.textContent, language: title?.getAttribute('lang') };
+    })()`);
+    assert.deepEqual(localizedAlert, { text: 'Avertissement', language: 'fr' }, 'GitHub alert labels follow the interface language');
     writeLocaleScreenshotGallery();
     console.log('Renderer UI harness passed: Open/cancel/error, Save/Save As/cancel/error, picture insert/replace/remove and image undo/redo, Print, Search, Windows/macOS/Linux shortcut labels, toolbar/keyboard parity, async preference merge/persistence, About offline/current/newer states, Close/Quit menu prompts, and localized link dialogs and update status.');
   } finally {

@@ -1,6 +1,6 @@
 # GFM compatibility checks
 
-The shared Markdown parser is used for normal and large documents. Its GFM checks cover tables, task lists, strikethrough, automatic links, and filtered raw HTML. The reader adds presentation and accessibility markup, and sanitizes raw HTML before displaying it. Trusted YouTube embeds are an additional supported feature.
+The shared Markdown parser is used for normal and large documents. Its GFM checks cover tables, task lists, strikethrough, automatic links, and filtered raw HTML. The reader adds presentation and accessibility markup, and sanitizes raw HTML before displaying it. Trusted YouTube embeds and GitHub's five alert block types are additional supported features. The alert toolbar command converts selected text into an alert, or starts an empty alert in an empty document.
 
 Run the focused checks with `node tools/test-gfm-rendering.cjs`. The renderer UI harness also exercises editing a selection of GFM documents and preserving their source.
 
