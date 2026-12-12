@@ -37,13 +37,13 @@ fn main() {
                 .on_navigation(|url| {
                     let local = (url.scheme() == "tauri" && url.host_str() == Some("localhost"))
                         || (matches!(url.scheme(), "http" | "https") && url.host_str() == Some("tauri.localhost"));
-                    if !local && matches!(url.scheme(), "http" | "https" | "mailto") {
+                    if !local && matches!(url.scheme(), "http" | "https" | "ftp" | "mailto") {
                         let _ = open::that(url.as_str());
                     }
                     local
                 })
                 .on_new_window(|url, _| {
-                    if matches!(url.scheme(), "http" | "https" | "mailto") {
+                    if matches!(url.scheme(), "http" | "https" | "ftp" | "mailto") {
                         let _ = open::that(url.as_str());
                     }
                     tauri::webview::NewWindowResponse::Deny

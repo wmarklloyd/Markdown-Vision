@@ -391,6 +391,7 @@ Each JSON array contains the language name, the language label, the restart noti
 | `insert_picture_draft` | Insert picture | `src/web/index.html:29` | Toolbar command to insert a picture. |
 | `superscript_formatting` | Superscript | `src/web/index.html:20` | Markdown formatting toolbar label. |
 | `highlight_formatting` | Highlight | `src/web/index.html` | Markdown formatting toolbar label. |
+| `horizontal_rule_formatting` | Horizontal rule | `src/web/index.html` | Markdown formatting toolbar label. |
 | `spoiler_formatting` | Spoiler | `src/web/index.html:25` | Markdown formatting toolbar label. |
 | `insert_video_formatting` | Insert video | `src/web/index.html:32` | Markdown formatting toolbar label. |
 | `video_url_formatting` | Video URL | `src/web/editor-ui.js:4425` | Video insertion or playback text. |
@@ -745,6 +746,7 @@ Arabic
 | `insert_picture_draft` | إدراج صورة |
 | `superscript_formatting` | مرتفع |
 | `highlight_formatting` | تمييز |
+| `horizontal_rule_formatting` | خط أفقي |
 | `spoiler_formatting` | نص مخفي |
 | `insert_video_formatting` | إدراج فيديو |
 | `video_url_formatting` | عنوان URL للفيديو |
@@ -1099,6 +1101,7 @@ Chinese (Simplified)
 | `insert_picture_draft` | 插入图片 |
 | `superscript_formatting` | 上标 |
 | `highlight_formatting` | 高亮 |
+| `horizontal_rule_formatting` | 水平分隔线 |
 | `spoiler_formatting` | 隐藏文本 |
 | `insert_video_formatting` | 插入视频 |
 | `video_url_formatting` | 视频 URL |
@@ -1453,6 +1456,7 @@ Chinese (Traditional)
 | `insert_picture_draft` | 插入圖片 |
 | `superscript_formatting` | 上標 |
 | `highlight_formatting` | 醒目提示 |
+| `horizontal_rule_formatting` | 水平分隔線 |
 | `spoiler_formatting` | 隱藏文字 |
 | `insert_video_formatting` | 插入影片 |
 | `video_url_formatting` | 影片 URL |
@@ -1807,6 +1811,7 @@ Czech
 | `insert_picture_draft` | Vložit obrázek |
 | `superscript_formatting` | Horní index |
 | `highlight_formatting` | Zvýraznění |
+| `horizontal_rule_formatting` | Vodorovná čára |
 | `spoiler_formatting` | Skrytý text |
 | `insert_video_formatting` | Vložit video |
 | `video_url_formatting` | Adresa URL videa |
@@ -2161,6 +2166,7 @@ Dutch
 | `insert_picture_draft` | Afbeelding invoegen |
 | `superscript_formatting` | Superschrift |
 | `highlight_formatting` | Markeren |
+| `horizontal_rule_formatting` | Horizontale lijn |
 | `spoiler_formatting` | Verborgen tekst |
 | `insert_video_formatting` | Video invoegen |
 | `video_url_formatting` | Video-URL |
@@ -2515,6 +2521,7 @@ French
 | `insert_picture_draft` | Insérer une image |
 | `superscript_formatting` | Exposant |
 | `highlight_formatting` | Surligner |
+| `horizontal_rule_formatting` | Ligne horizontale |
 | `spoiler_formatting` | Texte masqué |
 | `insert_video_formatting` | Insérer une vidéo |
 | `video_url_formatting` | URL de la vidéo |
@@ -2869,6 +2876,7 @@ German
 | `insert_picture_draft` | Bild einfügen |
 | `superscript_formatting` | Hochgestellt |
 | `highlight_formatting` | Hervorheben |
+| `horizontal_rule_formatting` | Horizontale Linie |
 | `spoiler_formatting` | Verborgener Text |
 | `insert_video_formatting` | Video einfügen |
 | `video_url_formatting` | Video-URL |
@@ -3223,6 +3231,7 @@ Hindi
 | `insert_picture_draft` | चित्र सम्मिलित करें |
 | `superscript_formatting` | अधिलेख |
 | `highlight_formatting` | हाइलाइट |
+| `horizontal_rule_formatting` | क्षैतिज रेखा |
 | `spoiler_formatting` | छिपा पाठ |
 | `insert_video_formatting` | वीडियो डालें |
 | `video_url_formatting` | वीडियो का URL |
@@ -3577,6 +3586,7 @@ Indonesian
 | `insert_picture_draft` | Sisipkan gambar |
 | `superscript_formatting` | Teks pangkat |
 | `highlight_formatting` | Sorot |
+| `horizontal_rule_formatting` | Garis horizontal |
 | `spoiler_formatting` | Teks tersembunyi |
 | `insert_video_formatting` | Sisipkan video |
 | `video_url_formatting` | URL video |
@@ -3931,6 +3941,7 @@ Italian
 | `insert_picture_draft` | Inserisci immagine |
 | `superscript_formatting` | Apice |
 | `highlight_formatting` | Evidenzia |
+| `horizontal_rule_formatting` | Linea orizzontale |
 | `spoiler_formatting` | Testo nascosto |
 | `insert_video_formatting` | Inserisci video |
 | `video_url_formatting` | URL del video |
@@ -4285,6 +4296,7 @@ Japanese
 | `insert_picture_draft` | 画像を挿入 |
 | `superscript_formatting` | 上付き文字 |
 | `highlight_formatting` | ハイライト |
+| `horizontal_rule_formatting` | 水平線 |
 | `spoiler_formatting` | 隠しテキスト |
 | `insert_video_formatting` | 動画を挿入 |
 | `video_url_formatting` | 動画の URL |
@@ -4639,6 +4651,7 @@ Korean
 | `insert_picture_draft` | 그림 삽입 |
 | `superscript_formatting` | 위 첨자 |
 | `highlight_formatting` | 강조 표시 |
+| `horizontal_rule_formatting` | 가로선 |
 | `spoiler_formatting` | 숨긴 텍스트 |
 | `insert_video_formatting` | 동영상 삽입 |
 | `video_url_formatting` | 동영상 URL |
@@ -4993,6 +5006,7 @@ Polish
 | `insert_picture_draft` | Wstaw obraz |
 | `superscript_formatting` | Indeks górny |
 | `highlight_formatting` | Wyróżnienie |
+| `horizontal_rule_formatting` | Linia pozioma |
 | `spoiler_formatting` | Ukryty tekst |
 | `insert_video_formatting` | Wstaw film |
 | `video_url_formatting` | Adres URL filmu |
@@ -5347,6 +5361,7 @@ Portuguese (Brazil)
 | `insert_picture_draft` | Inserir imagem |
 | `superscript_formatting` | Sobrescrito |
 | `highlight_formatting` | Realçar |
+| `horizontal_rule_formatting` | Linha horizontal |
 | `spoiler_formatting` | Texto oculto |
 | `insert_video_formatting` | Inserir vídeo |
 | `video_url_formatting` | URL do vídeo |
@@ -5701,6 +5716,7 @@ Russian
 | `insert_picture_draft` | Вставить изображение |
 | `superscript_formatting` | Надстрочный текст |
 | `highlight_formatting` | Выделить |
+| `horizontal_rule_formatting` | Горизонтальная линия |
 | `spoiler_formatting` | Скрытый текст |
 | `insert_video_formatting` | Вставить видео |
 | `video_url_formatting` | URL видео |
@@ -6055,6 +6071,7 @@ Spanish
 | `insert_picture_draft` | Insertar imagen |
 | `superscript_formatting` | Superíndice |
 | `highlight_formatting` | Resaltar |
+| `horizontal_rule_formatting` | Línea horizontal |
 | `spoiler_formatting` | Texto oculto |
 | `insert_video_formatting` | Insertar vídeo |
 | `video_url_formatting` | URL del vídeo |
@@ -6409,6 +6426,7 @@ Swedish
 | `insert_picture_draft` | Infoga bild |
 | `superscript_formatting` | Upphöjd text |
 | `highlight_formatting` | Markera |
+| `horizontal_rule_formatting` | Horisontell linje |
 | `spoiler_formatting` | Dold text |
 | `insert_video_formatting` | Infoga video |
 | `video_url_formatting` | Videons URL |
@@ -6763,6 +6781,7 @@ Thai
 | `insert_picture_draft` | แทรกรูปภาพ |
 | `superscript_formatting` | ตัวยก |
 | `highlight_formatting` | เน้นข้อความ |
+| `horizontal_rule_formatting` | เส้นแนวนอน |
 | `spoiler_formatting` | ข้อความซ่อน |
 | `insert_video_formatting` | แทรกวิดีโอ |
 | `video_url_formatting` | URL ของวิดีโอ |
@@ -7117,6 +7136,7 @@ Turkish
 | `insert_picture_draft` | Resim ekle |
 | `superscript_formatting` | Üst simge |
 | `highlight_formatting` | Vurgula |
+| `horizontal_rule_formatting` | Yatay çizgi |
 | `spoiler_formatting` | Gizli metin |
 | `insert_video_formatting` | Video ekle |
 | `video_url_formatting` | Video adresi |
@@ -7471,6 +7491,7 @@ Ukrainian
 | `insert_picture_draft` | Вставити зображення |
 | `superscript_formatting` | Надрядковий текст |
 | `highlight_formatting` | Виділити |
+| `horizontal_rule_formatting` | Горизонтальна лінія |
 | `spoiler_formatting` | Прихований текст |
 | `insert_video_formatting` | Вставити відео |
 | `video_url_formatting` | URL відео |
@@ -7825,6 +7846,7 @@ Vietnamese
 | `insert_picture_draft` | Chèn hình ảnh |
 | `superscript_formatting` | Chỉ số trên |
 | `highlight_formatting` | Tô sáng |
+| `horizontal_rule_formatting` | Đường kẻ ngang |
 | `spoiler_formatting` | Văn bản ẩn |
 | `insert_video_formatting` | Chèn video |
 | `video_url_formatting` | URL của video |

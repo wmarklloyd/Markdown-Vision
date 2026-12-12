@@ -6,6 +6,22 @@
 
   function configureGfmLinks(parser) {
     parser.linkify.set({ fuzzyLink: true });
+    parser.linkify.add('www.', {
+      validate(text, position) {
+        const remaining = text.slice(position);
+        const domain = /^[a-z\d_-]+(?:\.[a-z\d_-]+)+/i.exec(remaining);
+        if (!domain || domain[0].split('.').slice(-2).some((part) => part.includes('_'))) return 0;
+        let match = (/^[^\s<]*/.exec(remaining)?.[0] || '').replace(/[?!.,:*_~]+$/, '');
+        match = match.replace(/&[a-z\d]+;$/i, '');
+        if (match.endsWith(')')) {
+          let balance = 0;
+          for (const char of match) balance += char === '(' ? 1 : char === ')' ? -1 : 0;
+          while (balance < 0 && match.endsWith(')')) { match = match.slice(0, -1); balance++; }
+        }
+        return match.length >= domain[0].length ? match.length : 0;
+      },
+      normalize(match) { match.url = 'http://' + match.raw; },
+    });
     parser.core.ruler.after('linkify', 'gfm_fuzzy_links', (state) => {
       for (const token of state.tokens) {
         if (token.type !== 'inline' || !token.children) continue;
@@ -16,19 +32,45 @@
               || close.type !== 'link_close') continue;
           const href = open.attrGet('href') || '';
           if (href.startsWith('http://') && !/^https?:\/\//i.test(label.content)
-              && !/^www\./i.test(label.content)) children.splice(i, 3, label);
+              && !/^www\./i.test(label.content)) {
+            children.splice(i, 3, label);
+            continue;
+          }
+          if (href.startsWith('mailto:') && !/^[a-z\d._+-]+@[a-z\d_-]+(?:\.[a-z\d_-]+)*\.[a-z\d_-]*[a-z\d]$/i.test(label.content)) {
+            children.splice(i, 3, label);
+            continue;
+          }
+          const next = children[i + 3];
+          if (next?.type !== 'text' || !/^(?:https?:\/\/|ftp:\/\/|www\.)/i.test(label.content)) continue;
+          const entity = label.content.match(/&[a-z\d]+$/i);
+          if (entity && next.content.startsWith(';')) {
+            label.content = label.content.slice(0, -entity[0].length);
+            next.content = entity[0] + next.content;
+            open.attrSet('href', parser.normalizeLink(/^www\./i.test(label.content) ? 'http://' + label.content : label.content));
+          }
+          const suffix = next.content.match(/^\)+[^\s<)]*[^\s<).,!?:;*_~]/);
+          if (suffix) {
+            label.content += suffix[0];
+            next.content = next.content.slice(suffix[0].length);
+            open.attrSet('href', parser.normalizeLink(/^www\./i.test(label.content) ? 'http://' + label.content : label.content));
+          }
         }
       }
     });
   }
 
-  function filterGfmHtml(tokens) {
+  function filterGfmHtml(tokens, iframeStack = []) {
     const disallowed = /<(?=\/?(?:title|textarea|style|xmp|noembed|noframes|script|plaintext)(?=[\t\n\f\r />]))/gi;
     for (const token of tokens) {
       if (token.type === 'html_inline' || token.type === 'html_block') {
-        token.content = token.content.replace(disallowed, '&lt;');
+        token.content = token.content.replace(disallowed, '&lt;').replace(/<\/?iframe(?=[\t\n\f\r />])[^>]*>/gi, (tag) => {
+          if (/^<\/iframe/i.test(tag)) return iframeStack.pop() ? tag : '&lt;' + tag.slice(1);
+          const trusted = /\ssrc\s*=\s*(["'])https:\/\/www\.youtube-nocookie\.com\/embed\/[\w-]{11}(?:\?start=\d+)?\1/i.test(tag);
+          if (!/\/\s*>$/.test(tag)) iframeStack.push(trusted);
+          return trusted ? tag : '&lt;' + tag.slice(1);
+        });
       }
-      if (token.children) filterGfmHtml(token.children);
+      if (token.children) filterGfmHtml(token.children, iframeStack);
     }
   }
 

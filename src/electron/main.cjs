@@ -147,7 +147,7 @@ function createWindow(filePath = null) {
 
   targetWindow.loadFile(path.join(__dirname, '..', 'web', 'index.html'));
   targetWindow.webContents.setWindowOpenHandler(({ url }) => {
-    if (/^https?:\/\//i.test(url)) shell.openExternal(url);
+    if (/^(?:https?:\/\/|ftp:\/\/|mailto:)/i.test(url)) shell.openExternal(url);
     return { action: 'deny' };
   });
   targetWindow.webContents.on('will-navigate', (event, url) => {

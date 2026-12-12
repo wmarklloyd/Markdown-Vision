@@ -3191,8 +3191,9 @@
       const imageUrl = linked ? data.imageUrl.trim() : url;
       const validUrl = (value) => /^https?:\/\/[^\s()<>"\\]+$/.test(value);
       const keptLocalImage = (value, original) => value === original && /^assets\/mv-[a-f0-9-]+\.(?:png|jpg|gif|webp|bmp)$/.test(value);
-      if ((!validUrl(url) && !(isImage && !linked && keptLocalImage(url, item.url)))
-          || (!validUrl(imageUrl) && !(linked && keptLocalImage(imageUrl, item.imageUrl)))) {
+      const validImage = validUrl(imageUrl) || keptLocalImage(imageUrl, linked ? item.imageUrl : item.url);
+      if ((!isImage || linked) && !isSupportedLinkDestination(url)) return 'Invalid destination';
+      if (isImage && !validImage) {
         return 'Enter an HTTP or HTTPS URL without spaces or parentheses.';
       }
       const asset = (isImage ? '!' : '') + '[' + data.label + '](' + imageUrl + ')';
@@ -4290,6 +4291,15 @@
     return Number.isInteger(count) && count >= 2 && count <= 8 ? count : null;
   }
 
+  function isSupportedLinkDestination(value) {
+    if (!value || /[\s()<>\\]/.test(value) || value.startsWith('//')) return false;
+    if (/^(?:https?|ftp):\/\//i.test(value)) {
+      try { return Boolean(new URL(value).hostname); } catch { return false; }
+    }
+    if (/^mailto:/i.test(value)) return /^mailto:[^@]+@[^@]+$/i.test(value);
+    return !/^[a-z][a-z\d+.-]*:/i.test(value);
+  }
+
   function sourceLinkCommand() {
     const start = source.selectionStart;
     const end = source.selectionEnd;
@@ -4308,8 +4318,8 @@
       }
       if (!text || data.label.includes(']')) return 'Enter text without a closing bracket.';
       const destination = data.url.trim();
-      if (!/^https?:\/\/[^\s()]+$/i.test(destination)) {
-        return 'Enter an HTTP or HTTPS URL without spaces or parentheses.';
+      if (!isSupportedLinkDestination(destination)) {
+        return 'Invalid destination';
       }
       const markdown = '[' + data.label + '](' + destination + ')';
       const from = existing?.start ?? start;
@@ -4371,8 +4381,8 @@
       const text = data.label.trim();
       if (!text || data.label.includes(']')) return 'Enter text without a closing bracket.';
       const destination = data.url.trim();
-      if (!/^https?:\/\/[^\s()]+$/i.test(destination)) {
-        return 'Enter an HTTP or HTTPS URL without spaces or parentheses.';
+      if (!isSupportedLinkDestination(destination)) {
+        return 'Invalid destination';
       }
       return { applyVisual: () => commitVisual(() => {
         if (existing) {
@@ -4481,6 +4491,13 @@
     superscript: () => sourceHtmlMark('<sup>', '</sup>'),
     highlight: () => sourceHtmlMark('<mark>', '</mark>'),
     spoiler: () => sourceHtmlMark('<span class="markdown-spoiler">', '</span>'),
+    divider: () => {
+      const lineEnd = source.value.indexOf('\n', source.selectionEnd);
+      const insertAt = lineEnd < 0 ? source.value.length : lineEnd;
+      source.setSelectionRange(insertAt, insertAt);
+      const text = (insertAt ? '\n\n' : '') + '---\n\n';
+      replaceSelection(() => ({ text, start: text.length, end: text.length }));
+    },
     video: () => insertVideo(),
     table: () => {
       const columns = parseTableColumnCount(window.prompt(interfaceText('Number of columns (2–8)'), '3'));
@@ -4503,6 +4520,7 @@
 
   const visualCommands = {
     bold: ['bold'], italic: ['italic'], strike: ['strikeThrough'],
+    divider: ['insertHorizontalRule'],
     list: ['insertUnorderedList'], ordered: ['insertOrderedList'],
   };
   const visualBlocksByCommand = { heading: 'h1,h2,h3,h4,h5,h6', quote: 'blockquote', codeblock: 'pre' };

@@ -11,26 +11,33 @@
     <header class="topbar">
       <div class="toolbar">
         <div class="editor-tools" id="editorTools" hidden role="toolbar" aria-label="Markdown formatting">
-          <button type="button" data-command="undo" title="Undo" aria-label="Undo">↶</button>
-          <button type="button" data-command="redo" title="Redo" aria-label="Redo">↷</button>
-          <span class="toolbar-divider" aria-hidden="true"></span>
-          <button type="button" data-command="bold" title="Bold (Ctrl+B)" aria-label="Bold"><strong>B</strong></button>
-          <button type="button" data-command="italic" title="Italic (Ctrl+I)" aria-label="Italic"><em>I</em></button>
-          <button type="button" data-command="strike" title="Strikethrough" aria-label="Strikethrough"><s>S</s></button>
-          <button type="button" data-command="superscript" title="Superscript" aria-label="Superscript">x²</button>
-          <button type="button" data-command="highlight" title="Highlight" aria-label="Highlight"><mark>H</mark></button>
-          <button type="button" data-command="heading" title="Cycle heading level (H1–H6, then normal text)" aria-label="Cycle heading level">H</button>
-          <button type="button" data-command="list" title="Bulleted list" aria-label="Bulleted list">☷</button>
-          <button type="button" data-command="task" title="Task list" aria-label="Task list">☑</button>
-          <button type="button" data-command="ordered" title="Numbered list" aria-label="Numbered list">1.</button>
-          <button type="button" data-command="spoiler" title="Spoiler" aria-label="Spoiler">◈</button>
-          <button type="button" data-command="quote" title="Quote" aria-label="Quote">❞</button>
-          <button type="button" data-command="code" title="Inline code" aria-label="Inline code">&lt;/&gt;</button>
-          <button type="button" data-command="codeblock" title="Code block" aria-label="Code block">{ }</button>
-          <button type="button" data-command="link" title="Link" aria-label="Link"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M10 13.5a4.5 4.5 0 0 0 6.36 0l3.18-3.18a4.5 4.5 0 0 0-6.36-6.36l-1.82 1.82"/><path d="M14 10.5a4.5 4.5 0 0 0-6.36 0l-3.18 3.18a4.5 4.5 0 0 0 6.36 6.36l1.82-1.82"/></svg></button>
-          <button type="button" data-command="table" title="Insert table" aria-label="Insert table">▦</button>
-          <button type="button" id="insertPicture" title="Insert picture" aria-label="Insert picture">▧</button>
-          <button type="button" data-command="video" title="Insert video" aria-label="Insert video">▶</button>
+          <div class="editor-tool-row">
+            <button type="button" data-command="undo" title="Undo" aria-label="Undo">↶</button>
+            <button type="button" data-command="redo" title="Redo" aria-label="Redo">↷</button>
+            <span class="toolbar-divider" aria-hidden="true"></span>
+            <button type="button" data-command="bold" title="Bold (Ctrl+B)" aria-label="Bold"><strong>B</strong></button>
+            <button type="button" data-command="italic" title="Italic (Ctrl+I)" aria-label="Italic"><em>I</em></button>
+            <button type="button" data-command="strike" title="Strikethrough" aria-label="Strikethrough"><s>S</s></button>
+            <button type="button" data-command="superscript" title="Superscript" aria-label="Superscript">x²</button>
+            <button type="button" data-command="highlight" title="Highlight" aria-label="Highlight"><mark>H</mark></button>
+            <button type="button" data-command="spoiler" title="Spoiler" aria-label="Spoiler">◈</button>
+            <button type="button" data-command="code" title="Inline code" aria-label="Inline code">&lt;/&gt;</button>
+          </div>
+          <div class="editor-tool-row">
+            <button type="button" data-command="heading" title="Cycle heading level (H1–H6, then normal text)" aria-label="Cycle heading level">H</button>
+            <button type="button" data-command="list" title="Bulleted list" aria-label="Bulleted list">☷</button>
+            <button type="button" data-command="ordered" title="Numbered list" aria-label="Numbered list">1.</button>
+            <button type="button" data-command="task" title="Task list" aria-label="Task list">☑</button>
+            <span class="toolbar-divider" aria-hidden="true"></span>
+            <button type="button" data-command="quote" title="Quote" aria-label="Quote">❞</button>
+            <button type="button" data-command="divider" title="Horizontal rule" aria-label="Horizontal rule">―</button>
+            <button type="button" data-command="codeblock" title="Code block" aria-label="Code block">{ }</button>
+            <span class="toolbar-divider" aria-hidden="true"></span>
+            <button type="button" data-command="link" title="Link" aria-label="Link"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M10 13.5a4.5 4.5 0 0 0 6.36 0l3.18-3.18a4.5 4.5 0 0 0-6.36-6.36l-1.82 1.82"/><path d="M14 10.5a4.5 4.5 0 0 0-6.36 0l-3.18 3.18a4.5 4.5 0 0 0 6.36 6.36l1.82-1.82"/></svg></button>
+            <button type="button" id="insertPicture" title="Insert picture" aria-label="Insert picture">▧</button>
+            <button type="button" data-command="video" title="Insert video" aria-label="Insert video">▶</button>
+            <button type="button" data-command="table" title="Insert table" aria-label="Insert table">▦</button>
+          </div>
           <input id="pictureFile" type="file" accept="image/png,image/jpeg,image/gif,image/webp,image/bmp" hidden />
         </div>
         <button class="icon-button editor-toggle" id="editorToggle" type="button" title="Edit Markdown" aria-label="Edit Markdown" aria-pressed="false">
