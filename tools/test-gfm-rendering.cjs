@@ -25,6 +25,10 @@ assert.match(render('www.google.com/search?q=(business))+ok'), /href="http:\/\/w
 assert.match(render('www.google.com/search?q=commonmark&hl;'), /commonmark<\/a>&amp;hl;/);
 assert.doesNotMatch(render('hello@mail+xyz.example'), /<a /);
 assert.match(render('hello+xyz@mail.example'), /href="mailto:hello\+xyz@mail\.example"/);
+assert.match(render('(www.example.com/search?q=Markup+(business))'), /<a href="http:\/\/www\.example\.com\/search\?q=Markup\+\(business\)">[^<]+<\/a>\)/);
+assert.doesNotMatch(render('www.foo_bar.example'), /<a /);
+assert.doesNotMatch(render('example@host.example-'), /<a /);
+assert.match(render('ftp://foo.bar.baz.'), /href="ftp:\/\/foo\.bar\.baz">ftp:\/\/foo\.bar\.baz<\/a>\./);
 assert.match(render('~old **bold** text~'), /<s>old <strong>bold<\/strong> text<\/s>/);
 assert.match(render('~~old~~'), /<s>old<\/s>/);
 assert.doesNotMatch(render('~ spaced ~'), /<s>/);
