@@ -36,6 +36,8 @@ assert.match(render('~one `a~b` end~'), /<s>one <code>a~b<\/code> end<\/s>/);
 assert.match(render('[~one~](https://example.com) ~two~'), /<a[^>]*><s>one<\/s><\/a> <s>two<\/s>/);
 assert.match(render('~foo ~~bar~~ baz~'), /<s>foo <s>bar<\/s> baz<\/s>/);
 assert.match(render('\\~literal~'), /~literal~/);
+assert.match(render('__outer __inner__ text__'), /<strong>outer inner text<\/strong>/);
+assert.match(render('**outer _emphasis **strong** text_**'), /<strong>outer <em>emphasis <strong>strong<\/strong> text<\/em><\/strong>/);
 assert.match(render('before <script>alert(1)</script> after'), /&lt;script>alert\(1\)&lt;\/script>/);
 assert.match(render('<iframe src="https://example.com"></iframe>'), /&lt;iframe[^>]*>&lt;\/iframe>/);
 assert.match(render('<span><iframe src="https://www.youtube-nocookie.com/embed/12345678901"></iframe></span>'), /<iframe src="https:\/\/www\.youtube-nocookie\.com\/embed\/12345678901"><\/iframe>/);

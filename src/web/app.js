@@ -1192,6 +1192,11 @@ function parseMarkdown(markdown, { describeBlocks = false, renderStarts = null, 
             !['paragraph_open', 'paragraph_close', 'inline'].includes(entry.type)))) kind = 'complex';
       add(start, end, kind, tokens.slice(first, last));
       if (kind === 'complex') {
+        if (token.type === 'blockquote_open') {
+          blocks.at(-1).quotedTaskLines = tokens.slice(first, last)
+            .filter((entry) => entry.type === 'list_item_open' && entry.map && /(?:^|\s)markdown-task(?:\s|$)/.test(entry.attrGet('class') || ''))
+            .map((entry) => entry.map[0] - start);
+        }
         blocks.at(-1).tableRanges = tokens.slice(first, last)
           .filter((entry) => entry.type === 'table_open' && entry.map)
           .map(({ map }) => ({

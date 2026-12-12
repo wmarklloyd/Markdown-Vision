@@ -3118,6 +3118,56 @@ async function run() {
     })()`);
     assert.deepEqual(gfmFormatting, { markdown: '<ins>alpha</ins> <sub>beta</sub>', underline: 'alpha',
       subscript: 'beta', editable: true, protected: false }, 'GitHub HTML formatting survives reopening in Visual mode');
+    const quotedTasks = await evaluate(window, `(() => {
+      const reader = window.markdownVisionReader, toggle = document.querySelector('#editorToggle');
+      toggle.click(); reader.showDocument('> - [x] first\\n>   - [ ] second\\n> - [ ] third', 'tasks.md'); toggle.click();
+      const boxes = [...document.querySelectorAll('#editorPreview input[type="checkbox"]')];
+      const enabled = boxes.map((box) => !box.disabled);
+      boxes[1].click();
+      return { enabled, source: document.querySelector('#markdownSource').value,
+        checked: [...document.querySelectorAll('#editorPreview input[type="checkbox"]')].map((box) => box.checked) };
+    })()`);
+    assert.deepEqual(quotedTasks, { enabled: [true, true, true], source: '> - [x] first\n>   - [x] second\n> - [ ] third',
+      checked: [true, true, false] }, 'nested quoted tasks update only the selected Markdown checkbox');
+    const gfmRoundTrips = await evaluate(window, `(() => {
+      const examples = ['~~strike~~ and ~more~', '- [ ] todo\\n- [x] done', '> - [x] quoted task',
+        '| a | b |\\n| :- | -: |\\n| a \\\\| b | **bold** |', '[link](mailto:a@example.com)',
+        '[relative](../path.md)', '[reference][label]\\n\\n[label]: https://example.com',
+        '\x60\x60\x60js\\nconst x = 1;\\n\x60\x60\x60',
+        '<details><summary>Title</summary>\\n\\nText\\n\\n</details>',
+        'Use <ins>underlined</ins> and <sub>lower</sub>.', 'www.example.notarealtld and x@y.example',
+        'A footnote[^1].\\n\\n[^1]: The note.'];
+      const reader = window.markdownVisionReader, toggle = document.querySelector('#editorToggle');
+      const preview = document.querySelector('#editorPreview'), source = document.querySelector('#markdownSource');
+      return examples.flatMap((markdown) => {
+        if (toggle.getAttribute('aria-pressed') === 'true') toggle.click();
+        reader.showDocument(markdown + '\\n\\ncanary', 'roundtrip.md'); toggle.click();
+        const paragraph = [...preview.querySelectorAll('p')].find((node) => node.textContent === 'canary' && node.isContentEditable);
+        if (!paragraph) return [{ markdown, error: 'Could not edit the following paragraph' }];
+        paragraph.focus(); const text = paragraph.firstChild;
+        window.getSelection().setBaseAndExtent(text, text.length, text, text.length);
+        document.execCommand('insertText', false, '!');
+        return source.value === markdown + '\\n\\ncanary!' ? [] : [{ markdown, actual: source.value }];
+      });
+    })()`);
+    assert.deepEqual(gfmRoundTrips, [], 'editing adjacent text preserves representative GFM Markdown');
+    const workerGfm = await evaluate(window, `new Promise((resolve, reject) => {
+      const worker = new Worker('large-markdown-worker.js');
+      let html = '';
+      worker.onmessage = ({data}) => {
+        if (data.type === 'error') { worker.terminate(); reject(new Error(data.message)); return; }
+        if (data.type !== 'batch') return;
+        html += data.html || '';
+        if (data.done) { worker.terminate(); resolve(html); }
+        else worker.postMessage({type: 'next'});
+      };
+      worker.onerror = (event) => { worker.terminate(); reject(new Error(event.message)); };
+      worker.postMessage({type: 'start', source: '> - [x] task\\n\\n~old~ www.example.notarealtld\\n\\n<iframe src="https://example.com"></iframe>', options: {locale: 'en'}});
+    })`);
+    assert.match(workerGfm, /<input[^>]*checked/, 'large-document worker decorates quoted tasks');
+    assert.match(workerGfm, /<s>old<\/s>/, 'large-document worker parses single-tilde strikethrough');
+    assert.match(workerGfm, /href="http:\/\/www\.example\.notarealtld"/, 'large-document worker recognizes GFM autolinks');
+    assert.match(workerGfm, /&lt;iframe/, 'large-document worker applies GFM HTML filtering');
     writeLocaleScreenshotGallery();
     console.log('Renderer UI harness passed: Open/cancel/error, Save/Save As/cancel/error, picture insert/replace/remove and image undo/redo, Print, Search, Windows/macOS/Linux shortcut labels, toolbar/keyboard parity, async preference merge/persistence, About offline/current/newer states, Close/Quit menu prompts, and localized link dialogs and update status.');
   } finally {

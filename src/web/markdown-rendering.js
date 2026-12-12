@@ -5,6 +5,21 @@
   }
 
   function configureGfmLinks(parser) {
+    parser.core.ruler.after('inline', 'gfm_nested_strong', (state) => {
+      for (const token of state.tokens) {
+        if (token.type !== 'inline' || !token.children) continue;
+        const stack = [];
+        token.children = token.children.filter((child) => {
+          if (child.nesting === 1) {
+            const suppressed = child.type === 'strong_open' && stack.at(-1)?.type === 'strong_open';
+            stack.push({ type: child.type, suppressed });
+            return !suppressed;
+          }
+          if (child.nesting === -1) return !stack.pop()?.suppressed;
+          return true;
+        });
+      }
+    });
     parser.inline.ruler.before('strikethrough', 'gfm_single_strikethrough', (state, silent) => {
       if (silent || state.src.charCodeAt(state.pos) !== 0x7e) return false;
       const delimiter = state.scanDelims(state.pos, true);

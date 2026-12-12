@@ -1345,6 +1345,7 @@
       }
       if (block.kind === 'complex' && rendered?.tagName === 'BLOCKQUOTE') {
         configureQuotedText(record, rendered);
+        configureQuotedTasks(record, rendered);
       }
       if (block.kind === 'complex' && /^H[12]$/.test(rendered?.tagName || '')) {
         configureSetextHeading(record, rendered);
@@ -2027,6 +2028,25 @@
     if (labels.length) {
       block.editableLinkLabels = labels;
       block.node.dataset.visualRestriction = 'Edit the plain text directly. Edit the quote structure in Markdown.';
+    }
+  }
+
+  function quotedTaskMarker(line) {
+    const match = line.match(/^[ \t]*(?:(?:>[ \t]?)[ \t]*)*(?:[-+*]|\d+[.)])[ \t]+\[([ xX])\]/);
+    return match ? { offset: match[0].length - 2, checked: match[1] !== ' ' } : null;
+  }
+
+  function configureQuotedTasks(block, rendered) {
+    const lines = blockLines(block.source);
+    const checkboxes = [...rendered.querySelectorAll('li.markdown-task > input[type="checkbox"], li.markdown-task > p > input[type="checkbox"]')];
+    const indices = block.quotedTaskLines || [];
+    const markers = indices.map((index) => lines[index] && quotedTaskMarker(lines[index].text));
+    if (!indices.length || checkboxes.length !== indices.length
+        || markers.some((marker, index) => !marker || marker.checked !== checkboxes[index].checked)) return;
+    for (const [index, checkbox] of checkboxes.entries()) {
+      checkbox.disabled = false;
+      checkbox.dataset.visualEdit = 'quoted-task';
+      checkbox.dataset.index = String(indices[index]);
     }
   }
 
@@ -3236,6 +3256,15 @@
       case 'heading-style': editSetextHeadingStyle(span); break;
       case 'footnote-text': editVisualFootnote(span, index); break;
       case 'task': toggleVisualTask(span, index); break;
+      case 'quoted-task': {
+        const line = blockLines(span.text)[index];
+        const marker = line && quotedTaskMarker(line.text);
+        if (marker) {
+          const position = span.start + line.start + marker.offset;
+          applyVisualPatch(position, position + 1, marker.checked ? ' ' : 'x');
+        }
+        break;
+      }
       default:
         if (!control.closest('table') || control.matches('a,img')) editVisualAsset(span, control);
     }

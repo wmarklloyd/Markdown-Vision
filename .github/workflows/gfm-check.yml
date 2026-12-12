@@ -1,0 +1,72 @@
+name: GFM compatibility
+
+on:
+  push:
+    paths:
+      - 'src/web/**'
+      - 'native-cpp/LastOpenDirectory.h'
+      - 'native-cpp/WebViewHost.cpp'
+      - 'tools/test-last-open-directory.cpp'
+      - 'tools/audit-gfm-spec.cjs'
+      - 'tools/test-gfm-rendering.cjs'
+      - '.github/workflows/gfm-check.yml'
+  pull_request:
+    paths:
+      - 'src/web/**'
+      - 'native-cpp/LastOpenDirectory.h'
+      - 'native-cpp/WebViewHost.cpp'
+      - 'tools/test-last-open-directory.cpp'
+      - 'tools/audit-gfm-spec.cjs'
+      - 'tools/test-gfm-rendering.cjs'
+      - '.github/workflows/gfm-check.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  examples:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Check application GFM extensions
+        run: node tools/test-gfm-rendering.cjs
+      - name: Check the official GFM examples
+        run: |
+          curl --fail --silent --show-error --location https://raw.githubusercontent.com/github/cmark-gfm/7fe8904ee31fa24b772ae565c4908b1394850de6/test/spec.txt --output "$RUNNER_TEMP/gfm-spec.txt"
+          echo "7d8e5814befec287ac116786d81ff14e0adc9b13295b4494649e995408fd871c  $RUNNER_TEMP/gfm-spec.txt" | sha256sum --check
+          node tools/audit-gfm-spec.cjs "$RUNNER_TEMP/gfm-spec.txt"
+
+  windows-folder-preference:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Verify the open folder persists across processes
+        shell: pwsh
+        run: |
+          $vswhere = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio\Installer\vswhere.exe'
+          $installation = & $vswhere -latest -products '*' -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+          if (-not $installation) { throw 'Visual C++ build tools were not found.' }
+          $devcmd = Join-Path $installation 'Common7\Tools\VsDevCmd.bat'
+          $exe = Join-Path $env:RUNNER_TEMP 'test-last-open-directory.exe'
+          $obj = Join-Path $env:RUNNER_TEMP 'test-last-open-directory.obj'
+          cmd /c "`"$devcmd`" -arch=x64 -host_arch=x64 && cl /nologo /std:c++17 /EHsc tools\test-last-open-directory.cpp /Fe:`"$exe`" /Fo:`"$obj`" /link advapi32.lib"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $key = 'Software\Markdown Vision\Folder-QA-' + [guid]::NewGuid().ToString('N')
+          $folder = (Get-Location).Path
+          try {
+            & $exe write $key $folder
+            if ($LASTEXITCODE -ne 0) { throw 'Failed to write test folder.' }
+            & $exe read $key $folder
+            if ($LASTEXITCODE -ne 0) { throw 'A new process could not read the saved folder.' }
+            $missing = Join-Path $env:RUNNER_TEMP ([guid]::NewGuid().ToString('N'))
+            & $exe write $key $missing
+            if ($LASTEXITCODE -ne 0) { throw 'Failed to write missing folder.' }
+            & $exe missing $key $missing
+            if ($LASTEXITCODE -ne 0) { throw 'Missing folder was not ignored.' }
+          } finally {
+            & $exe cleanup $key
+          }
