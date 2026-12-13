@@ -124,8 +124,8 @@ button:focus-visible, select:focus-visible, textarea:focus-visible, input:focus-
 body.is-editing .topbar { height: 82px; padding-left: 12px; }
 .toolbar { display: flex; align-items: center; min-width: 0; max-width: 100%; }
 .toolbar > button { flex: none; }
-.toolbar > button:not(.editor-toggle) { margin-inline-start: 7px; }
-.about-menu { flex: none; margin-inline-start: 7px; }
+.toolbar > button:not(.editor-toggle) { margin-inline-start: 4px; }
+.about-menu { flex: none; margin-inline-start: 4px; }
 .about-menu summary { list-style: none; font-size: 20px; }
 .about-menu summary::-webkit-details-marker { display: none; }
 .about-menu summary:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }

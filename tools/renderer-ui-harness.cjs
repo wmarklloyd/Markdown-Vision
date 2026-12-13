@@ -2694,6 +2694,16 @@ async function run() {
     assert.ok(wide.width < wide.viewport * .8, 'wide window keeps a readable column');
     window.setContentSize(1000, 750);
     await waitFor(window, 'innerWidth === 1000', 'normal reading window');
+    const defaultToolbar = await evaluate(window, `(() => {
+      const toolbar = document.querySelector('.toolbar');
+      const controls = [...toolbar.querySelectorAll(':scope > button:not([hidden]), :scope > .about-menu > summary')]
+        .map((control) => control.getBoundingClientRect().toJSON());
+      return { viewport: innerWidth, width: toolbar.clientWidth, contentWidth: toolbar.scrollWidth, controls };
+    })()`);
+    assert.ok(defaultToolbar.contentWidth <= defaultToolbar.width + 1,
+      'default toolbar icons fit without horizontal overflow');
+    assert.ok(defaultToolbar.controls.every((control) => control.left >= -1 && control.right <= defaultToolbar.viewport + 1),
+      'every default toolbar icon remains visible in the window');
     assert.equal(await evaluate(window, `Promise.all([
       document.fonts.load('400 18px "Arboryx"'),
       document.fonts.load('italic 700 18px "Arboryx"'),
