@@ -1372,6 +1372,8 @@
       if (block.kind === 'list' && protectedBlock && !inlineMarkup) configureListSegments(record, rendered);
       if (block.kind === 'complex' && /^(UL|OL)$/.test(rendered?.tagName || '')) {
         configureComplexListText(record, rendered);
+        const candidates = mappedInlineCandidates(record, rendered);
+        if (candidates.length) mappedBlocks.push({ block: record, rendered, candidates, renderStart: block.renderStart });
       }
       if (block.kind === 'complex' && rendered?.tagName === 'BLOCKQUOTE') {
         configureQuotedText(record, rendered);
@@ -1899,7 +1901,7 @@
     while (walker.nextNode()) {
       const node = walker.currentNode;
       const parent = node.parentElement;
-      if (!parent || parent.closest('script,style,button')) continue;
+      if (!parent || parent.closest('script,style,button,[data-editable-list-link]')) continue;
       if (tableText && parent.tagName === 'CODE') {
         const text = node.data;
         const spans = [...block.source.matchAll(/(?<!\x60)(\x60+)(?!\x60)(.+?)(?<!\x60)\1(?!\x60)/g)]
@@ -1917,7 +1919,8 @@
       } else {
         if (parent.closest(tableText ? 'code,pre,sup' : 'code,pre,table,sup')) continue;
         if (block.kind === 'html' && !parent.closest('summary,p')) continue;
-        if (!parent.matches('p,a,strong,em,del,summary') && !(tableText && parent === rendered)) continue;
+        if (!parent.matches('p,a,strong,em,del,summary') && !(tableText && parent === rendered)
+            && !(block.kind === 'complex' && parent.matches('li') && /^(UL|OL)$/.test(rendered.tagName))) continue;
       }
       const anchor = parent.closest('a');
       const fragments = rawPre ? /[^<>&\n]+/g : /[^\\\x60*_[\]<>!&#~\n]+/g;

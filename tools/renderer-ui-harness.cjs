@@ -3214,6 +3214,23 @@ async function run() {
     await window.loadFile(indexFile);
     await waitFor(window, 'window.markdownVisionReader && window.__desktopFixture.calls.some(([name]) => name === "getInitialDocument")', 'GFM renderer initialization');
     console.log('Checking GFM editing and alerts.');
+    const complexListSegments = await evaluate(window, `(() => {
+      const reader = window.markdownVisionReader, toggle = document.querySelector('#editorToggle');
+      if (document.body.classList.contains('is-editing')) toggle.click();
+      const original = '- **Pen strokes** ` + String.fromCharCode(96) + `stroke(nodes)` + String.fromCharCode(96) + `: Metafont-like Hermite\\n  path through points with precise controls.\\n- Another item';
+      reader.showDocument(original, 'complex-list.md'); toggle.click();
+      const preview = document.querySelector('#editorPreview');
+      const fields = [...preview.querySelectorAll('[data-editable-list-link]')];
+      const field = fields.find((item) => item.textContent.includes('Metafont-like Hermite'));
+      if (field) { field.focus(); window.getSelection().collapse(field.firstChild, field.firstChild.length);
+        document.execCommand('insertText', false, ' curves'); }
+      const result = { fields: fields.map((item) => item.textContent), source: document.querySelector('#markdownSource').value };
+      toggle.click(); return result;
+    })()`);
+    assert.ok(complexListSegments.fields.some((field) => field.includes('Metafont-like Hermite curves')),
+      'plain text beside inline code in a wrapped list item is editable');
+    assert.ok(complexListSegments.source.includes('Metafont-like Hermite curves\n  path through points'),
+      'editing the visible text preserves the list and its continuation line');
     const gfmFormatting = await evaluate(window, `(() => {
       const reader = window.markdownVisionReader, toggle = document.querySelector('#editorToggle');
       const source = document.querySelector('#markdownSource'), preview = document.querySelector('#editorPreview');
