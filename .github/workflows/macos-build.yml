@@ -111,7 +111,16 @@ jobs:
           fi
       - name: Build unsigned universal DMG
         working-directory: native-tauri
-        run: '"$RUNNER_TEMP/tauri-cli/node_modules/.bin/tauri" build --target universal-apple-darwin --bundles dmg -- --locked'
+        run: |
+          set -eu
+          "$RUNNER_TEMP/tauri-cli/node_modules/.bin/tauri" build --target universal-apple-darwin --bundles app -- --locked
+          app="target/universal-apple-darwin/release/bundle/macos/Markdown Vision.app"
+          test -d "$app"
+          staging=$(mktemp -d "$RUNNER_TEMP/markdown-vision-dmg-stage.XXXXXX")
+          cp -R "$app" "$staging/"
+          ln -s /Applications "$staging/Applications"
+          mkdir -p target/universal-apple-darwin/release/bundle/dmg
+          hdiutil create -volname "Markdown Vision" -srcfolder "$staging" -ov -format UDZO target/universal-apple-darwin/release/bundle/dmg/MarkdownVision.dmg
       - name: Verify localized document type resources
         run: |
           set -eu
