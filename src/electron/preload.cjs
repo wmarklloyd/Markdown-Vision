@@ -5,11 +5,8 @@ contextBridge.exposeInMainWorld('desktop', {
   getPreferences: () => ipcRenderer.invoke('preferences:get'),
   savePreferences: (preferences) => ipcRenderer.invoke('preferences:set', preferences),
   openMarkdownFile: (labels) => ipcRenderer.invoke('document:open', labels),
-  onDocumentReadProgress: (callback) => {
-    const listener = (_event, progress) => callback(progress);
-    ipcRenderer.on('document:read-progress', listener);
-    return () => ipcRenderer.removeListener('document:read-progress', listener);
-  },
+  readDocumentRange: (id, offset) => ipcRenderer.invoke('document:read-range', id, offset),
+  closeDocumentReadSession: (id) => ipcRenderer.invoke('document:close-read-session', id),
   listSystemFonts: () => ipcRenderer.invoke('fonts:list'),
   onOpenDocument: (callback) => ipcRenderer.on('document:opened', (_event, document) => callback(document)),
   onFullscreenChange: (callback) => ipcRenderer.on('window:fullscreen-changed', (_event, isFullscreen) => callback(isFullscreen))

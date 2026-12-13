@@ -2184,17 +2184,16 @@ async function duringDocumentOpen(open, deferStatus = false) {
     }, 180);
   };
   window.__markdownVisionStartDocumentLoading = startStatus;
-  const stopReadProgress = window.desktop?.onDocumentReadProgress?.(({ loaded, total }) => {
+  const reportReadProgress = (loaded, total) => {
     if (!Number.isSafeInteger(loaded) || !Number.isSafeInteger(total) || loaded < 0 || loaded > total) return;
     readProgress = total > 0 ? loaded / total : null;
     startStatus();
     if (showOpeningDocumentStatus) updateReadProgress();
-  });
+  };
   if (!deferStatus) startStatus();
   try {
-    await open(startStatus);
+    await open(startStatus, reportReadProgress);
   } finally {
-    stopReadProgress?.();
     delete window.__markdownVisionStartDocumentLoading;
     clearTimeout(timer);
     showOpeningDocumentStatus = false;
@@ -2202,6 +2201,56 @@ async function duringDocumentOpen(open, deferStatus = false) {
     workspace.inert = editorTools.inert = false;
     for (const button of buttons) button.disabled = false;
     openingDocument = false;
+  }
+}
+
+async function loadOpenedDocument(entry, reportReadProgress) {
+  if (!entry?.fileSession) return entry;
+  const { id, byteLength, chunkBytes } = entry.fileSession;
+  const chunks = [];
+  const decoder = new TextDecoder('utf-8', { ignoreBOM: true });
+  const cancelButton = $('#cancelDocumentRead');
+  cancelButton.textContent = interfaceText('Cancel');
+  cancelButton.hidden = false;
+  let cancelled = false;
+  const cancel = () => {
+    cancelled = true;
+    cancelButton.disabled = true;
+    void window.desktop.closeDocumentReadSession(id).catch(() => {});
+  };
+  cancelButton.addEventListener('click', cancel, { once: true });
+  let offset = 0;
+  let nextUpdate = performance.now() + 100;
+  try {
+    reportReadProgress(0, byteLength);
+    do {
+      const bytes = await window.desktop.readDocumentRange(id, offset);
+      if (cancelled) return null;
+      if (!(bytes instanceof Uint8Array) || bytes.length !== Math.min(chunkBytes, byteLength - offset)) {
+        throw new Error('Document read returned an incomplete range.');
+      }
+      chunks.push(decoder.decode(bytes, { stream: true }));
+      offset += bytes.length;
+      const now = performance.now();
+      if (offset < byteLength && now >= nextUpdate) {
+        reportReadProgress(offset, byteLength);
+        nextUpdate = now + 100;
+      }
+    } while (offset < byteLength);
+    chunks.push(decoder.decode());
+    // Retain compatibility with the current renderer until it accepts a paged
+    // document. The native host never assembles or transfers a full string.
+    const content = chunks.join('');
+    reportReadProgress(byteLength, byteLength);
+    return { ...entry, content };
+  } catch (error) {
+    if (cancelled) return null;
+    throw error;
+  } finally {
+    cancelButton.removeEventListener('click', cancel);
+    cancelButton.hidden = true;
+    cancelButton.disabled = false;
+    await window.desktop.closeDocumentReadSession(id);
   }
 }
 
@@ -2221,13 +2270,14 @@ async function openPicker() {
     elements.fileInput.click();
     return;
   }
-  await duringDocumentOpen(async (startStatus) => {
+  await duringDocumentOpen(async (startStatus, reportReadProgress) => {
     try {
-      const document = await window.desktop.openMarkdownFile({
+      const entry = await window.desktop.openMarkdownFile({
         open: interfaceText('Open Markdown file'),
         markdown: interfaceText('Markdown files'),
         text: interfaceText('Text files'),
       }, startStatus);
+      const document = await loadOpenedDocument(entry, reportReadProgress);
       if (document) showDocument(document.content, document.name, document.documentId, document.imageBase);
     } catch (error) {
       await reportDocumentOpenError(error);
@@ -2750,10 +2800,13 @@ window.addEventListener('load', async () => {
       await fitReadingWindow({ initial: true });
     }
     if (window.desktop?.getInitialDocument) {
-      await duringDocumentOpen(async () => {
-        const initialDocument = await window.desktop.getInitialDocument();
-        if (!currentDocument && initialDocument) {
-          showDocument(initialDocument.content, initialDocument.name, initialDocument.documentId, initialDocument.imageBase);
+      await duringDocumentOpen(async (_startStatus, reportReadProgress) => {
+        const entry = await window.desktop.getInitialDocument();
+        if (currentDocument && entry?.fileSession) {
+          await window.desktop.closeDocumentReadSession(entry.fileSession.id);
+        } else if (entry && !currentDocument) {
+          const initialDocument = await loadOpenedDocument(entry, reportReadProgress);
+          if (initialDocument) showDocument(initialDocument.content, initialDocument.name, initialDocument.documentId, initialDocument.imageBase);
         }
       });
     }

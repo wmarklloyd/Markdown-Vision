@@ -2852,6 +2852,53 @@ async function run() {
     await waitFor(window, 'window.__desktopFixture.calls.some(([name, value]) => name === "savePreferences" && value.size === "auto" && value.width === "auto")', 'persisting automatic settings');
     window.setContentSize(1000, 750);
     await waitFor(window, 'innerWidth === 1000', 'restored reading window');
+    await evaluate(window, `(() => {
+      const open = window.desktop.openMarkdownFile;
+      const bytes = new TextEncoder().encode('Start 😀 and finish');
+      const reads = [];
+      let release;
+      const hold = new Promise((resolve) => { release = resolve; });
+      window.__rangeFixture = { reads, release, closed: [], restore() {
+        window.desktop.openMarkdownFile = open;
+        delete window.desktop.readDocumentRange;
+        delete window.desktop.closeDocumentReadSession;
+      }};
+      window.desktop.openMarkdownFile = async () => ({
+        name: 'ranged.md', fileSession: { id: 'test-session', byteLength: bytes.length, chunkBytes: 8 }
+      });
+      window.desktop.readDocumentRange = async (id, offset) => {
+        reads.push([id, offset]);
+        if (offset === 0) await new Promise((resolve) => setTimeout(resolve, 120));
+        if (offset === 8) await hold;
+        return bytes.slice(offset, offset + 8);
+      };
+      window.desktop.closeDocumentReadSession = async (id) => window.__rangeFixture.closed.push(id);
+    })()`);
+    await click('#openButton');
+    await waitFor(window, 'window.__rangeFixture.reads.length === 2 && !document.querySelector("#documentOpenStatus").hidden',
+      'range-backed document reports byte progress during an in-flight read');
+    assert.equal(await evaluate(window, 'document.querySelector("#documentOpenProgress").value'),
+      8 / Buffer.byteLength('Start 😀 and finish'), 'progress is based on the bytes received');
+    await evaluate(window, 'window.__rangeFixture.release()');
+    await waitFor(window, 'document.title === "ranged.md"', 'range-backed Open');
+    assert.equal(await evaluate(window, 'document.querySelector("#markdownOutput").textContent.trim()'), 'Start 😀 and finish');
+    assert.deepEqual(await evaluate(window, 'window.__rangeFixture.closed'), ['test-session']);
+    await evaluate(window, `(() => {
+      let fail;
+      window.desktop.openMarkdownFile = async () => ({
+        name: 'cancelled.md', fileSession: { id: 'cancel-session', byteLength: 40, chunkBytes: 8 }
+      });
+      window.desktop.readDocumentRange = () => new Promise((_, reject) => { fail = reject; });
+      window.desktop.closeDocumentReadSession = async () => fail(new DOMException('Read cancelled', 'AbortError'));
+    })()`);
+    await click('#openButton');
+    await waitFor(window, '!document.querySelector("#documentOpenStatus").hidden && !document.querySelector("#cancelDocumentRead").hidden',
+      'Cancel is offered while a file session is open');
+    await click('#cancelDocumentRead');
+    await waitFor(window, 'document.querySelector("#documentOpenStatus").hidden && !document.querySelector("#openButton").disabled',
+      'cancelling a file read returns control to the reader');
+    await checkTitle('ranged.md', 'cancelling a bounded read keeps the previous document');
+    await evaluate(window, 'window.__rangeFixture.restore()');
     await evaluate(window, 'window.__desktopFixture.setScenario("default")');
     await click('#openButton');
     await waitFor(window, 'document.title === "opened.md"', 'toolbar Open');

@@ -1,4 +1,5 @@
 const { open } = require('node:fs/promises');
+const { randomUUID } = require('node:crypto');
 
 // Limit one read, independently of the document size or position.
 const DOCUMENT_READ_BYTES = 256 * 1024;
@@ -42,34 +43,53 @@ async function openDocumentFile(filePath) {
   }
 }
 
-// The existing renderer API still expects a string. Keep that adapter here
-// while migrating the renderer to consume byte ranges directly.
-async function readDocumentText(filePath, signal, reportProgress = () => {}) {
-  const file = await openDocumentFile(filePath);
-  try {
-    const decoder = new TextDecoder('utf-8', { ignoreBOM: true });
-    const chunks = [];
-    reportProgress(0, file.byteLength);
-    let nextUpdate = performance.now() + 100;
-    for (let offset = 0; offset < file.byteLength;) {
-      const bytes = await file.read(offset, DOCUMENT_READ_BYTES, signal);
-      chunks.push(decoder.decode(bytes, { stream: true }));
-      offset += bytes.length;
-      const now = performance.now();
-      if (offset < file.byteLength && now >= nextUpdate) {
-        reportProgress(offset, file.byteLength);
-        nextUpdate = now + 100;
+function createDocumentSessions() {
+  const sessions = new Map();
+
+  async function close(owner, id) {
+    const session = sessions.get(owner);
+    if (!session || (id !== undefined && session.id !== id)) return;
+    sessions.delete(owner);
+    session.controller.abort();
+    if (session.file) await session.file.close();
+  }
+
+  return {
+    close,
+    async open(owner, filePath) {
+      const closing = close(owner);
+      const session = { id: randomUUID(), controller: new AbortController(), file: null, busy: false };
+      sessions.set(owner, session);
+      try {
+        await closing;
+        session.controller.signal.throwIfAborted();
+        const file = await openDocumentFile(filePath);
+        if (session.controller.signal.aborted) {
+          await file.close();
+          session.controller.signal.throwIfAborted();
+        }
+        session.file = file;
+        return { id: session.id, byteLength: file.byteLength, chunkBytes: DOCUMENT_READ_BYTES };
+      } catch (error) {
+        await close(owner, session.id);
+        throw error;
+      }
+    },
+    async read(owner, id, offset) {
+      const session = sessions.get(owner);
+      if (!session?.file || session.id !== id) throw new Error('Document read session is closed.');
+      if (session.busy) throw new Error('A document read is already in progress.');
+      session.busy = true;
+      try {
+        const bytes = await session.file.read(offset, DOCUMENT_READ_BYTES, session.controller.signal);
+        await session.file.verifyUnchanged();
+        session.controller.signal.throwIfAborted();
+        return bytes;
+      } finally {
+        session.busy = false;
       }
     }
-    signal?.throwIfAborted();
-    await file.verifyUnchanged();
-    chunks.push(decoder.decode());
-    const text = chunks.join('');
-    reportProgress(file.byteLength, file.byteLength);
-    return text;
-  } finally {
-    await file.close();
-  }
+  };
 }
 
-module.exports = { DOCUMENT_READ_BYTES, openDocumentFile, readDocumentText };
+module.exports = { DOCUMENT_READ_BYTES, openDocumentFile, createDocumentSessions };

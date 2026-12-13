@@ -147,10 +147,11 @@
         <input id="readingWidth" type="range" min="540" max="1600" step="20" value="680" />
       </aside>
     </header>
-    <p class="document-open-status" id="documentOpenStatus" role="status" hidden>
-      <span id="documentOpenLabel"></span>
+    <div class="document-open-status" id="documentOpenStatus" hidden>
+      <span id="documentOpenLabel" role="status"></span>
       <progress id="documentOpenProgress" max="1" aria-labelledby="documentOpenLabel"></progress>
-    </p>
+      <button type="button" class="text-button" id="cancelDocumentRead" hidden></button>
+    </div>
 
     <main>
       <section class="editor-workspace" id="editorWorkspace" hidden aria-label="Markdown editor">

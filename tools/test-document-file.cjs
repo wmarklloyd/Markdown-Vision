@@ -2,7 +2,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs/promises');
 const os = require('node:os');
 const path = require('node:path');
-const { DOCUMENT_READ_BYTES, openDocumentFile, readDocumentText } = require('../src/electron/document-file.cjs');
+const { DOCUMENT_READ_BYTES, openDocumentFile, createDocumentSessions } = require('../src/electron/document-file.cjs');
 
 async function run() {
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'mv-document-file-'));
@@ -11,14 +11,26 @@ async function run() {
   try {
     const unicode = '\ufeff' + 'a'.repeat(DOCUMENT_READ_BYTES - 4) + '😀\r\nfinal';
     await fs.writeFile(unicodePath, unicode);
-    const progress = [];
-    assert.equal(await readDocumentText(unicodePath, undefined, (loaded, total) => progress.push({ loaded, total })),
-      unicode, 'UTF-8 split across two reads, BOM, and CRLF survive');
-    const total = Buffer.byteLength(unicode);
-    assert.deepEqual(progress[0], { loaded: 0, total });
-    assert.deepEqual(progress.at(-1), { loaded: total, total });
-    assert.ok(progress.every((entry, index) => entry.total === total && entry.loaded <= total
-      && (!index || entry.loaded >= progress[index - 1].loaded)));
+    const sessions = createDocumentSessions();
+    try {
+      const first = await sessions.open(1, unicodePath);
+      const prefix = await sessions.read(1, first.id, 0);
+      assert.equal(prefix.length, DOCUMENT_READ_BYTES);
+      await assert.rejects(sessions.read(2, first.id, 0), /session is closed/);
+      const suffix = await sessions.read(1, first.id, prefix.length);
+      assert.equal(Buffer.concat([prefix, suffix]).toString(), unicode);
+      const next = await sessions.open(1, unicodePath);
+      await sessions.close(1, first.id); // An old close message cannot close the new session.
+      await assert.rejects(sessions.read(1, first.id, 0), /session is closed/);
+      await sessions.read(1, next.id, 0);
+      const pending = sessions.read(1, next.id, 0);
+      const cancelled = assert.rejects(pending, { name: 'AbortError' });
+      await assert.rejects(sessions.read(1, next.id, 1), /already in progress/);
+      await sessions.close(1, next.id);
+      await cancelled;
+    } finally {
+      await sessions.close(1);
+    }
 
     const position = 1024 ** 3;
     const writer = await fs.open(largePath, 'w');

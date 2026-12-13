@@ -3,12 +3,13 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { execFile, spawn } = require('node:child_process');
 const { promisify } = require('node:util');
-const { readDocumentText } = require('./document-file.cjs');
+const { createDocumentSessions } = require('./document-file.cjs');
 const execFileAsync = promisify(execFile);
 
 const appTitle = 'Markdown Vision';
 const detachedLaunchFlag = '--markdown-vision-detached';
 const initialDocuments = new Map();
+const documentSessions = createDocumentSessions();
 const startupDocumentPath = getDocumentPath();
 const preferencesPath = path.join(app.getPath('appData'), 'Markdown Vision', 'preferences.json');
 const defaultPreferences = { theme: 'dark', font: 'Arboryx', monoFont: 'Arboryx Mono', size: 'auto', line: '1.75', width: 'auto', language: 'system' };
@@ -57,14 +58,6 @@ function configureChromiumCache() {
 detachFileLaunch();
 configureUserData();
 configureChromiumCache();
-
-async function readDocument(filePath, signal, reportProgress) {
-  const resolvedPath = path.resolve(filePath);
-  return {
-    name: path.basename(resolvedPath),
-    content: await readDocumentText(resolvedPath, signal, reportProgress)
-  };
-}
 
 function readPreferences() {
   try {
@@ -146,6 +139,12 @@ function createWindow(filePath = null) {
     initialDocuments.set(webContentsId, filePath);
     targetWindow.on('closed', () => initialDocuments.delete(webContentsId));
   }
+  const owner = targetWindow.webContents.id;
+  const closeDocumentSession = () => {
+    void documentSessions.close(owner).catch(() => {});
+  };
+  targetWindow.webContents.once('destroyed', closeDocumentSession);
+  targetWindow.webContents.on('render-process-gone', closeDocumentSession);
   targetWindow.loadFile(path.join(__dirname, '..', 'web', 'index.html'));
 
   return targetWindow;
@@ -154,22 +153,18 @@ function createWindow(filePath = null) {
 ipcMain.handle('document:initial', async (event) => {
   const filePath = initialDocuments.get(event.sender.id);
   initialDocuments.delete(event.sender.id);
-  return filePath ? readDocumentForWindow(filePath, event.sender) : null;
+  return filePath ? openDocumentForWindow(filePath, event.sender) : null;
 });
 
-async function readDocumentForWindow(filePath, sender) {
-  const controller = new AbortController();
-  const cancel = () => controller.abort();
+async function openDocumentForWindow(filePath, sender) {
   if (sender.isDestroyed()) return null;
-  sender.once('destroyed', cancel);
-  try {
-    return await readDocument(filePath, controller.signal, (loaded, total) => {
-      if (!sender.isDestroyed()) sender.send('document:read-progress', { loaded, total });
-    });
-  } finally {
-    sender.removeListener('destroyed', cancel);
-  }
+  const resolvedPath = path.resolve(filePath);
+  const fileSession = await documentSessions.open(sender.id, resolvedPath);
+  return { name: path.basename(resolvedPath), fileSession };
 }
+
+ipcMain.handle('document:read-range', (event, id, offset) => documentSessions.read(event.sender.id, id, offset));
+ipcMain.handle('document:close-read-session', (event, id) => documentSessions.close(event.sender.id, id));
 
 ipcMain.handle('document:open', async (event, labels) => {
   const targetWindow = BrowserWindow.fromWebContents(event.sender);
@@ -198,9 +193,7 @@ ipcMain.handle('document:open', async (event, labels) => {
     fs.mkdirSync(path.dirname(locationPath), { recursive: true });
     fs.writeFileSync(locationPath, path.dirname(result.filePaths[0]), 'utf8');
   } catch { /* A folder preference should not prevent opening a document. */ }
-  const document = await readDocumentForWindow(result.filePaths[0], event.sender);
-  if (document && targetWindow && !targetWindow.isDestroyed()) targetWindow.setTitle(getDocumentTitle(document.name));
-  return document;
+  return openDocumentForWindow(result.filePaths[0], event.sender);
 });
 
 ipcMain.handle('preferences:get', () => readPreferences());
