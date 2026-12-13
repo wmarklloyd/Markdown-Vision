@@ -4401,7 +4401,13 @@
     const value = source.value;
     const selectionStart = source.selectionStart;
     const selectionEnd = source.selectionEnd;
-    const matches = [...value.matchAll(markerExpressions[command])];
+    // These markers never span a newline. Include the boundary lines so a
+    // selection that starts or ends inside a run can still toggle that run.
+    const firstLine = selectionStart ? value.lastIndexOf('\n', selectionStart - 1) + 1 : 0;
+    const followingNewline = value.indexOf('\n', selectionEnd);
+    const lastLineEnd = followingNewline < 0 ? value.length : followingNewline;
+    const matches = [...value.slice(firstLine, lastLineEnd).matchAll(markerExpressions[command])];
+    for (const match of matches) match.index += firstLine;
     const isCaret = selectionStart === selectionEnd;
     const matchingCaret = matches.find((match) => match.index < selectionStart && match.index + match[0].length > selectionStart);
     if (isCaret && matchingCaret) {
@@ -4445,11 +4451,34 @@
   function sourceFenceToggle() {
     const value = source.value;
     const caret = source.selectionStart === source.selectionEnd ? source.selectionStart : null;
-    const lines = value.split('\n');
-    const start = value.slice(0, source.selectionStart).split('\n').length - 1;
     const selectionEnd = source.selectionEnd > source.selectionStart && value[source.selectionEnd - 1] === '\n'
       ? source.selectionEnd - 1 : source.selectionEnd;
-    const end = value.slice(0, selectionEnd).split('\n').length - 1;
+    let rangeStart = source.selectionStart ? value.lastIndexOf('\n', source.selectionStart - 1) + 1 : 0;
+    const nextNewline = value.indexOf('\n', selectionEnd);
+    let rangeEnd = nextNewline < 0 ? value.length : nextNewline;
+    // Scan only fence candidates to establish context, then allocate lines
+    // for the actual replacement. A fence may begin or end outside it.
+    let openFence = null;
+    for (const match of value.matchAll(/(^|\n)([\x60~]{3}[^\n]*)/g)) {
+      const offset = match.index + match[1].length;
+      if (!openFence && offset > rangeEnd) break;
+      const fence = window.markdownVisionReader.readCodeFence(match[2], openFence?.delimiter);
+      if (!fence) continue;
+      if (!openFence) openFence = { start: offset, delimiter: fence[1] };
+      else {
+        const closeEnd = offset + match[2].length;
+        if (closeEnd >= rangeStart) {
+          rangeStart = Math.min(rangeStart, openFence.start);
+          rangeEnd = Math.max(rangeEnd, closeEnd);
+        }
+        openFence = null;
+      }
+    }
+    if (openFence) {
+      rangeStart = Math.min(rangeStart, openFence.start);
+      rangeEnd = value.length;
+    }
+    const lines = value.slice(rangeStart, rangeEnd).split('\n');
     const fenced = new Map();
     let opening = null;
     for (const [index, line] of lines.entries()) {
@@ -4464,8 +4493,8 @@
       }
     }
     if (opening) for (let row = opening.start; row <= opening.end; row += 1) fenced.set(row, opening);
-    const from = fenced.get(start)?.start ?? start;
-    const to = fenced.get(end)?.end ?? end;
+    const from = 0;
+    const to = lines.length - 1;
     const remove = lines.slice(from, to + 1).every((line, i) => !line.trim() || fenced.has(from + i))
       && lines.slice(from, to + 1).some((_, i) => fenced.has(from + i));
     const output = [];
@@ -4485,15 +4514,14 @@
       }
     }
     if (from === to && !lines[from].trim() && !fenced.has(from)) output.splice(0, 1, fenceCode(lines[from]));
-    const offset = (line) => line ? lines.slice(0, line).join('\n').length + 1 : 0;
-    source.setSelectionRange(offset(from), offset(to) + lines[to].length, source.selectionDirection);
+    source.setSelectionRange(rangeStart, rangeEnd, source.selectionDirection);
     const text = output.join('\n');
     const inserted = !remove && output.length === 1 && closedCodeBlock(output[0])?.closer;
     if (inserted) {
       const bodyStart = text.indexOf('\n') + 1;
       const bodyEnd = text.lastIndexOf('\n');
       // Keep an empty block ready for typing and keep the fence outside the selection.
-      const point = caret === null ? null : Math.min(bodyEnd, bodyStart + caret - offset(from));
+      const point = caret === null ? null : Math.min(bodyEnd, bodyStart + caret - rangeStart);
       replaceSelection(() => ({ text, start: point ?? bodyStart, end: point ?? bodyEnd }));
     } else replaceSelection(() => ({ text, start: 0, end: text.length }));
   }

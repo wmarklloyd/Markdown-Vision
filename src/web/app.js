@@ -1328,17 +1328,19 @@ function setActiveSearchMatch(index, options = {}) {
     activeSearchMatchIndex = (index + largeSearchMatches.length) % largeSearchMatches.length;
     const match = largeSearchMatches[activeSearchMatchIndex];
     const range = document.createRange();
-    range.setStart(match.node, match.start);
-    range.setEnd(match.node, match.end);
+    range.setStart(match.firstNode, match.start);
+    range.setEnd(match.lastNode, match.end);
     if (window.CSS?.highlights && window.Highlight) {
       CSS.highlights.set('markdown-search-active', new Highlight(range));
     }
     updateSearchCount();
     if (options.scroll !== false) {
-      for (let parent = match.node.parentElement; parent && parent !== elements.markdownOutput; parent = parent.parentElement) {
-        if (parent.tagName === 'DETAILS' && !parent.querySelector(':scope > summary')?.contains(match.node)) parent.open = true;
+      for (const node of new Set([match.firstNode, match.lastNode])) {
+        for (let parent = node.parentElement; parent && parent !== elements.markdownOutput; parent = parent.parentElement) {
+          if (parent.tagName === 'DETAILS' && !parent.querySelector(':scope > summary')?.contains(node)) parent.open = true;
+        }
       }
-      match.node.parentElement?.scrollIntoView({ block: 'center', behavior: 'smooth' });
+      match.firstNode.parentElement?.scrollIntoView({ block: 'center', behavior: 'smooth' });
     }
     return;
   }
@@ -1437,27 +1439,42 @@ function caseInsensitivePositions(text, query) {
   return positions;
 }
 
+const readerSearchExcluded = 'button,input,select,textarea,script,style,[hidden],[role="status"],.code-block-controls';
+const readerSearchBlock = 'br,p,div,li,ul,ol,blockquote,pre,table,tr,th,td,hr,h1,h2,h3,h4,h5,h6,summary,figure,figcaption';
+
+function* readerSearchEvents(root) {
+  let node = root.firstChild;
+  while (node) {
+    const element = node.nodeType === Node.ELEMENT_NODE;
+    const excluded = element && node.matches(readerSearchExcluded);
+    if (node.nodeType === Node.TEXT_NODE && node.length) yield node;
+    else if (!excluded && element && node.matches(readerSearchBlock)) yield null;
+    else yield undefined;
+    if (!excluded && node.firstChild) {
+      node = node.firstChild;
+      continue;
+    }
+    while (!node.nextSibling && node.parentNode !== root) {
+      node = node.parentNode;
+      if (node.nodeType === Node.ELEMENT_NODE && node.matches(readerSearchBlock)) yield null;
+    }
+    node = node.nextSibling;
+  }
+}
+
 function readerSearchText(root) {
   const segments = [];
   let text = '';
   let boundary = false;
-  const visit = (node) => {
-    if (node.nodeType === Node.TEXT_NODE) {
-      if (!node.data) return;
+  for (const node of readerSearchEvents(root)) {
+    if (node === null) boundary = true;
+    else if (node) {
       if (boundary && text && !text.endsWith('\n')) text += '\n';
       boundary = false;
       segments.push({ node, start: text.length, end: text.length + node.length });
       text += node.data;
-      return;
     }
-    if (node.nodeType === Node.ELEMENT_NODE && node.matches('button,input,select,textarea,script,style,[hidden],.code-block-controls')) return;
-    const block = node !== root && node.nodeType === Node.ELEMENT_NODE
-      && node.matches('br,p,div,li,ul,ol,blockquote,pre,table,tr,th,td,hr,h1,h2,h3,h4,h5,h6,summary,figure,figcaption');
-    if (block) boundary = true;
-    node.childNodes.forEach(visit);
-    if (block) boundary = true;
-  };
-  visit(root);
+  }
   return { text, segments };
 }
 
@@ -1470,23 +1487,46 @@ function searchLargeReader(query, options, generation) {
     updateSearchCount();
     return;
   }
-  const walker = document.createTreeWalker(elements.markdownOutput, NodeFilter.SHOW_TEXT, {
-    acceptNode(node) {
-      if (!node.parentElement || node.parentElement.closest('button,input,select,textarea,script,style,[hidden],[role="status"],.code-block-controls')) {
-        return NodeFilter.FILTER_REJECT;
-      }
-      return NodeFilter.FILTER_ACCEPT;
-    }
-  });
+  const events = readerSearchEvents(elements.markdownOutput);
   const matches = [];
   const channel = new MessageChannel();
+  const overlap = needle.length * 4 + 8;
+  const windowSize = overlap + 16_384;
+  let text = '';
+  let segments = [];
+  let boundary = false;
   let pendingNode = null;
   let offset = 0;
-  let lastMatchStart = -1;
   largeSearchMatches = null;
   elements.searchCount.textContent = counterText('search', { count: '…' });
   elements.previousSearchMatch.disabled = true;
   elements.nextSearchMatch.disabled = true;
+
+  function scanWindow(done) {
+    const cutoff = done ? text.length : text.length - overlap;
+    let discard = cutoff;
+    let index = 0;
+    for (const { start, end } of caseInsensitivePositions(text, needle)) {
+      if (start >= cutoff) break;
+      while (segments[index]?.end <= start) index++;
+      const first = segments[index];
+      while (segments[index]?.end < end) index++;
+      const last = segments[index];
+      if (!first || !last || start < first.start || end <= last.start) continue;
+      matches.push({ firstNode: first.node, start: first.offset + start - first.start,
+        lastNode: last.node, end: last.offset + end - last.start });
+      discard = Math.max(discard, end);
+      if (matches.length >= 20_000) {
+        largeSearchTruncated = true;
+        return;
+      }
+    }
+    text = text.slice(discard);
+    segments = segments.filter((part) => part.end > discard).map((part) => ({
+      node: part.node, start: Math.max(0, part.start - discard), end: part.end - discard,
+      offset: part.offset + Math.max(0, discard - part.start)
+    }));
+  }
 
   const scan = () => {
     if (generation !== largeSearchGeneration) {
@@ -1498,30 +1538,27 @@ function searchLargeReader(query, options, generation) {
     let exhausted = false;
     while (performance.now() < deadline) {
       if (!pendingNode) {
-        pendingNode = walker.nextNode();
+        const event = events.next();
+        if (event.done) { scanWindow(true); exhausted = true; break; }
+        if (event.value === null) boundary = true;
+        if (!event.value) continue;
+        pendingNode = event.value;
         offset = 0;
-        lastMatchStart = -1;
-        if (!pendingNode) { exhausted = true; break; }
+        if (boundary && text && !text.endsWith('\n')) text += '\n';
+        boundary = false;
       }
-      const end = Math.min(pendingNode.length, offset + 32_000);
-      const overlap = Math.min(offset, needle.length - 1);
-      const chunkStart = offset - overlap;
-      const text = pendingNode.data.slice(chunkStart, end);
-      for (const match of caseInsensitivePositions(text, needle)) {
-        const start = chunkStart + match.start;
-        const finish = chunkStart + match.end;
-        if (start < offset || start <= lastMatchStart || finish > end) continue;
-        matches.push({ node: pendingNode, start, end: finish });
-        lastMatchStart = start;
-        if (matches.length >= 20_000) {
-          largeSearchTruncated = true;
-          exhausted = true;
-          break;
-        }
+      let end = Math.min(pendingNode.length, offset + windowSize - text.length);
+      // Keep a surrogate pair together at a batch boundary.
+      if (end < pendingNode.length && /[\uDC00-\uDFFF]/.test(pendingNode.data[end])) end++;
+      const start = text.length;
+      text += pendingNode.data.slice(offset, end);
+      segments.push({ node: pendingNode, start, end: text.length, offset });
+      offset = end;
+      if (offset === pendingNode.length) pendingNode = null;
+      if (text.length >= windowSize) {
+        scanWindow(false);
+        if (largeSearchTruncated) { exhausted = true; break; }
       }
-      if (exhausted) break;
-      if (end >= pendingNode.length) pendingNode = null;
-      else offset = Math.max(offset + 1, end - (needle.length - 1));
     }
     if (exhausted) {
       channel.port1.close();
@@ -1532,8 +1569,8 @@ function searchLargeReader(query, options, generation) {
       if (window.CSS?.highlights && window.Highlight && matches.length <= 5000) {
         const ranges = matches.map((match) => {
           const range = document.createRange();
-          range.setStart(match.node, match.start);
-          range.setEnd(match.node, match.end);
+          range.setStart(match.firstNode, match.start);
+          range.setEnd(match.lastNode, match.end);
           return range;
         });
         CSS.highlights.set('markdown-search', new Highlight(...ranges));

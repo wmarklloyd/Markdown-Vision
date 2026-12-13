@@ -3426,6 +3426,41 @@ async function run() {
     assert.deepEqual([codeSelection.typedMark, codeSelection.typedUnmarked, codeSelection.highlighted],
       [true, true, 'start <mark>mark</mark> plain end']);
     assert.equal(codeSelection.markdownFence, fence + '\nbody\n' + fence + '\nLater paragraph');
+    const sourceInlineBounds = await evaluate(window, `(() => {
+      const toggle = document.querySelector('#editorToggle');
+      if (document.body.classList.contains('is-editing')) toggle.click();
+      window.markdownVisionReader.showDocument('**keep before**\\n**first**\\n__second__\\n**keep after**', 'source-inline-bounds.md');
+      toggle.click();
+      document.querySelector('.editor-views [data-view="source"]').click();
+      const source = document.querySelector('#markdownSource');
+      const first = source.value.indexOf('first');
+      const second = source.value.indexOf('second');
+      source.focus();
+      source.setSelectionRange(first + 1, second + 3);
+      document.querySelector('[data-command="bold"]').click();
+      const changed = source.value;
+      document.querySelector('.editor-views [data-view="visual"]').click();
+      toggle.click();
+      return changed;
+    })()`);
+    assert.equal(sourceInlineBounds, '**keep before**\nfirst\nsecond\n**keep after**',
+      'source inline toggle expands both selected boundary markers and preserves other lines');
+    const sourceFenceContext = await evaluate(window, `(() => {
+      const toggle = document.querySelector('#editorToggle');
+      window.markdownVisionReader.showDocument('Before\\n\\n~~~js\\nfirst\\nsecond\\n~~~\\n\\nLater\\n\\n~~~\\nuntouched\\n~~~', 'source-fence-context.md');
+      toggle.click();
+      document.querySelector('.editor-views [data-view="source"]').click();
+      const source = document.querySelector('#markdownSource');
+      const caret = source.value.indexOf('second') + 2;
+      source.focus(); source.setSelectionRange(caret, caret);
+      document.querySelector('[data-command="codeblock"]').click();
+      const changed = source.value;
+      document.querySelector('.editor-views [data-view="visual"]').click();
+      toggle.click();
+      return changed;
+    })()`);
+    assert.equal(sourceFenceContext, 'Before\n\nfirst\nsecond\n\nLater\n\n~~~\nuntouched\n~~~',
+      'source fence toggle finds both delimiters around the caret and preserves later fences');
     const inlineFormatting = await evaluate(window, `(() => {
       const reader = window.markdownVisionReader, toggle = document.querySelector('#editorToggle');
       const preview = document.querySelector('#editorPreview');
@@ -3678,6 +3713,26 @@ async function run() {
     assert.deepEqual(codeBlankLines, { rendered: 'A\n\n\n', copied: 'A\n\n', edited: '```\nA!\n\n\n```' },
       'fenced code retains blank lines when displayed, copied, and edited without toolbar text entering the document');
     console.log('Checking large-document GFM rendering.');
+    await evaluate(window, `(() => {
+      if (document.body.classList.contains('is-editing')) document.querySelector('#editorToggle').click();
+      const padding = '~~~\\n' + 'x'.repeat(1_000_020) + '\\n~~~\\n\\n';
+      window.markdownVisionReader.showDocument('Find **this** phrase.\\n\\nFind\\n\\nthis phrase.\\n\\n' + padding
+        + 'Find *this* phrase near the end.', 'streamed-search.md');
+      if (document.querySelector('#searchPanel').hidden) document.querySelector('#searchButton').click();
+      const search = document.querySelector('#searchInput');
+      search.value = 'find this phrase';
+      search.dispatchEvent(new Event('input', { bubbles: true }));
+    })()`);
+    await waitFor(window, 'searchMatchCount === 2', 'streamed search finds phrases crossing inline formatting', 15000);
+    const firstStreamMatch = await evaluate(window, '[...CSS.highlights.get("markdown-search-active")][0].toString()');
+    assert.equal(firstStreamMatch, 'Find this phrase');
+    await evaluate(window, 'document.querySelector("#nextSearchMatch").click()');
+    const lastStreamMatch = await evaluate(window, `(() => {
+      const match = [...CSS.highlights.get('markdown-search-active')][0];
+      return { text: match.toString(), paragraph: match.startContainer.parentElement.textContent };
+    })()`);
+    assert.deepEqual(lastStreamMatch, { text: 'Find this phrase', paragraph: 'Find this phrase near the end.' });
+    await evaluate(window, 'document.querySelector("#closeSearch").click()');
     const streamProgress = await evaluate(window, `new Promise((resolve, reject) => {
       const worker = new Worker('large-markdown-worker.js');
       const source = '# Heading\\n\\n| A | B |\\n| --- | --- |\\n' + '| row | value |\\n'.repeat(4000) + '\\nAfter.';
