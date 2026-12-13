@@ -3272,6 +3272,23 @@ async function run() {
       return {selected, exited, afterCode, typedCode, typedPlain, inline, typedMark, typedUnmarked,
         highlighted, markdownFence, fence: tick.repeat(3)};
     })()`);
+    const codeExitOnNewLine = await evaluate(window, `(() => {
+      const toggle = document.querySelector('#editorToggle'), preview = document.querySelector('#editorPreview');
+      if (document.body.classList.contains('is-editing')) toggle.click();
+      window.markdownVisionReader.showDocument('Start', 'new-code.md'); toggle.click();
+      preview.focus();
+      const paragraph = preview.querySelector('p');
+      window.getSelection().collapse(paragraph.firstChild, 5);
+      const button = document.querySelector('[data-command="codeblock"]');
+      button.click();
+      document.execCommand('insertText', false, 'const x = 1;');
+      document.execCommand('insertLineBreak');
+      button.click();
+      document.execCommand('insertText', false, 'ordinary text');
+      return document.querySelector('#markdownSource').value;
+    })()`);
+    assert.equal(codeExitOnNewLine, '```\nStartconst x = 1;\n```\n\nordinary text',
+      'turning off a code block on a new line preserves code and starts ordinary text');
     const fence = codeSelection.fence;
     assert.equal(codeSelection.selected, 'before\n\n' + fence + '\nselected\n' + fence + '\n\nafter\n\nLater paragraph');
     assert.equal(codeSelection.exited, true);

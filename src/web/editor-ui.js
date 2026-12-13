@@ -753,7 +753,11 @@
   function visualMarkdown(root, preserveWhitespace = false) {
     const escape = (text) => text.replace(/[\\<>\x60*_\[\]~|]/g, '\\$&');
     const inline = (node) => {
-      if (node.nodeType === Node.TEXT_NODE) return escape(node.data.replace(/\u00a0/g, ' '));
+      if (node.nodeType === Node.TEXT_NODE) {
+        const text = node.parentElement?.hasAttribute('data-code-exit-placeholder')
+          ? node.data.replace(/^\u200b/, '') : node.data;
+        return escape(text.replace(/\u00a0/g, ' '));
+      }
       if (node.nodeType !== Node.ELEMENT_NODE) return '';
       const value = Array.from(node.childNodes, inline).join('');
       const mark = (delimiter) => value.replace(/^(\s*)(.*?)(\s*)$/s, (_, before, text, after) =>
@@ -5238,6 +5242,34 @@
   function unwrapVisualCodeField(field) {
     const span = displayedBlock(field);
     if (!span || !closedCodeBlock(span.text)) return;
+    const caret = field.selectionStart;
+    if (caret === field.selectionEnd && (caret === 0 || field.value[caret - 1] === '\n')) {
+      const before = field.value.slice(0, caret).replace(/\n$/, '');
+      const after = field.value.slice(caret);
+      if (before) {
+        const replacement = fenceCode(before) + '\n\n' + (after ? after : '');
+        applyVisualPatch(span.start, span.end, replacement);
+        let next = [...preview.children].find((node) => {
+          const mapped = visualRanges.get(node.dataset.visualBlock);
+          return mapped && mapped.start >= span.start + fenceCode(before).length;
+        });
+        if (!next || !next.isContentEditable) {
+          const codeBlock = [...preview.children].find((node) => {
+            const mapped = visualRanges.get(node.dataset.visualBlock);
+            return mapped && mapped.start === span.start;
+          });
+          next = document.createElement('p');
+          next.dataset.codeExitPlaceholder = '';
+          next.append(document.createTextNode('\u200b'));
+          codeBlock?.after(next);
+        }
+        if (next?.isContentEditable) {
+          const point = next.hasAttribute('data-code-exit-placeholder') ? [next.firstChild, 1] : [next, 0];
+          window.getSelection().collapse(...point);
+        }
+        return;
+      }
+    }
     const container = document.createElement('div');
     const paragraph = document.createElement('p');
     paragraph.dataset.unfenced = '';
@@ -5256,8 +5288,35 @@
     const selection = window.getSelection();
     const collapsed = range.collapsed;
     const backward = selection.anchorNode === range.endContainer && selection.anchorOffset === range.endOffset;
-    const caret = collapsed && blocks[0].contains(range.startContainer)
+    let caret = collapsed && blocks[0].contains(range.startContainer)
       ? textOffset(blocks[0], range.startContainer, range.startOffset) : 0;
+    if (remove && collapsed && blocks[0].contains(range.startContainer)) {
+      const preceding = document.createRange();
+      preceding.selectNodeContents(blocks[0]);
+      preceding.setEnd(range.startContainer, range.startOffset);
+      const fragment = preceding.cloneContents();
+      fragment.querySelectorAll('br').forEach((br) => br.replaceWith('\n'));
+      caret = fragment.textContent.length;
+    }
+    if (remove && collapsed && blocks.length === 1) {
+      const text = visualCodeText(blocks[0]);
+      const element = range.startContainer;
+      const afterBreak = element.nodeType === Node.ELEMENT_NODE && range.startOffset > 0
+        && element.childNodes[range.startOffset - 1]?.nodeName === 'BR';
+      if (caret > 0 && (text[caret - 1] === '\n' || afterBreak)) {
+        const before = text.slice(0, Math.min(text.length, caret - 1));
+        const after = text.slice(caret).replace(/^\n$/, '');
+        if (before) {
+          blocks[0].querySelector('code').textContent = before;
+          const paragraph = document.createElement('p');
+          if (!after) paragraph.dataset.codeExitPlaceholder = '';
+          paragraph.append(document.createTextNode(after || '\u200b'));
+          blocks[0].after(paragraph);
+          selection.collapse(paragraph.firstChild, after ? 0 : 1);
+          return;
+        }
+      }
+    }
     const splitBlocks = new Map();
     const replacements = blocks.map((block) => {
       if (remove) {
@@ -5523,6 +5582,19 @@
       return;
     }
     const selection = currentVisualRange();
+    if (command === 'codeblock' && selection?.collapsed) {
+      const element = selection.startContainer.nodeType === Node.ELEMENT_NODE
+        ? selection.startContainer : selection.startContainer.parentElement;
+      const pre = element?.closest('pre');
+      if (pre?.parentElement === preview) {
+        const before = visualSnapshot();
+        toggleVisualCodeBlocks(selection, [pre]);
+        syncVisualDraft();
+        rememberVisualChange(before);
+        updateTools();
+        return;
+      }
+    }
     if (!history && (tableCellAt(document.activeElement) || tableCellAt(selection?.startContainer)
         || tableCellAt(selection?.endContainer))) {
       const cell = tableFormatCell(selection);
