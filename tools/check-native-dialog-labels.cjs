@@ -23,8 +23,22 @@ assert.match(openDialog, /SetClientGuid\(kMarkdownOpenDialogClientGuid\)[\s\S]*C
   'The picker must clear its own persisted search state before opening');
 assert.doesNotMatch(openDialog, /if\s*\(FAILED\(dialog->ClearClientData\(\)\)\)\s*return/,
   'A missing saved state must not prevent the picker opening');
-assert.match(openDialog, /SetFolder\(folder\.Get\(\)\)[\s\S]*lastSelectedDirectory = std::filesystem::path\(selectedPath\)\.parent_path\(\)\.wstring\(\)/,
+assert.match(openDialog, /if\s*\(!lastSelectedDirectory\.empty\(\)\)[\s\S]*SetFolder\(folder\.Get\(\)\)/,
   'The picker should reuse the last selected folder during this session');
+assert.match(openDialog, /RememberLastSelectedDirectory\(selectedPath\)/,
+  'The picker should persist the selected folder');
+const rememberDirectory = /void RememberLastSelectedDirectory\(const std::wstring& selectedPath\) \{([\s\S]*?)\n\}/.exec(source)?.[1];
+assert.ok(rememberDirectory, 'Windows selected-folder persistence helper not found');
+assert.match(rememberDirectory, /LastSelectedDirectory\(\) = directory/);
+assert.match(rememberDirectory, /WriteLastOpenDirectory\(HKEY_CURRENT_USER/);
+const savePicker = /std::wstring PickSavePath\(const OpenDocument\* document\) \{([\s\S]*?)\n\}/.exec(source)?.[1];
+assert.ok(savePicker, 'Windows Save As picker not found');
+assert.match(savePicker, /if\s*\(directory\.empty\(\)\) directory = LastSelectedDirectory\(\)/,
+  'An untitled Save As should start in the remembered folder');
+const saveDocument = /std::wstring SaveDocument\([\s\S]*?\) \{([\s\S]*?)\n\}/.exec(source)?.[1];
+assert.ok(saveDocument, 'Windows document save implementation not found');
+assert.match(saveDocument, /if\s*\(choosePath\) RememberLastSelectedDirectory\(next\.path\)/,
+  'A successful Save As should update the remembered folder');
 assert.match(openDialog, /g_fileDialogLabels\.markdown\.c_str\(\)/);
 assert.match(openDialog, /g_fileDialogLabels\.text\.c_str\(\)/);
 assert.match(openDialog, /SetFileTypeIndex\(1\)/, 'Markdown files must be the initial file type');
