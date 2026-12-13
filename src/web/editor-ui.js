@@ -792,12 +792,16 @@
           if (root === preview) item.title = listItemHint;
           const id = item.dataset.listItem;
           const existing = original?.listItems?.[id];
+          const content = item.cloneNode(true);
+          content.querySelectorAll('button[data-visual-edit]').forEach((control) => control.remove());
+          const checkbox = content.querySelector(':scope > input[type="checkbox"], :scope > p > input[type="checkbox"]');
           if (existing && !usedItems.has(id)) {
             usedItems.add(id);
-            return item.innerHTML === existing.html ? existing.line
-              : existing.prefix + lines(item).replace(/\n/g, ' ') + existing.trailing;
+            if (content.innerHTML === existing.html) return existing.line;
           }
-          return (tag === 'OL' ? (index + 1) + '. ' : '- ') + lines(item);
+          const task = checkbox ? `[${checkbox.checked ? 'x' : ' '}] ` : '';
+          checkbox?.remove();
+          return (tag === 'OL' ? (index + 1) + '. ' : '- ') + task + lines(content).replace(/\n/g, ' ');
         }).join('\n');
       }
       if (tag === 'TABLE') {
@@ -3001,23 +3005,69 @@
     }, allowStructure ? [['add', 'Add item below'], ['remove', 'Remove item']] : []);
   }
 
-  function editVisualListStructure(span, index) {
-    const lines = blockLines(span.text);
+  function listIndentEdit(lines, items, index, subtreeEnd, outdent) {
+    const depth = items[index].indent.length;
+    let relative = index - 1;
+    while (relative >= 0 && items[relative].indent.length > (outdent ? depth - 1 : depth)) relative -= 1;
+    if (relative < 0) return null;
+    const neighbor = items[relative];
+    const neighborDepth = neighbor.indent.length;
+    if (outdent ? neighborDepth >= depth : neighborDepth !== depth) return null;
+
+    let after = subtreeEnd;
+    if (outdent) {
+      // Keep later siblings under the old parent by placing the promoted item after them.
+      while (after < items.length && items[after].indent.length > neighborDepth) after += 1;
+    }
+    const child = items[relative + 1];
+    const width = child?.indent.length > neighborDepth && relative + 1 < index
+      ? child.indent.length - neighborDepth : Math.max(2, neighbor.prefix.length - neighborDepth);
+    const delta = outdent ? neighborDepth - depth : width;
+    const shifted = lines.slice(index, subtreeEnd).map(({ text }) =>
+      delta < 0 ? text.slice(-delta) : ' '.repeat(delta) + text);
+    const siblings = lines.slice(subtreeEnd, after).map(({ text }) => text).join('\n');
+    const start = lines[index].start;
+    const end = lines[after - 1].end;
+    const replacement = () => (siblings ? siblings + '\n' : '') + shifted.join('\n');
+    const staysAList = (text) => {
+      const candidate = lines.slice(0, index).map((line) => line.text)
+        .concat(text, lines.slice(after).map((line) => line.text)).join('\n');
+      const blocks = window.markdownVisionReader.renderBlocks(candidate, new Set());
+      return blocks.length > 0 && blocks.every((block) => block.kind === 'list');
+    };
+    let text = replacement();
+    let caretDelta = delta;
+    if (!staysAList(text)) {
+      // A new ordered sublist must start at 1 to interrupt the parent paragraph.
+      if (outdent || !/^\d/.test(items[index].marker)) return null;
+      const originalLength = shifted[0].length;
+      shifted[0] = shifted[0].replace(/^( +)\d+(?=[.)][ \t])/, (_, indent) => indent + '1');
+      caretDelta += shifted[0].length - originalLength;
+      text = replacement();
+      if (!staysAList(text)) return null;
+    }
+    return { start, end, text, itemStart: start + (siblings ? siblings.length + 1 : 0), delta: caretDelta };
+  }
+
+  function listIndentContext(text, index) {
+    const lines = blockLines(text);
     const items = lines.map((line) => window.markdownVisionReader.readListItem(line.text));
     const item = items[index];
-    if (!item || items.some((entry) => !entry || entry.indent.includes('\t'))) return;
-    const depth = item.indent.length;
-    const hasChildren = items[index + 1] && items[index + 1].indent.length > depth;
+    if (!item || items.some((entry) => !entry || /\t/.test(entry.prefix))) return null;
     let subtreeEnd = index + 1;
-    while (subtreeEnd < items.length && items[subtreeEnd].indent.length > depth) subtreeEnd += 1;
+    while (subtreeEnd < items.length && items[subtreeEnd].indent.length > item.indent.length) subtreeEnd += 1;
+    return { lines, item, subtreeEnd, indent: listIndentEdit(lines, items, index, subtreeEnd, false),
+      outdent: listIndentEdit(lines, items, index, subtreeEnd, true) };
+  }
+
+  function editVisualListStructure(span, index) {
+    const context = listIndentContext(span.text, index);
+    if (!context) return;
+    const { lines, item, subtreeEnd, indent, outdent } = context;
     const actions = [['add', 'Add item below']];
-    if (!hasChildren) {
-      actions.push(['remove', 'Remove item']);
-      if (index > 0 && items[index - 1].indent.length === depth) actions.push(['indent', 'Indent under previous item']);
-      if (depth > 0 && (subtreeEnd === items.length || items[subtreeEnd].indent.length < depth)) {
-        actions.push(['outdent', 'Outdent item']);
-      }
-    }
+    if (subtreeEnd === index + 1) actions.push(['remove', 'Remove item']);
+    if (indent) actions.push(['indent', 'Indent under previous item']);
+    if (outdent) actions.push(['outdent', 'Outdent item']);
     showVisualEdit('List options', [], (_data, action) => {
       if (action === 'save') return null;
       if (action === 'add') {
@@ -3032,18 +3082,83 @@
         const end = index < lines.length - 1 ? lines[index].end + 1 : lines[index].end;
         return [span.start + start, span.start + end, ''];
       }
-      if (action === 'indent') {
-        const previous = items[index - 1];
-        const width = Math.max(2, previous.marker.length + previous.prefix.slice(previous.indent.length + previous.marker.length).length);
-        return [span.start + lines[index].start, span.start + lines[index].start, ' '.repeat(width)];
-      }
-      if (action === 'outdent') {
-        const parent = items.slice(0, index).reverse().find((entry) => entry.indent.length < depth);
-        if (!parent) return 'This item has no parent to outdent from.';
-        return [span.start + lines[index].start, span.start + lines[index].start + depth - parent.indent.length, ''];
-      }
+      const edit = action === 'indent' ? indent : action === 'outdent' ? outdent : null;
+      if (edit) return [span.start + edit.start, span.start + edit.end, edit.text];
       return null;
     }, actions);
+  }
+
+  function indentSourceListItem(outdent) {
+    const start = source.selectionStart;
+    const end = source.selectionEnd;
+    const rowStart = start ? source.value.lastIndexOf('\n', start - 1) + 1 : 0;
+    const newline = source.value.indexOf('\n', start);
+    const rowEnd = newline < 0 ? source.value.length : newline;
+    if (!window.markdownVisionReader.readListItem(source.value.slice(rowStart, rowEnd))) return false;
+    if (end > rowEnd) return null;
+    const span = window.markdownVisionReader.renderBlocks(source.value, new Set())
+      .find((block) => block.kind === 'list' && rowStart >= block.start && rowEnd <= block.end);
+    if (!span) return false;
+    const index = blockLines(span.source).findIndex((line) => span.start + line.start === rowStart);
+    const edit = listIndentContext(span.source, index)?.[outdent ? 'outdent' : 'indent'];
+    // Leave keyboard focus navigation available when the item cannot move.
+    if (!edit) return null;
+
+    const direction = source.selectionDirection;
+    const from = span.start + edit.start;
+    const to = span.start + edit.end;
+    source.setSelectionRange(from, to);
+    if (!document.execCommand('insertText', false, edit.text)) {
+      source.setRangeText(edit.text, from, to);
+      source.dispatchEvent(new Event('input', { bubbles: true }));
+    }
+    const movedStart = span.start + edit.itemStart;
+    source.setSelectionRange(movedStart + Math.max(0, start - rowStart + edit.delta),
+      movedStart + Math.max(0, end - rowStart + edit.delta), direction);
+    updateCursor();
+    return true;
+  }
+
+  function indentVisualListItem(target, outdent) {
+    if (!target.isContentEditable || target.closest('button,input,textarea,td,th')) return false;
+    const range = currentVisualRange();
+    const itemAt = (node) => (node?.nodeType === Node.ELEMENT_NODE ? node : node?.parentElement)?.closest('li');
+    const item = itemAt(range?.startContainer);
+    const span = item && displayedBlock(item);
+    if (!span || itemAt(range.endContainer) !== item) return false;
+    const list = span.node.matches('ul,ol') ? span.node : span.node.querySelector(':scope > ul, :scope > ol');
+    if (!list || visualBlocks.get(span.node.dataset.visualBlock)?.kind === 'complex') return false;
+    const items = [...list.querySelectorAll('li')];
+    const index = items.indexOf(item);
+    if (items.length !== blockLines(span.text).length) return false;
+    const edit = listIndentContext(span.text, index)?.[outdent ? 'outdent' : 'indent'];
+    if (!edit) return false;
+
+    const offset = visibleTextOffset(item, range.startContainer, range.startOffset) ?? 0;
+    const endOffset = visibleTextOffset(item, range.endContainer, range.endOffset) ?? offset;
+    const backward = !range.collapsed && window.getSelection().anchorNode === range.endContainer
+      && window.getSelection().anchorOffset === range.endOffset;
+    applyVisualPatch(span.start + edit.start, span.start + edit.end, edit.text);
+    const position = span.start + edit.itemStart;
+    for (const [id, mapped] of visualRanges) {
+      if (position < mapped.start || position >= mapped.end) continue;
+      const node = preview.querySelector('[data-visual-block="' + id + '"]');
+      const row = blockLines(source.value.slice(mapped.start, mapped.end))
+        .findIndex((line) => mapped.start + line.start === position);
+      const moved = node?.querySelectorAll('li')[row];
+      if (!moved) break;
+      const start = visiblePointAtTextOffset(moved, offset, true);
+      const end = visiblePointAtTextOffset(moved, endOffset, true);
+      const field = (start[0].parentElement || moved).closest('[data-editable-list-link]');
+      if (field) field.focus({ preventScroll: true });
+      else if (!moved.isContentEditable) {
+        moved.querySelector(':scope > button[data-visual-edit="list-structure"]')?.focus({ preventScroll: true });
+        break;
+      }
+      window.getSelection().setBaseAndExtent(...(backward ? [...end, ...start] : [...start, ...end]));
+      break;
+    }
+    return true;
   }
 
   function editSetextHeadingStyle(span) {
@@ -4703,6 +4818,7 @@
 
   function visualFormatState(command, range) {
     if (!range) return false;
+    if (command === 'task') return visualTaskState(range);
     const blockSelector = visualBlocksByCommand[command];
     if (blockSelector) {
       const blocks = visualTargets(range);
@@ -5152,6 +5268,82 @@
     });
   }
 
+  function selectedVisualListItems(block, range, runs) {
+    if (!block.matches('ul,ol')) return [];
+    return [...block.children].filter((item) => item.matches('li')
+      && (range.collapsed ? item.contains(range.startContainer)
+        : runs.some((run) => item.contains(run.node))));
+  }
+
+  function visualTaskState(range) {
+    if (!range) return false;
+    const targets = visualTargets(range);
+    if (!targets.length) return false;
+    const runs = visualRuns(range);
+    const selected = targets.map((block) => selectedVisualListItems(block, range, runs));
+    return selected.every((items) => items.length > 0 && items.every((item) =>
+      item.matches('.markdown-task') && item.querySelector(':scope > input[type="checkbox"], :scope > p > input[type="checkbox"]')));
+  }
+
+  function setVisualTask(item, enabled, index) {
+    let checkbox = item.querySelector(':scope > input[type="checkbox"], :scope > p > input[type="checkbox"]');
+    if (!enabled) {
+      const spacer = checkbox?.nextSibling;
+      if (spacer?.nodeType === Node.TEXT_NODE && /^\s+$/.test(spacer.data)) spacer.remove();
+      checkbox?.remove();
+      item.classList.remove('markdown-task');
+      return;
+    }
+    if (!checkbox) {
+      checkbox = document.createElement('input');
+      checkbox.type = 'checkbox';
+      const action = [...item.children].find((child) => child.hasAttribute('data-visual-edit'));
+      item.insertBefore(checkbox, action ? action.nextSibling : item.firstChild);
+      checkbox.after(document.createTextNode(' '));
+    }
+    checkbox.disabled = false;
+    const label = item.cloneNode(true);
+    label.querySelectorAll('[data-visual-edit]').forEach((control) => control.remove());
+    const taskText = label.textContent.trim();
+    if (taskText) {
+      checkbox.setAttribute('aria-label', taskText);
+      checkbox.removeAttribute('aria-labelledby');
+      checkbox.lang = '';
+    } else setLocalizedAccessibleLabel(checkbox, 'Task');
+    checkbox.dataset.visualEdit = 'task';
+    checkbox.dataset.index = String(index);
+    item.classList.add('markdown-task');
+  }
+
+  function toggleVisualTaskList(range) {
+    const targets = visualTargets(range).filter((node) => node.matches('p,div,h1,h2,h3,h4,h5,h6,ul,ol'));
+    if (!targets.length) return;
+    const runs = visualRuns(range);
+    const selectedItems = targets.map((block) => selectedVisualListItems(block, range, runs));
+    const remove = selectedItems.every((items) => items.length > 0 && items.every((item) =>
+      item.matches('.markdown-task') && item.querySelector(':scope > input[type="checkbox"], :scope > p > input[type="checkbox"]')));
+    const children = [...preview.children];
+    const selectedByBlock = new Map(targets.map((block) => [children.indexOf(block), new Set(
+      selectedVisualListItems(block, range, runs).map((item) => [...block.children].indexOf(item))
+    )]));
+    replaceVisualSelection(range, (draft) => {
+      const blocks = [...draft.children];
+      for (const [index, selected] of selectedByBlock) {
+        const block = blocks[index];
+        if (block.matches('ul,ol')) {
+          for (const itemIndex of selected) setVisualTask(block.children[itemIndex], !remove, itemIndex);
+          continue;
+        }
+        const list = document.createElement('ul');
+        const item = document.createElement('li');
+        item.append(...block.childNodes);
+        list.append(item);
+        block.replaceWith(list);
+        setVisualTask(item, true, 0);
+      }
+    });
+  }
+
   function updateTools() {
     const range = editingSurface === preview ? visualRange() : null;
     const inCode = document.activeElement.matches('.visual-code-editor');
@@ -5162,7 +5354,7 @@
       button.disabled = editingSurface === preview && (!preview.isContentEditable
         || (!history && (inCode || (inTable && (!tableFormatCell(range) || !tableInlineCommands.includes(command)
           || (command !== 'code' && tableSelectionContainsCode(range, tableFormatCell(range)))))
-          || !(command in visualCommands || command in visualMarks || command in visualBlocksByCommand || command === 'video' || command === 'alert'))));
+          || !(command in visualCommands || command in visualMarks || command in visualBlocksByCommand || command === 'task' || command === 'video' || command === 'alert'))));
       if (editingSurface === preview && command === 'video' && !acceptablePictureRange(range)) button.disabled = true;
       if (command in visualMarks || command in visualBlocksByCommand || command in sourceBlockFormats) {
         if (editingSurface === preview && !button.disabled) {
@@ -5236,6 +5428,8 @@
         toggleVisualBlock(command, range);
       } else if (command in visualListTypes) {
         toggleVisualList(command, range);
+      } else if (command === 'task') {
+        toggleVisualTaskList(range);
       } else if (command in visualMarks && (!range.collapsed || command === 'code' || command === 'link')) {
         toggleVisualMark(command, range);
       } else if (visualCommands[command]) {
@@ -5702,6 +5896,11 @@
     scheduleCounterpart();
   });
   preview.addEventListener('keydown', (event) => {
+    if (event.key === 'Tab' && !event.isComposing && !event.altKey && !event.ctrlKey && !event.metaKey
+        && indentVisualListItem(event.target, event.shiftKey)) {
+      event.preventDefault();
+      return;
+    }
     if (!event.isComposing && event.target === jsonField && event.altKey && event.key === 'Enter') {
       event.preventDefault();
       showJsonResult(jsonField);
@@ -5852,6 +6051,13 @@
     else if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'i') { event.preventDefault(); runCommand('italic'); }
     else if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'k') { event.preventDefault(); runCommand('link'); }
     else if (event.key === 'Tab') {
+      if (event.altKey || event.ctrlKey || event.metaKey) return;
+      const moved = !/\.json$/i.test(fileName) && indentSourceListItem(event.shiftKey);
+      if (moved) {
+        event.preventDefault();
+        return;
+      }
+      if (event.shiftKey || moved === null) return;
       event.preventDefault();
       source.setRangeText('  ', source.selectionStart, source.selectionEnd, 'end');
       source.dispatchEvent(new Event('input', { bubbles: true }));

@@ -3233,6 +3233,73 @@ async function run() {
     })()`);
     assert.deepEqual(gfmFormatting, { markdown: '<ins>alpha</ins> <sub>beta</sub>', underline: 'alpha',
       subscript: 'beta', editable: true, protected: false }, 'GitHub HTML formatting survives reopening in Visual mode');
+    const visualTaskFormatting = await evaluate(window, `(() => {
+      const reader = window.markdownVisionReader, toggle = document.querySelector('#editorToggle');
+      const source = document.querySelector('#markdownSource'), preview = document.querySelector('#editorPreview');
+      const taskButton = document.querySelector('[data-command="task"]');
+      if (document.body.classList.contains('is-editing')) toggle.click();
+      reader.showDocument('alpha beta', 'visual-task.md'); toggle.click();
+      const paragraphText = preview.querySelector('p').firstChild;
+      preview.focus(); window.getSelection().setBaseAndExtent(paragraphText, 0, paragraphText, 5);
+      const initiallyEnabled = !taskButton.disabled;
+      taskButton.click();
+      const paragraphMarkdown = source.value;
+      const paragraphPressed = taskButton.getAttribute('aria-pressed');
+      preview.querySelector('input[type="checkbox"]')?.click();
+      const checkedMarkdown = source.value;
+      toggle.click(); reader.showDocument('- first item\\n- second item', 'visual-task-list.md'); toggle.click();
+      const items = [...preview.querySelectorAll('li')];
+      const textNode = (item) => [...item.childNodes].find((node) => node.nodeType === Node.TEXT_NODE && node.data.trim())
+        || item.querySelector('p')?.firstChild;
+      const first = textNode(items[0]), last = textNode(items[1]);
+      preview.focus(); window.getSelection().setBaseAndExtent(first, 0, last, last.length);
+      taskButton.click();
+      return { initiallyEnabled, paragraphMarkdown, paragraphPressed, checkedMarkdown, listMarkdown: source.value };
+    })()`);
+    assert.deepEqual(visualTaskFormatting, { initiallyEnabled: true, paragraphMarkdown: '- [ ] alpha beta',
+      paragraphPressed: 'true', checkedMarkdown: '- [x] alpha beta', listMarkdown: '- [ ] first item\n- [ ] second item' },
+    'Visual mode task-list formatting converts paragraphs and list items and preserves checked state');
+    const taskNesting = await evaluate(window, `(() => {
+      const reader = window.markdownVisionReader, toggle = document.querySelector('#editorToggle');
+      const source = document.querySelector('#markdownSource'), preview = document.querySelector('#editorPreview');
+      const original = '- [ ] Parent\\n- [x] Moving task\\n  - [x] Child task\\n- [ ] Last task';
+      const tab = (target, shiftKey = false) => !target.dispatchEvent(new KeyboardEvent('keydown',
+        { key: 'Tab', shiftKey, bubbles: true, cancelable: true }));
+      toggle.click(); reader.showDocument(original, 'nesting.md'); toggle.click();
+      const field = [...preview.querySelectorAll('[data-editable-list-link]')]
+        .find((item) => item.textContent === 'Moving task');
+      field.focus(); window.getSelection().collapse(field.firstChild, 3);
+      const visualHandled = tab(field);
+      const nested = source.value;
+      const focused = document.activeElement.textContent;
+      const visualOutdentHandled = tab(document.activeElement, true);
+      const visualRoundTrip = source.value;
+      const checkboxHandlesTab = tab(preview.querySelector('input[type="checkbox"]'));
+      toggle.click(); reader.showDocument('- [ ] Parent\\n  - [x] First child\\n    - [x] Grandchild\\n  - [ ] Second child\\n- [ ] Last task',
+        'nesting.md'); toggle.click();
+      document.querySelector('.editor-views [data-view="source"]').click();
+      const caret = source.value.indexOf('First child') + 3;
+      source.focus(); source.setSelectionRange(caret, caret);
+      const sourceHandled = tab(source, true);
+      const promoted = source.value;
+      const caretPreserved = source.selectionStart === source.value.indexOf('First child') + 3;
+      toggle.click(); reader.showDocument('1. [ ] Parent\\n2. [x] Ordered task', 'ordered-task.md'); toggle.click();
+      document.querySelector('.editor-views [data-view="source"]').click();
+      source.focus(); source.setSelectionRange(source.value.length, source.value.length);
+      const numberedHandled = tab(source);
+      const numbered = source.value;
+      document.querySelector('.editor-views [data-view="visual"]').click();
+      return { visualHandled, nested, focused, visualOutdentHandled, visualRoundTrip, original,
+        checkboxHandlesTab, sourceHandled, promoted, caretPreserved, numberedHandled, numbered };
+    })()`);
+    assert.deepEqual(taskNesting, {
+      visualHandled: true, nested: '- [ ] Parent\n  - [x] Moving task\n    - [x] Child task\n- [ ] Last task',
+      focused: 'Moving task', visualOutdentHandled: true, visualRoundTrip: taskNesting.original,
+      original: '- [ ] Parent\n- [x] Moving task\n  - [x] Child task\n- [ ] Last task',
+      checkboxHandlesTab: false, sourceHandled: true,
+      promoted: '- [ ] Parent\n  - [ ] Second child\n- [x] First child\n  - [x] Grandchild\n- [ ] Last task',
+      caretPreserved: true, numberedHandled: true, numbered: '1. [ ] Parent\n   1. [x] Ordered task'
+    }, 'Task-list shortcuts move subtrees, preserve checked states and keep Tab available on checkboxes');
     const quotedTasks = await evaluate(window, `(() => {
       const reader = window.markdownVisionReader, toggle = document.querySelector('#editorToggle');
       toggle.click(); reader.showDocument('> - [x] first\\n>   - [ ] second\\n> - [ ] third', 'tasks.md'); toggle.click();
