@@ -80,6 +80,7 @@
   let visualInput = null;
   let restrictionAnchor = null;
   let visualCommandActive = false;
+  let visualTypingMarks = null;
   let lastTyping = null;
   let pictureRange = null;
   let pictureTarget = null;
@@ -130,6 +131,13 @@
     const length = (text.match(/\x60+/g) || []).reduce((max, run) => Math.max(max, run.length + 1), 3);
     const delimiter = '\x60'.repeat(length);
     return `${delimiter}\n${text}\n${delimiter}`;
+  }
+
+  function inlineCodeMarkdown(text) {
+    const length = (text.match(/\x60+/g) || []).reduce((max, run) => Math.max(max, run.length + 1), 1);
+    const delimiter = '\x60'.repeat(length);
+    const pad = /^\x60|\x60$/.test(text) || (text.startsWith(' ') && text.endsWith(' ') && text.trim()) ? ' ' : '';
+    return delimiter + pad + text + pad + delimiter;
   }
 
   function closedCodeBlock(text) {
@@ -754,13 +762,7 @@
         case 'B': case 'STRONG': return mark('**');
         case 'I': case 'EM': return mark('*');
         case 'DEL': case 'S': case 'STRIKE': return mark('~~');
-        case 'CODE': {
-          const text = node.textContent;
-          const length = (text.match(/\x60+/g) || []).reduce((max, run) => Math.max(max, run.length + 1), 1);
-          const delimiter = '\x60'.repeat(length);
-          const pad = (/^\x60|\x60$/.test(text) || (text.startsWith(' ') && text.endsWith(' ') && text.trim())) ? ' ' : '';
-          return delimiter + pad + text + pad + delimiter;
-        }
+        case 'CODE': return inlineCodeMarkdown(node.textContent);
         case 'BR': return '\n';
         case 'A': return '[' + value + '](' + node.getAttribute('href') + ')';
         case 'IMG': return '![' + escape(node.alt) + '](' + window.markdownVisionReader.imageMarkdownUrl(node.getAttribute('src')) + ')';
@@ -795,13 +797,17 @@
           const content = item.cloneNode(true);
           content.querySelectorAll('button[data-visual-edit]').forEach((control) => control.remove());
           const checkbox = content.querySelector(':scope > input[type="checkbox"], :scope > p > input[type="checkbox"]');
+          let prefix = tag === 'OL' ? (index + 1) + '. ' : '- ';
+          let trailing = '';
           if (existing && !usedItems.has(id)) {
             usedItems.add(id);
             if (content.innerHTML === existing.html) return existing.line;
+            prefix = existing.prefix;
+            trailing = existing.trailing;
           }
           const task = checkbox ? `[${checkbox.checked ? 'x' : ' '}] ` : '';
           checkbox?.remove();
-          return (tag === 'OL' ? (index + 1) + '. ' : '- ') + task + lines(content).replace(/\n/g, ' ');
+          return prefix + task + lines(content).replace(/\n/g, ' ') + trailing;
         }).join('\n');
       }
       if (tag === 'TABLE') {
@@ -919,11 +925,9 @@
       previous = { original };
     }
     if (!originals.length) return markdown;
-    const represented = new Set(parts.map(({ id }) => id).filter(Boolean));
-    const lastRemoved = [...visualBlocks.entries()].reverse().find(([id, block]) => !used.has(id)
-      || (!represented.has(id) && (block.rawSource ?? block.source).trim()));
-    const trailingStart = lastRemoved?.[1].end ?? previous?.original?.end ?? originals.at(-1).end;
-    const trailing = baseline.slice(trailingStart - start);
+    // Only the whitespace after the last source block belongs to the document
+    // tail. A replaced block can lose its ID while later blocks still exist.
+    const trailing = baseline.slice(originals.at(-1).end - start);
     return markdown + trailing;
   }
 
@@ -4389,8 +4393,19 @@
     const matches = [...value.matchAll(markerExpressions[command])];
     const isCaret = selectionStart === selectionEnd;
     const matchingCaret = matches.find((match) => match.index < selectionStart && match.index + match[0].length > selectionStart);
-    const from = isCaret && matchingCaret ? matchingCaret.index : selectionStart;
-    const to = isCaret && matchingCaret ? matchingCaret.index + matchingCaret[0].length : selectionEnd;
+    if (isCaret && matchingCaret) {
+      const after = matchingCaret.index + matchingCaret[0].length;
+      source.setSelectionRange(after, after);
+      updateCursor();
+      return;
+    }
+    if (isCaret && value.slice(selectionStart - marker.length, selectionStart + marker.length) === marker + marker) {
+      source.setSelectionRange(selectionStart - marker.length, selectionStart + marker.length);
+      replaceSelection(() => ({ text: '', start: 0, end: 0 }));
+      return;
+    }
+    const from = selectionStart;
+    const to = selectionEnd;
     const spans = matches.filter((match) => match.index < to && match.index + match[0].length > from);
     // Expand to whole formatted runs at the edges. This keeps delimiters paired
     // even when the user selects only part of an existing run.
@@ -4409,15 +4424,16 @@
     const changed = remove
       ? parts.map(({ text, formatted }) => formatted ? text.slice(marker.length, -marker.length) : text).join('')
       : parts.map(({ text, formatted }) => formatted ? text.slice(marker.length, -marker.length) : text)
-        .join('').replace(/\S(?:[^\n]*\S)?/g, (line) => marker + line + marker);
+        .join('').replace(/\S(?:[^\n]*\S)?/g, (line) => command === 'code' ? inlineCodeMarkdown(line) : marker + line + marker);
     source.setSelectionRange(start, end, source.selectionDirection);
-    replaceSelection(() => isCaret && !matchingCaret
+    replaceSelection(() => isCaret
       ? { text: marker + marker, start: marker.length, end: marker.length }
       : { text: changed, start: 0, end: changed.length });
   }
 
   function sourceFenceToggle() {
     const value = source.value;
+    const caret = source.selectionStart === source.selectionEnd ? source.selectionStart : null;
     const lines = value.split('\n');
     const start = value.slice(0, source.selectionStart).split('\n').length - 1;
     const selectionEnd = source.selectionEnd > source.selectionStart && value[source.selectionEnd - 1] === '\n'
@@ -4461,7 +4477,14 @@
     const offset = (line) => line ? lines.slice(0, line).join('\n').length + 1 : 0;
     source.setSelectionRange(offset(from), offset(to) + lines[to].length, source.selectionDirection);
     const text = output.join('\n');
-    replaceSelection(() => ({ text, start: 0, end: text.length }));
+    const inserted = !remove && output.length === 1 && closedCodeBlock(output[0])?.closer;
+    if (inserted) {
+      const bodyStart = text.indexOf('\n') + 1;
+      const bodyEnd = text.lastIndexOf('\n');
+      // Keep an empty block ready for typing and keep the fence outside the selection.
+      const point = caret === null ? null : Math.min(bodyEnd, bodyStart + caret - offset(from));
+      replaceSelection(() => ({ text, start: point ?? bodyStart, end: point ?? bodyEnd }));
+    } else replaceSelection(() => ({ text, start: 0, end: text.length }));
   }
 
   function parseTableColumnCount(value) {
@@ -4818,6 +4841,10 @@
 
   function visualFormatState(command, range) {
     if (!range) return false;
+    if (range.collapsed && visualTypingMarks?.node === range.startContainer
+        && visualTypingMarks.offset === range.startOffset && visualTypingMarks.marks.has(command)) {
+      return visualTypingMarks.marks.get(command);
+    }
     if (command === 'task') return visualTaskState(range);
     const blockSelector = visualBlocksByCommand[command];
     if (blockSelector) {
@@ -5038,7 +5065,7 @@
     selectTextOffsets(root, start, end, backward);
   }
 
-  function toggleVisualMark(command, range, root = preview) {
+  function toggleVisualMark(command, range, root = preview, typing = false) {
     if (command === 'link') return;
     const selector = visualMarks[command];
     const remove = visualFormatState(command, range);
@@ -5081,7 +5108,7 @@
         }
       } else {
         for (const { node, start: at, end: until } of visualRuns(selected, draft).reverse()) {
-          if (node.parentElement.closest(selector + ',pre') || !node.data.slice(at, until).trim()) continue;
+          if (node.parentElement.closest(selector + ',pre') || (!typing && !node.data.slice(at, until).trim())) continue;
           const part = node.splitText(at);
           part.splitText(until - at);
           const mark = document.createElement(({ bold: 'strong', italic: 'em', strike: 'del', code: 'code',
@@ -5104,6 +5131,44 @@
     }, root);
   }
 
+  function toggleVisualTypingMark(command, range) {
+    const enabled = visualFormatState(command, range);
+    if (visualTypingMarks?.node !== range.startContainer || visualTypingMarks.offset !== range.startOffset) {
+      visualTypingMarks = { node: range.startContainer, offset: range.startOffset, marks: new Map() };
+    }
+    visualTypingMarks.marks.set(command, !enabled);
+    updateTools();
+  }
+
+  function insertWithVisualTypingMarks(event, range) {
+    if (!visualTypingMarks) return false;
+    if (!range?.collapsed || visualTypingMarks.node !== range.startContainer
+        || visualTypingMarks.offset !== range.startOffset) {
+      visualTypingMarks = null;
+      return false;
+    }
+    if (!event.cancelable || event.inputType !== 'insertText' || event.isComposing || !event.data) return false;
+    event.preventDefault();
+    const before = visualSnapshot(lastVisualHtml);
+    const { marks } = visualTypingMarks;
+    visualTypingMarks = null;
+    const text = document.createTextNode(event.data);
+    range.insertNode(text);
+    const selection = window.getSelection();
+    selection.setBaseAndExtent(text, 0, text, text.length);
+    for (const [command, enabled] of marks) {
+      const inserted = currentVisualRange();
+      if (visualFormatState(command, inserted) !== enabled) toggleVisualMark(command, inserted, preview, true);
+    }
+    selection.collapseToEnd();
+    visualTypingMarks = { node: selection.anchorNode, offset: selection.anchorOffset, marks };
+    syncVisualDraft();
+    rememberVisualChange(before, event.inputType);
+    updateTools();
+    scheduleCounterpart();
+    return true;
+  }
+
   function toggleVisualBlock(command, range) {
     const targets = visualTargets(range);
     const selector = visualBlocksByCommand[command];
@@ -5124,7 +5189,7 @@
       return;
     }
     if (!blocks.length) {
-      document.execCommand('formatBlock', false, command === 'quote' ? 'blockquote' : 'pre');
+      if (command === 'quote') document.execCommand('formatBlock', false, 'blockquote');
       return;
     }
     if (command === 'codeblock') {
@@ -5149,6 +5214,43 @@
     });
   }
 
+  function exitVisualCodeBlock(event) {
+    if (event.key !== 'Enter' || !(event.ctrlKey || event.metaKey) || event.altKey
+        || event.shiftKey || event.isComposing) return false;
+    const anchor = currentVisualRange()?.startContainer;
+    const element = anchor?.nodeType === Node.ELEMENT_NODE ? anchor : anchor?.parentElement;
+    const pre = event.target.closest('pre') || element?.closest('pre');
+    if (!pre || !preview.contains(pre)) return false;
+    const block = pre.closest('.visual-protected-block') || pre;
+    if (block.parentElement !== preview) return false;
+    let next = block.nextElementSibling;
+    if (!next?.matches('p') || next.textContent.trim() || next.querySelector('img,video,iframe')) {
+      next = document.createElement('p');
+      next.append(document.createElement('br'));
+      block.after(next);
+    }
+    preview.focus();
+    window.getSelection().collapse(next, 0);
+    updateTools();
+    return true;
+  }
+
+  function unwrapVisualCodeField(field) {
+    const span = displayedBlock(field);
+    if (!span || !closedCodeBlock(span.text)) return;
+    const container = document.createElement('div');
+    const paragraph = document.createElement('p');
+    paragraph.dataset.unfenced = '';
+    paragraph.append(...field.value.split('\n').flatMap((line, index) =>
+      index ? [document.createElement('br'), line] : [line]));
+    container.append(paragraph);
+    applyVisualPatch(span.start, span.end, visualMarkdown(container, true));
+    const target = [...visualRanges].find(([, mapped]) => mapped.start === span.start);
+    const rebuilt = target && preview.querySelector('[data-visual-block="' + target[0] + '"]');
+    if (rebuilt?.isContentEditable) window.getSelection().collapse(rebuilt, 0);
+    updateTools();
+  }
+
   function toggleVisualCodeBlocks(range, blocks) {
     const remove = blocks.every((block) => block.matches('pre'));
     const selection = window.getSelection();
@@ -5156,6 +5258,7 @@
     const backward = selection.anchorNode === range.endContainer && selection.anchorOffset === range.endOffset;
     const caret = collapsed && blocks[0].contains(range.startContainer)
       ? textOffset(blocks[0], range.startContainer, range.startOffset) : 0;
+    const splitBlocks = new Map();
     const replacements = blocks.map((block) => {
       if (remove) {
         const text = visualCodeText(block);
@@ -5167,6 +5270,37 @@
         return paragraph;
       }
       if (block.matches('pre')) return block;
+      if (!collapsed && block.matches('p,div,h1,h2,h3,h4,h5,h6')) {
+        const selected = document.createRange();
+        selected.selectNodeContents(block);
+        if (block.contains(range.startContainer)) selected.setStart(range.startContainer, range.startOffset);
+        if (block.contains(range.endContainer)) selected.setEnd(range.endContainer, range.endOffset);
+        const side = (before) => {
+          const part = document.createRange();
+          part.selectNodeContents(block);
+          if (before) part.setEnd(selected.startContainer, selected.startOffset);
+          else part.setStart(selected.endContainer, selected.endOffset);
+          const remaining = block.cloneNode(false);
+          delete remaining.dataset.visualBlock;
+          remaining.append(part.cloneContents());
+          return remaining.textContent.trim() || remaining.querySelector('img,video,iframe') ? remaining : null;
+        };
+        const before = side(true);
+        const after = side(false);
+        if (before || after) {
+          const content = document.createElement('div');
+          content.append(selected.cloneContents());
+          content.querySelectorAll('br').forEach((br) => br.replaceWith('\n'));
+          const text = content.textContent;
+          if (!text.trim()) return block;
+          const code = document.createElement('code');
+          code.textContent = text;
+          const pre = document.createElement('pre');
+          pre.append(code);
+          splitBlocks.set(block, [before, pre, after].filter(Boolean));
+          return pre;
+        }
+      }
       const originalBlock = visualBlocks.get(block.dataset.visualBlock);
       let text = originalBlock?.source;
       if (!originalBlock || block.outerHTML !== originalBlock.html) {
@@ -5186,8 +5320,9 @@
       return pre;
     });
     blocks.forEach((block, index) => {
-      if (block.dataset.visualBlock) replacements[index].dataset.visualBlock = block.dataset.visualBlock;
-      block.replaceWith(replacements[index]);
+      const parts = splitBlocks.get(block) || [replacements[index]];
+      if (block.dataset.visualBlock) parts[0].dataset.visualBlock = block.dataset.visualBlock;
+      block.replaceWith(...parts);
     });
     const first = replacements[0];
     const last = replacements.at(-1);
@@ -5352,13 +5487,13 @@
       const { command } = button.dataset;
       const history = command === 'undo' || command === 'redo';
       button.disabled = editingSurface === preview && (!preview.isContentEditable
-        || (!history && (inCode || (inTable && (!tableFormatCell(range) || !tableInlineCommands.includes(command)
+        || (!history && ((inCode && command !== 'codeblock') || (inTable && (!tableFormatCell(range) || !tableInlineCommands.includes(command)
           || (command !== 'code' && tableSelectionContainsCode(range, tableFormatCell(range)))))
           || !(command in visualCommands || command in visualMarks || command in visualBlocksByCommand || command === 'task' || command === 'video' || command === 'alert'))));
       if (editingSurface === preview && command === 'video' && !acceptablePictureRange(range)) button.disabled = true;
       if (command in visualMarks || command in visualBlocksByCommand || command in sourceBlockFormats) {
         if (editingSurface === preview && !button.disabled) {
-          button.setAttribute('aria-pressed', String(visualFormatState(command, range)));
+          button.setAttribute('aria-pressed', String((inCode && command === 'codeblock') || visualFormatState(command, range)));
         } else button.removeAttribute('aria-pressed');
       }
     }
@@ -5383,6 +5518,10 @@
     }
     if (!preview.isContentEditable) return;
     const history = command === 'undo' || command === 'redo';
+    if (command === 'codeblock' && document.activeElement.matches('.visual-code-editor')) {
+      unwrapVisualCodeField(document.activeElement);
+      return;
+    }
     const selection = currentVisualRange();
     if (!history && (tableCellAt(document.activeElement) || tableCellAt(selection?.startContainer)
         || tableCellAt(selection?.endContainer))) {
@@ -5419,6 +5558,11 @@
       insertAlert(range);
       return;
     }
+    if (range.collapsed && command in visualMarks && !range.startContainer.parentElement?.closest('pre')) {
+      toggleVisualTypingMark(command, range);
+      return;
+    }
+    visualTypingMarks = null;
     const before = visualSnapshot();
     visualCommandActive = true;
     try {
@@ -5617,6 +5761,11 @@
     resizeSplit(widths[event.key]);
   });
   document.addEventListener('selectionchange', () => {
+    if (visualTypingMarks) {
+      const range = currentVisualRange();
+      if (!range?.collapsed || range.startContainer !== visualTypingMarks.node
+          || range.startOffset !== visualTypingMarks.offset) visualTypingMarks = null;
+    }
     if (!active) {
       scheduleReaderPositionCapture();
     }
@@ -5871,7 +6020,10 @@
         event.preventDefault();
         return;
       }
-    } else hideRestriction();
+    } else {
+      hideRestriction();
+      if (insertWithVisualTypingMarks(event, range)) return;
+    }
     visualInput = visualSnapshot(lastVisualHtml);
   });
   preview.addEventListener('compositionstart', ({ target }) => {
@@ -5896,6 +6048,10 @@
     scheduleCounterpart();
   });
   preview.addEventListener('keydown', (event) => {
+    if (exitVisualCodeBlock(event)) {
+      event.preventDefault();
+      return;
+    }
     if (event.key === 'Tab' && !event.isComposing && !event.altKey && !event.ctrlKey && !event.metaKey
         && indentVisualListItem(event.target, event.shiftKey)) {
       event.preventDefault();

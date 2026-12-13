@@ -3233,6 +3233,125 @@ async function run() {
     })()`);
     assert.deepEqual(gfmFormatting, { markdown: '<ins>alpha</ins> <sub>beta</sub>', underline: 'alpha',
       subscript: 'beta', editable: true, protected: false }, 'GitHub HTML formatting survives reopening in Visual mode');
+    const codeSelection = await evaluate(window, `(() => {
+      const reader = window.markdownVisionReader, toggle = document.querySelector('#editorToggle');
+      const source = document.querySelector('#markdownSource'), preview = document.querySelector('#editorPreview');
+      const click = (command) => document.querySelector('[data-command="' + command + '"]').click();
+      const tick = String.fromCharCode(96);
+      const open = (text) => {
+        if (document.body.classList.contains('is-editing')) toggle.click();
+        reader.showDocument(text, 'selection.md'); toggle.click();
+      };
+      const type = (data) => !preview.dispatchEvent(new InputEvent('beforeinput',
+        {inputType: 'insertText', data, cancelable: true, bubbles: true}));
+      open('before selected after\\n\\nLater paragraph');
+      let text = preview.querySelector('p').firstChild;
+      preview.focus(); window.getSelection().setBaseAndExtent(text, 7, text, 15);
+      click('codeblock');
+      const selected = source.value;
+      const exited = !preview.dispatchEvent(new KeyboardEvent('keydown',
+        {key: 'Enter', ctrlKey: true, cancelable: true, bubbles: true}));
+      document.execCommand('insertText', false, 'New prose');
+      const afterCode = source.value;
+      open('start end');
+      text = preview.querySelector('p').firstChild;
+      preview.focus(); window.getSelection().collapse(text, 6);
+      click('code'); const typedCode = type('value'); click('code'); const typedPlain = type(' plain ');
+      const inline = source.value;
+      open('start end');
+      text = preview.querySelector('p').firstChild;
+      preview.focus(); window.getSelection().collapse(text, 6);
+      click('highlight'); const typedMark = type('mark'); click('highlight'); const typedUnmarked = type(' plain ');
+      const highlighted = source.value;
+      open('\\nLater paragraph');
+      document.querySelector('.editor-views [data-view="source"]').click();
+      source.focus(); source.setSelectionRange(0, 0);
+      click('codeblock'); document.execCommand('insertText', false, 'body');
+      const markdownFence = source.value;
+      document.querySelector('.editor-views [data-view="visual"]').click();
+      return {selected, exited, afterCode, typedCode, typedPlain, inline, typedMark, typedUnmarked,
+        highlighted, markdownFence, fence: tick.repeat(3)};
+    })()`);
+    const fence = codeSelection.fence;
+    assert.equal(codeSelection.selected, 'before\n\n' + fence + '\nselected\n' + fence + '\n\nafter\n\nLater paragraph');
+    assert.equal(codeSelection.exited, true);
+    assert.equal(codeSelection.afterCode.replace(/\n{2,}/g, '\n\n'),
+      'before\n\n' + fence + '\nselected\n' + fence + '\n\nNew prose\n\nafter\n\nLater paragraph');
+    assert.deepEqual([codeSelection.typedCode, codeSelection.typedPlain, codeSelection.inline], [true, true, 'start `value` plain end']);
+    assert.deepEqual([codeSelection.typedMark, codeSelection.typedUnmarked, codeSelection.highlighted],
+      [true, true, 'start <mark>mark</mark> plain end']);
+    assert.equal(codeSelection.markdownFence, fence + '\nbody\n' + fence + '\nLater paragraph');
+    const inlineFormatting = await evaluate(window, `(() => {
+      const reader = window.markdownVisionReader, toggle = document.querySelector('#editorToggle');
+      const preview = document.querySelector('#editorPreview');
+      const all = [['bold', 'strong'], ['italic', 'em'], ['strike', 'del'], ['underline', 'ins'],
+        ['highlight', 'mark'], ['subscript', 'sub'], ['superscript', 'sup'], ['spoiler', '.markdown-spoiler'], ['code', 'code']];
+      const type = (data) => !preview.dispatchEvent(new InputEvent('beforeinput',
+        { inputType: 'insertText', data, cancelable: true, bubbles: true }));
+      return all.map(([command, selector]) => {
+        if (document.body.classList.contains('is-editing')) toggle.click();
+        reader.showDocument('before selected after', 'inline-scope.md'); toggle.click();
+        const button = document.querySelector('[data-command="' + command + '"]');
+        preview.focus();
+        const text = preview.querySelector('p').firstChild;
+        const selection = window.getSelection();
+        selection.setBaseAndExtent(text, 7, text, 15);
+        button.click();
+        const selected = preview.querySelector(selector)?.textContent;
+        const afterSelection = preview.querySelector('p').textContent;
+        button.click();
+        const removed = !preview.querySelector(selector);
+        const plain = preview.querySelector('p').firstChild;
+        selection.collapse(plain, 6);
+        button.click(); const on = type('one') && type('two');
+        button.click(); const off = type(' plain');
+        return { command, selected, afterSelection, removed, on, off, typed: preview.querySelector(selector)?.textContent,
+          paragraph: preview.querySelector('p').textContent };
+      });
+    })()`);
+    for (const { command, ...actual } of inlineFormatting) {
+      assert.deepEqual(actual, { selected: 'selected', afterSelection: 'before selected after',
+        removed: true, on: true, off: true, typed: 'onetwo', paragraph: 'beforeonetwo plain selected after' },
+      `${command}: selected text and next typed text are formatted without changing surrounding text`);
+    }
+    await evaluate(window, `(() => {
+      const toggle = document.querySelector('#editorToggle');
+      if (document.body.classList.contains('is-editing')) toggle.click();
+      window.markdownVisionReader.showDocument('start end', 'native-code-typing.md'); toggle.click();
+      const preview = document.querySelector('#editorPreview'), text = preview.querySelector('p').firstChild;
+      preview.focus(); window.getSelection().collapse(text, 6);
+      document.querySelector('[data-command="code"]').click();
+    })()`);
+    window.webContents.debugger.attach('1.3');
+    try {
+      await window.webContents.debugger.sendCommand('Input.insertText', { text: 'first' });
+      await window.webContents.debugger.sendCommand('Input.insertText', { text: 'second' });
+      await evaluate(window, `document.querySelector('[data-command="code"]').click()`);
+      await window.webContents.debugger.sendCommand('Input.insertText', { text: ' plain ' });
+      assert.equal(await evaluate(window, 'document.querySelector("#markdownSource").value'), 'start `firstsecond` plain end',
+        'native browser input follows the inline code typing state across multiple edits');
+    } finally {
+      window.webContents.debugger.detach();
+    }
+    const blockFormatting = await evaluate(window, `(() => {
+      const reader = window.markdownVisionReader, toggle = document.querySelector('#editorToggle');
+      const preview = document.querySelector('#editorPreview');
+      const source = document.querySelector('#markdownSource');
+      return ['heading', 'quote', 'list', 'ordered', 'task'].map((command) => {
+        toggle.click(); reader.showDocument('Before\\n\\nSelected\\n\\nAfter', 'block-scope.md'); toggle.click();
+        const [before, selected, after] = preview.querySelectorAll('p');
+        preview.focus(); window.getSelection().setBaseAndExtent(selected.firstChild, 0, after.firstChild, 0);
+        document.querySelector('[data-command="' + command + '"]').click();
+        return { command, markdown: source.value, before: preview.firstElementChild.textContent,
+          after: preview.lastElementChild.textContent };
+      });
+    })()`);
+    for (const [index, prefix] of ['# ', '> ', '- ', '1. ', '- [ ] '].entries()) {
+      assert.equal(blockFormatting[index].markdown, 'Before\n\n' + prefix + 'Selected\n\nAfter',
+        `${blockFormatting[index].command}: the selection endpoint leaves the adjacent paragraph alone`);
+      assert.equal(blockFormatting[index].before, 'Before');
+      assert.equal(blockFormatting[index].after, 'After');
+    }
     const visualTaskFormatting = await evaluate(window, `(() => {
       const reader = window.markdownVisionReader, toggle = document.querySelector('#editorToggle');
       const source = document.querySelector('#markdownSource'), preview = document.querySelector('#editorPreview');
