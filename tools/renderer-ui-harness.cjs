@@ -3717,7 +3717,7 @@ async function run() {
       if (document.body.classList.contains('is-editing')) document.querySelector('#editorToggle').click();
       const padding = '~~~\\n' + 'x'.repeat(1_000_020) + '\\n~~~\\n\\n';
       window.markdownVisionReader.showDocument('Find **this** phrase.\\n\\nFind\\n\\nthis phrase.\\n\\n' + padding
-        + 'Find *this* phrase near the end.', 'streamed-search.md');
+        + 'Find *this* phrase near the end.\\n\\n' + 'marker '.repeat(20_001) + '\\n\\n**mark**er at the end.', 'streamed-search.md');
       if (document.querySelector('#searchPanel').hidden) document.querySelector('#searchButton').click();
       const search = document.querySelector('#searchInput');
       search.value = 'find this phrase';
@@ -3732,6 +3732,20 @@ async function run() {
       return { text: match.toString(), paragraph: match.startContainer.parentElement.textContent };
     })()`);
     assert.deepEqual(lastStreamMatch, { text: 'Find this phrase', paragraph: 'Find this phrase near the end.' });
+    await evaluate(window, `(() => {
+      const search = document.querySelector('#searchInput');
+      search.value = 'marker';
+      search.dispatchEvent(new Event('input', { bubbles: true }));
+    })()`);
+    await waitFor(window, 'searchMatchCount === 20002', 'streamed search counts every match beyond the old cap', 15000);
+    await evaluate(window, 'document.querySelector("#previousSearchMatch").click()');
+    const lastFrequentMatch = await evaluate(window, `(() => {
+      const match = [...CSS.highlights.get('markdown-search-active')][0];
+      return { text: match.toString(), paragraph: match.startContainer.parentElement.closest('p').textContent };
+    })()`);
+    assert.deepEqual(lastFrequentMatch, { text: 'marker', paragraph: 'marker at the end.' });
+    await evaluate(window, 'document.querySelector("#nextSearchMatch").click()');
+    assert.equal(await evaluate(window, 'activeSearchMatchIndex'), 0, 'navigation wraps from the last result to the first');
     await evaluate(window, 'document.querySelector("#closeSearch").click()');
     const streamProgress = await evaluate(window, `new Promise((resolve, reject) => {
       const worker = new Worker('large-markdown-worker.js');
