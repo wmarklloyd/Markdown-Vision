@@ -104,11 +104,13 @@
     });
   }
 
+  const disallowedGfmHtmlTags = /<(?=\/?(?:title|textarea|style|xmp|noembed|noframes|script|plaintext)(?=[\t\n\f\r />]))/gi;
+
   function filterGfmHtml(tokens, iframeStack = []) {
-    const disallowed = /<(?=\/?(?:title|textarea|style|xmp|noembed|noframes|script|plaintext)(?=[\t\n\f\r />]))/gi;
     for (const token of tokens) {
       if (token.type === 'html_inline' || token.type === 'html_block') {
-        token.content = token.content.replace(disallowed, '&lt;').replace(/<\/?iframe(?=[\t\n\f\r />])[^>]*>/gi, (tag) => {
+        disallowedGfmHtmlTags.lastIndex = 0;
+        token.content = token.content.replace(disallowedGfmHtmlTags, '&lt;').replace(/<\/?iframe(?=[\t\n\f\r />])[^>]*>/gi, (tag) => {
           if (/^<\/iframe/i.test(tag)) return iframeStack.pop() ? tag : '&lt;' + tag.slice(1);
           const trusted = /\ssrc\s*=\s*(["'])https:\/\/www\.youtube-nocookie\.com\/embed\/[\w-]{11}(?:\?start=\d+)?\1/i.test(tag);
           if (!/\/\s*>$/.test(tag)) iframeStack.push(trusted);

@@ -54,4 +54,4 @@ assert.doesNotMatch(render('> [!UNKNOWN]\n> normal quote'), /markdown-alert/);
 assert.doesNotMatch(render('> [!NOTE] same line'), /markdown-alert/);
 assert.doesNotMatch(render('- > [!NOTE]\n  > nested quote'), /markdown-alert/);
 assert.match(render('> [!NOTE]  \n> Text'), /markdown-alert-note/);
-console.log('GFM nested tasks and automatic links passed.');
+console.log('GFM rendering checks passed.');

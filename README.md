@@ -27,7 +27,7 @@ Download the universal macOS disk image. This build is unsigned, so macOS may as
 
 - [macOS universal DMG](https://github.com/wmarklloyd/Markdown-Vision/releases/download/v2.8.84/Markdown-Vision-2.8.84-macos-universal.dmg)
 
-SHA-256 checksums for the four Windows v2.8.84 packages: [SHA256SUMS-2.8.84.txt](https://github.com/wmarklloyd/Markdown-Vision/releases/download/v2.8.84/SHA256SUMS-2.8.84.txt).
+SHA-256 checksums for the v2.8.84 release packages: [SHA256SUMS-2.8.84.txt](https://github.com/wmarklloyd/Markdown-Vision/releases/download/v2.8.84/SHA256SUMS-2.8.84.txt).
 
 ## Reading and editing
 

@@ -1005,13 +1005,14 @@ function withoutInlineCode(text) {
 function readInlineAssets(text) {
   const managedImage = 'assets/mv-[\\da-fA-F]{8}-[\\da-fA-F]{4}-[\\da-fA-F]{4}-[\\da-fA-F]{4}-[\\da-fA-F]{12}\\.(?:png|jpg|gif|webp|bmp)';
   const imageUrlPattern = `(?:https?:\\/\\/[^\\s)]+|${managedImage})`;
+  const validImageUrl = new RegExp(`^${imageUrlPattern}$`, 'i');
   const linkUrlPattern = '[^\\s()<>\\\\]+';
   const pattern = new RegExp(`\\[!\\[([^\\]\\n]*)\\]\\((${imageUrlPattern})\\)\\]\\((${linkUrlPattern})\\)|(!?)\\[([^\\]\\n]*)\\]\\((${linkUrlPattern})\\)`, 'dg');
   return [...withoutInlineCode(text).matchAll(pattern)].flatMap((match) => {
     const [, , imageUrl, linkUrl, image, label, url] = match;
     const range = { start: match.index, end: match.index + match[0].length };
     if (linkUrl) return isSafeUrl(linkUrl, true) ? [{ ...range, type: 'linked-image', label: text.slice(...match.indices[1]), imageUrl, url: linkUrl }] : [];
-    if (image && !new RegExp(`^${imageUrlPattern}$`, 'i').test(url)) return [];
+    if (image && !validImageUrl.test(url)) return [];
     if (!image && (!label || !isSafeUrl(url, true))) return [];
     return image || label ? [{ ...range, type: image ? 'image' : 'link', label: text.slice(...match.indices[5]), url }] : [];
   });

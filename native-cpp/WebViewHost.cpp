@@ -411,13 +411,25 @@ void SetDocumentTitle(const std::wstring& path) {
     SetWindowTextW(g_window, title.c_str());
 }
 
-std::wstring PickDocument() {
-    static std::wstring lastSelectedDirectory;
+std::wstring& LastSelectedDirectory() {
+    static std::wstring directory;
 #ifndef MARKDOWN_VISION_ISOLATED_TEST
-    if (lastSelectedDirectory.empty()) {
-        lastSelectedDirectory = ReadLastOpenDirectory(HKEY_CURRENT_USER, L"Software\\Markdown Vision");
-    }
+    if (directory.empty()) directory = ReadLastOpenDirectory(HKEY_CURRENT_USER, L"Software\\Markdown Vision");
 #endif
+    return directory;
+}
+
+void RememberLastSelectedDirectory(const std::wstring& selectedPath) {
+    const auto directory = std::filesystem::path(selectedPath).parent_path().wstring();
+    if (directory.empty()) return;
+    LastSelectedDirectory() = directory;
+#ifndef MARKDOWN_VISION_ISOLATED_TEST
+    WriteLastOpenDirectory(HKEY_CURRENT_USER, L"Software\\Markdown Vision", directory);
+#endif
+}
+
+std::wstring PickDocument() {
+    auto& lastSelectedDirectory = LastSelectedDirectory();
     ComPtr<IFileOpenDialog> dialog;
     if (FAILED(CoCreateInstance(CLSID_FileOpenDialog, nullptr, CLSCTX_INPROC_SERVER,
         IID_PPV_ARGS(&dialog)))) return {};
@@ -466,17 +478,15 @@ std::wstring PickDocument() {
     }
     std::wstring selectedPath(path);
     CoTaskMemFree(path);
-    lastSelectedDirectory = std::filesystem::path(selectedPath).parent_path().wstring();
-#ifndef MARKDOWN_VISION_ISOLATED_TEST
-    WriteLastOpenDirectory(HKEY_CURRENT_USER, L"Software\\Markdown Vision", lastSelectedDirectory);
-#endif
+    RememberLastSelectedDirectory(selectedPath);
     return selectedPath;
 }
 
 std::wstring PickSavePath(const OpenDocument* document) {
     wchar_t path[32768]{};
     wcsncpy_s(path, g_fileDialogLabels.untitled.c_str(), _TRUNCATE);
-    const std::wstring directory = document ? std::filesystem::path(document->path).parent_path().wstring() : L"";
+    std::wstring directory = document ? std::filesystem::path(document->path).parent_path().wstring() : L"";
+    if (directory.empty()) directory = LastSelectedDirectory();
     const bool isJson = document && _wcsicmp(std::filesystem::path(document->path).extension().c_str(), L".json") == 0;
     if (document) wcsncpy_s(path, document->path.c_str(), _TRUNCATE);
     OPENFILENAMEW dialog{sizeof(dialog)};
@@ -727,6 +737,7 @@ std::wstring SaveDocument(const std::wstring& id, const std::wstring& text, bool
     case FileWriteResult::saved:
         break;
     }
+    if (choosePath) RememberLastSelectedDirectory(next.path);
     g_stagedImages.erase(std::remove_if(g_stagedImages.begin(), g_stagedImages.end(), [&](const auto& entry) {
         return managedImages.find(entry.first) != managedImages.end();
     }), g_stagedImages.end());

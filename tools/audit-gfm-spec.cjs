@@ -34,6 +34,7 @@ function comparable(html) {
     .replace(/ id="[^"]*"/g, '')
     .replace(/<blockquote><\/blockquote>/g, '<blockquote>\n</blockquote>');
 }
+if (examples.length !== 672) throw new Error(`Expected 672 official GFM examples; found ${examples.length}`);
 let failed = 0;
 for (const [index, example] of examples.entries()) {
   const parser = new MarkdownIt({ html: true, linkify: example.flags.includes('autolink'), xhtmlOut: true, maxNesting: 100 });

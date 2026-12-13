@@ -530,7 +530,7 @@ A local media file remains a normal relative Markdown link; it should not turn i
 
 ### Remembered file dialog location
 
-Open or save a Markdown document from a non-default folder. Close and restart Markdown Vision, then open the file dialog again; it should start in the last-used folder. Choose a different folder and repeat the restart check to confirm the remembered location updates.
+Open or Save As a Markdown document from a non-default folder. Close and restart Markdown Vision, then open the file dialog again; it should start in the last-used folder. Choose a different folder and repeat the restart check to confirm the remembered location updates.
 
 ### Toolbar layout in edit mode
 

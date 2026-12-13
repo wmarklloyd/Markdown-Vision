@@ -260,28 +260,36 @@ pub async fn open_document(app: tauri::AppHandle, window: tauri::WebviewWindow, 
 }
 
 #[tauri::command]
-pub fn save_document(state: State<'_, Mutex<Documents>>, document_id: Option<String>, content: String, save_as: bool, image_references: Vec<String>, labels: Option<Value>) -> Value {
-    match save_impl(state, document_id, content, save_as, image_references, &labels) {
+pub fn save_document(app: tauri::AppHandle, state: State<'_, Mutex<Documents>>, document_id: Option<String>, content: String, save_as: bool, image_references: Vec<String>, labels: Option<Value>) -> Value {
+    let location_file = app.path().app_config_dir().ok().map(|dir| dir.join("last-open-directory"));
+    match save_impl(state, document_id, content, save_as, image_references, &labels, location_file.as_deref()) {
         Ok(Some(result)) => result,
         Ok(None) => json!({ "status": "canceled" }),
         Err(message) => json!({ "status": "error", "message": message }),
     }
 }
 
-fn save_impl(state: State<'_, Mutex<Documents>>, document_id: Option<String>, content: String, save_as: bool, image_references: Vec<String>, labels: &Option<Value>) -> Result<Option<Value>, String> {
-    let (choose, suggested_name) = {
+fn save_impl(state: State<'_, Mutex<Documents>>, document_id: Option<String>, content: String, save_as: bool, image_references: Vec<String>, labels: &Option<Value>, location_file: Option<&std::path::Path>) -> Result<Option<Value>, String> {
+    let (choose, suggested_name, document_directory) = {
         let documents = state.lock().map_err(|e| e.to_string())?;
         let current = current_for_save(&documents, document_id.as_deref(), save_as)?;
-        (save_as || current.is_none(), save_dialog_filename(current, labels))
+        (save_as || current.is_none(), save_dialog_filename(current, labels),
+            current.and_then(|document| document.path.parent()).map(std::path::Path::to_path_buf))
     };
     // File dialogs run a native event loop. Do not hold the document lock while
     // they are open: Finder can deliver another open request on that same loop.
     let chosen_path = if choose {
-        let Some(path) = rfd::FileDialog::new()
+        let mut dialog = rfd::FileDialog::new()
             .set_title(dialog_label(labels, "save", "Save Markdown file"))
             .add_filter(dialog_label(labels, "markdown", "Markdown files"), &["md", "markdown"])
             .add_filter("JSON", &["json"])
-            .set_file_name(suggested_name.as_str()).save_file() else { return Ok(None) };
+            .set_file_name(suggested_name.as_str());
+        if let Some(directory) = document_directory.filter(|directory| directory.is_dir()) {
+            dialog = dialog.set_directory(directory);
+        } else if let Some(directory) = location_file.and_then(read_open_directory) {
+            dialog = dialog.set_directory(directory);
+        }
+        let Some(path) = dialog.save_file() else { return Ok(None) };
         Some(path)
     } else {
         None
@@ -357,6 +365,9 @@ fn save_impl(state: State<'_, Mutex<Documents>>, document_id: Option<String>, co
     if let Err(error) = replace_document(&path, &bytes, previous.as_deref()) {
         for created in &created_images { let _ = fs::remove_file(created); }
         return Err(error);
+    }
+    if let (Some(location_file), Some(directory)) = (location_file, path.parent()) {
+        let _ = remember_open_directory(location_file, directory);
     }
     documents.staged_images.retain(|(name, _)| !managed_images.contains(name));
     let (document, saved_content) = read_document(path)?;
