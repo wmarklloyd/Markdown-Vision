@@ -3714,6 +3714,37 @@ async function run() {
       'fenced code retains blank lines when displayed, copied, and edited without toolbar text entering the document');
     console.log('Checking large-document GFM rendering.');
     await evaluate(window, `(() => {
+      const toggle = document.querySelector('#editorToggle');
+      if (document.body.classList.contains('is-editing')) toggle.click();
+      window.markdownVisionReader.showDocument('alpha beta\\n\\n~~~\\n' + 'word '.repeat(200001) + '\\n~~~', 'word-count-scale.md');
+      toggle.click();
+      document.querySelector('.editor-views [data-view="source"]').click();
+      const field = document.querySelector('#markdownSource');
+      field.focus();
+      field.setSelectionRange(2, 2);
+      window.__countsDuringInput = [];
+      field.addEventListener('input', () => {
+        window.__countsDuringInput.push(document.querySelector('#editorStats').textContent.replace(/[^0-9]/g, ''));
+      }, { once: true });
+    })()`);
+    await waitFor(window, 'document.querySelector("#editorStats").textContent.replace(/[^0-9]/g, "") === "200005"',
+      'large document initial word count', 15000);
+    window.webContents.debugger.attach('1.3');
+    try {
+      await window.webContents.debugger.sendCommand('Input.insertText', { text: ' ' });
+      assert.deepEqual(await evaluate(window, 'window.__countsDuringInput'), ['200006'],
+        'inserting a space updates the large-document word count during the input event');
+      await evaluate(window, 'document.querySelector("#markdownSource").addEventListener("input", () => window.__countsDuringInput.push(document.querySelector("#editorStats").textContent.replace(/[^0-9]/g, "")), { once: true })');
+      await window.webContents.debugger.sendCommand('Input.dispatchKeyEvent',
+        { type: 'keyDown', key: 'Backspace', code: 'Backspace', windowsVirtualKeyCode: 8 });
+      await window.webContents.debugger.sendCommand('Input.dispatchKeyEvent',
+        { type: 'keyUp', key: 'Backspace', code: 'Backspace', windowsVirtualKeyCode: 8 });
+      assert.deepEqual(await evaluate(window, 'window.__countsDuringInput'), ['200006', '200005'],
+        'backspace merges words and updates the count during the input event');
+    } finally {
+      window.webContents.debugger.detach();
+    }
+    await evaluate(window, `(() => {
       if (document.body.classList.contains('is-editing')) document.querySelector('#editorToggle').click();
       const padding = '~~~\\n' + 'x'.repeat(1_000_020) + '\\n~~~\\n\\n';
       window.markdownVisionReader.showDocument('Find **this** phrase.\\n\\nFind\\n\\nthis phrase.\\n\\n' + padding

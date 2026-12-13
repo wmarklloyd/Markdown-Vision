@@ -126,6 +126,9 @@
     : null;
   const scriptWithoutWordSpaces = /[\p{sc=Han}\p{sc=Hiragana}\p{sc=Katakana}\p{sc=Thai}\p{sc=Lao}\p{sc=Khmer}\p{sc=Myanmar}]/u;
   let lastCountedSource = null;
+  let wordCountResult = null;
+  let wordCountTimer = null;
+  let pendingWordEdit = null;
 
   function fenceCode(text) {
     const length = (text.match(/\x60+/g) || []).reduce((max, run) => Math.max(max, run.length + 1), 3);
@@ -956,45 +959,116 @@
     }
   }
 
+  function addWordRun(totals, run) {
+    if (!scriptWithoutWordSpaces.test(run)) {
+      totals.count++;
+    } else if (!wordSegmenter) {
+      totals.count++;
+      totals.approximateRuns++;
+    } else {
+      for (const segment of wordSegmenter.segment(run)) if (segment.isWordLike) totals.count++;
+    }
+  }
+
+  function countWords(text) {
+    const totals = { count: 0, approximateRuns: 0 };
+    for (const [run] of text.matchAll(/\S+/g)) addWordRun(totals, run);
+    return totals;
+  }
+
+  function publishWordCount(text, totals) {
+    wordCountResult = { text, ...totals };
+    editorStats.textContent = totals.approximateRuns
+      ? interfaceText('Approximate word count: {count}', { count: totals.count })
+      : window.markdownVisionReader.wordCountLabel(totals.count);
+  }
+
   function updateWordCount() {
     const text = source.value;
     if (text === lastCountedSource) return;
+    clearTimeout(wordCountTimer);
+    wordCountTimer = null;
     lastCountedSource = text;
-    let count = 0;
-    let approximate = false;
-    const runs = text.matchAll(/\S+/g);
-    function countRun(run) {
-      if (!wordSegmenter || !scriptWithoutWordSpaces.test(run)) {
-        if (!wordSegmenter && scriptWithoutWordSpaces.test(run)) approximate = true;
-        count += 1;
-        return;
-      }
-      // Some writing systems put several words in one run without spaces.
-      for (const segment of wordSegmenter.segment(run)) {
-        if (segment.isWordLike) count += 1;
-      }
-    }
-    function publishCount() {
-      editorStats.textContent = approximate ? interfaceText('Approximate word count: {count}', { count })
-        : window.markdownVisionReader.wordCountLabel(count);
-    }
+    wordCountResult = null;
     if (text.length <= 1_000_000) {
-      for (const [run] of runs) countRun(run);
-      publishCount();
+      publishWordCount(text, countWords(text));
       return;
     }
+    const totals = { count: 0, approximateRuns: 0 };
+    const runs = text.matchAll(/\S+/g);
     // Let typing, selection and painting run between batches.
     function countBatch() {
       if (lastCountedSource !== text) return;
       const deadline = performance.now() + 5;
       do {
         const item = runs.next();
-        if (item.done) { publishCount(); return; }
-        countRun(item.value[0]);
+        if (item.done) {
+          wordCountTimer = null;
+          publishWordCount(text, totals);
+          return;
+        }
+        addWordRun(totals, item.value[0]);
       } while (performance.now() < deadline);
-      setTimeout(countBatch, 0);
+      wordCountTimer = setTimeout(countBatch, 0);
     }
-    setTimeout(countBatch, 120);
+    wordCountTimer = setTimeout(countBatch, 120);
+  }
+
+  function captureWordEdit(event) {
+    pendingWordEdit = null;
+    if (event.isComposing) return;
+    const { inputType } = event;
+    const insertion = inputType === 'insertText';
+    if (insertion ? !event.data || /[\r\n]/.test(event.data)
+      : inputType !== 'deleteContentBackward' && inputType !== 'deleteContentForward') return;
+    const result = wordCountResult;
+    if (!result || result.text.length <= 1_000_000 || source.value !== result.text) return;
+    let start = source.selectionStart;
+    let end = source.selectionEnd;
+    const inserted = insertion ? event.data : '';
+    if (!insertion && start === end) {
+      const backspace = inputType === 'deleteContentBackward';
+      const target = backspace ? start - 1 : end;
+      // Leave grapheme deletion to the browser and recount when the affected
+      // range cannot be inferred from one ordinary ASCII character.
+      if (!/^[\x00-\x7F]$/.test(result.text.charAt(target))) return;
+      if (backspace) start--;
+      else end++;
+    }
+    // The word counter segments non-whitespace runs independently. Include
+    // both adjacent runs to account for words being joined or split.
+    const localBudget = 4096;
+    if (end - start + inserted.length > localBudget) return;
+    let from = start;
+    let to = end;
+    while (from > 0 && !/\s/.test(result.text[from - 1])) {
+      if (to - from === localBudget) return;
+      from--;
+    }
+    while (to < result.text.length && !/\s/.test(result.text[to])) {
+      if (to - from === localBudget) return;
+      to++;
+    }
+    const before = result.text.slice(from, to);
+    const after = before.slice(0, start - from) + inserted + before.slice(end - from);
+    pendingWordEdit = { result, from, before, after, inputType, caret: start + inserted.length };
+  }
+
+  function applyWordEdit(event) {
+    const edit = pendingWordEdit;
+    pendingWordEdit = null;
+    if (!edit || event.isComposing || event.inputType !== edit.inputType || edit.result !== wordCountResult) return;
+    const text = source.value;
+    if (text.length !== edit.result.text.length + edit.after.length - edit.before.length
+        || source.selectionStart !== edit.caret || source.selectionEnd !== edit.caret
+        || text.slice(edit.from, edit.from + edit.after.length) !== edit.after) return;
+    const before = countWords(edit.before);
+    const after = countWords(edit.after);
+    lastCountedSource = text;
+    publishWordCount(text, {
+      count: edit.result.count - before.count + after.count,
+      approximateRuns: edit.result.approximateRuns - before.approximateRuns + after.approximateRuns
+    });
   }
 
   function showDraftInReader() {
@@ -6039,7 +6113,9 @@
     button.addEventListener('mousedown', (event) => { if (event.button === 0) event.preventDefault(); });
     button.addEventListener('click', () => selectView(button.dataset.view));
   });
-  source.addEventListener('input', () => {
+  source.addEventListener('beforeinput', captureWordEdit);
+  source.addEventListener('input', (event) => {
+    applyWordEdit(event);
     if (/\.json$/i.test(fileName)) { selectJsonField(source); scheduleJsonValidation(source); updateStandaloneJsonColors(); }
     else selectJsonField(null);
     updateDirty(true);
@@ -6351,6 +6427,9 @@
     fileName = event.detail.name;
     batchedMarkdown = event.detail.batched === true;
     if (showingDraft) return;
+    clearTimeout(wordCountTimer);
+    wordCountTimer = null;
+    lastCountedSource = wordCountResult = pendingWordEdit = null;
     window.markdownVisionReader.clearStagedImagePreviews?.();
     if (!saving) void Promise.resolve(window.desktop?.clearStagedImages?.()).catch(() => {});
     documentId = event.detail.documentId || null;
