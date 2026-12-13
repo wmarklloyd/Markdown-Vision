@@ -3631,6 +3631,28 @@ async function run() {
     assert.deepEqual(codeBlankLines, { rendered: 'A\n\n\n', copied: 'A\n\n', edited: '```\nA!\n\n\n```' },
       'fenced code retains blank lines when displayed, copied, and edited without toolbar text entering the document');
     console.log('Checking large-document GFM rendering.');
+    const streamProgress = await evaluate(window, `new Promise((resolve, reject) => {
+      const worker = new Worker('large-markdown-worker.js');
+      const source = '# Heading\\n\\n| A | B |\\n| --- | --- |\\n' + '| row | value |\\n'.repeat(4000) + '\\nAfter.';
+      const progress = [];
+      let tableStart, tableEnd, rowBatches = 0;
+      const timer = setTimeout(() => { worker.terminate(); reject(new Error('Progress check timed out')); }, 20000);
+      worker.onmessage = ({data}) => {
+        if (data.type === 'error') { clearTimeout(timer); worker.terminate(); reject(new Error(data.message)); return; }
+        if (data.type !== 'batch') return;
+        progress.push(data.progress);
+        if (data.tableStart) { tableStart = data.sourceStart; tableEnd = data.sourceEnd; }
+        if (data.rows !== undefined) rowBatches++;
+        if (data.done) { clearTimeout(timer); worker.terminate(); resolve({progress, tableStart, tableEnd, rowBatches, length: source.length}); }
+        else worker.postMessage({type: 'next'});
+      };
+      worker.postMessage({type: 'start', source});
+    })`);
+    assert.ok(streamProgress.rowBatches > 1, 'large tables render in multiple batches');
+    assert.ok(streamProgress.progress.every((value, index, values) => value >= 0 && value <= 1 && (!index || value >= values[index - 1])),
+      'loading progress is bounded and never moves backwards: ' + JSON.stringify(streamProgress.progress));
+    assert.equal(streamProgress.progress.at(-1), 1, 'loading progress finishes at 100%');
+    assert.ok(streamProgress.tableEnd > streamProgress.tableStart, 'streamed table retains its full source range');
     const workerGfm = await evaluate(window, `new Promise((resolve, reject) => {
       const worker = new Worker('large-markdown-worker.js');
       const timer = setTimeout(() => { worker.terminate(); reject(new Error('GFM worker timed out')); }, 20000);

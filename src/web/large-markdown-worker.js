@@ -53,14 +53,14 @@ function renderTokens(first, last) {
   return parser.renderer.render(tokens.slice(first, last), parser.options, env);
 }
 
-function publishBatch(first, data, sourceEnd) {
+function publishBatch(first, data, sourceEnd, progressEnd = sourceEnd) {
   const start = sourceCursor;
   sourceCursor = Math.max(start, sourceEnd);
   const done = cursor >= tokens.length;
   self.postMessage({
     type: 'batch', ...data, sourceStart: start, sourceEnd: sourceCursor,
     ...(first === 0 ? { references: env.references || {} } : {}),
-    progress: cursor / Math.max(1, tokens.length), done
+    progress: done ? 1 : Math.min(1, progressEnd / Math.max(1, sourceLength)), done
   });
   if (done) {
     tokens = null;
@@ -73,8 +73,10 @@ function publishBatch(first, data, sourceEnd) {
 function sendTableRows() {
   const first = cursor;
   let size = 0;
+  let progressEnd = 0;
   while (cursor < table.end - 1) {
     const token = tokens[cursor++];
+    if (token.map) progressEnd = Math.max(progressEnd, lineOffsets[token.map[1]] ?? sourceLength);
     size += token.content?.length || 24;
     if (size >= 24_000 && token.type === 'tr_close') break;
   }
@@ -84,7 +86,7 @@ function sendTableRows() {
     cursor = table.end + 1;
     table = null;
   }
-  publishBatch(first, { rows, tableDone }, sourceCursor);
+  publishBatch(first, { rows, tableDone }, sourceCursor, progressEnd || sourceCursor);
 }
 
 function sendNextBatch() {
@@ -95,7 +97,8 @@ function sendNextBatch() {
     if (table) {
       const end = lineOffsets[tokens[cursor].map[1]] ?? sourceLength;
       cursor = table.body + 1;
-      publishBatch(first, { html: renderTokens(first, cursor) + '</tbody></table>', tableStart: true }, end);
+      const progressEnd = lineOffsets[tokens[first].map[0]] ?? sourceCursor;
+      publishBatch(first, { html: renderTokens(first, cursor) + '</tbody></table>', tableStart: true }, end, progressEnd);
       return;
     }
   }
