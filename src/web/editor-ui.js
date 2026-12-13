@@ -667,7 +667,8 @@
     return block.dataset.codeTerminalNewline === 'true' ? text.replace(/\n$/, '') : text;
   }
 
-  const cellEmphasis = 'strong,b,em,i';
+  const cellEmphasis = 'strong,b,em,i,s,del,strike,mark,ins,u,sub,sup,code';
+  const tableInlineCommands = ['bold', 'italic', 'strike', 'highlight', 'underline', 'subscript', 'superscript', 'code'];
 
   function supportedImageCellNode(node) {
     if (node.nodeType === Node.TEXT_NODE) return true;
@@ -675,7 +676,8 @@
     const allowedAttributes = {
       A: new Set(['href']),
       IMG: new Set(['alt', 'src']),
-      BR: new Set(), B: new Set(), STRONG: new Set(), I: new Set(), EM: new Set()
+      BR: new Set(), B: new Set(), STRONG: new Set(), I: new Set(), EM: new Set(),
+      S: new Set(), DEL: new Set(), STRIKE: new Set(), MARK: new Set(), INS: new Set(), U: new Set(), SUB: new Set(), SUP: new Set(), CODE: new Set()
     }[node.tagName];
     if (!allowedAttributes || [...node.attributes].some(({ name }) => !allowedAttributes.has(name.toLowerCase()))) return false;
     if ((node.tagName === 'A' && !node.hasAttribute('href')) || (node.tagName === 'IMG' && !node.hasAttribute('src'))) return false;
@@ -702,6 +704,15 @@
         return html ? `<img alt="${htmlAttribute(alt)}" src="${htmlAttribute(url)}">`
           : `![${markdownEscape(alt)}](${url})`;
       }
+      if (node.tagName === 'CODE') {
+        const raw = node.innerText.replace(/\r\n?/g, '\n').replace(/\u00a0/g, ' ');
+        const escaped = htmlAttribute(raw).replace(/\|/g, '&#124;').replace(/\n/g, '<br>');
+        if (html || raw.includes('\n')) return `<code>${escaped}</code>`;
+        const length = (raw.match(/\x60+/g) || []).reduce((max, run) => Math.max(max, run.length + 1), 1);
+        const delimiter = '\x60'.repeat(length);
+        const padding = (/^\x60|\x60$/.test(raw) || (raw.startsWith(' ') && raw.endsWith(' ') && raw.trim())) ? ' ' : '';
+        return delimiter + padding + raw.replace(/\|/g, '\\|') + padding + delimiter;
+      }
       const value = Array.from(node.childNodes, (child) => serialize(child, html)).join('');
       if (node.tagName === 'A') {
         const url = node.getAttribute('href') || '';
@@ -713,6 +724,11 @@
         const tag = bold ? 'strong' : 'em';
         const delimiter = bold ? '**' : '*';
         return html ? `<${tag}>${value}</${tag}>` : delimiter + value + delimiter;
+      }
+      if (node.matches('s,del,strike')) return value ? (html ? `<del>${value}</del>` : '~~' + value + '~~') : '';
+      if (node.matches('mark,ins,u,sub,sup')) {
+        const tag = node.matches('u') ? 'ins' : node.tagName.toLowerCase();
+        return value ? `<${tag}>${value}</${tag}>` : '';
       }
       return node !== field && node.matches('div,p') && node.previousSibling ? '<br>' + value : value;
     };
@@ -1634,7 +1650,7 @@
               && [...cell.querySelectorAll('*')].every((node) => node.matches(cellEmphasis + ',br') && !node.attributes.length);
             const imageMarkup = cell.querySelector('img')
               && [...cell.childNodes].every(supportedImageCellNode);
-            const checkedMarkdown = emphasisOnly ? markdown.replace(/<\/?(?:strong|em|b|i)>/gi, '') : markdown;
+            const checkedMarkdown = emphasisOnly ? markdown.replace(/<\/?(?:strong|em|b|i|s|del|strike|mark|ins|u|sub|sup)>/gi, '') : markdown;
             const sourceOnly = needsMarkdown(checkedMarkdown, referenceLabels, true);
             cell.title = interfaceText(sourceOnly ? 'Edit this cell in Markdown' : 'Edit table cell');
             setLocalizedAccessibleDescription(cell, sourceOnly ? 'Edit this cell in Markdown' : 'Edit table cell');
@@ -4649,6 +4665,10 @@
     return cell?.hasAttribute('data-direct-table-cell') && cell === tableCellAt(range.endContainer) ? cell : null;
   }
 
+  function tableSelectionContainsCode(range, cell) {
+    return Boolean(range && cell && [...cell.querySelectorAll('code')].some((node) => range.intersectsNode(node)));
+  }
+
   function directEditableTableCell(range) {
     const cell = range && tableCellAt(range.startContainer);
     return cell?.hasAttribute('data-direct-table-cell') && cell === tableCellAt(range.endContainer) ? cell : null;
@@ -5140,7 +5160,8 @@
       const { command } = button.dataset;
       const history = command === 'undo' || command === 'redo';
       button.disabled = editingSurface === preview && (!preview.isContentEditable
-        || (!history && (inCode || (inTable && (!tableFormatCell(range) || !['bold', 'italic'].includes(command)))
+        || (!history && (inCode || (inTable && (!tableFormatCell(range) || !tableInlineCommands.includes(command)
+          || (command !== 'code' && tableSelectionContainsCode(range, tableFormatCell(range)))))
           || !(command in visualCommands || command in visualMarks || command in visualBlocksByCommand || command === 'video' || command === 'alert'))));
       if (editingSurface === preview && command === 'video' && !acceptablePictureRange(range)) button.disabled = true;
       if (command in visualMarks || command in visualBlocksByCommand || command in sourceBlockFormats) {
@@ -5174,7 +5195,7 @@
     if (!history && (tableCellAt(document.activeElement) || tableCellAt(selection?.startContainer)
         || tableCellAt(selection?.endContainer))) {
       const cell = tableFormatCell(selection);
-      if (!cell || !['bold', 'italic'].includes(command)) return;
+      if (!cell || !tableInlineCommands.includes(command) || (command !== 'code' && tableSelectionContainsCode(selection, cell))) return;
       const before = visualSnapshot();
       toggleVisualMark(command, selection, cell);
       syncVisualDraft();

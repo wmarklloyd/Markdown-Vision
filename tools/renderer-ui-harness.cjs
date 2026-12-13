@@ -123,6 +123,71 @@ async function checkLocalizedInterface(window, indexFile) {
   assert.equal(tableFormats.edited, 'te字xt |');
   assert.equal(tableFormats.crossed, tableFormats.written, 'a selection across cells must not change the table');
   assert.ok(tableFormats.combined.includes('\\|') && tableFormats.combined.endsWith(' here | untouched |'));
+  const tableInlineStyles = await evaluate(window, `(() => {
+    const reader = window.markdownVisionReader, toggle = document.querySelector('#editorToggle');
+    const source = document.querySelector('#markdownSource'), preview = document.querySelector('#editorPreview');
+    return [['strike','del,s'],['highlight','mark'],['underline','ins,u'],['subscript','sub'],['superscript','sup'],['code','code']].map(([command, selector]) => {
+      reader.showDocument('| A | B |\\n| --- | --- |\\n| a \\\\| b | untouched |', 'styles.md'); toggle.click();
+      let cell = preview.querySelector('tbody td'); cell.focus(); let text = cell.firstChild;
+      window.getSelection().setBaseAndExtent(text, 0, text, text.length);
+      const button = document.querySelector('[data-command="' + command + '"]'), disabled = button.disabled;
+      button.click(); const markdown = source.value, applied = cell.querySelector(selector)?.textContent;
+      toggle.click(); reader.showDocument(markdown, 'styles.md'); toggle.click();
+      cell = preview.querySelector('tbody td'); const mark = cell.querySelector(selector);
+      const reopened = cell.isContentEditable, retained = mark?.textContent;
+      if (mark?.firstChild) {
+        cell.focus(); text = mark.firstChild;
+        window.getSelection().setBaseAndExtent(text, text.length, text, text.length);
+        document.execCommand('insertText', false, '!');
+      }
+      const edited = source.value; toggle.click();
+      return {command, disabled, markdown, applied, reopened, retained, edited};
+    });
+  })()`);
+  for (const style of tableInlineStyles) {
+    assert.equal(style.disabled, false, `${style.command}: formatting is available in a selected cell`);
+    assert.equal(style.applied, 'a | b', `${style.command}: formatting preserves cell text`);
+    assert.equal(style.reopened, true, `${style.command}: formatted cell remains editable after reopening`);
+    assert.equal(style.retained, 'a | b', `${style.command}: formatting survives reopening`);
+    assert.match(style.markdown, /a \\\| b/);
+    assert.match(style.edited, style.command === 'code' ? /a \\\| b!/ : /a \\\| b\\!/);
+    assert.ok(style.edited.endsWith(' | untouched |'), `${style.command}: adjacent cells remain unchanged`);
+  }
+  const escapedTableCells = await evaluate(window, `(() => {
+    const reader = window.markdownVisionReader;
+    return [1, 2, 3, 4, 5].map(count => {
+      const row = '| ' + String.fromCharCode(96) + 'a' + String.fromCharCode(92).repeat(count)
+        + '|b' + String.fromCharCode(96) + ' | untouched |';
+      return reader.tableCellRanges(row).length;
+    });
+  })()`);
+  assert.deepEqual(escapedTableCells, [2, 2, 2, 2, 2], 'escaped pipes in code spans remain in the same table cell');
+  const tableCodeRoundTrips = await evaluate(window, `(() => {
+    const reader = window.markdownVisionReader, toggle = document.querySelector('#editorToggle');
+    const source = document.querySelector('#markdownSource'), preview = document.querySelector('#editorPreview');
+    return [1, 2, 3, 4, 5].map(count => {
+      const tick = String.fromCharCode(96), slash = String.fromCharCode(92);
+      const row = '| ' + tick + 'a' + slash.repeat(count) + '|b' + tick + ' | untouched |';
+      reader.showDocument('| A | B |\\n| --- | --- |\\n' + row, 'code.md'); toggle.click();
+      let cell = preview.querySelector('tbody td'), code = cell.querySelector('code');
+      const original = code?.textContent, editable = cell.isContentEditable;
+      if (editable && code?.firstChild) {
+        cell.focus(); const text = code.firstChild;
+        window.getSelection().setBaseAndExtent(text, text.length, text, text.length);
+        document.execCommand('insertText', false, '!');
+      }
+      const markdown = source.value; toggle.click(); reader.showDocument(markdown, 'code.md'); toggle.click();
+      cell = preview.querySelector('tbody td'); code = cell.querySelector('code');
+      const result = {original, editable, retained: code?.textContent, cells: cell.parentElement.children.length, markdown};
+      toggle.click(); return result;
+    });
+  })()`);
+  for (const result of tableCodeRoundTrips) {
+    assert.equal(result.editable, true, 'a code span with an escaped pipe can be edited');
+    assert.equal(result.retained, result.original + '!', 'code text survives editing and reopening');
+    assert.equal(result.cells, 2, 'editing code preserves table cell boundaries');
+    assert.ok(result.markdown.endsWith(' | untouched |'), 'editing code preserves adjacent cells');
+  }
   const repairedLabels = {
     ar: ['عمود جديد', 'تحديث النص', 'إبقاء دون تغيير'],
     'zh-hans': ['新列', '更新文本', '保持不变'],

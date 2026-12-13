@@ -1021,7 +1021,7 @@ function tableCellRanges(line) {
   let from = line.length - line.trimStart().length;
   let to = line.trimEnd().length;
   if (line[from] === '|') from += 1;
-  if (line[to - 1] === '|' && (line.slice(0, to - 1).match(/\\+$/)?.[0].length || 0) % 2 === 0) to -= 1;
+  if (line[to - 1] === '|' && line[to - 2] !== '\\') to -= 1;
   const cells = [];
   let start = from;
   const addCell = (end) => {
@@ -1030,13 +1030,11 @@ function tableCellRanges(line) {
     cells.push({ start: left, end: Math.max(left, start + cell.trimEnd().length), fieldStart: start, fieldEnd: end });
     start = end + 1;
   };
-  let escaped = false;
   for (let i = from; i < to; i += 1) {
     const char = line[i];
-    if (char === '|' && !escaped) {
+    if (char === '|' && line[i - 1] !== '\\') {
       addCell(i);
     }
-    escaped = char === '\\' && !escaped;
   }
   addCell(to);
   return cells;
