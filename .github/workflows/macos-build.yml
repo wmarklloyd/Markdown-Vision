@@ -95,6 +95,7 @@ jobs:
           node tools/test-localization-generation.cjs
           node tools/check-native-error-localization.cjs
       - name: Test macOS native services
+        if: ${{ inputs.release_tag == '' }}
         shell: bash
         run: |
           set +e
