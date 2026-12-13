@@ -2738,6 +2738,19 @@ async function run() {
     assert.equal(await evaluate(window, 'document.querySelectorAll("#printDocument .code-copy-button").length'), 0, 'print output has no copy controls');
     await evaluate(window, `(() => { window.markdownVisionReader.showDocument('First **bold** text.\\n\\nRepeat line.\\n\\nRepeat line.\\n', 'position.md'); const node = document.querySelectorAll('#markdownOutput p')[2].firstChild; window.getSelection().collapse(node, 6); document.dispatchEvent(new Event('selectionchange')); })()`);
     await click('#editorToggle');
+    const editorHeader = await evaluate(window, `(() => {
+      const topbar = document.querySelector('.topbar').getBoundingClientRect();
+      const tools = document.querySelector('#editorTools').getBoundingClientRect();
+      const workspace = document.querySelector('#editorWorkspace').getBoundingClientRect();
+      const toggle = document.querySelector('#editorToggle').getBoundingClientRect();
+      return { topbarHeight: topbar.height, toolsHeight: tools.height, topbarBottom: topbar.bottom,
+        toolsBottom: tools.bottom, workspaceTop: workspace.top, toggleBottom: toggle.bottom };
+    })()`);
+    assert.equal(editorHeader.topbarHeight, 82, 'the editing header grows to contain both toolbar rows');
+    assert.equal(editorHeader.toolsHeight, 72, 'the formatting controls occupy two complete rows');
+    assert.ok(editorHeader.toolsBottom <= editorHeader.topbarBottom && editorHeader.toggleBottom <= editorHeader.topbarBottom,
+      'the lower toolbar row and Visual toggle remain inside the editing header');
+    assert.equal(editorHeader.workspaceTop, editorHeader.topbarBottom, 'the editor workspace starts below the expanded header');
     assert.equal(await evaluate(window, 'window.getSelection().focusNode?.parentElement?.textContent'), 'Repeat line.', 'edit opens in the selected repeated paragraph');
     assert.equal(await evaluate(window, 'window.getSelection().focusOffset'), 6, 'edit retains the character position');
     assert.equal(await evaluate(window, 'Array.from(document.querySelectorAll("#editorPreview [data-visual-block]")).indexOf(window.getSelection().focusNode.parentElement)'), 2, 'second repeated paragraph remains selected');

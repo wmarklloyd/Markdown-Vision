@@ -121,7 +121,7 @@ button:focus-visible, select:focus-visible, textarea:focus-visible, input:focus-
   background: var(--bg);
   border-bottom: 1px solid var(--faint);
 }
-body.is-editing .topbar { padding-left: 12px; }
+body.is-editing .topbar { height: 82px; padding-left: 12px; }
 .toolbar { display: flex; align-items: center; min-width: 0; max-width: 100%; }
 .toolbar > button { flex: none; }
 .toolbar > button:not(.editor-toggle) { margin-inline-start: 7px; }
@@ -149,6 +149,7 @@ body.is-editing .toolbar { width: 100%; }
 .toolbar-divider { flex: none; height: 24px; border-left: 1px solid var(--faint); margin: 0 4px; }
 .editor-toggle[aria-pressed="true"] { color: #fff; background: var(--accent); }
 .editor-workspace { position: fixed; inset: 60px 14px 12px; display: flex; flex-direction: column; min-height: 0; background: var(--bg); }
+body.is-editing .editor-workspace { top: 82px; }
 .editor-workspace[hidden] { display: none; }
 .editor-header { min-height: 52px; display: flex; align-items: center; gap: 14px; padding: 7px 12px; border-bottom: 1px solid var(--faint); background: var(--surface); }
 .editor-dirty { color: var(--muted); font-size: 12px; }
@@ -160,6 +161,7 @@ body.is-editing .toolbar { width: 100%; }
 }
 .editor-save-actions button:disabled { opacity: .5; cursor: default; }
 .editor-save-error { margin: 0; padding: 8px 12px; border-bottom: 1px solid var(--faint); color: var(--text); font-size: 13px; white-space: pre-wrap; overflow-wrap: anywhere; }
+body.is-editing :is(.search-panel, .settings, .about-panel) { top: 74px; max-height: calc(100vh - 74px); }
 .editor-views { display: flex; flex: 1; justify-content: safe center; gap: 4px; min-width: 0; overflow-x: auto; }
 .editor-views[hidden] { display: none; }
 .editor-views button { border: 0; border-radius: 6px; padding: 8px 13px; color: var(--text); background: transparent; cursor: pointer; }
