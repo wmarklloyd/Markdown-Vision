@@ -1340,6 +1340,8 @@
         || (block.kind === 'code' && (window.markdownVisionReader.readCodeFence(block.source.split('\n')[0])?.[2].trim()
           || !closedCodeBlock(block.source)?.closer))
         || inlineMarkup
+        || (!['code', 'indented-code'].includes(block.kind)
+          && block.source.includes('\n') && /^ {0,3}>/m.test(block.source))
         || (block.kind !== 'code' && /^>[ \t]*(?:>|[-+*][ \t]|\d+[.)][ \t])/m.test(block.source))
         || nestedList;
       const rendered = fragment.firstElementChild;
@@ -1372,8 +1374,6 @@
       if (block.kind === 'list' && protectedBlock && !inlineMarkup) configureListSegments(record, rendered);
       if (block.kind === 'complex' && /^(UL|OL)$/.test(rendered?.tagName || '')) {
         configureComplexListText(record, rendered);
-        const candidates = mappedInlineCandidates(record, rendered);
-        if (candidates.length) mappedBlocks.push({ block: record, rendered, candidates, renderStart: block.renderStart });
       }
       if (block.kind === 'complex' && rendered?.tagName === 'BLOCKQUOTE') {
         configureQuotedText(record, rendered);
@@ -1388,8 +1388,12 @@
       const editableHtml = block.kind === 'html' && ['DETAILS', 'PRE'].includes(rendered?.tagName);
       const tableCandidates = protectedBlock && (block.kind === 'table' || block.kind === 'complex') && rendered
         ? mappedTableCandidates(record, rendered) : [];
-      if (protectedBlock && ((!block.kind && rendered?.tagName === 'P') || editableHtml || markdownDiv || tableCandidates.length)) {
-        const candidates = tableCandidates.length ? tableCandidates : mappedInlineCandidates(record, rendered);
+      const mappedText = rendered && (rendered.matches('p,h1,h2,h3,h4,h5,h6,blockquote')
+        || (block.kind === 'complex' && rendered.matches('ul,ol')));
+      if (protectedBlock && (mappedText || editableHtml || markdownDiv || tableCandidates.length)) {
+        const candidates = (tableCandidates.length ? tableCandidates : mappedInlineCandidates(record, rendered))
+          .filter((candidate) => !record.editableLinkLabels?.some((label) =>
+            label.start < candidate.end && candidate.start < label.end));
         if (candidates.length) mappedBlocks.push({ block: record, rendered, candidates, renderStart: block.renderStart });
         if (block.kind === 'html' && candidates.length
             && (rendered?.tagName === 'PRE' || markdownDiv)) {
@@ -1902,15 +1906,15 @@
       const node = walker.currentNode;
       const parent = node.parentElement;
       if (!parent || parent.closest('script,style,button,[data-editable-list-link]')) continue;
-      if (tableText && parent.tagName === 'CODE') {
+      if (parent.tagName === 'CODE' && !parent.closest('pre')) {
         const text = node.data;
         const spans = [...block.source.matchAll(/(?<!\x60)(\x60+)(?!\x60)(.+?)(?<!\x60)\1(?!\x60)/g)]
-          .filter((match) => match[2].replace(/\\\|/g, '|') === text);
+          .filter((match) => (tableText ? match[2].replace(/\\\|/g, '|') : match[2]) === text);
         if (spans.length === 1 && text.trim() === text && text) {
           const span = spans[0];
           candidates.push({ node, offset: 0, start: span.index, end: span.index + span[0].length,
             traceAt: span.index + span[1].length + span[2].length, traceWidth: text.length,
-            text, tableText, codeSpan: span[1], fieldLabel: 'Edit code in table cell' });
+            text, tableText, codeSpan: span[1], fieldLabel: tableText ? 'Edit code in table cell' : 'Edit text' });
         }
         continue;
       }
@@ -1919,7 +1923,7 @@
       } else {
         if (parent.closest(tableText ? 'code,pre,sup' : 'code,pre,table,sup')) continue;
         if (block.kind === 'html' && !parent.closest('summary,p')) continue;
-        if (!parent.matches('p,a,strong,em,del,summary') && !(tableText && parent === rendered)
+        if (!parent.matches('p,a,strong,em,del,summary,h1,h2,h3,h4,h5,h6') && !(tableText && parent === rendered)
             && !(block.kind === 'complex' && parent.matches('li') && /^(UL|OL)$/.test(rendered.tagName))) continue;
       }
       const anchor = parent.closest('a');

@@ -3222,6 +3222,9 @@ async function run() {
       const preview = document.querySelector('#editorPreview');
       const fields = [...preview.querySelectorAll('[data-editable-list-link]')];
       const field = fields.find((item) => item.textContent.includes('Metafont-like Hermite'));
+      const code = fields.find((item) => item.textContent === 'stroke(nodes)');
+      if (code) { code.focus(); window.getSelection().collapse(code.firstChild, code.firstChild.length);
+        document.execCommand('insertText', false, 'X'); }
       if (field) { field.focus(); window.getSelection().collapse(field.firstChild, field.firstChild.length);
         document.execCommand('insertText', false, ' curves'); }
       const result = { fields: fields.map((item) => item.textContent), source: document.querySelector('#markdownSource').value };
@@ -3231,6 +3234,41 @@ async function run() {
       'plain text beside inline code in a wrapped list item is editable');
     assert.ok(complexListSegments.source.includes('Metafont-like Hermite curves\n  path through points'),
       'editing the visible text preserves the list and its continuation line');
+    assert.ok(complexListSegments.source.includes('`stroke(nodes)X`'),
+      'inline code in a protected list can be edited without changing its delimiters');
+    const protectedTextCases = await evaluate(window, `(() => {
+      const reader = window.markdownVisionReader, toggle = document.querySelector('#editorToggle');
+      const examples = [
+        ['# Heading with [reference][id] and surrounding text\\n\\n[id]: https://example.com',
+          'surrounding text', 'surrounding text updated'],
+        ['> **Quoted label** and ` + String.fromCharCode(96) + `code` + String.fromCharCode(96) + ` followed by plain words\\n> continuation here',
+          'followed by plain words', 'followed by plain words updated'],
+      ];
+      return examples.map(([original, fragment, expected]) => {
+        reader.showDocument(original, 'protected.md'); toggle.click();
+        const preview = document.querySelector('#editorPreview');
+        let field = [...preview.querySelectorAll('[data-editable-list-link]')]
+          .find((node) => node.textContent.includes(fragment));
+        let text = field?.firstChild;
+        if (!field) {
+          const walker = document.createTreeWalker(preview, NodeFilter.SHOW_TEXT);
+          while (walker.nextNode()) if (walker.currentNode.data.includes(fragment)
+            && walker.currentNode.parentElement.isContentEditable) { text = walker.currentNode; field = text.parentElement; break; }
+        }
+        if (field && text) {
+          field.focus(); window.getSelection().collapse(text, text.data.indexOf(fragment) + fragment.length);
+          document.execCommand('insertText', false, ' updated');
+        }
+        const value = document.querySelector('#markdownSource').value;
+        toggle.click();
+        return { found: !!field, value, original, fragment, expected };
+      });
+    })()`);
+    for (const item of protectedTextCases) {
+      assert.equal(item.found, true, 'visible text in protected headings and quotes remains editable: ' + JSON.stringify(item));
+      assert.equal(item.value, item.original.replace(item.fragment, item.expected),
+        'editing protected text preserves surrounding Markdown');
+    }
     const gfmFormatting = await evaluate(window, `(() => {
       const reader = window.markdownVisionReader, toggle = document.querySelector('#editorToggle');
       const source = document.querySelector('#markdownSource'), preview = document.querySelector('#editorPreview');
