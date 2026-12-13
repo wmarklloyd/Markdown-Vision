@@ -2740,16 +2740,27 @@ async function run() {
     await click('#editorToggle');
     const editorHeader = await evaluate(window, `(() => {
       const topbar = document.querySelector('.topbar').getBoundingClientRect();
+      const toolbar = document.querySelector('.toolbar').getBoundingClientRect();
       const tools = document.querySelector('#editorTools').getBoundingClientRect();
+      const toolsNode = document.querySelector('#editorTools');
+      const toolsStyle = getComputedStyle(toolsNode);
+      const row = document.querySelector('.editor-tool-row').getBoundingClientRect();
+      const editorHeader = document.querySelector('.editor-header').getBoundingClientRect();
       const workspace = document.querySelector('#editorWorkspace').getBoundingClientRect();
       const toggle = document.querySelector('#editorToggle').getBoundingClientRect();
-      return { topbarHeight: topbar.height, toolsHeight: tools.height, topbarBottom: topbar.bottom,
-        toolsBottom: tools.bottom, workspaceTop: workspace.top, toggleBottom: toggle.bottom };
+      return { topbarHeight: topbar.height, toolbarTop: toolbar.top, toolbarBottom: toolbar.bottom,
+        toolsTop: tools.top, toolsHeight: tools.height, topbarBottom: topbar.bottom,
+        toolsBottom: tools.bottom, toolsOffsetTop: toolsNode.offsetTop, toolsPosition: toolsStyle.position,
+        toolsTransform: toolsStyle.transform, rowTop: row.top, rowBottom: row.bottom,
+        editorHeaderTop: editorHeader.top, editorHeaderBottom: editorHeader.bottom,
+        workspaceTop: workspace.top, toggleBottom: toggle.bottom };
     })()`);
     assert.equal(editorHeader.topbarHeight, 82, 'the editing header grows to contain both toolbar rows');
     assert.equal(editorHeader.toolsHeight, 72, 'the formatting controls occupy two complete rows');
-    assert.ok(editorHeader.toolsBottom <= editorHeader.topbarBottom && editorHeader.toggleBottom <= editorHeader.topbarBottom,
-      'the lower toolbar row and Visual toggle remain inside the editing header');
+    assert.ok(editorHeader.toolsTop >= editorHeader.editorHeaderTop && editorHeader.toolsBottom <= editorHeader.editorHeaderBottom,
+      `the formatting rows remain inside the editor header: ${JSON.stringify(editorHeader)}`);
+    assert.ok(editorHeader.toggleBottom <= editorHeader.topbarBottom,
+      `the Visual toggle remains inside the top bar: ${JSON.stringify(editorHeader)}`);
     assert.equal(editorHeader.workspaceTop, editorHeader.topbarBottom, 'the editor workspace starts below the expanded header');
     assert.equal(await evaluate(window, 'window.getSelection().focusNode?.parentElement?.textContent'), 'Repeat line.', 'edit opens in the selected repeated paragraph');
     assert.equal(await evaluate(window, 'window.getSelection().focusOffset'), 6, 'edit retains the character position');
