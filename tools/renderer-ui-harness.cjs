@@ -2692,6 +2692,32 @@ async function run() {
     const wide = await measureReadingLayout();
     assert.ok(wide.size > compact.size && wide.limit > compact.limit, 'automatic settings scale with window width');
     assert.ok(wide.width < wide.viewport * .8, 'wide window keeps a readable column');
+    const packetPath = path.join(path.dirname(sourceRoot), 'LOCALIZATION-REVIEW-PACKET.md');
+    if (fs.existsSync(packetPath)) {
+      const packet = fs.readFileSync(packetPath, 'utf8');
+      await evaluate(window, `window.markdownVisionReader.showDocument(${JSON.stringify(packet)}, 'LOCALIZATION-REVIEW-PACKET.md')`);
+      await waitFor(window, 'document.querySelector("#markdownOutput .large-markdown-section .markdown-table-scroll")',
+        'streamed localization review table');
+      const geometry = await evaluate(window, `(() => {
+        const section = document.querySelector('#markdownOutput .large-markdown-section:has(.markdown-table-scroll)');
+        const wrap = section.querySelector('.markdown-table-scroll');
+        const table = wrap.querySelector('table'), cell = table.querySelector('th');
+        cell.scrollIntoView({ block: 'center', inline: 'nearest' });
+        const body = document.querySelector('#markdownOutput'), shell = document.querySelector('#readerShell');
+        const point = cell.getBoundingClientRect(), clip = wrap.getBoundingClientRect();
+        const x = Math.max(point.left + 4, clip.left + 4, 4);
+        const y = Math.max(point.top + 4, 65);
+        const hit = document.elementFromPoint(x, y);
+        return { visibility: getComputedStyle(section).contentVisibility, x, cellLeft: point.left,
+          wrapperLeft: clip.left, shellLeft: shell.getBoundingClientRect().left, shellRight: shell.getBoundingClientRect().right,
+          wrapperRight: clip.right, bodyLeft: body.getBoundingClientRect().left, hit: !!hit && (cell === hit || cell.contains(hit)) };
+      })()`);
+      assert.equal(geometry.visibility, 'visible', 'streamed wide table is not clipped by section paint containment');
+      assert.ok(geometry.wrapperLeft >= geometry.shellLeft - 1 && geometry.wrapperRight <= geometry.shellRight + 1,
+        'streamed table wrapper stays within the reading viewport: ' + JSON.stringify(geometry));
+      assert.ok(geometry.hit, 'first table column is visible and hit-testable: ' + JSON.stringify(geometry));
+      await evaluate(window, `window.markdownVisionReader.showDocument('A responsive reading column.', 'layout.md')`);
+    }
     window.setContentSize(1000, 750);
     await waitFor(window, 'innerWidth === 1000', 'normal reading window');
     const defaultToolbar = await evaluate(window, `(() => {
