@@ -2772,6 +2772,19 @@ async function run() {
     assert.ok(editorHeader.toggleBottom <= editorHeader.topbarBottom,
       `the Visual toggle remains inside the top bar: ${JSON.stringify(editorHeader)}`);
     assert.equal(editorHeader.workspaceTop, editorHeader.topbarBottom, 'the editor workspace starts below the expanded header');
+    window.setContentSize(464, 750);
+    await waitFor(window, 'innerWidth === 464', 'compact editing window');
+    const compactFormattingRows = await evaluate(window, `Array.from(document.querySelectorAll('.editor-tool-row'), row => {
+      const bounds = row.getBoundingClientRect();
+      const buttons = Array.from(row.querySelectorAll('button'), button => button.getBoundingClientRect());
+      return { width: row.clientWidth, contentWidth: row.scrollWidth,
+        buttonsInside: buttons.every(button => button.left >= bounds.left - 1 && button.right <= bounds.right + 1) };
+    })`);
+    assert.equal(compactFormattingRows.length, 2, 'both formatting rows exist in the compact editor');
+    assert.ok(compactFormattingRows.every(row => row.contentWidth <= row.width + 1 && row.buttonsInside),
+      `all formatting buttons fit in the compact editing window: ${JSON.stringify(compactFormattingRows)}`);
+    window.setContentSize(1000, 750);
+    await waitFor(window, 'innerWidth === 1000', 'normal editing window');
     assert.equal(await evaluate(window, 'window.getSelection().focusNode?.parentElement?.textContent'), 'Repeat line.', 'edit opens in the selected repeated paragraph');
     assert.equal(await evaluate(window, 'window.getSelection().focusOffset'), 6, 'edit retains the character position');
     assert.equal(await evaluate(window, 'Array.from(document.querySelectorAll("#editorPreview [data-visual-block]")).indexOf(window.getSelection().focusNode.parentElement)'), 2, 'second repeated paragraph remains selected');
