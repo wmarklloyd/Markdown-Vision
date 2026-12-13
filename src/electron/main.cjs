@@ -3,6 +3,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { execFile, spawn } = require('node:child_process');
 const { promisify } = require('node:util');
+const { readDocumentText } = require('./document-file.cjs');
 const execFileAsync = promisify(execFile);
 
 const appTitle = 'Markdown Vision';
@@ -57,11 +58,11 @@ detachFileLaunch();
 configureUserData();
 configureChromiumCache();
 
-function readDocument(filePath) {
+async function readDocument(filePath, signal, reportProgress) {
   const resolvedPath = path.resolve(filePath);
   return {
     name: path.basename(resolvedPath),
-    content: fs.readFileSync(resolvedPath, 'utf8')
+    content: await readDocumentText(resolvedPath, signal, reportProgress)
   };
 }
 
@@ -92,26 +93,14 @@ function getDocumentTitle(documentName) {
   return documentName || appTitle;
 }
 
-function deliverDocument(targetWindow, filePath) {
-  if (!targetWindow || targetWindow.isDestroyed() || !filePath) return;
-  const resolvedPath = path.resolve(filePath);
-  if (!fs.existsSync(resolvedPath)) return;
-  const document = readDocument(resolvedPath);
-  targetWindow.setTitle(getDocumentTitle(document.name));
-  targetWindow.webContents.send('document:opened', document);
-}
-
 function createWindow(filePath = null) {
-  const initialDocument = filePath && fs.existsSync(path.resolve(filePath))
-    ? readDocument(filePath)
-    : null;
   const targetWindow = new BrowserWindow({
     width: 1180,
     height: 820,
     minWidth: 680,
     minHeight: 520,
     backgroundColor: '#202124',
-    title: getDocumentTitle(initialDocument?.name),
+    title: getDocumentTitle(filePath && path.basename(filePath)),
     autoHideMenuBar: true,
     webPreferences: {
       preload: path.join(__dirname, 'preload.cjs'),
@@ -145,7 +134,6 @@ function createWindow(filePath = null) {
     }).catch(() => { closePending = false; });
   });
 
-  targetWindow.loadFile(path.join(__dirname, '..', 'web', 'index.html'));
   targetWindow.webContents.setWindowOpenHandler(({ url }) => {
     if (/^(?:https?:\/\/|ftp:\/\/|mailto:)/i.test(url)) shell.openExternal(url);
     return { action: 'deny' };
@@ -153,20 +141,35 @@ function createWindow(filePath = null) {
   targetWindow.webContents.on('will-navigate', (event, url) => {
     if (url !== targetWindow.webContents.getURL()) event.preventDefault();
   });
-  if (initialDocument) {
+  if (filePath) {
     const webContentsId = targetWindow.webContents.id;
-    initialDocuments.set(webContentsId, initialDocument);
+    initialDocuments.set(webContentsId, filePath);
     targetWindow.on('closed', () => initialDocuments.delete(webContentsId));
   }
+  targetWindow.loadFile(path.join(__dirname, '..', 'web', 'index.html'));
 
   return targetWindow;
 }
 
-ipcMain.handle('document:initial', (event) => {
-  const document = initialDocuments.get(event.sender.id) || null;
+ipcMain.handle('document:initial', async (event) => {
+  const filePath = initialDocuments.get(event.sender.id);
   initialDocuments.delete(event.sender.id);
-  return document;
+  return filePath ? readDocumentForWindow(filePath, event.sender) : null;
 });
+
+async function readDocumentForWindow(filePath, sender) {
+  const controller = new AbortController();
+  const cancel = () => controller.abort();
+  if (sender.isDestroyed()) return null;
+  sender.once('destroyed', cancel);
+  try {
+    return await readDocument(filePath, controller.signal, (loaded, total) => {
+      if (!sender.isDestroyed()) sender.send('document:read-progress', { loaded, total });
+    });
+  } finally {
+    sender.removeListener('destroyed', cancel);
+  }
+}
 
 ipcMain.handle('document:open', async (event, labels) => {
   const targetWindow = BrowserWindow.fromWebContents(event.sender);
@@ -195,8 +198,8 @@ ipcMain.handle('document:open', async (event, labels) => {
     fs.mkdirSync(path.dirname(locationPath), { recursive: true });
     fs.writeFileSync(locationPath, path.dirname(result.filePaths[0]), 'utf8');
   } catch { /* A folder preference should not prevent opening a document. */ }
-  const document = readDocument(result.filePaths[0]);
-  targetWindow?.setTitle(getDocumentTitle(document.name));
+  const document = await readDocumentForWindow(result.filePaths[0], event.sender);
+  if (document && targetWindow && !targetWindow.isDestroyed()) targetWindow.setTitle(getDocumentTitle(document.name));
   return document;
 });
 

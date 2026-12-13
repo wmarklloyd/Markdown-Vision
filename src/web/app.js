@@ -2169,19 +2169,32 @@ async function duringDocumentOpen(open, deferStatus = false) {
   workspace.inert = editorTools.inert = true;
   for (const button of buttons) button.disabled = true;
   let timer = null;
+  let readProgress = null;
+  const updateReadProgress = () => {
+    if (largeMarkdownWorker) return;
+    if (readProgress !== null) elements.documentOpenProgress.value = readProgress;
+    else elements.documentOpenProgress.removeAttribute('value');
+  };
   const startStatus = () => {
     if (timer !== null || showOpeningDocumentStatus) return;
     timer = setTimeout(() => {
-      if (!largeMarkdownWorker) elements.documentOpenProgress.removeAttribute('value');
+      updateReadProgress();
       showOpeningDocumentStatus = true;
       updateDocumentOpenStatus();
     }, 180);
   };
   window.__markdownVisionStartDocumentLoading = startStatus;
+  const stopReadProgress = window.desktop?.onDocumentReadProgress?.(({ loaded, total }) => {
+    if (!Number.isSafeInteger(loaded) || !Number.isSafeInteger(total) || loaded < 0 || loaded > total) return;
+    readProgress = total > 0 ? loaded / total : null;
+    startStatus();
+    if (showOpeningDocumentStatus) updateReadProgress();
+  });
   if (!deferStatus) startStatus();
   try {
     await open(startStatus);
   } finally {
+    stopReadProgress?.();
     delete window.__markdownVisionStartDocumentLoading;
     clearTimeout(timer);
     showOpeningDocumentStatus = false;
