@@ -245,8 +245,24 @@ xdotool type --clearmodifiers 'Unsaved Linux test'
 xdotool key ctrl+a ctrl+c
 wait_for_clipboard 'Unsaved Linux test' "$evidence/clipboard.txt"
 grep -q 'Unsaved Linux test' "$evidence/clipboard.txt"
-stage='undoing and redoing a paste'
-xdotool key --delay 120 End ctrl+v ctrl+z ctrl+shift+z ctrl+a ctrl+c
+stage='pasting a second copy of editor text'
+xdotool windowfocus --sync "$window" key --clearmodifiers ctrl+End
+sleep 0.2
+xdotool key --clearmodifiers ctrl+v
+sleep 0.3
+xdotool key ctrl+a ctrl+c
+wait_for_clipboard 'Unsaved Linux test' "$evidence/clipboard-after-paste.txt"
+test "$(grep -o 'Unsaved Linux test' "$evidence/clipboard-after-paste.txt" | wc -l)" -eq 2
+stage='undoing the paste'
+xdotool key --clearmodifiers ctrl+z
+sleep 0.3
+xdotool key ctrl+a ctrl+c
+wait_for_clipboard 'Unsaved Linux test' "$evidence/clipboard-after-undo.txt"
+test "$(grep -o 'Unsaved Linux test' "$evidence/clipboard-after-undo.txt" | wc -l)" -eq 1
+stage='redoing the paste'
+xdotool key --clearmodifiers ctrl+shift+z
+sleep 0.3
+xdotool key ctrl+a ctrl+c
 wait_for_clipboard 'Unsaved Linux test' "$evidence/clipboard-after-redo.txt"
 test "$(grep -o 'Unsaved Linux test' "$evidence/clipboard-after-redo.txt" | wc -l)" -eq 2
 stage='searching the editor'
