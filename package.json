@@ -1,13 +1,13 @@
 {
   "name": "markdown-vision",
-  "version": "2.8.90",
+  "version": "2.8.91",
   "description": "Markdown Vision",
   "main": "src/electron/main.cjs",
   "author": "Markdown Vision",
   "license": "GPL-3.0-only",
   "scripts": {
-    "predist": "node tools/export-localization.cjs --check-generated",
-    "preinstaller": "node tools/export-localization.cjs --check-generated",
+    "predist": "node tools/export-localization.cjs --check-generated && node tools/check-cross-platform-metadata.cjs",
+    "preinstaller": "node tools/export-localization.cjs --check-generated && node tools/check-cross-platform-metadata.cjs",
     "start": "electron .",
     "dist": "electron-builder --win",
     "installer": "electron-builder --win nsis",
@@ -32,11 +32,16 @@
       "src/web/fonts/arboryx/**/*",
       "src/web/app.js",
       "src/web/large-markdown-worker.js",
+      "src/web/markdown-page-stream.js",
+      "src/web/open-document-store.js",
+      "src/web/reader-page-virtualizer.js",
+      "src/web/paged-source-editor.js",
       "src/web/code-highlighting.js",
       "src/web/markdown-rendering.js",
       "src/web/editor-ui.js",
       "src/electron/main.cjs",
       "src/electron/document-file.cjs",
+      "src/electron/renderer-failure.cjs",
       "src/electron/preload.cjs"
     ],
     "fileAssociations": [

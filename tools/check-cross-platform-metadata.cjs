@@ -5,6 +5,7 @@ const path = require('node:path');
 const root = path.resolve(__dirname, '..');
 const read = (file) => fs.readFileSync(path.join(root, file), 'utf8');
 const electron = JSON.parse(read('package.json'));
+const electronBuilderConfig = JSON.parse(read('tools/electron-builder.json'));
 const tauri = JSON.parse(read('native-tauri/tauri.conf.json'));
 const cargo = read('native-tauri/Cargo.toml');
 const winResource = read('native-cpp/MarkdownVision.rc');
@@ -16,6 +17,35 @@ const versions = [
 ];
 for (const [source, version] of versions) assert.ok(version, `Version is missing from ${source}`);
 assert.equal(new Set(versions.map(([, version]) => version)).size, 1, `Version mismatch: ${JSON.stringify(versions)}`);
+
+function localElectronRuntimeFiles(entrypoints) {
+  const files = new Set();
+  const pending = [...entrypoints];
+  while (pending.length) {
+    const relative = pending.pop().replaceAll('\\', '/');
+    if (files.has(relative)) continue;
+    files.add(relative);
+    const source = read(relative);
+    for (const match of source.matchAll(/require\(["'](\.[^"']+)["']\)/g)) {
+      const dependency = path.posix.normalize(path.posix.join(path.posix.dirname(relative), match[1]));
+      const withExtension = path.posix.extname(dependency) ? dependency : `${dependency}.js`;
+      assert.ok(fs.existsSync(path.join(root, withExtension)), `Electron runtime dependency is missing: ${relative} -> ${withExtension}`);
+      pending.push(withExtension);
+    }
+  }
+  return files;
+}
+
+const electronRuntimeFiles = localElectronRuntimeFiles(['src/electron/main.cjs', 'src/electron/preload.cjs']);
+for (const [configPath, packagedFiles] of [
+  ['package.json', electron.build.files],
+  ['tools/electron-builder.json', electronBuilderConfig.files],
+]) {
+  const included = new Set(packagedFiles.map((file) => file.replaceAll('\\', '/')));
+  for (const runtimeFile of electronRuntimeFiles) {
+    assert.ok(included.has(runtimeFile), `${configPath} does not package Electron runtime dependency ${runtimeFile}`);
+  }
+}
 
 const expectedExtensions = ['md', 'markdown', 'mdown', 'mkd'];
 const associations = tauri.bundle.fileAssociations;
@@ -39,4 +69,4 @@ assert.ok(tauri.bundle.linux.deb.depends.includes('xdg-utils'), 'Linux default-b
 for (const required of ['webkit2gtk4.1', 'gtk3', 'zenity', 'xdg-utils', 'fontconfig', 'curl', 'polkit', 'dnf']) {
   assert.ok(tauri.bundle.linux.rpm.depends.includes(required), `Linux RPM runtime dependency is missing: ${required}`);
 }
-console.log(`Metadata checks passed: version ${versions[0][1]}, product identity, Markdown and JSON associations, and DEB/RPM dialog dependencies.`);
+console.log(`Metadata checks passed: version ${versions[0][1]}, Electron runtime packaging, product identity, Markdown and JSON associations, and DEB/RPM dialog dependencies.`);

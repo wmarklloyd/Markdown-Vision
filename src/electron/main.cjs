@@ -4,6 +4,7 @@ const path = require('node:path');
 const { execFile, spawn } = require('node:child_process');
 const { promisify } = require('node:util');
 const { createDocumentSessions } = require('./document-file.cjs');
+const { attachRendererFailureHandling } = require('./renderer-failure.cjs');
 const execFileAsync = promisify(execFile);
 
 const appTitle = 'Markdown Vision';
@@ -143,8 +144,14 @@ function createWindow(filePath = null) {
   const closeDocumentSession = () => {
     void documentSessions.close(owner).catch(() => {});
   };
-  targetWindow.webContents.once('destroyed', closeDocumentSession);
-  targetWindow.webContents.on('render-process-gone', closeDocumentSession);
+  attachRendererFailureHandling({
+    webContents: targetWindow.webContents,
+    window: targetWindow,
+    dialog,
+    closeSession: closeDocumentSession,
+    reopenWindow: () => createWindow(),
+    appTitle,
+  });
   targetWindow.loadFile(path.join(__dirname, '..', 'web', 'index.html'));
 
   return targetWindow;
@@ -160,11 +167,20 @@ async function openDocumentForWindow(filePath, sender) {
   if (sender.isDestroyed()) return null;
   const resolvedPath = path.resolve(filePath);
   const fileSession = await documentSessions.open(sender.id, resolvedPath);
-  return { name: path.basename(resolvedPath), fileSession };
+  // Keep one stable document identity across the atomic replacement that
+  // refreshes this file session, so the paged editor can save and rebind.
+  return { name: path.basename(resolvedPath), documentId: fileSession.id, fileSession };
 }
 
 ipcMain.handle('document:read-range', (event, id, offset) => documentSessions.read(event.sender.id, id, offset));
 ipcMain.handle('document:close-read-session', (event, id) => documentSessions.close(event.sender.id, id));
+ipcMain.handle('document:begin-save', (event, options) => documentSessions.beginSave(
+  event.sender.id, options?.documentId, options));
+ipcMain.handle('document:write-save-chunk', (event, id, sequence, bytes) => documentSessions.writeSaveChunk(
+  event.sender.id, id, sequence, bytes));
+ipcMain.handle('document:commit-save', (event, id, metadata) => documentSessions.commitSave(
+  event.sender.id, id, metadata));
+ipcMain.handle('document:cancel-save', (event, id) => documentSessions.cancelSave(event.sender.id, id));
 
 ipcMain.handle('document:open', async (event, labels) => {
   const targetWindow = BrowserWindow.fromWebContents(event.sender);

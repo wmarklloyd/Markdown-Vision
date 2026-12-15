@@ -84,7 +84,11 @@
           </div>
         </details>
       </div>
-      <p class="print-status" id="printStatus" role="alert" hidden></p>
+      <p class="print-status" id="printStatus" role="status" hidden>
+        <span id="printStatusLabel"></span>
+        <progress id="printProgress" max="1" hidden></progress>
+        <button class="text-button" id="cancelPrint" type="button" hidden></button>
+      </p>
 
       <aside class="search-panel" id="searchPanel" aria-label="Text search" hidden>
         <div class="search-box">
@@ -184,7 +188,7 @@
               <span id="visualSectionPosition" role="status"></span>
               <button id="visualNextSection" type="button">Next section</button>
             </nav>
-            <article class="markdown-body editor-preview-content" id="editorPreview" lang="" role="textbox" aria-label="Visual editor" aria-multiline="true" contenteditable="false"></article>
+            <article class="markdown-body editor-preview-content" id="editorPreview" lang="" role="textbox" aria-label="Visual editor" aria-multiline="true" contenteditable="true" tabindex="0"></article>
             <aside class="visual-restriction" id="visualRestriction" aria-label="Visual editing restriction" hidden>
               <p id="visualRestrictionMessage"></p>
               <div class="visual-block-actions">
@@ -250,7 +254,10 @@
     <script src="vendor/highlight-powershell.min.js"></script>
     <script src="code-highlighting.js"></script>
     <script src="markdown-rendering.js"></script>
+    <script src="open-document-store.js"></script>
+    <script src="reader-page-virtualizer.js"></script>
     <script src="app.js"></script>
+    <script src="paged-source-editor.js"></script>
     <script src="editor-ui.js"></script>
   </body>
 </html>

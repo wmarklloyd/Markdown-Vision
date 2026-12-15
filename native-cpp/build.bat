@@ -9,15 +9,15 @@ if errorlevel 1 exit /b %errorlevel%
 set "ARCH=%~2"
 if "%ARCH%"=="" set "ARCH=x64"
 if /I not "%ARCH%"=="x64" if /I not "%ARCH%"=="arm64" exit /b 1
-set "OUT_NAME=MarkdownVision-Native-Editor-2.8.90"
-if /I "%ARCH%"=="arm64" set "OUT_NAME=MarkdownVision-Native-Editor-2.8.90-arm64"
+set "OUT_NAME=MarkdownVision-Native-Editor-2.8.91"
+if /I "%ARCH%"=="arm64" set "OUT_NAME=MarkdownVision-Native-Editor-2.8.91-arm64"
 if not "%~1"=="" set "OUT_NAME=%~1"
 set "OUT=%ROOT%\dist\%OUT_NAME%"
 set "TEST_DEFINE="
 if /I "%~3"=="isolated-test" (
   if "%~1"=="" exit /b 1
-  if /I "%OUT_NAME%"=="MarkdownVision-Native-Editor-2.8.90" exit /b 1
-  if /I "%OUT_NAME%"=="MarkdownVision-Native-Editor-2.8.90-arm64" exit /b 1
+  if /I "%OUT_NAME%"=="MarkdownVision-Native-Editor-2.8.91" exit /b 1
+  if /I "%OUT_NAME%"=="MarkdownVision-Native-Editor-2.8.91-arm64" exit /b 1
   set "TEST_DEFINE=/DMARKDOWN_VISION_ISOLATED_TEST"
 )
 set "WV2=%USERPROFILE%\.nuget\packages\microsoft.web.webview2\1.0.3537.50\build\native"
@@ -54,6 +54,11 @@ cl /nologo /std:c++17 /O2 /EHsc /W4 /DUNICODE /D_UNICODE /DNOMINMAX %TEST_DEFINE
   shell32.lib advapi32.lib ole32.lib shlwapi.lib dwmapi.lib urlmon.lib bcrypt.lib "%WV2%\%ARCH%\WebView2LoaderStatic.lib"
 if errorlevel 1 exit /b %errorlevel%
 
+if /I "%~3"=="isolated-test" if /I "%ARCH%"=="x64" (
+  "%OUT%\Markdown-Vision.exe" --markdown-vision-test-document-sessions
+  if errorlevel 1 exit /b 1
+)
+
 cl /nologo /std:c++17 /O2 /EHsc /W4 /DUNICODE /D_UNICODE /DNOMINMAX /LD ^
   "%~dp0PreviewHandler.cpp" ^
   /Fo:"%OUT%\PreviewHandler.obj" ^
@@ -71,6 +76,10 @@ copy /y "%ROOT%\src\web\index.html" "%OUT%\web\index.html" >nul
 copy /y "%ROOT%\src\web\styles.css" "%OUT%\web\styles.css" >nul
 copy /y "%ROOT%\src\web\app.js" "%OUT%\web\app.js" >nul
 copy /y "%ROOT%\src\web\large-markdown-worker.js" "%OUT%\web\large-markdown-worker.js" >nul
+copy /y "%ROOT%\src\web\markdown-page-stream.js" "%OUT%\web\markdown-page-stream.js" >nul
+copy /y "%ROOT%\src\web\open-document-store.js" "%OUT%\web\open-document-store.js" >nul
+copy /y "%ROOT%\src\web\reader-page-virtualizer.js" "%OUT%\web\reader-page-virtualizer.js" >nul
+copy /y "%ROOT%\src\web\paged-source-editor.js" "%OUT%\web\paged-source-editor.js" >nul
 copy /y "%ROOT%\src\web\code-highlighting.js" "%OUT%\web\code-highlighting.js" >nul
 copy /y "%ROOT%\src\web\markdown-rendering.js" "%OUT%\web\markdown-rendering.js" >nul
 copy /y "%ROOT%\src\web\editor-ui.js" "%OUT%\web\editor-ui.js" >nul
@@ -83,7 +92,7 @@ if not exist "%OUT%\web\fonts\arboryx" mkdir "%OUT%\web\fonts\arboryx"
 copy /y "%ROOT%\src\web\fonts\arboryx\*" "%OUT%\web\fonts\arboryx\" >nul
 if errorlevel 1 exit /b %errorlevel%
 set "ARCHIVE=%ROOT%\dist\%OUT_NAME%-win-%ARCH%.zip"
-if /I "%ARCH%"=="arm64" if /I "%OUT_NAME%"=="MarkdownVision-Native-Editor-2.8.90-arm64" set "ARCHIVE=%ROOT%\dist\MarkdownVision-Native-Editor-2.8.90-win-arm64.zip"
+if /I "%ARCH%"=="arm64" if /I "%OUT_NAME%"=="MarkdownVision-Native-Editor-2.8.91-arm64" set "ARCHIVE=%ROOT%\dist\MarkdownVision-Native-Editor-2.8.91-win-arm64.zip"
 if exist "%ARCHIVE%" del "%ARCHIVE%"
 powershell.exe -NoProfile -NonInteractive -Command ^
   "Compress-Archive -Path '%OUT%\Markdown-Vision.exe' -DestinationPath '%ARCHIVE%' -CompressionLevel Optimal"

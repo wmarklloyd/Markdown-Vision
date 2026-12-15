@@ -1,6 +1,7 @@
 'use strict';
-importScripts('vendor/markdown-it.js', 'vendor/markdown-it-footnote.js', 'vendor/highlight.min.js', 'vendor/highlight-powershell.min.js', 'code-highlighting.js', 'markdown-rendering.js');
+importScripts('vendor/markdown-it.js', 'vendor/markdown-it-footnote.js', 'vendor/highlight.min.js', 'vendor/highlight-powershell.min.js', 'code-highlighting.js', 'markdown-rendering.js', 'markdown-page-stream.js');
 const { renderFence, decorateMarkdown } = self.markdownVisionRendering;
+const { MarkdownPageStream, MarkdownContextBudget } = self.MarkdownVisionMarkdownPageStream;
 
 const parser = self.markdownit({ html: true, linkify: true, maxNesting: 100 }).use(self.markdownitFootnote);
 self.markdownVisionRendering.configureGfmLinks(parser);
@@ -26,6 +27,296 @@ let sourceCursor = 0;
 let nextMappedLine = null;
 let lineOffsets = null;
 let table = null;
+let streamState = null;
+let collectedStreamContext = null;
+
+const streamFootnoteList = Symbol('streamFootnoteList');
+const streamFootnoteDefinitions = Symbol('streamFootnoteDefinitions');
+parser.core.ruler.before('footnote_tail', 'markdown_vision_stream_footnote_capture', (state) => {
+  if (streamState?.mode !== 'render') return;
+  const definitions = [];
+  const definitionStack = [];
+  for (const token of state.tokens) {
+    if (token.type === 'footnote_reference_open') {
+      const definition = { label: token.meta.label, tokens: [] };
+      definitions.push(definition);
+      definitionStack.push(definition);
+    } else if (token.type === 'footnote_reference_close') {
+      definitionStack.pop();
+    } else if (definitionStack.length) {
+      definitionStack.at(-1).tokens.push(token);
+    }
+  }
+  // Let the plugin strip definition tokens without building a footer for
+  // every note and backlink seen so far. The stream emits that footer at EOF.
+  if (state.env.footnotes?.list) {
+    state[streamFootnoteList] = state.env.footnotes.list;
+    delete state.env.footnotes.list;
+  }
+  state[streamFootnoteDefinitions] = definitions;
+});
+
+parser.core.ruler.after('footnote_tail', 'markdown_vision_stream_footnote_restore', (state) => {
+  if (state[streamFootnoteList]) state.env.footnotes.list = state[streamFootnoteList];
+  if (streamState?.mode !== 'render') return;
+
+  // Convert page-local footnote token trees to renderer HTML now, then drop
+  // the tokens instead of retaining every note body until document EOF.
+  for (const definition of state[streamFootnoteDefinitions] || []) {
+    const body = definition.tokens;
+    streamState.footnoteDefinitions.set(`:${definition.label}`, {
+      html: parser.renderer.render(body, parser.options, state.env),
+      endsParagraph: body.at(-1)?.type === 'paragraph_close',
+    });
+    definition.tokens = null;
+  }
+  for (const item of state.env.footnotes?.list || []) {
+    if (!item?.tokens) continue;
+    item.html = `<p>${parser.renderer.renderInline(item.tokens, parser.options, state.env)}</p>\n`;
+    item.tokens = null;
+    item.content = '';
+  }
+});
+
+function cloneContextRecord(record) {
+  const copy = {};
+  for (const key of Object.keys(record || {})) copy[key] = record[key];
+  return copy;
+}
+
+function collectAnchorAliases(tokens, aliases) {
+  for (const token of tokens) {
+    if (token.type !== 'inline') continue;
+    const children = token.children || [];
+    for (let index = 0; index < children.length - 2; index += 1) {
+      const link = children[index];
+      const label = children[index + 1];
+      const href = link.type === 'link_open' && link.attrGet('href');
+      if (href && /^#[\w-]+$/.test(href) && label.type === 'text' && children[index + 2].type === 'link_close') {
+        aliases[label.content.toLowerCase()] = href.slice(1);
+      }
+    }
+  }
+}
+
+function* renderStreamFootnotes(state) {
+  const footnotes = state.env.footnotes;
+  if (!footnotes?.list?.length) return;
+  let totalBatches = 0;
+  for (const item of footnotes.list) {
+    if (!item) continue;
+    totalBatches += 1 + Math.ceil(Math.max(1, item.count || 0) / 128);
+  }
+  let completedBatches = 0;
+  const nextProgress = () => Math.min(0.999, ++completedBatches / (totalBatches + 1));
+  const callRule = (name, token) => parser.renderer.rules[name](
+    token ? [token] : [], 0, parser.options, state.env, parser.renderer,
+  );
+  yield { type: 'stream-footer-start', progress: 0 };
+  for (const [id, item] of footnotes.list.entries()) {
+    if (!item) continue;
+    const label = item.label;
+    const inlineNote = typeof item.html === 'string';
+    let body = inlineNote ? item.html : state.footnoteDefinitions.get(`:${label}`);
+    const anchorCount = Math.max(1, item.count || 0);
+    const inParagraph = inlineNote || body?.endsParagraph === true;
+    let html = callRule('footnote_open', { meta: { id, label } });
+    if (inlineNote) {
+      html += body;
+    } else if (body?.html) {
+      html += inParagraph ? body.html.replace(/<\/p>\s*$/, '') : body.html;
+    }
+    html += callRule('footnote_close', { meta: { id, label } });
+
+    // Drop the serialized body after creating the one item message. Its DOM
+    // consumer becomes the source of truth while backlink batches are sent.
+    item.html = null;
+    item.content = '';
+    footnotes.list[id] = null;
+    state.footnoteDefinitions.delete(`:${label}`);
+    body = null;
+
+    yield { type: 'stream-footnote-item', html, inParagraph, progress: nextProgress() };
+    for (let start = 0; start < anchorCount; start += 128) {
+      let backlinks = '';
+      const end = Math.min(anchorCount, start + 128);
+      for (let subId = start; subId < end; subId += 1) {
+        backlinks += callRule('footnote_anchor', { meta: { id, subId, label } });
+      }
+      yield { type: 'stream-footnote-backlinks', html: backlinks, inParagraph, progress: nextProgress() };
+    }
+  }
+}
+
+function sendNextStreamFooter() {
+  if (!streamState?.footer) throw new Error('The Markdown footnote stream has not started');
+  const next = streamState.footer.next();
+  if (!next.done) {
+    self.postMessage(next.value);
+    return;
+  }
+  self.postMessage({ type: 'stream-footer-end', progress: 1 });
+  self.postMessage({ type: 'stream-done', pages: streamState.pageIndex });
+  streamState = null;
+  collectedStreamContext = null;
+}
+
+function streamPage(page) {
+  if (!streamState || streamState.mode === 'collect') {
+    // Oversized top-level fenced code is emitted as bounded text chunks by
+    // MarkdownPageStream. Its contents cannot contain Markdown references,
+    // footnotes, or heading aliases, so the context pass can skip the code.
+    if (streamState) {
+      if (page.code) return;
+      const env = {
+        references: streamState.env.references || {},
+        footnotes: streamState.env.footnotes || { refs: Object.create(null) },
+      };
+      const tokens = parser.parse(page.source, env);
+      collectAnchorAliases(tokens, streamState.env.anchorAliases);
+      streamState.env.references = env.references || {};
+      streamState.env.footnotes = env.footnotes || { refs: Object.create(null) };
+      // The collect pass needs footnote labels, but not the inline footnote
+      // token bodies or numbering list. Discard those page-local objects so a
+      // long document cannot retain every inline note while indexing context.
+      if (Array.isArray(streamState.env.footnotes.list)) streamState.env.footnotes.list.length = 0;
+    }
+    return;
+  }
+  if (page.code) {
+    self.postMessage({
+      type: 'stream-code', code: page.code,
+      sourceStart: page.start, sourceEnd: page.end,
+      progress: streamState.sourceLength ? Math.min(1, page.end / streamState.sourceLength) : 1,
+    });
+    return;
+  }
+  const state = streamState;
+  const lines = page.source.split('\n');
+  const tokens = parser.parse(page.source, state.env);
+  decorateMarkdown(tokens, lines, locale, taskLabel, state.options.alertLabels, state.decorationState);
+  let offset = 0;
+  const lineOffsets = new Array(lines.length);
+  for (let index = 0; index < lines.length; index += 1) {
+    lineOffsets[index] = offset;
+    offset += lines[index].length + 1;
+  }
+  for (const token of tokens) {
+    if (token.level !== 0 || !token.map || token.nesting !== 1 || !token.tag) continue;
+    token.attrSet('data-md-start', String(page.start + (lineOffsets[token.map[0]] ?? 0)));
+    token.attrSet('data-md-end', String(page.start + (lineOffsets[token.map[1]] ?? page.source.length)));
+  }
+  const html = parser.renderer.render(tokens, parser.options, state.env);
+  self.postMessage({
+    type: 'stream-page',
+    page: state.pageIndex++,
+    html,
+    sourceStart: page.start,
+    sourceEnd: page.end,
+    progress: state.sourceLength ? Math.min(1, page.end / state.sourceLength) : 1,
+  });
+}
+
+function startStream(data) {
+  streamState = null;
+  if (data.mode !== 'collect' && data.mode !== 'render') throw new TypeError('Unknown Markdown stream mode');
+  if (!Number.isSafeInteger(data.sourceLength) || data.sourceLength < 0) {
+    throw new TypeError('A valid Markdown source length is required');
+  }
+  const inheritedContext = data.reuseContext ? collectedStreamContext : null;
+  if (data.reuseContext && !inheritedContext) throw new Error('The collected Markdown context is no longer available');
+  if (data.mode === 'collect') collectedStreamContext = null;
+  locale = data.options?.locale || 'en';
+  backReferenceLabel = data.options?.backReferenceLabel || 'Back to footnote reference';
+  taskLabel = data.options?.taskLabel || 'Task';
+  streamState = {
+    mode: data.mode === 'collect' ? 'collect' : 'render',
+    env: inheritedContext || data.env || {},
+    sourceLength: data.sourceLength,
+    receivedChars: 0,
+    pageIndex: 0,
+    options: data.options || {},
+    footnoteDefinitions: new Map(),
+    decorationState: { aliases: new Map(), usedIds: new Set(), nextSuffix: new Map() },
+    pages: new MarkdownPageStream({
+      parser,
+      pageChars: data.pageChars || 64 * 1024,
+      maxCarryChars: data.maxCarryChars || 1024 * 1024,
+    }),
+  };
+  if (data.reuseContext) collectedStreamContext = null;
+  if (streamState.mode === 'collect') {
+    const budget = new MarkdownContextBudget(data.contextBudget || {});
+    streamState.contextBudget = budget;
+    const footnotes = streamState.env.footnotes ||= {};
+    footnotes.refs = budget.wrap(footnotes.refs || Object.create(null));
+    streamState.env.references = budget.wrap(streamState.env.references || Object.create(null));
+    streamState.env.anchorAliases = budget.wrap(streamState.env.anchorAliases || Object.create(null));
+  } else {
+    const refs = streamState.env.footnotes?.refs || Object.create(null);
+    const stableRefs = new Proxy({ ...refs }, {
+      set(target, label, value) {
+        // The footnote plugin resets a label to -1 whenever its definition is
+        // parsed. Keep an ID already assigned by an earlier streamed page.
+        if (value === -1 && Number.isInteger(target[label]) && target[label] >= 0) return true;
+        target[label] = value;
+        return true;
+      },
+    });
+    streamState.env.footnotes = { refs: stableRefs, list: [] };
+    streamState.decorationState.aliases = new Map(Object.entries(streamState.env.anchorAliases || {}));
+  }
+}
+
+function appendStream(data) {
+  if (!streamState) throw new Error('The Markdown page stream has not started');
+  if (typeof data.source !== 'string' || data.source.length > streamState.pages.pageChars) {
+    throw new RangeError('A Markdown source range exceeds the configured page limit');
+  }
+  if (!Number.isSafeInteger(data.sourceStart) || data.sourceStart !== streamState.receivedChars) {
+    throw new Error('Markdown source ranges arrived out of order');
+  }
+  if (data.source.length > streamState.sourceLength - streamState.receivedChars) {
+    throw new Error('Markdown source range exceeds the declared document length');
+  }
+  streamState.receivedChars += data.source.length;
+  const pages = streamState.pages.append(data.source);
+  for (const page of pages) streamPage(page);
+  self.postMessage({ type: 'stream-ack', id: data.id });
+}
+
+function finishStream() {
+  if (!streamState) throw new Error('The Markdown page stream has not started');
+  const state = streamState;
+  if (state.receivedChars !== state.sourceLength) {
+    throw new Error('The Markdown source stream ended before the document was complete');
+  }
+  for (const page of state.pages.append('', { final: true })) streamPage(page);
+  if (state.mode === 'collect') {
+    const footnoteRefs = Object.fromEntries(Object.keys(state.env.footnotes?.refs || {}).map((label) => [label, -1]));
+    const context = {
+      references: state.options.returnContext === false
+        ? state.env.references || {} : cloneContextRecord(state.env.references),
+      footnotes: { refs: footnoteRefs },
+      anchorAliases: state.options.returnContext === false
+        ? state.env.anchorAliases || {} : cloneContextRecord(state.env.anchorAliases),
+    };
+    if (state.options.returnContext === false) {
+      collectedStreamContext = context;
+      // The worker keeps the full render context for its second pass, while
+      // the Visual editor needs only Markdown reference definitions for its
+      // bounded source window.
+      self.postMessage({ type: 'stream-context-ready', references: cloneContextRecord(context.references) });
+    } else {
+      self.postMessage({ type: 'stream-context', context });
+    }
+  } else {
+    state.footer = renderStreamFootnotes(state);
+    sendNextStreamFooter();
+    return;
+  }
+  streamState = null;
+}
 
 function isOversizedFence(token) {
   // All supported highlighters decline input above this size.
@@ -167,7 +458,19 @@ function begin(source, options) {
 
 self.onmessage = async (event) => {
   try {
-    if (event.data.type === 'start') {
+    if (event.data.type === 'stream-start') {
+      startStream(event.data);
+    } else if (event.data.type === 'stream-chunk') {
+      appendStream(event.data);
+    } else if (event.data.type === 'stream-finish') {
+      finishStream();
+    } else if (event.data.type === 'stream-footer-next') {
+      sendNextStreamFooter();
+    } else if (event.data.type === 'stream-cancel') {
+      streamState = null;
+      collectedStreamContext = null;
+      self.postMessage({ type: 'stream-cancelled', id: event.data.id });
+    } else if (event.data.type === 'start') {
       const payload = event.data.source;
       const source = typeof Blob !== 'undefined' && payload instanceof Blob ? await payload.text() : payload;
       begin(source, event.data.options || {});
@@ -175,6 +478,10 @@ self.onmessage = async (event) => {
       sendNextBatch();
     }
   } catch (error) {
-    self.postMessage({ type: 'error', message: String(error?.message || error) });
+    if (event.data.type?.startsWith('stream-')) {
+      streamState = null;
+      collectedStreamContext = null;
+    }
+    self.postMessage({ type: 'error', message: String(error?.message || error), ...(error?.code ? { code: error.code } : {}) });
   }
 };

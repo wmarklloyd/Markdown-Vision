@@ -1,5 +1,12 @@
 (() => {
   const invoke = window.__TAURI__.core.invoke;
+  const encodeChunk = (bytes) => {
+    let binary = '';
+    for (let offset = 0; offset < bytes.length; offset += 32768) {
+      binary += String.fromCharCode(...bytes.subarray(offset, Math.min(bytes.length, offset + 32768)));
+    }
+    return btoa(binary);
+  };
   let closing = false;
   let openCallback = null;
   let processing = false;
@@ -58,7 +65,15 @@
           await reportOpenError(document.error);
           continue;
         }
-        openCallback(document);
+        try {
+          await openCallback(document);
+        } catch (error) {
+          const sessionId = document.fileSession?.id;
+          if (sessionId) {
+            try { await invoke('close_document_read_session', { id: sessionId }); } catch {}
+          }
+          await reportOpenError(error);
+        }
       }
     } catch (error) {
       console.error('Unable to open the requested document:', error);
@@ -115,14 +130,40 @@
         return await invoke('initial_document');
       } finally {
         startupPending = false;
-        setTimeout(window.__markdownVisionProcessOpenQueue, 0);
       }
     },
+    acknowledgeRendererRecovery: () => invoke('acknowledge_renderer_recovery'),
     deferOpenStatus: true,
     openMarkdownFile: async (_labels, onSelected) => {
       window.__markdownVisionDocumentSelected = onSelected;
       try { return await invoke('open_document', { labels: fileDialogLabels() }); }
       finally { delete window.__markdownVisionDocumentSelected; }
+    },
+    readDocumentRange: async (id, offset) => {
+      const binary = atob(await invoke('read_document_range', { id, offset }));
+      const bytes = new Uint8Array(binary.length);
+      for (let index = 0; index < binary.length; index += 1) bytes[index] = binary.charCodeAt(index);
+      return bytes;
+    },
+    closeDocumentReadSession: (id) => invoke('close_document_read_session', { id }),
+    beginSave: ({ documentId, bom, lineEnding }) => invoke('begin_document_save', {
+      documentId, bom, lineEnding,
+    }),
+    writeSaveChunk: (saveId, sequence, bytes) => invoke('write_document_save_chunk', {
+      saveId, sequence, bytesBase64: encodeChunk(bytes),
+    }),
+    commitSave: (saveId, { chunkCount, writtenBytes }) => invoke('commit_document_save', {
+      saveId, chunkCount, writtenBytes,
+    }),
+    cancelSave: (saveId) => invoke('cancel_document_save', { saveId }),
+    setDocumentEncoding: (documentId, encoding) => {
+      return invoke('set_document_encoding', {
+        documentId,
+        bom: encoding.bom,
+        lineEnding: encoding.lineEnding,
+        validUtf8: encoding.validUtf8,
+        mixedLineEndings: encoding.mixedLineEndings,
+      });
     },
     stageImage: (name, bytes) => invoke('stage_image', { name, bytes: Array.from(bytes) }),
     clearStagedImages: () => invoke('clear_staged_images'),
@@ -131,7 +172,6 @@
       invoke('save_document', { documentId, content, saveAs, imageReferences, labels: fileDialogLabels() }),
     onOpenDocument: (callback) => {
       openCallback = callback;
-      window.addEventListener('load', () => setTimeout(window.__markdownVisionProcessOpenQueue, 0), { once: true });
     },
   };
 })();

@@ -7,7 +7,7 @@
     <ImplicitUsings>enable</ImplicitUsings>
     <AssemblyName>Markdown Vision Native</AssemblyName>
     <RootNamespace>MarkdownVision.Native</RootNamespace>
-    <Version>2.8.90</Version>
+    <Version>2.8.91</Version>
     <ApplicationManifest>app.manifest</ApplicationManifest>
   </PropertyGroup>
 
@@ -24,6 +24,10 @@
     <Content Include="..\src\web\code-highlighting.js" Link="web\code-highlighting.js" CopyToOutputDirectory="PreserveNewest" />
     <Content Include="..\src\web\markdown-rendering.js" Link="web\markdown-rendering.js" CopyToOutputDirectory="PreserveNewest" />
     <Content Include="..\src\web\large-markdown-worker.js" Link="web\large-markdown-worker.js" CopyToOutputDirectory="PreserveNewest" />
+    <Content Include="..\src\web\markdown-page-stream.js" Link="web\markdown-page-stream.js" CopyToOutputDirectory="PreserveNewest" />
+    <Content Include="..\src\web\open-document-store.js" Link="web\open-document-store.js" CopyToOutputDirectory="PreserveNewest" />
+    <Content Include="..\src\web\reader-page-virtualizer.js" Link="web\reader-page-virtualizer.js" CopyToOutputDirectory="PreserveNewest" />
+    <Content Include="..\src\web\paged-source-editor.js" Link="web\paged-source-editor.js" CopyToOutputDirectory="PreserveNewest" />
     <Content Include="..\src\web\editor-ui.js" Link="web\editor-ui.js" CopyToOutputDirectory="PreserveNewest" />
     <Content Include="..\LICENSE" Link="LICENSE" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>

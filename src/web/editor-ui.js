@@ -44,7 +44,25 @@
   const pictureFile = $('#pictureFile');
   const current = window.markdownVisionReader?.getDocument();
   let batchedMarkdown = current?.batched === true;
+  let pagedStoreMode = Boolean(current?.documentStore);
+  let pagedSavedRevision = current?.documentStore?.revision ?? null;
+  let pagedEditor = null;
+  let pagedActivation = false;
+  let pagedRepageSequence = 0;
+  let pagedSelectionExpansionSequence = 0;
+  let pagedRebindRequired = false;
+  let pagedInputSequence = 0;
+  let pagedInputHistoryGroup = null;
+  let pagedInputHistoryStart = null;
+  let pagedInputPending = false;
+  let pagedInputError = false;
+  let pagedVisualInputDispatch = false;
+  let pagedProgrammaticVisualSelection = null;
+  let pagedSavePhase = '';
+  let pagedSavePercent = null;
   let original = current?.content || '';
+  let sourceMaterialized = true;
+  let sourceBaselineReady = true;
   let fileName = current?.name || interfaceText('Untitled.md');
   let documentId = current?.documentId || null;
   let imageBase = current?.imageBase || '';
@@ -61,6 +79,7 @@
   let visualBaseline = null;
   let visualScope = null;
   let visualSectionIndex = null;
+  let sourceRevision = 0;
   let visualReferenceRevision = null;
   let waitingForVisualSection = false;
   const sectionNavigation = $('#visualSectionNavigation');
@@ -69,6 +88,8 @@
   let visualBlocks = new Map();
   let visualRanges = new Map();
   let visualCodeOrigins = new Map();
+  const visualDirtyBlocks = new Set();
+  let visualDomDirty = false;
   let nextCodeOrigin = 0;
   let nextDraftBlock = 0;
   let lastVisualHtml = '';
@@ -87,6 +108,15 @@
   let pictureGeneration = 0;
   const visitedCodeEditors = new WeakSet();
   let dividerGrabOffset = 0;
+  function hasPagedSaveBridge() {
+    return pagedStoreMode && typeof window.desktop?.beginSave === 'function'
+      && typeof window.desktop?.writeSaveChunk === 'function'
+      && typeof window.desktop?.commitSave === 'function'
+      && typeof window.desktop?.cancelSave === 'function';
+  }
+  function canSaveCurrentDocument() {
+    return typeof window.desktop?.saveMarkdownFile === 'function' || hasPagedSaveBridge();
+  }
   const isSplit = (view) => view === 'split' || view === 'split-vertical';
   const isLargeMarkdownDocument = () => batchedMarkdown;
   const minSourceShare = Number(divider.getAttribute('aria-valuemin'));
@@ -102,6 +132,16 @@
   let searchPaintFrame = null;
   let searchNeedsMeasurement = false;
   let searchFields = new Map();
+  let virtualSearchGeneration = 0;
+  let virtualSearchIndex = null;
+  let virtualSearchPending = null;
+  let virtualSearchCancel = null;
+  let virtualSearchSelectedIndex = -1;
+  let virtualSearchOriginalWrap = null;
+  let pagedSearchGeneration = 0;
+  let pagedSearchNavigationGeneration = 0;
+  let pagedSearchIndex = null;
+  let pagedSearchPending = null;
   let counterpartTimer = null;
   let counterpartVisualRange = null;
   let readerPosition = null;
@@ -112,6 +152,9 @@
   let readerBlockIndexes = new WeakMap();
   let readerMetricsRoot = null;
   let cachedReaderMetrics = null;
+  let largeReaderSectionIndexRoot = null;
+  let largeReaderSectionIndexChildCount = 0;
+  let largeReaderSectionIndex = [];
   const counterpartOverlay = document.createElement('div');
   counterpartOverlay.className = 'editor-search-overlay editor-counterpart-overlay';
   counterpartOverlay.setAttribute('aria-hidden', 'true');
@@ -125,74 +168,310 @@
     ? new Intl.Segmenter(undefined, { granularity: 'word' })
     : null;
   const scriptWithoutWordSpaces = /[\p{sc=Han}\p{sc=Hiragana}\p{sc=Katakana}\p{sc=Thai}\p{sc=Lao}\p{sc=Khmer}\p{sc=Myanmar}]/u;
+  const maxWordSegmentRun = 64 * 1024;
+  const wordCountSyncLimit = 128 * 1024;
+  const jsonIndentSampleChars = 256 * 1024;
+  const codeEditorMaxRows = 40;
+  const codeEditorRowScanChars = 64 * 1024;
+  const whitespaceCodeUnit = /\s/;
   let lastCountedSource = null;
   let wordCountResult = null;
   let wordCountTimer = null;
   let pendingWordEdit = null;
 
+  function longestBacktickRun(text) {
+    let longest = 0;
+    let offset = 0;
+    while (offset < text.length) {
+      const start = text.indexOf('\x60', offset);
+      if (start < 0) break;
+      let end = start + 1;
+      while (text.charCodeAt(end) === 96) end += 1;
+      longest = Math.max(longest, end - start);
+      offset = end;
+    }
+    return longest;
+  }
+
   function fenceCode(text) {
-    const length = (text.match(/\x60+/g) || []).reduce((max, run) => Math.max(max, run.length + 1), 3);
+    const length = Math.max(3, longestBacktickRun(text) + 1);
     const delimiter = '\x60'.repeat(length);
     return `${delimiter}\n${text}\n${delimiter}`;
   }
 
   function inlineCodeMarkdown(text) {
-    const length = (text.match(/\x60+/g) || []).reduce((max, run) => Math.max(max, run.length + 1), 1);
+    const length = Math.max(1, longestBacktickRun(text) + 1);
     const delimiter = '\x60'.repeat(length);
     const pad = /^\x60|\x60$/.test(text) || (text.startsWith(' ') && text.endsWith(' ') && text.trim()) ? ' ' : '';
     return delimiter + pad + text + pad + delimiter;
   }
 
   function closedCodeBlock(text) {
-    const lines = text.split('\n');
-    const opener = window.markdownVisionReader.readCodeFence(lines[0]);
-    const closer = opener && lines.length > 1 && window.markdownVisionReader.readCodeFence(lines.at(-1), opener[1]);
-    if (closer) return { opener, closer, body: lines.slice(1, -1).join('\n') };
-    if (opener) return { opener, closer: null, body: lines.slice(1).join('\n') };
-    if (lines.length && lines.every((line) => !line.trim() || codeIndentWidth(line))) {
-      return { indented: true, body: lines.map((line) => {
-        const width = codeIndentWidth(line);
-        return width ? line.slice(width) : '';
-      }).join('\n') };
+    if (isCodeFenceOpenerText(text)) {
+      const firstLineEnd = text.indexOf('\n');
+      const opener = window.markdownVisionReader.readCodeFence(
+        text.slice(0, firstLineEnd < 0 ? text.length : firstLineEnd));
+      if (!opener) return null;
+      const bodyStart = firstLineEnd < 0 ? text.length : firstLineEnd + 1;
+      const lastLineEnd = text.endsWith('\n') ? text.length - 1 : text.length;
+      const lastLineStart = lastLineEnd === 0 ? 0 : text.lastIndexOf('\n', lastLineEnd - 1) + 1;
+      let markerEnd = lastLineStart;
+      while (text.charCodeAt(markerEnd) === opener[1].charCodeAt(0)) markerEnd += 1;
+      const markerWidth = markerEnd - lastLineStart;
+      const lastLineContentEnd = text.charCodeAt(lastLineEnd - 1) === 13 ? lastLineEnd - 1 : lastLineEnd;
+      let suffixEnd = markerEnd;
+      while (suffixEnd < lastLineContentEnd
+          && (text.charCodeAt(suffixEnd) === 32 || text.charCodeAt(suffixEnd) === 9)) suffixEnd += 1;
+      const closer = lastLineStart >= bodyStart && markerWidth >= opener[1].length && suffixEnd === lastLineContentEnd;
+      const bodyEnd = closer ? Math.max(bodyStart, lastLineStart - 1) : text.length;
+      const openerLineEnding = firstLineEnd >= 0 && text.charCodeAt(firstLineEnd - 1) === 13 ? '\r\n' : '\n';
+      const trailingLineEnding = closer
+        ? text.endsWith('\r\n') ? '\r\n' : text.endsWith('\n') ? '\n' : text.endsWith('\r') ? '\r' : ''
+        : '';
+      return {
+        opener,
+        closer,
+        closerLength: closer ? markerWidth : 0,
+        closerSuffix: closer ? text.slice(markerEnd, suffixEnd) : '',
+        openerInfo: opener[2].replace(/\r$/, ''),
+        lineEnding: openerLineEnding,
+        trailingLineEnding,
+        bodyStart,
+        bodyEnd,
+        indented: false,
+        get body() {
+          let body = text.slice(bodyStart, bodyEnd);
+          if (closer && body.endsWith('\r')) body = body.slice(0, -1);
+          return body.includes('\r') ? body.replace(/\r\n?/g, '\n') : body;
+        },
+      };
     }
-    return null;
+    let lineStart = 0;
+    while (lineStart <= text.length) {
+      const newline = text.indexOf('\n', lineStart);
+      const lineEnd = newline < 0 ? text.length : newline;
+      const width = codeIndentWidthAt(text, lineStart);
+      let blank = true;
+      for (let offset = lineStart; offset < lineEnd; offset += 1) {
+        if (!whitespaceCodeUnit.test(text[offset])) { blank = false; break; }
+      }
+      if (!blank && !width) return null;
+      if (newline < 0) break;
+      lineStart = newline + 1;
+    }
+    const firstNewline = text.indexOf('\n');
+    const lineEnding = firstNewline > 0 && text.charCodeAt(firstNewline - 1) === 13 ? '\r\n' : '\n';
+    return { indented: true, lineEnding, get body() { return text.replace(/^(?:[^\S\n]*$| {4}|\t)/gm, ''); } };
   }
 
   function codeIndentWidth(line) {
     return line.startsWith('\t') ? 1 : line.startsWith('    ') ? 4 : 0;
   }
 
+  function firstLine(text) {
+    const newline = text.indexOf('\n');
+    return newline < 0 ? text : text.slice(0, newline);
+  }
+
+  function codeIndentWidthAt(text, offset) {
+    if (text.charCodeAt(offset) === 9) return 1;
+    return text.charCodeAt(offset) === 32 && text.charCodeAt(offset + 1) === 32
+      && text.charCodeAt(offset + 2) === 32 && text.charCodeAt(offset + 3) === 32 ? 4 : 0;
+  }
+
+  function indentedLineMatches(text, sourceStart, sourceEnd, body, bodyStart, bodyEnd) {
+    let sourceContentEnd = sourceEnd;
+    if (sourceContentEnd > sourceStart && text.charCodeAt(sourceContentEnd - 1) === 13) sourceContentEnd -= 1;
+    const width = codeIndentWidthAt(text, sourceStart);
+    let blank = true;
+    for (let offset = sourceStart; offset < sourceContentEnd; offset += 1) {
+      if (!whitespaceCodeUnit.test(text[offset])) { blank = false; break; }
+    }
+    const contentStart = blank ? sourceContentEnd : Math.min(sourceStart + width, sourceContentEnd);
+    if (sourceContentEnd - contentStart !== bodyEnd - bodyStart) return false;
+    for (let sourceOffset = contentStart, bodyOffset = bodyStart;
+      sourceOffset < sourceContentEnd; sourceOffset += 1, bodyOffset += 1) {
+      if (text.charCodeAt(sourceOffset) !== body.charCodeAt(bodyOffset)) return false;
+    }
+    return true;
+  }
+
+  function indentedCodeBodyMatches(text, body) {
+    let sourceStart = 0;
+    let bodyStart = 0;
+    while (sourceStart <= text.length) {
+      const sourceNewline = text.indexOf('\n', sourceStart);
+      const sourceEnd = sourceNewline < 0 ? text.length : sourceNewline;
+      const bodyNewline = body.indexOf('\n', bodyStart);
+      const bodyEnd = bodyNewline < 0 ? body.length : bodyNewline;
+      if (!indentedLineMatches(text, sourceStart, sourceEnd, body, bodyStart, bodyEnd)) return false;
+      if ((sourceNewline < 0) !== (bodyNewline < 0)) return false;
+      if (sourceNewline < 0) return true;
+      sourceStart = sourceNewline + 1;
+      bodyStart = bodyNewline + 1;
+    }
+    return false;
+  }
+
+  function defaultCodeIndent(text) {
+    for (let start = 0; start <= text.length;) {
+      const width = codeIndentWidthAt(text, start);
+      if (width) return text.slice(start, start + width);
+      const newline = text.indexOf('\n', start);
+      if (newline < 0) break;
+      start = newline + 1;
+    }
+    return '    ';
+  }
+
+  function reindentCodeLines(body, original, originalStart, originalEnd, defaultIndent, lineEnding, hasSuffix) {
+    if (hasSuffix && !body) return '';
+    let output = '';
+    const bodyEnd = hasSuffix && body.endsWith('\n') ? body.length - 1 : body.length;
+    const trailingSeparator = hasSuffix && body.length > bodyEnd;
+    let bodyStart = 0;
+    let originalLineStart = originalStart;
+    while (bodyStart <= bodyEnd) {
+      const nextNewline = body.indexOf('\n', bodyStart);
+      const bodyNewline = nextNewline >= 0 && nextNewline < bodyEnd ? nextNewline : -1;
+      const lineEnd = bodyNewline < 0 ? bodyEnd : bodyNewline;
+      let indent = defaultIndent;
+      if (originalLineStart < originalEnd) {
+        const originalNewline = original.indexOf('\n', originalLineStart);
+        const width = codeIndentWidthAt(original, originalLineStart);
+        if (width) indent = original.slice(originalLineStart, originalLineStart + width);
+        originalLineStart = originalNewline >= 0 && originalNewline < originalEnd ? originalNewline + 1 : originalEnd;
+      }
+      output += indent + body.slice(bodyStart, lineEnd);
+      if (bodyNewline < 0) break;
+      output += lineEnding;
+      bodyStart = bodyNewline + 1;
+    }
+    if (trailingSeparator) output += lineEnding;
+    return output;
+  }
+
+  function updateIndentedCodeBody(text, body, code) {
+    let prefixSourceEnd = 0;
+    let prefixBodyEnd = 0;
+    let sourceStart = 0;
+    let bodyStart = 0;
+    while (sourceStart <= text.length && bodyStart <= body.length) {
+      const sourceNewline = text.indexOf('\n', sourceStart);
+      const sourceEnd = sourceNewline < 0 ? text.length : sourceNewline;
+      const bodyNewline = body.indexOf('\n', bodyStart);
+      const bodyEnd = bodyNewline < 0 ? body.length : bodyNewline;
+      if ((sourceNewline < 0) !== (bodyNewline < 0)
+          || !indentedLineMatches(text, sourceStart, sourceEnd, body, bodyStart, bodyEnd)) break;
+      prefixSourceEnd = sourceNewline < 0 ? sourceEnd : sourceNewline + 1;
+      prefixBodyEnd = bodyNewline < 0 ? bodyEnd : bodyNewline + 1;
+      if (sourceNewline < 0) break;
+      sourceStart = sourceNewline + 1;
+      bodyStart = bodyNewline + 1;
+    }
+
+    let suffixSourceStart = text.length;
+    let suffixBodyStart = body.length;
+    let sourceEnd = text.length;
+    let bodyEnd = body.length;
+    let hasSuffix = false;
+    while (sourceEnd >= prefixSourceEnd && bodyEnd >= prefixBodyEnd) {
+      const previousSourceStart = text.lastIndexOf('\n', sourceEnd - 1) + 1;
+      const previousBodyStart = body.lastIndexOf('\n', bodyEnd - 1) + 1;
+      if (previousSourceStart < prefixSourceEnd || previousBodyStart < prefixBodyEnd) break;
+      if (!indentedLineMatches(text, previousSourceStart, sourceEnd, body, previousBodyStart, bodyEnd)) break;
+      suffixSourceStart = previousSourceStart;
+      suffixBodyStart = previousBodyStart;
+      hasSuffix = true;
+      if (previousSourceStart === prefixSourceEnd || previousBodyStart === prefixBodyEnd) break;
+      sourceEnd = previousSourceStart - 1;
+      bodyEnd = previousBodyStart - 1;
+    }
+
+    const defaultIndent = defaultCodeIndent(text);
+    const middle = body.slice(prefixBodyEnd, suffixBodyStart);
+    const replacement = reindentCodeLines(middle, text, prefixSourceEnd, suffixSourceStart,
+      defaultIndent, code.lineEnding, hasSuffix);
+    return text.slice(0, prefixSourceEnd) + replacement + text.slice(suffixSourceStart);
+  }
+
+  function isCodeFenceOpenerText(text) {
+    const marker = text.charCodeAt(0);
+    if (marker !== 96 && marker !== 126) return false;
+    let end = 0;
+    while (text.charCodeAt(end) === marker) end += 1;
+    if (end < 3) return false;
+    if (marker === 126) return true;
+    const lineEnd = text.indexOf('\n');
+    const backtickInInfo = text.indexOf('\x60', end);
+    return backtickInInfo < 0 || (lineEnd >= 0 && backtickInInfo >= lineEnd);
+  }
+
+  function newlineCountBefore(text, offset) {
+    let count = 0;
+    let position = 0;
+    while (position < offset) {
+      const newline = text.indexOf('\n', position);
+      if (newline < 0 || newline >= offset) break;
+      count += 1;
+      position = newline + 1;
+    }
+    return count;
+  }
+
+  function lineStartAt(text, lineIndex) {
+    let start = 0;
+    for (let line = 0; line < lineIndex; line += 1) {
+      const newline = text.indexOf('\n', start);
+      if (newline < 0) return -1;
+      start = newline + 1;
+    }
+    return start;
+  }
+
+  function normalizedCodeBodyMatches(text, code, body) {
+    let sourceOffset = code.bodyStart;
+    let bodyOffset = 0;
+    let sourceEnd = code.bodyEnd;
+    if (code.closer && text.charCodeAt(sourceEnd - 1) === 13) sourceEnd -= 1;
+    while (sourceOffset < sourceEnd) {
+      let character = text[sourceOffset++];
+      if (character === '\r') {
+        if (text.charCodeAt(sourceOffset) === 10) sourceOffset += 1;
+        character = '\n';
+      }
+      if (body[bodyOffset++] !== character) return false;
+    }
+    return bodyOffset === body.length;
+  }
+
   function updateCodeBody(text, body) {
     const code = closedCodeBlock(text);
-    if (!code || code.body === body) return text;
-    if (code.indented) {
-      const original = text.split('\n');
-      const before = code.body.split('\n');
-      const firstIndented = original.find((line) => codeIndentWidth(line));
-      const defaultIndent = firstIndented?.slice(0, codeIndentWidth(firstIndented)) || '    ';
-      const after = body.split('\n');
-      let prefix = 0;
-      while (prefix < before.length && prefix < after.length && before[prefix] === after[prefix]) prefix += 1;
-      let suffix = 0;
-      while (suffix < before.length - prefix && suffix < after.length - prefix
-          && before[before.length - suffix - 1] === after[after.length - suffix - 1]) suffix += 1;
-      return after.map((line, index) => {
-        if (index < prefix) return original[index];
-        if (index >= after.length - suffix) return original[before.length - (after.length - index)];
-        const oldLine = index < before.length - suffix ? original[index] : '';
-        return (oldLine?.slice(0, codeIndentWidth(oldLine)) || defaultIndent) + line;
-      }).join('\n');
-    }
+    if (!code || (code.indented
+      ? indentedCodeBodyMatches(text, body)
+      : normalizedCodeBodyMatches(text, code, body))) return text;
+    if (code.indented) return updateIndentedCodeBody(text, body, code);
     const { opener, closer } = code;
     const marker = opener[1][0];
-    const width = body.split('\n').reduce((longest, line) => {
-      const run = line.match(/^(\x60+|~+)[ \t]*$/)?.[1];
-      return run?.[0] === marker ? Math.max(longest, run.length + 1) : longest;
-    }, opener[1].length);
-    const opening = marker.repeat(width) + opener[2];
-    if (!closer) return opening + '\n' + body;
-    const closingWidth = Math.max(width, closer[1].length);
-    return [opening, body, marker.repeat(closingWidth) + closer[2]].join('\n');
+    const normalizedBody = body.includes('\r') ? body.replace(/\r\n?/g, '\n') : body;
+    let width = opener[1].length;
+    for (let lineStart = 0; lineStart <= normalizedBody.length;) {
+      const newline = normalizedBody.indexOf('\n', lineStart);
+      const lineEnd = newline < 0 ? normalizedBody.length : newline;
+      let runEnd = lineStart;
+      while (normalizedBody.charCodeAt(runEnd) === marker.charCodeAt(0)) runEnd += 1;
+      let suffixEnd = runEnd;
+      while (suffixEnd < lineEnd && (normalizedBody.charCodeAt(suffixEnd) === 32 || normalizedBody.charCodeAt(suffixEnd) === 9)) suffixEnd += 1;
+      if (runEnd > lineStart && suffixEnd === lineEnd) width = Math.max(width, runEnd - lineStart + 1);
+      if (newline < 0) break;
+      lineStart = newline + 1;
+    }
+    const opening = marker.repeat(width) + code.openerInfo;
+    const encodedBody = code.lineEnding === '\n' ? normalizedBody : normalizedBody.replace(/\n/g, code.lineEnding);
+    if (!closer) return opening + code.lineEnding + encodedBody;
+    const closingWidth = Math.max(width, code.closerLength);
+    return opening + code.lineEnding + encodedBody + code.lineEnding + marker.repeat(closingWidth)
+      + code.closerSuffix + code.trailingLineEnding;
   }
 
   const codeMirrors = new WeakMap();
@@ -255,7 +534,18 @@
   }
 
   function resizeCodeEditor(field) {
-    field.rows = field.value.split('\n').length;
+    const value = field.value;
+    const sample = value.length > codeEditorRowScanChars ? value.slice(0, codeEditorRowScanChars) : value;
+    let rows = 1;
+    let position = 0;
+    while (rows < codeEditorMaxRows) {
+      const newline = sample.indexOf('\n', position);
+      if (newline < 0) break;
+      rows += 1;
+      position = newline + 1;
+    }
+    if (value.length > sample.length) rows = Math.max(rows, 8);
+    field.rows = rows;
     const widthMirror = field.parentElement.querySelector('.code-width-mirror');
     if (widthMirror) {
       // Keep measurement text out of editable snapshots and search offsets.
@@ -266,16 +556,18 @@
   }
 
   function jsonIndentUnit(text) {
-    const indents = [...text.matchAll(/(?:^|\n)([ \t]+)\S/g)].map((match) => match[1]);
-    if (indents.some((indent) => indent.startsWith('\t'))) return '\t';
-    const widths = indents.map((indent) => indent.length).filter(Boolean);
-    if (!widths.length) return '  ';
-    let width = widths[0];
-    for (const current of widths) {
-      let remainder = current;
-      while (remainder) [width, remainder] = [remainder, width % remainder];
+    const sample = text.length > jsonIndentSampleChars ? text.slice(0, jsonIndentSampleChars) : text;
+    let width = 0;
+    for (const match of sample.matchAll(/(?:^|\n)([ \t]+)\S/g)) {
+      const indent = match[1];
+      if (indent.startsWith('\t')) return '\t';
+      const current = indent.length;
+      let left = width || current;
+      let right = current;
+      while (right) [left, right] = [right, left % right];
+      width = left;
     }
-    return ' '.repeat(Math.min(width, 8));
+    return width ? ' '.repeat(Math.min(width, 8)) : '  ';
   }
 
   function insertJsonNewline(field) {
@@ -286,7 +578,8 @@
     const base = before.match(/^[ \t]*/)[0];
     let inString = false;
     let escaped = false;
-    for (const char of value.slice(0, start)) {
+    for (let index = 0; index < start; index += 1) {
+      const char = value[index];
       if (inString && escaped) escaped = false;
       else if (inString && char === '\\') escaped = true;
       else if (char === '"') inString = !inString;
@@ -477,8 +770,15 @@
   }
 
   function jsonLocation(value, offset) {
-    const preceding = value.slice(0, offset).split('\n');
-    return { line: preceding.length, column: preceding.at(-1).length + 1 };
+    offset = Math.max(0, Math.min(value.length, offset));
+    let line = 1;
+    let lineStart = 0;
+    for (let index = 0; index < offset; index += 1) {
+      if (value.charCodeAt(index) !== 10) continue;
+      line += 1;
+      lineStart = index + 1;
+    }
+    return { line, column: offset - lineStart + 1 };
   }
 
   function paintJsonIssues(field, issues = []) {
@@ -583,6 +883,10 @@
     if (!active || !preview.isContentEditable) return;
     const focused = document.activeElement;
     if (preview.contains(focused) && focused.matches('.visual-code-editor')) return;
+    if (isLargeMarkdownDocument()) {
+      selectJsonField(null);
+      return;
+    }
     const viewport = preview.getBoundingClientRect();
     let selected = null;
     let greatestArea = 0;
@@ -719,7 +1023,7 @@
         const raw = node.innerText.replace(/\r\n?/g, '\n').replace(/\u00a0/g, ' ');
         const escaped = htmlAttribute(raw).replace(/\|/g, '&#124;').replace(/\n/g, '<br>');
         if (html || raw.includes('\n')) return `<code>${escaped}</code>`;
-        const length = (raw.match(/\x60+/g) || []).reduce((max, run) => Math.max(max, run.length + 1), 1);
+        const length = Math.max(1, longestBacktickRun(raw) + 1);
         const delimiter = '\x60'.repeat(length);
         const padding = (/^\x60|\x60$/.test(raw) || (raw.startsWith(' ') && raw.endsWith(' ') && raw.trim())) ? ' ' : '';
         return delimiter + padding + raw.replace(/\|/g, '\\|') + padding + delimiter;
@@ -862,7 +1166,7 @@
             let value;
             if (label.codeSpan) {
               const raw = label.tableText ? field.textContent.replace(/\|/g, '\\|') : field.textContent;
-              const longest = [...raw.matchAll(/\x60+/g)].reduce((max, match) => Math.max(max, match[0].length), 0);
+              const longest = longestBacktickRun(raw);
               const marker = '\x60'.repeat(Math.max(label.codeSpan.length, longest + 1));
               const padded = /^\x60|\x60$/.test(raw) || (/^ .* $/.test(raw) && /[^ ]/.test(raw));
               value = marker + (padded ? ' ' + raw + ' ' : raw) + marker;
@@ -945,12 +1249,28 @@
   }
 
   function updateDirty(knownChanged = false) {
-    dirty = knownChanged || source.value !== original;
+    if (pagedStoreMode) {
+      const store = window.markdownVisionReader.getDocument()?.documentStore;
+      dirty = pagedInputPending || pagedInputError
+        || (store && pagedSavedRevision !== null && store.revision !== pagedSavedRevision);
+      const canSafelyEditPagedStore = store && store.canEdit !== false && typeof store.readTextRange === 'function'
+        && typeof store.replaceRange === 'function' && typeof window.desktop?.beginSave === 'function'
+        && typeof window.desktop?.writeSaveChunk === 'function' && typeof window.desktop?.commitSave === 'function'
+        && typeof window.desktop?.cancelSave === 'function';
+      toggle.disabled = pagedInputPending || window.markdownVisionReader.isOpeningDocument()
+        || pagedInputError || pagedRebindRequired || Boolean(store && !canSafelyEditPagedStore);
+    } else {
+      dirty = knownChanged || source.value !== original;
+      toggle.disabled = window.markdownVisionReader.isOpeningDocument();
+    }
     const status = saving ? 'saving' : dirty ? 'unsaved' : saved ? 'saved' : '';
-    dirtyLabel.textContent = status ? window.markdownVisionReader.saveStatusLabel(status) : '';
-    saveButton.disabled = saving || pictureBusy || (!dirty && !!documentId);
+    dirtyLabel.textContent = saving && pagedSavePercent !== null
+      ? `${interfaceText(pagedSavePhase === 'reopening' ? 'Loading document…' : 'Saving…')} ${pagedSavePercent}%`
+      : status ? window.markdownVisionReader.saveStatusLabel(status) : '';
+    saveButton.disabled = saving || pictureBusy || pagedInputError || (!dirty && !!documentId);
     saveAsButton.disabled = saving || pictureBusy;
-    if (active) updateWordCount();
+    $('#editorSaveActions').hidden = !canSaveCurrentDocument();
+    if (active && !pagedStoreMode) updateWordCount();
     window.markdownVisionReader.updatePrintButton();
     if (searchQuery && (knownChanged || source.value !== searchDraft)) {
       clearTimeout(searchRefreshTimer);
@@ -970,9 +1290,38 @@
     }
   }
 
+  function addWordRunRange(totals, text, start, end) {
+    const length = end - start;
+    if (!length) return;
+    if (length <= maxWordSegmentRun) {
+      addWordRun(totals, text.slice(start, end));
+      return;
+    }
+    let requiresSegmentation = false;
+    for (let offset = start; offset < end; offset += maxWordSegmentRun) {
+      if (scriptWithoutWordSpaces.test(text.slice(offset, Math.min(end, offset + maxWordSegmentRun)))) {
+        requiresSegmentation = true;
+        break;
+      }
+    }
+    // A pathologically long no-space run is counted without giving
+    // Intl.Segmenter an unbounded string. Mark script-specific counts as
+    // approximate because word boundaries may span the bounded segments.
+    totals.count++;
+    if (requiresSegmentation) totals.approximateRuns++;
+  }
+
+  function isWordSeparator(code) {
+    return (code >= 0x09 && code <= 0x0d) || code === 0x20 || code === 0xa0 || code === 0x1680
+      || (code >= 0x2000 && code <= 0x200a) || code === 0x2028 || code === 0x2029 || code === 0x202f
+      || code === 0x205f || code === 0x3000 || code === 0xfeff;
+  }
+
   function countWords(text) {
     const totals = { count: 0, approximateRuns: 0 };
-    for (const [run] of text.matchAll(/\S+/g)) addWordRun(totals, run);
+    for (const match of text.matchAll(/\S+/g)) {
+      addWordRunRange(totals, text, match.index, match.index + match[0].length);
+    }
     return totals;
   }
 
@@ -990,25 +1339,35 @@
     wordCountTimer = null;
     lastCountedSource = text;
     wordCountResult = null;
-    if (text.length <= 1_000_000) {
+    if (text.length <= wordCountSyncLimit) {
       publishWordCount(text, countWords(text));
       return;
     }
     const totals = { count: 0, approximateRuns: 0 };
-    const runs = text.matchAll(/\S+/g);
+    let offset = 0;
+    let runStart = -1;
     // Let typing, selection and painting run between batches.
     function countBatch() {
       if (lastCountedSource !== text) return;
       const deadline = performance.now() + 5;
-      do {
-        const item = runs.next();
-        if (item.done) {
-          wordCountTimer = null;
-          publishWordCount(text, totals);
-          return;
+      while (offset < text.length) {
+        if (isWordSeparator(text.charCodeAt(offset))) {
+          if (runStart >= 0) {
+            addWordRunRange(totals, text, runStart, offset);
+            runStart = -1;
+          }
+        } else if (runStart < 0) {
+          runStart = offset;
         }
-        addWordRun(totals, item.value[0]);
-      } while (performance.now() < deadline);
+        offset += 1;
+        if ((offset & 4095) === 0 && performance.now() >= deadline) break;
+      }
+      if (offset >= text.length) {
+        if (runStart >= 0) addWordRunRange(totals, text, runStart, offset);
+        wordCountTimer = null;
+        publishWordCount(text, totals);
+        return;
+      }
       wordCountTimer = setTimeout(countBatch, 0);
     }
     wordCountTimer = setTimeout(countBatch, 120);
@@ -1022,7 +1381,7 @@
     if (insertion ? !event.data || /[\r\n]/.test(event.data)
       : inputType !== 'deleteContentBackward' && inputType !== 'deleteContentForward') return;
     const result = wordCountResult;
-    if (!result || result.text.length <= 1_000_000 || source.value !== result.text) return;
+    if (!result || result.text.length <= wordCountSyncLimit || source.value !== result.text) return;
     let start = source.selectionStart;
     let end = source.selectionEnd;
     const inserted = insertion ? event.data : '';
@@ -1081,15 +1440,26 @@
   }
 
   function largeVisualSections() {
-    if (!visualSectionIndex) {
+    const pageBase = pagedStoreMode && pagedEditor ? pagedEditor.start : 0;
+    if (!visualSectionIndex || (pagedStoreMode && visualSectionIndex.pageBase !== pageBase)) {
       const sections = [...$('#markdownOutput').querySelectorAll(':scope > .large-markdown-section')]
         .map((node) => ({ start: Number(node.dataset.sourceStart), end: Number(node.dataset.sourceEnd) }))
-        .filter(({ start, end }) => end > start);
-      visualSectionIndex = { source: normalizeMarkdown(window.markdownVisionReader.getDocument()?.content || ''), sections };
+        .filter(({ start, end }) => end > start)
+        .filter(({ start, end }) => !pagedStoreMode || (start >= pageBase && end <= pageBase + source.value.length))
+        .map(({ start, end }) => ({ start: start - pageBase, end: end - pageBase }));
+      // Reader offsets and the editor textarea already use normalized LF source.
+      // Reusing that exact snapshot avoids normalizing and comparing the entire
+      // document just to enter Visual mode.
+      visualSectionIndex = { source: source.value, sections, revision: sourceRevision, pageBase };
+      return sections;
     }
+    if (visualSectionIndex.revision === sourceRevision) return visualSectionIndex.sections;
     const before = visualSectionIndex.source;
     const after = source.value;
-    if (before === after) return visualSectionIndex.sections;
+    if (before === after) {
+      visualSectionIndex.revision = sourceRevision;
+      return visualSectionIndex.sections;
+    }
     let start = 0;
     while (start < before.length && start < after.length && before[start] === after[start]) start++;
     let oldEnd = before.length;
@@ -1106,7 +1476,7 @@
       || offset <= start || offset >= oldEnd)
       .map((offset, index) => index === 0 ? offset : offset === before.length ? after.length
         : offset > start ? offset + delta : offset);
-    visualSectionIndex = { source: after, sections: mapped.slice(1)
+    visualSectionIndex = { source: after, revision: sourceRevision, sections: mapped.slice(1)
       .map((end, index) => ({ start: mapped[index], end })).filter(({ start, end }) => end > start) };
     return visualSectionIndex.sections;
   }
@@ -1117,8 +1487,20 @@
     const sections = largeVisualSections();
     const first = sections.findIndex(({ end }) => end > visualScope.start);
     const last = sections.findIndex(({ end }) => end >= visualScope.end);
-    previousSection.disabled = first <= 0;
-    nextSection.disabled = last < 0 || last >= sections.length - 1;
+    const firstSection = sections[first];
+    const lastSection = sections[last];
+    previousSection.disabled = first <= 0 && (!firstSection || visualScope.start <= firstSection.start);
+    nextSection.disabled = last < 0 || (last >= sections.length - 1
+      && (!lastSection || visualScope.end >= lastSection.end));
+    if (pagedStoreMode && pagedEditor) {
+      const documentStart = pagedEditor.start + (firstSection?.start ?? visualScope.start);
+      const documentEnd = pagedEditor.start + (lastSection?.end ?? visualScope.end);
+      previousSection.disabled = documentStart <= 0;
+      nextSection.disabled = documentEnd >= pagedEditor.length;
+      $('#visualSectionPosition').textContent = first < 0 || last < 0 ? ''
+        : `${(documentStart + 1).toLocaleString()}–${documentEnd.toLocaleString()} / ${pagedEditor.length.toLocaleString()}`;
+      return;
+    }
     const position = first === last ? String(first + 1) : [first + 1, last + 1].join('–');
     $('#visualSectionPosition').textContent = first < 0 || last < 0 ? '' : position + ' / ' + sections.length;
   }
@@ -1135,20 +1517,25 @@
         visualReferenceRevision = { source: nextSource, references };
       }
     }
-    if (visualSectionIndex?.source === currentSource) {
-      const { start, end } = visualScope;
+    if (visualSectionIndex?.revision === sourceRevision) {
       const sections = visualSectionIndex.sections;
-      const first = sections.findIndex((section) => section.start === start);
-      const last = sections.findIndex((section) => section.end === end);
+      const first = sections.findIndex((section, index) => visualScope.start >= section.start
+        && (visualScope.start < section.end || (index === sections.length - 1 && visualScope.start === section.end)));
+      const last = sections.findIndex((section) => visualScope.end > section.start && visualScope.end <= section.end);
       if (first >= 0 && last >= first) {
-        sections.splice(first, last - first + 1, { start, end: end + delta });
+        if (first === last) sections[first].end += delta;
+        else sections.splice(first, last - first + 1, {
+          start: sections[first].start, end: sections[last].end + delta
+        });
         for (let index = first + 1; index < sections.length; index++) {
           sections[index].start += delta;
           sections[index].end += delta;
         }
-        visualSectionIndex.source = nextSource;
       }
+      visualSectionIndex.source = nextSource;
+      visualSectionIndex.revision = sourceRevision + 1;
     }
+    sourceRevision += 1;
     visualScope.end += delta;
   }
 
@@ -1160,15 +1547,71 @@
   function moveVisualSection(direction) {
     if (!active || !visualScope || !preview.isContentEditable) return;
     const sections = largeVisualSections();
-    const target = direction < 0
-      ? sections.findLast(({ end }) => end <= visualScope.start)
-      : sections.find(({ start }) => start >= visualScope.end);
-    if (!target) return;
-    visualScope = { ...target };
+    const firstIndex = sections.findIndex(({ end }) => end > visualScope.start);
+    const lastIndex = sections.findIndex(({ end }) => end >= visualScope.end);
+    const currentIndex = direction < 0 ? firstIndex : (lastIndex < 0 ? firstIndex : lastIndex);
+    const current = sections[currentIndex];
+    if (!current) return;
+    let target;
+    if (direction < 0 && visualScope.start > current.start) {
+      const offset = Math.max(current.start, visualScope.start - Math.floor(visualSourceLimit / 2));
+      target = boundedVisualScope(current, offset, offset);
+    } else if (direction > 0 && visualScope.end < current.end) {
+      const offset = Math.min(current.end - 1, visualScope.end + Math.floor(visualSourceLimit / 2));
+      target = boundedVisualScope(current, offset, offset);
+    } else {
+      const page = sections[currentIndex + direction];
+      if (!page && pagedStoreMode && pagedEditor) {
+        void movePagedVisualSection(direction);
+        return;
+      }
+      if (!page) return;
+      const offset = direction < 0 ? page.end - 1 : page.start;
+      target = boundedVisualScope(page, offset, offset);
+    }
+    if (!target || target.start === visualScope.start && target.end === visualScope.end) return;
+    visualScope = target;
     previewSource = null;
     updatePreview();
-    const endpoint = { sourceOffset: target.start };
+    const endpoint = { sourceOffset: (pagedStoreMode && pagedEditor ? pagedEditor.start : 0) + target.start };
     restoreReaderPosition({ start: endpoint, end: endpoint });
+  }
+
+  async function movePagedVisualSection(direction) {
+    const editor = pagedEditor;
+    if (!editor || !active || !preview.isContentEditable) return;
+    const pages = [...$('#markdownOutput').querySelectorAll(':scope > .large-markdown-section')]
+      .map((node) => ({ start: Number(node.dataset.sourceStart), end: Number(node.dataset.sourceEnd) }))
+      .filter(({ start, end }) => Number.isSafeInteger(start) && Number.isSafeInteger(end) && end > start);
+    const target = direction < 0
+      ? [...pages].reverse().find(({ end }) => end <= editor.start)
+      : pages.find(({ start }) => start >= editor.end);
+    if (!target) return;
+    const documentOffset = direction < 0 ? target.end - 1 : target.start;
+    const generation = documentGeneration;
+    try {
+      await editor.drain();
+      const state = await editor.open(documentOffset);
+      if (generation !== documentGeneration || editor !== pagedEditor) return;
+      source.value = state.text;
+      source.setSelectionRange(state.selectionStart, state.selectionEnd);
+      sourceRevision += 1;
+      visualSectionIndex = null;
+      visualScope = largeVisualScope({
+        start: { sourceOffset: documentOffset }, end: { sourceOffset: documentOffset },
+      });
+      previewSource = null;
+      updatePreview();
+      editingSurface = source;
+      positionInEditor(null);
+      const position = readerPosition;
+      editingSurface = preview;
+      restoreReaderPosition(position);
+      updateCursor();
+      updateTools();
+    } catch {
+      // Leave the current preview and source window usable if the range cannot be read.
+    }
   }
 
   previousSection.addEventListener('click', () => moveVisualSection(-1));
@@ -1184,22 +1627,18 @@
       end = sourceOffsetForLargeReaderEndpoint(position.end || position.start, output);
     }
     if (start === null) {
-      const sections = [...output.children].filter((node) => Number.isFinite(Number(node.dataset.sourceStart))
-        && Number.isFinite(Number(node.dataset.sourceEnd)));
+      const sections = syncLargeReaderSectionIndex(output);
       const viewportTop = reader.getBoundingClientRect().top + 80;
-      let visible = sections[0];
-      for (const section of sections) {
-        if (section.getBoundingClientRect().top > viewportTop) break;
-        visible = section;
-      }
-      start = Number(visible?.dataset.sourceStart) || 0;
+      const visible = largeReaderSectionAtViewport(output, viewportTop);
+      start = Number(visible?.start) || 0;
       end = start;
     } else {
       start = sourceOffsetForLargeReaderEndpoint(position.start || position, output);
       end = sourceOffsetForLargeReaderEndpoint(position.end || position, output);
     }
-    const low = Math.min(start, end);
-    const high = Math.max(start, end);
+    const pageBase = pagedStoreMode && pagedEditor ? pagedEditor.start : 0;
+    const low = Math.max(0, Math.min(source.value.length, Math.min(start, end) - pageBase));
+    const high = Math.max(low, Math.min(source.value.length, Math.max(start, end) - pageBase));
     const sections = largeVisualSections();
     let first = sections.findIndex(({ start, end }) => low === high
       ? low >= start && low < end
@@ -1209,21 +1648,163 @@
     if (first < 0) return { start: Math.max(0, low), end: Math.min(source.value.length, high) };
     let last = first;
     while (last + 1 < sections.length && high > sections[last].end) last += 1;
-    return { start: sections[first].start, end: sections[last].end };
+    const scope = { start: sections[first].start, end: sections[last].end };
+    return boundedVisualScope(scope, low, high);
+  }
+
+  function boundedVisualScope(scope, low, high) {
+    if (scope.end - scope.start <= visualSourceLimit || high - low > visualSourceLimit) return scope;
+    if (scope.end - scope.start > visualSourceLimit * 8) return scope;
+    const markdown = source.value;
+    const parseEnd = Math.min(markdown.length, scope.end + visualSourceLimit);
+    const parsed = window.markdownVisionReader.renderBlockFragments(
+      markdown.slice(scope.start, parseEnd), referencesForVisualSource(markdown));
+    const blocks = parsed.filter(({ end, start }) => end > start);
+    if (!blocks.length) return scope;
+    let first = blocks.findIndex(({ start, end }) => low === high
+      ? low >= scope.start + start && low < scope.start + end
+      : high > scope.start + start && low < scope.start + end);
+    if (first < 0) first = blocks.findIndex(({ start }) => scope.start + start >= low);
+    if (first < 0) first = blocks.length - 1;
+    let last = first;
+    while (last + 1 < blocks.length && high > scope.start + blocks[last].end) last += 1;
+    let start = scope.start + blocks[first].start;
+    let end = scope.start + blocks[last].end;
+    if (end - start > visualSourceLimit) return scope;
+    const center = (low + high) / 2;
+    while (true) {
+      const previous = first > 0 ? scope.start + blocks[first - 1].start : null;
+      const following = last + 1 < blocks.length ? scope.start + blocks[last + 1].end : null;
+      const canAddPrevious = previous !== null && end - previous <= visualSourceLimit;
+      const canAddFollowing = following !== null && following - start <= visualSourceLimit;
+      if (!canAddPrevious && !canAddFollowing) break;
+      const previousCenter = canAddPrevious ? (previous + end) / 2 : Infinity;
+      const followingCenter = canAddFollowing ? (start + following) / 2 : Infinity;
+      if (Math.abs(previousCenter - center) <= Math.abs(followingCenter - center)) {
+        first -= 1;
+        start = previous;
+      } else {
+        last += 1;
+        end = following;
+      }
+    }
+    return start <= low && end >= high ? { start, end } : scope;
+  }
+
+  function resetLargeReaderSectionIndex(output = null) {
+    largeReaderSectionIndexRoot = output;
+    largeReaderSectionIndexChildCount = 0;
+    largeReaderSectionIndex = [];
+  }
+
+  function syncLargeReaderSectionIndex(output = $('#markdownOutput'), forceRebuild = false) {
+    if (forceRebuild || largeReaderSectionIndexRoot !== output
+        || output.children.length < largeReaderSectionIndexChildCount) {
+      resetLargeReaderSectionIndex(output);
+    } else if (largeReaderSectionIndex.length) {
+      const first = largeReaderSectionIndex[0];
+      const last = largeReaderSectionIndex.at(-1);
+      if (output.children[first.index] !== first.node || output.children[last.index] !== last.node) {
+        resetLargeReaderSectionIndex(output);
+      }
+    }
+
+    for (let index = largeReaderSectionIndexChildCount; index < output.children.length; index += 1) {
+      const node = output.children[index];
+      const start = Number(node.dataset.sourceStart);
+      const end = Number(node.dataset.sourceEnd);
+      if (Number.isFinite(start) && Number.isFinite(end) && start >= 0 && end >= start) {
+        largeReaderSectionIndex.push({ node, index, start, end });
+      }
+    }
+    largeReaderSectionIndexChildCount = output.children.length;
+
+    // Oversized code grows in place; refresh the final range without rescanning
+    // the preceding reader pages on every emitted code chunk.
+    const last = largeReaderSectionIndex.at(-1);
+    if (last && last.node === output.lastElementChild) {
+      const start = Number(last.node.dataset.sourceStart);
+      const end = Number(last.node.dataset.sourceEnd);
+      if (Number.isFinite(start) && Number.isFinite(end) && start >= 0 && end >= start) {
+        last.start = start;
+        last.end = end;
+      }
+    }
+    return largeReaderSectionIndex;
+  }
+
+  function largeReaderSectionAtViewport(output, viewportTop) {
+    const sections = syncLargeReaderSectionIndex(output);
+    let low = 0;
+    let high = sections.length;
+    while (low < high) {
+      const middle = (low + high) >>> 1;
+      if (sections[middle].node.getBoundingClientRect().top <= viewportTop) low = middle + 1;
+      else high = middle;
+    }
+    return sections[Math.max(0, low - 1)] || sections[0] || null;
+  }
+
+  function streamedCodeOffsetAtViewport(section, viewportTop) {
+    const code = section?.node.querySelector(':scope > pre > code.large-code-streamed');
+    const segments = code?.children;
+    if (!segments?.length) return null;
+    let low = 0;
+    let high = segments.length;
+    while (low < high) {
+      const middle = (low + high) >>> 1;
+      if (segments[middle].getBoundingClientRect().bottom < viewportTop) low = middle + 1;
+      else high = middle;
+    }
+    const segment = segments[Math.min(low, segments.length - 1)];
+    const bounds = segment.getBoundingClientRect();
+    const sourceStart = Number(segment.dataset.sourceStart);
+    if (!Number.isFinite(sourceStart)) return null;
+    if (viewportTop < bounds.top) return sourceStart;
+    const text = segment.firstChild?.data ?? segment.textContent;
+    const lineHeight = Number.parseFloat(getComputedStyle(code.closest('pre')).lineHeight) || 28;
+    const targetLine = Math.max(0, Math.floor((viewportTop - bounds.top) / lineHeight));
+    let lineStart = 0;
+    for (let line = 0; line < targetLine; line += 1) {
+      const newline = text.indexOf('\n', lineStart);
+      if (newline < 0) break;
+      lineStart = newline + 1;
+    }
+    return sourceStart + lineStart;
   }
 
   function largeReaderViewportOffset() {
     const output = $('#markdownOutput');
-    const sections = [...output.children].filter((node) => Number.isFinite(Number(node.dataset.sourceStart))
-      && Number.isFinite(Number(node.dataset.sourceEnd)));
+    const sections = syncLargeReaderSectionIndex(output);
     if (!sections.length) return 0;
     const viewportTop = reader.getBoundingClientRect().top + 80;
-    let visible = sections[0];
-    for (const section of sections) {
-      if (section.getBoundingClientRect().top > viewportTop) break;
-      visible = section;
+    const visible = largeReaderSectionAtViewport(output, viewportTop)?.node || sections[0].node;
+    const codeOffset = streamedCodeOffsetAtViewport({ node: visible }, viewportTop);
+    if (Number.isSafeInteger(codeOffset)) return codeOffset;
+    const mappedBlocks = [...visible.querySelectorAll('[data-md-start][data-md-end]')].filter((node) => {
+      const parent = node.parentElement?.closest('[data-md-start][data-md-end]');
+      return !parent || !visible.contains(parent);
+    });
+    let left = 0;
+    let right = mappedBlocks.length - 1;
+    let before = null;
+    let after = null;
+    while (left <= right) {
+      const middle = (left + right) >>> 1;
+      const node = mappedBlocks[middle];
+      const bounds = node.getBoundingClientRect();
+      if (bounds.top <= viewportTop && bounds.bottom >= viewportTop) return Number(node.dataset.mdStart) || 0;
+      if (bounds.top > viewportTop) {
+        after = { node, top: bounds.top };
+        right = middle - 1;
+      } else {
+        before = { node, bottom: bounds.bottom };
+        left = middle + 1;
+      }
     }
-    return Number(visible.dataset.sourceStart) || 0;
+    const nearest = !before ? after?.node : !after ? before.node
+      : viewportTop - before.bottom <= after.top - viewportTop ? before.node : after.node;
+    return Number(nearest?.dataset.mdStart) || Number(visible.dataset.sourceStart) || 0;
   }
 
   function normalizedOffsetMap(raw) {
@@ -1239,38 +1820,45 @@
   }
 
   function largeVisualEndpointForSourceOffset(offset, preferEnd = false) {
-    let selected = null;
-    for (const [id, block] of visualBlocks) {
-      const range = visualRanges.get(id) || { start: block.start, end: block.end };
-      if (offset >= range.start && offset <= range.end) { selected = { id, block, range }; break; }
-    }
+    const pageBase = pagedStoreMode && pagedEditor ? pagedEditor.start : 0;
+    offset = Math.max(0, Math.min(source.value.length, offset - pageBase));
+    const entries = [...visualBlocks].map(([id, block]) => ({
+      id, block, range: visualRanges.get(id) || { start: block.start, end: block.end },
+    }));
+    const containing = entries.filter(({ range }) => offset >= range.start && offset <= range.end);
+    const selected = containing.find(({ range }) => preferEnd ? offset === range.end : offset === range.start)
+      || containing.find(({ range }) => offset > range.start && offset < range.end)
+      || containing[0] || null;
     if (!selected) {
-      const entries = [...visualBlocks];
-      selected = entries.reduce((best, [id, block]) => !best
-        || Math.abs(offset - (visualRanges.get(id)?.start ?? block.start))
-          < Math.abs(offset - (best.range?.start ?? best.block.start))
-        ? { id, block, range: visualRanges.get(id) || { start: block.start, end: block.end } } : best, null);
+      const nearest = entries.reduce((best, entry) => !best
+        || Math.abs(offset - entry.range.start) < Math.abs(offset - best.range.start) ? entry : best, null);
+      if (nearest) return { blockIndex: Number(nearest.id), within: 0,
+        nodeText: '', nodeOffset: 0, sourceOffset: offset, preferEnd };
     }
     if (!selected) return null;
     const { id, block, range } = selected;
     const node = block.locked ? block.node.firstElementChild : block.node;
     if (!node) return null;
     const textLength = visibleTextLength(node);
+    if (preferEnd && offset === range.end) return { blockIndex: Number(id), within: textLength,
+      nodeText: '', nodeOffset: 0, sourceOffset: offset, preferEnd };
+    if (!preferEnd && offset === range.start) return { blockIndex: Number(id), within: 0,
+      nodeText: '', nodeOffset: 0, sourceOffset: offset, preferEnd };
     const sourceLength = Math.max(1, range.end - range.start);
     const target = Math.max(0, Math.min(textLength, (offset - range.start) / sourceLength * textLength));
-    const word = wordNear(source.value, offset);
+    const word = wordNear(source.value, offset, 1);
     const found = word ? visibleOccurrenceOffset(node, word.text, target) : -1;
     return { blockIndex: Number(id), within: found >= 0 ? found + word.within : target,
       nodeText: '', nodeOffset: 0, sourceOffset: offset, preferEnd };
   }
 
-  function managedImageReferences() {
+  function managedImageReferences(sourceText = source.value) {
     // Save As should carry images reachable through visual undo and redo too.
     const references = [];
     const seen = new Set();
     const pathPattern = /assets\/(mv-[\da-f]{8}-[\da-f]{4}-[\da-f]{4}-[\da-f]{4}-[\da-f]{12}\.(?:png|jpg|gif|webp|bmp))/gi;
     const history = [...visualUndo].reverse().concat([...visualRedo].reverse());
-    for (const text of [source.value, ...history.flatMap(({ before, after }) => [before.markdown, after.markdown])]) {
+    for (const text of [sourceText, ...history.flatMap(({ before, after }) => [before.markdown, after.markdown])]) {
       for (const match of text.matchAll(pathPattern)) {
         if (seen.has(match[1])) continue;
         seen.add(match[1]);
@@ -1281,9 +1869,193 @@
     return references;
   }
 
+  async function savePagedStoreAs() {
+    const editor = pagedEditor;
+    const store = editor?.store;
+    if (!editor || !store || pagedInputError) return;
+    const generation = documentGeneration;
+    const revision = store.revision;
+    saveError.hidden = true;
+    pictureErrorVisible = false;
+    saving = true;
+    pagedSavePhase = 'saving';
+    pagedSavePercent = 0;
+    source.readOnly = true;
+    const oldPreviewEditable = preview.contentEditable;
+    if (editingSurface === preview) preview.contentEditable = 'false';
+    updateDirty();
+    updateTools();
+    const chunks = [];
+    try {
+      await editor.drain();
+      let copiedChars = 0;
+      let lastPercent = -1;
+      for await (const text of store.iterateTextRanges({ revision, chunkChars: 64 * 1024 })) {
+        if (generation !== documentGeneration || store.revision !== revision) {
+          throw new Error('The document changed while preparing Save As.');
+        }
+        chunks.push(text);
+        copiedChars += text.length;
+        const percent = store.length ? Math.floor(copiedChars * 100 / store.length) : 100;
+        if (percent !== lastPercent) {
+          lastPercent = percent;
+          pagedSavePercent = percent;
+          updateDirty();
+        }
+      }
+      const snapshot = chunks.join('');
+      chunks.length = 0;
+      if (snapshot.length !== store.length || store.revision !== revision) {
+        throw new Error('The document changed while preparing Save As.');
+      }
+      const imageReferences = managedImageReferences(snapshot);
+      const result = await window.desktop.saveMarkdownFile(documentId, snapshot, true, imageReferences);
+      if (generation !== documentGeneration || result?.status === 'canceled') return;
+      if (result?.status !== 'saved') {
+        const explanation = interfaceText('Could not save the draft. Your edits are still open.');
+        const detail = result?.message ? window.markdownVisionReader.localizedNativeError(result.message) : '';
+        saveError.textContent = detail && detail !== result.message ? detail : explanation;
+        saveError.hidden = false;
+        return;
+      }
+
+      const anchor = editor.selectionAnchor;
+      const focus = editor.selectionFocus;
+      const direction = editor.selectionDirection;
+      saving = false;
+      pagedSavePhase = '';
+      pagedSavePercent = null;
+      source.readOnly = false;
+      const rendered = window.markdownVisionReader.showDocument(snapshot, result.name || fileName,
+        result.documentId, result.imageBase || '');
+      if (active) {
+        source.setSelectionRange(Math.min(snapshot.length, anchor), Math.min(snapshot.length, focus), direction);
+        previewSource = null;
+        updatePreview(false);
+      }
+      saved = true;
+      updateDirty();
+      updateTools();
+      await rendered;
+      if (documentId === result.documentId) {
+        saved = true;
+        updateDirty();
+      }
+    } catch {
+      if (generation === documentGeneration) {
+        saveError.textContent = interfaceText('Could not save the draft. Your edits are still open.');
+        saveError.hidden = false;
+      }
+    } finally {
+      chunks.length = 0;
+      if (generation === documentGeneration) {
+        saving = false;
+        pagedSavePhase = '';
+        pagedSavePercent = null;
+        source.readOnly = false;
+        preview.contentEditable = oldPreviewEditable;
+        updateDirty();
+        updateTools();
+      }
+      window.__markdownVisionProcessOpenQueue?.();
+    }
+  }
+
   async function saveDraft(saveAs = false) {
     if (window.markdownVisionReader.isOpeningDocument()) return;
-    if (!active || saving || pictureBusy || (!saveAs && !dirty && documentId) || !window.desktop?.saveMarkdownFile) return;
+    if (!active || saving || pictureBusy || (!saveAs && !dirty && documentId) || !canSaveCurrentDocument()) return;
+    if (pagedStoreMode) {
+      if (saveAs) {
+        await savePagedStoreAs();
+        return;
+      }
+      if (!pagedEditor || !documentId || pagedInputError) return;
+      const generation = documentGeneration;
+      const store = pagedEditor.store;
+      if (!window.desktop.beginSave || !window.desktop.writeSaveChunk
+          || !window.desktop.commitSave || !window.desktop.cancelSave) {
+        saveError.textContent = interfaceText('Could not save the draft. Your edits are still open.');
+        saveError.hidden = false;
+        return;
+      }
+      saveError.hidden = true;
+      saving = true;
+      pagedSavePhase = 'saving';
+      pagedSavePercent = 0;
+      source.readOnly = true;
+      updateDirty();
+      updateTools();
+      let committed = false;
+      let replacement = null;
+      try {
+        await pagedEditor.drain();
+        let lastSavePercent = -1;
+        const result = await store.saveRevision(window.desktop, { documentId, onProgress: ({ writtenChars, totalChars }) => {
+          const percent = totalChars ? Math.min(100, Math.floor(writtenChars * 100 / totalChars)) : 100;
+          if (percent === lastSavePercent) return;
+          lastSavePercent = percent;
+          pagedSavePercent = percent;
+          updateDirty();
+        } });
+        if (generation !== documentGeneration || result.result?.status !== 'saved') return;
+        committed = true;
+        pagedSavePhase = 'reopening';
+        pagedSavePercent = 0;
+        updateDirty();
+        let lastIndexPercent = -1;
+        replacement = result.result.fileSession
+          ? await window.markdownVisionReader.openSavedDocumentStore(result.result.fileSession, documentId, {
+            onProgress: ({ loadedBytes, totalBytes }) => {
+              const percent = totalBytes ? Math.min(100, Math.floor(loadedBytes * 100 / totalBytes)) : 100;
+              if (percent === lastIndexPercent) return;
+              lastIndexPercent = percent;
+              pagedSavePercent = percent;
+              updateDirty();
+            },
+          })
+          : null;
+        if (!replacement) {
+          pagedSavedRevision = store.revision;
+          pagedRebindRequired = true;
+          saved = true;
+          source.readOnly = true;
+          saveError.textContent = `${interfaceText('Saved')} — ${interfaceText('Could not open document')}`;
+          saveError.hidden = false;
+          return;
+        }
+        await pagedEditor.rebind(replacement);
+        if (!window.markdownVisionReader.replaceCurrentDocumentStore(documentId, replacement)) {
+          await replacement.dispose();
+          throw new Error('The open document changed while saving.');
+        }
+        pagedSavedRevision = replacement.revision;
+        pagedRebindRequired = false;
+        saved = true;
+      } catch (error) {
+        if (generation === documentGeneration) {
+          if (committed) {
+            pagedSavedRevision = store.revision;
+            pagedRebindRequired = true;
+            saved = true;
+            source.readOnly = true;
+            saveError.textContent = `${interfaceText('Saved')} — ${interfaceText('Could not open document')}`;
+            if (replacement && replacement !== pagedEditor?.store) await replacement.dispose();
+          } else saveError.textContent = interfaceText('Could not save the draft. Your edits are still open.');
+          saveError.hidden = false;
+        }
+      } finally {
+        if (generation === documentGeneration) {
+          saving = false;
+          pagedSavePhase = '';
+          pagedSavePercent = null;
+          source.readOnly = pagedRebindRequired;
+          updateDirty();
+          updateTools();
+        }
+        window.__markdownVisionProcessOpenQueue?.();
+      }
+      return;
+    }
     const snapshot = source.value;
     const generation = documentGeneration;
     const imageReferences = saveAs || !documentId ? managedImageReferences() : [];
@@ -1349,6 +2121,14 @@
         .some((match) => referenceLabels.has(match[1].trim().toLowerCase())));
   }
 
+  function snapshotVisualHtml() {
+    return [...preview.children].map((node) => {
+      const id = node.dataset.visualBlock;
+      const block = id === undefined ? null : visualBlocks.get(id);
+      return block && !visualDirtyBlocks.has(id) ? block.html : node.outerHTML;
+    }).join('');
+  }
+
   function updatePreview(resetHistory = true) {
     clearTimeout(previewTimer);
     if (!active || panes.dataset.view === 'source' || source.value === previewSource) return;
@@ -1357,7 +2137,7 @@
     previewSource = source.value;
     let scoped = isLargeMarkdownDocument();
     let scope = scoped ? (visualScope || largeVisualScope(readerPosition)) : { start: 0, end: previewSource.length };
-    if (scoped && previewSource.length <= 1_000_000 && scope.end - scope.start > 120_000) {
+    if (scoped && previewSource.length <= 1_000_000 && scope.end - scope.start > visualSourceLimit) {
       // A dense document may use the worker for reading while remaining eligible
       // for normal Visual editing when one indivisible block fills the section.
       scoped = false;
@@ -1378,15 +2158,20 @@
       return;
     }
     const renderSource = scoped ? previewSource.slice(scope.start, scope.end) : previewSource;
-    if (scoped && renderSource.length > 120_000) {
+    if (scoped && renderSource.length > visualSourceLimit) {
       editorStats.textContent = interfaceText('Markdown source');
       selectView('source', source);
       return;
     }
+    preview.dataset.visualSourceStart = String(scope.start);
+    preview.dataset.visualSourceEnd = String(scope.end);
+    preview.dataset.visualSourceLength = String(renderSource.length);
     const draft = document.createDocumentFragment();
     visualBlocks = new Map();
     visualRanges = new Map();
     visualCodeOrigins = new Map();
+    visualDirtyBlocks.clear();
+    visualDomDirty = false;
     const normalizedSource = renderSource.replace(/\r\n?/g, '\n');
     const normalizedOffsets = normalizedOffsetMap(renderSource);
     const documentReferences = scoped ? referencesForVisualSource(previewSource) : null;
@@ -1411,7 +2196,7 @@
       const nestedList = (block.kind === 'list' && (indented || hasIndentedChild)) || continuation;
       const inlineMarkup = block.kind !== 'code' && needsMarkdown(block.source, referenceLabels, block.kind === 'table');
       const locked = ['html', 'complex', 'indented-code', 'footnotes', 'definitions'].includes(block.kind)
-        || (block.kind === 'code' && (window.markdownVisionReader.readCodeFence(block.source.split('\n')[0])?.[2].trim()
+        || (block.kind === 'code' && (window.markdownVisionReader.readCodeFence(firstLine(block.source))?.[2].trim()
           || !closedCodeBlock(block.source)?.closer))
         || inlineMarkup
         || (!['code', 'indented-code'].includes(block.kind)
@@ -1476,7 +2261,7 @@
       }
       if ((['code', 'indented-code'].includes(block.kind) && rendered?.querySelector('.visual-code-editor'))
           || (block.kind === 'complex' && /^H[12]$/.test(rendered?.tagName || '')
-            && rendered.querySelector('[data-editable-list-link]') && rendered.textContent === block.source.split('\n')[0])) {
+            && rendered.querySelector('[data-editable-list-link]') && rendered.textContent === firstLine(block.source))) {
         node.querySelector('.visual-block-actions [data-visual-edit="source"]')?.remove();
         const actions = node.querySelector('.visual-block-actions');
         if (actions && !actions.children.length) actions.remove();
@@ -1499,13 +2284,13 @@
     }
     window.markdownVisionReader.containWideTables(draft);
     window.markdownVisionReader.addCodeCopyButtons(draft);
+    if (preview.contentEditable !== 'true') preview.contentEditable = 'true';
+    if (preview.tabIndex !== 0) preview.tabIndex = 0;
     preview.replaceChildren(draft);
     window.markdownVisionReader.syncPictureSourcesToTheme(preview);
     for (const block of visualBlocks.values()) block.html = block.node.outerHTML;
-    preview.contentEditable = 'true';
-    preview.tabIndex = 0;
-    visualBaseline = { html: preview.innerHTML, start: scope.start, markdown: renderSource };
-    lastVisualHtml = visualBaseline.html;
+    lastVisualHtml = snapshotVisualHtml();
+    visualBaseline = { html: lastVisualHtml, start: scope.start, markdown: renderSource };
     if (resetHistory && previewSource !== visualHistorySource) clearVisualHistory();
     visualInput = null;
     lastTyping = null;
@@ -1537,6 +2322,44 @@
       start = line.end + 1;
       return line;
     });
+  }
+
+  function nonOverlappingCandidates(candidates, getGroup = () => null) {
+    if (candidates.length < 2) return candidates;
+    const groups = new Map();
+    for (let index = 0; index < candidates.length; index += 1) {
+      const candidate = candidates[index];
+      const key = getGroup(candidate);
+      if (!groups.has(key)) groups.set(key, []);
+      groups.get(key).push({ candidate, index });
+    }
+    const accepted = new Set();
+    for (const entries of groups.values()) {
+      entries.sort((left, right) => left.candidate.start - right.candidate.start
+        || left.candidate.end - right.candidate.end || left.index - right.index);
+      let overlapGroup = [];
+      let overlapEnd = -1;
+      const acceptGroup = () => {
+        if (overlapGroup.length === 1) accepted.add(overlapGroup[0].index);
+        overlapGroup = [];
+        overlapEnd = -1;
+      };
+      for (const entry of entries) {
+        if (overlapGroup.length && entry.candidate.start >= overlapEnd) acceptGroup();
+        overlapGroup.push(entry);
+        overlapEnd = Math.max(overlapEnd, entry.candidate.end);
+      }
+      acceptGroup();
+    }
+    return candidates.filter((_candidate, index) => accepted.has(index));
+  }
+
+  function countLines(text, limit = Number.MAX_SAFE_INTEGER) {
+    const maxLines = Number.isSafeInteger(limit) && limit > 0 ? limit : Number.MAX_SAFE_INTEGER;
+    let count = 1;
+    let offset = -1;
+    while (count < maxLines && (offset = text.indexOf('\n', offset + 1)) >= 0) count += 1;
+    return count;
   }
 
   function editableTable(markdown, prefix = '') {
@@ -1836,9 +2659,14 @@
             if (at >= 0 && line.text.indexOf(needle, at + 1) === -1)
               candidates.push({ node: child.firstChild, start: line.start + at + 1, end: line.start + at + 1 + value.length, text: value });
           } else if (child.tagName === 'CODE' && !value.includes('\x60')) {
-            const match = [...line.text.matchAll(/(\x60+)([^\x60\n]+)\1/g)].filter((entry) => entry[2] === value);
-            if (match.length === 1) candidates.push({ node: child.firstChild, start: line.start + match[0].index,
-              end: line.start + match[0].index + match[0][0].length, text: value, codeSpan: match[0][1] });
+            let match = null;
+            for (const candidate of line.text.matchAll(/(\x60+)([^\x60\n]+)\1/g)) {
+              if (candidate[2] !== value) continue;
+              if (match) { match = null; break; }
+              match = candidate;
+            }
+            if (match) candidates.push({ node: child.firstChild, start: line.start + match.index,
+              end: line.start + match.index + match[0].length, text: value, codeSpan: match[1] });
           }
         }
       }
@@ -1869,14 +2697,19 @@
   }
 
   function configureComplexListText(block, rendered) {
-    const candidates = blockLines(block.source).flatMap((line) => {
-      const item = window.markdownVisionReader.readListItem(line.text);
-      const quote = !item && line.text.match(/^[ \t]*(?:>[ \t]?)+/);
-      const offset = item ? item.bodyStart : quote ? quote[0].length : (line.text.match(/^[ \t]*/)?.[0].length || 0);
-      const text = line.text.slice(offset).trimEnd();
+    const candidates = [];
+    const textCounts = new Map();
+    forEachBlockLine(block.source, (lineText, lineIndex, lineStart) => {
+      const item = window.markdownVisionReader.readListItem(lineText);
+      const quote = !item && lineText.match(/^[ \t]*(?:>[ \t]?)+/);
+      const offset = item ? item.bodyStart : quote ? quote[0].length : (lineText.match(/^[ \t]*/)?.[0].length || 0);
+      const text = lineText.slice(offset).trimEnd();
       if (text.length < 8 || !text.trim() || /[\\\x60*_[\]<>!&#~]/.test(text)
-          || /^(?:[-+][ \t]|\d+[.)][ \t]|#{1,6}[ \t]|={3,}|-{3,})/.test(text)) return [];
-      return [{ start: line.start + offset, end: line.start + offset + text.length, text, listPlain: true }];
+          || /^(?:[-+][ \t]|\d+[.)][ \t]|#{1,6}[ \t]|={3,}|-{3,})/.test(text)) return;
+      const candidate = { start: lineStart + offset, end: lineStart + offset + text.length, text, listPlain: true,
+        lineIndex, taskItem: Boolean(item?.task && lineStart + item.bodyStart === lineStart + offset) };
+      candidates.push(candidate);
+      textCounts.set(text, (textCounts.get(text) || 0) + 1);
     });
     const nodes = [];
     const walker = document.createTreeWalker(rendered, NodeFilter.SHOW_TEXT);
@@ -1887,8 +2720,9 @@
     }
     const matches = [];
     for (const candidate of candidates) {
-      if (candidates.filter((other) => other.text === candidate.text).length !== 1) continue;
-      const occurrences = [];
+      if (textCounts.get(candidate.text) !== 1) continue;
+      let occurrence = null;
+      let ambiguous = false;
       for (const node of nodes) {
         let at = node.data.indexOf(candidate.text);
         while (at !== -1) {
@@ -1896,20 +2730,22 @@
           const after = node.data[at + candidate.text.length] || '';
           if (!(/[\p{L}\p{N}]/u.test(before) && /[\p{L}\p{N}]/u.test(candidate.text[0]))
               && !(/[\p{L}\p{N}]/u.test(after) && /[\p{L}\p{N}]/u.test(candidate.text.at(-1)))) {
-            occurrences.push({ node, at });
+            if (occurrence) { ambiguous = true; break; }
+            occurrence = { node, at };
           }
           at = node.data.indexOf(candidate.text, at + 1);
         }
+        if (ambiguous) break;
       }
-      if (occurrences.length === 1) matches.push({ ...candidate, ...occurrences[0] });
+      if (occurrence && !ambiguous) matches.push({ ...candidate, ...occurrence });
     }
     matches.sort((left, right) => left.start - right.start);
-    const safe = matches.filter((match, index) => !matches.some((other, otherIndex) => otherIndex !== index
-      && other.node === match.node && other.at < match.at + match.text.length && match.at < other.at + other.text.length));
+    const safe = nonOverlappingCandidates(matches, (match) => match.node);
     if (!safe.length) return;
     block.editableLinkLabels = safe.map(({ node, at, ...label }, index) => ({ ...label, index }));
-    for (const match of [...safe].sort((left, right) => right.at - left.at)) {
-      const index = safe.indexOf(match);
+    const fields = new Array(safe.length);
+    const insertionOrder = safe.map((match, index) => ({ match, index })).sort((left, right) => right.match.at - left.match.at);
+    for (const { match, index } of insertionOrder) {
       const content = match.node.splitText(match.at);
       content.splitText(match.text.length);
       const field = document.createElement('span');
@@ -1920,14 +2756,13 @@
       field.setAttribute('role', 'textbox');
       field.spellcheck = true;
       content.replaceWith(field);
+      fields[index] = field;
     }
-    const lines = blockLines(block.source);
-    for (const match of safe) {
-      const lineIndex = lines.findIndex((line) => line.start <= match.start && match.start <= line.start + line.text.length);
-      const line = lines[lineIndex];
-      const item = line && window.markdownVisionReader.readListItem(line.text);
-      if (!item?.task || line.start + item.bodyStart !== match.start) continue;
-      const field = block.node.querySelector('[data-editable-list-link="' + safe.indexOf(match) + '"]');
+    for (let index = 0; index < safe.length; index += 1) {
+      const match = safe[index];
+      if (!match.taskItem) continue;
+      const lineIndex = match.lineIndex;
+      const field = fields[index];
       const listItem = field?.closest('li');
       const checkbox = listItem?.querySelector(':scope > input[type="checkbox"], :scope > p > input[type="checkbox"]');
       if (!checkbox) continue;
@@ -1967,8 +2802,7 @@
         }
       }
     }
-    return candidates.filter((candidate, index) => !candidates.some((other, otherIndex) => otherIndex !== index
-      && other.start < candidate.end && candidate.start < other.end));
+    return nonOverlappingCandidates(candidates);
   }
 
   function mappedInlineCandidates(block, rendered) {
@@ -1982,10 +2816,13 @@
       if (!parent || parent.closest('script,style,button,[data-editable-list-link]')) continue;
       if (parent.tagName === 'CODE' && !parent.closest('pre')) {
         const text = node.data;
-        const spans = [...block.source.matchAll(/(?<!\x60)(\x60+)(?!\x60)(.+?)(?<!\x60)\1(?!\x60)/g)]
-          .filter((match) => (tableText ? match[2].replace(/\\\|/g, '|') : match[2]) === text);
-        if (spans.length === 1 && text.trim() === text && text) {
-          const span = spans[0];
+        let span = null;
+        for (const candidate of block.source.matchAll(/(?<!\x60)(\x60+)(?!\x60)(.+?)(?<!\x60)\1(?!\x60)/g)) {
+          if ((tableText ? candidate[2].replace(/\\\|/g, '|') : candidate[2]) !== text) continue;
+          if (span) { span = null; break; }
+          span = candidate;
+        }
+        if (span && text.trim() === text && text) {
           candidates.push({ node, offset: 0, start: span.index, end: span.index + span[0].length,
             traceAt: span.index + span[1].length + span[2].length, traceWidth: text.length,
             text, tableText, codeSpan: span[1], fieldLabel: tableText ? 'Edit code in table cell' : 'Edit text' });
@@ -2021,8 +2858,7 @@
           fieldLabel: tableText ? 'Edit table cell text' : rawPre ? 'Edit preformatted text' : htmlText ? 'Edit disclosure title' : 'Edit text' });
       }
     }
-    return candidates.filter((candidate, index) => !candidates.some((other, otherIndex) => otherIndex !== index
-      && other.start < candidate.end && candidate.start < other.end));
+    return nonOverlappingCandidates(candidates);
   }
 
   function configureMappedInlineBlocks(mappedBlocks, documentSource) {
@@ -2331,6 +3167,227 @@
     return window.markdownVisionReader.caseInsensitivePositions(text, query);
   }
 
+  const virtualSearchThreshold = 1_000_000;
+  const virtualSearchWindow = 64 * 1024;
+  const virtualSearchCheckpointStride = 4096;
+  const virtualSearchDirectLimit = 32768;
+  const visualSourceLimit = 32 * 1024;
+  const supportsVirtualSearchView = (view) => view === 'source' || isSplit(view);
+
+  function visitSourceSearchWindow(text, query, from, visit, to = text.length) {
+    const overlap = Math.max(32, query.length * 4 + 16);
+    for (let coreStart = from; coreStart < to; coreStart += virtualSearchWindow) {
+      const coreEnd = Math.min(to, coreStart + virtualSearchWindow);
+      let windowStart = Math.max(0, coreStart - overlap);
+      let windowEnd = Math.min(text.length, coreEnd + overlap);
+      if (windowStart > 0 && /[\uDC00-\uDFFF]/.test(text[windowStart])) windowStart -= 1;
+      if (windowEnd < text.length && /[\uDC00-\uDFFF]/.test(text[windowEnd])) windowEnd += 1;
+      const page = text.slice(windowStart, windowEnd);
+      for (const hit of occurrences(page, query)) {
+        const start = windowStart + hit.start;
+        if (start < coreStart || start >= coreEnd) continue;
+        if (visit({ start, end: windowStart + hit.end }) === false) return false;
+      }
+    }
+    return true;
+  }
+
+  function buildVirtualSearchIndex(text, query, generation) {
+    const direct = [];
+    const checkpoints = [];
+    const linePages = [];
+    let count = 0;
+    let scanOffset = 0;
+    let line = 0;
+    let lineStart = 0;
+    let column = 0;
+    let closed = false;
+    let resolveResult;
+    let rejectResult;
+    const result = new Promise((resolve, reject) => { resolveResult = resolve; rejectResult = reject; });
+    let channel = null;
+    const cancel = () => {
+      if (closed) return;
+      closed = true;
+      channel?.port1.close();
+      channel?.port2.close();
+      resolveResult(null);
+    };
+    virtualSearchCancel = cancel;
+
+    const processPage = (start, end) => {
+      linePages.push({ start, line, lineStart, column });
+      const raw = text.slice(start, end);
+      let pageColumn = column;
+      for (let offset = 0; offset < raw.length; offset += 1) {
+        const character = raw[offset];
+        if (character === '\n') {
+          line += 1;
+          lineStart = start + offset + 1;
+          pageColumn = 0;
+        } else if (character === '\t') pageColumn += 2 - (pageColumn % 2);
+        else pageColumn += 1;
+      }
+      column = pageColumn;
+      visitSourceSearchWindow(text, query, start, ({ start: hitStart, end: hitEnd }) => {
+        if (hitStart < start) return true;
+        if (count < virtualSearchDirectLimit) direct.push({ start: hitStart, end: hitEnd });
+        if (count % virtualSearchCheckpointStride === 0) checkpoints.push({ index: count, offset: hitStart });
+        count += 1;
+        return true;
+      }, end);
+    };
+
+    const findPage = (offset) => {
+      let low = 0;
+      let high = linePages.length;
+      while (low + 1 < high) {
+        const middle = (low + high) >> 1;
+        if (linePages[middle].start <= offset) low = middle;
+        else high = middle;
+      }
+      return linePages[low] || { start: 0, line: 0, lineStart: 0, column: 0 };
+    };
+    const positionFor = (offset) => {
+      const page = findPage(offset);
+      let currentLine = page.line;
+      let currentColumn = page.column;
+      let currentLineStart = page.lineStart;
+      for (let index = page.start; index < offset; index += 1) {
+        const character = text[index];
+        if (character === '\n') {
+          currentLine += 1;
+          currentLineStart = index + 1;
+          currentColumn = 0;
+        } else if (character === '\t') currentColumn += 2 - (currentColumn % 2);
+        else currentColumn += 1;
+      }
+      return { line: currentLine, lineStart: currentLineStart, column: currentColumn };
+    };
+    const scanFromCheckpoint = (checkpoint, targetIndex) => {
+      if (!checkpoint) return null;
+      let seen = checkpoint.index;
+      let found = null;
+      visitSourceSearchWindow(text, query, checkpoint.offset, (hit) => {
+        if (seen === targetIndex) {
+          found = { ...hit, ...positionFor(hit.start) };
+          return false;
+        }
+        seen += 1;
+        return true;
+      });
+      return found;
+    };
+
+    const finish = () => {
+      if (closed) return;
+      closed = true;
+      channel?.port1.close();
+      channel?.port2.close();
+      const index = {
+        count,
+        find(target) {
+          if (!Number.isInteger(target) || target < 0 || target >= count) return null;
+          if (target < direct.length) return { ...direct[target], ...positionFor(direct[target].start) };
+          let low = 0;
+          let high = checkpoints.length;
+          while (low + 1 < high) {
+            const middle = (low + high) >> 1;
+            if (checkpoints[middle].index <= target) low = middle;
+            else high = middle;
+          }
+          return scanFromCheckpoint(checkpoints[low], target);
+        },
+        nearest(offset) {
+          if (!count) return -1;
+          if (count <= direct.length) {
+            let low = 0;
+            let high = direct.length;
+            while (low < high) {
+              const middle = (low + high) >> 1;
+              if (direct[middle].start < offset) low = middle + 1;
+              else high = middle;
+            }
+            if (low === 0) return 0;
+            if (low === direct.length) return direct.length - 1;
+            return offset - direct[low - 1].start <= direct[low].start - offset ? low - 1 : low;
+          }
+          let low = 0;
+          let high = checkpoints.length;
+          while (low + 1 < high) {
+            const middle = (low + high) >> 1;
+            if (checkpoints[middle].offset <= offset) low = middle;
+            else high = middle;
+          }
+          const indexBase = checkpoints[low]?.index ?? 0;
+          let previous = null;
+          let answer = Math.min(count - 1, indexBase);
+          let nextFound = false;
+          let seen = indexBase;
+          visitSourceSearchWindow(text, query, checkpoints[low]?.offset ?? 0, (hit) => {
+            if (hit.start < offset) {
+              previous = { index: seen, distance: offset - hit.start };
+              seen += 1;
+              return true;
+            }
+            const next = { index: seen, distance: hit.start - offset };
+            answer = previous && previous.distance <= next.distance ? previous.index : next.index;
+            nextFound = true;
+            return false;
+          });
+          if (!nextFound && previous) answer = previous.index;
+          return answer;
+        },
+      };
+      resolveResult(index);
+      if (virtualSearchCancel === cancel) virtualSearchCancel = null;
+    };
+    const scan = () => {
+      if (closed) return;
+      if (generation !== virtualSearchGeneration || source.value !== text || searchQuery !== query
+          || !supportsVirtualSearchView(panes.dataset.view)) {
+        cancel();
+        return;
+      }
+      try {
+        const deadline = performance.now() + 8;
+        do {
+          const end = Math.min(text.length, scanOffset + virtualSearchWindow);
+          processPage(scanOffset, end);
+          scanOffset = end;
+        } while (scanOffset < text.length && performance.now() < deadline);
+        if (scanOffset >= text.length) finish();
+        else if (channel) channel.port2.postMessage(null);
+        else setTimeout(scan, 0);
+      } catch (error) {
+        closed = true;
+        channel?.port1.close();
+        channel?.port2.close();
+        if (virtualSearchCancel === cancel) virtualSearchCancel = null;
+        rejectResult(error);
+      }
+    };
+    if (typeof MessageChannel === 'function') {
+      channel = new MessageChannel();
+      channel.port1.onmessage = scan;
+      channel.port2.postMessage(null);
+    } else setTimeout(scan, 0);
+    return result;
+  }
+
+  function clearVirtualSearch(restoreWrap = true) {
+    virtualSearchGeneration += 1;
+    virtualSearchCancel?.();
+    virtualSearchCancel = null;
+    virtualSearchIndex = null;
+    virtualSearchPending = null;
+    virtualSearchSelectedIndex = -1;
+    if (restoreWrap && virtualSearchOriginalWrap !== null) {
+      source.wrap = virtualSearchOriginalWrap;
+      virtualSearchOriginalWrap = null;
+    }
+  }
+
   function formattedSearchPositions(text, query) {
     let plain = '';
     const indices = [];
@@ -2486,6 +3543,7 @@
   }
 
   function measureSearchFields() {
+    if (virtualSearchIndex && supportsVirtualSearchView(searchView)) return new Map();
     const fields = new Map();
     const add = (mark, field, index) => {
       if (!fields.has(field)) fields.set(field, []);
@@ -2514,6 +3572,36 @@
   function paintSearchOverlay() {
     const marks = document.createDocumentFragment();
     const visualBounds = preview.getBoundingClientRect();
+    if (virtualSearchIndex && supportsVirtualSearchView(searchView) && searchMatches[0]?.source) {
+      const match = searchMatches[0].source;
+      const bounds = source.getBoundingClientRect();
+      const style = getComputedStyle(source);
+      const canvas = document.createElement('canvas');
+      const context = canvas.getContext('2d');
+      if (context) {
+        context.font = `${style.fontWeight} ${style.fontSize} ${style.fontFamily}`;
+        const characterWidth = context.measureText('M').width;
+        const lineHeight = parseFloat(style.lineHeight) || parseFloat(style.fontSize) * 1.65;
+        const left = bounds.left + parseFloat(style.paddingLeft || '0')
+          + match.column * characterWidth - source.scrollLeft;
+        const top = bounds.top + parseFloat(style.paddingTop || '0')
+          + match.line * lineHeight - source.scrollTop;
+        const right = left + Math.max(characterWidth, (match.end - match.start) * characterWidth);
+        const clippedLeft = Math.max(bounds.left, left);
+        const clippedTop = Math.max(bounds.top, top);
+        const clippedRight = Math.min(bounds.right, right);
+        const clippedBottom = Math.min(bounds.bottom, top + lineHeight);
+        if (clippedRight > clippedLeft && clippedBottom > clippedTop) {
+          const highlight = document.createElement('span');
+          highlight.className = 'is-active';
+          Object.assign(highlight.style, {
+            left: clippedLeft + 'px', top: clippedTop + 'px',
+            width: clippedRight - clippedLeft + 'px', height: clippedBottom - clippedTop + 'px'
+          });
+          marks.append(highlight);
+        }
+      }
+    }
     searchMatches.forEach(({ visual }, index) => {
       if (!visual?.range) return;
       for (const rect of visual.range.getClientRects()) {
@@ -2787,6 +3875,35 @@
   }
 
   function showEditorSearch(index, center) {
+    if (pagedStoreMode) {
+      void showPagedEditorSearch(index, center).catch((error) => {
+        if (String(error?.message || error).includes('superseded')) return;
+        document.dispatchEvent(new CustomEvent('markdownvision:editorsearchfailed', {
+          detail: { error: String(error?.message || error) }
+        }));
+      });
+      return;
+    }
+    if (virtualSearchIndex && supportsVirtualSearchView(searchView)) {
+      virtualSearchSelectedIndex = index;
+      const active = virtualSearchIndex.find(index);
+      searchMatches = active ? [{ source: active, order: active.start }] : [];
+      searchIndex = searchMatches.length ? 0 : -1;
+      searchFields = new Map();
+      if (center && active) {
+        const style = getComputedStyle(source);
+        const lineHeight = parseFloat(style.lineHeight) || parseFloat(style.fontSize) * 1.65;
+        const canvas = document.createElement('canvas');
+        const context = canvas.getContext('2d');
+        const characterWidth = context
+          ? context.measureText('M').width
+          : parseFloat(style.fontSize) * 0.6;
+        source.scrollTop = Math.max(0, active.line * lineHeight - source.clientHeight / 2);
+        source.scrollLeft = Math.max(0, active.column * characterWidth - source.clientWidth / 2);
+      }
+      paintSearchOverlay();
+      return;
+    }
     searchIndex = index;
     const activeMatch = searchMatches[index];
     if (center && activeMatch) {
@@ -2800,11 +3917,168 @@
     paintSearchOverlay();
   }
 
+  async function scanPagedSearch(store, revision, query, start, isCurrent, visit) {
+    const chunkChars = 64 * 1024;
+    // Case folding can expand a character in the query, so the source match
+    // can need more than query.length code units.
+    const carryLength = query.length * 4 + 8;
+    let carry = '';
+    let processed = start;
+    let nextMatchStart = start;
+    let lastYield = start;
+    for await (const chunk of store.iterateTextRanges({ revision, start, chunkChars })) {
+      if (!isCurrent()) return;
+      const previousEnd = processed;
+      const text = carry + chunk;
+      const base = previousEnd - carry.length;
+      for (const match of window.markdownVisionReader.caseInsensitivePositions(text, query)) {
+        const absoluteStart = base + match.start;
+        const absoluteEnd = base + match.end;
+        if (absoluteEnd <= previousEnd) continue;
+        nextMatchStart = absoluteEnd;
+        if (visit({ start: absoluteStart, end: absoluteEnd }) === false) return false;
+      }
+      processed += chunk.length;
+      // A replayed suffix must never start in a match already counted.
+      let carryStart = Math.max(nextMatchStart - base, text.length - carryLength);
+      if (carryStart > nextMatchStart - base && /[\uDC00-\uDFFF]/.test(text[carryStart])) carryStart -= 1;
+      carry = text.slice(carryStart);
+      if (processed - lastYield >= 4 * 1024 * 1024) {
+        lastYield = processed;
+        await new Promise((resolve) => setTimeout(resolve, 0));
+        if (!isCurrent()) return;
+      }
+    }
+    return true;
+  }
+
+  function findPagedEditorSearch(query, preserve) {
+    const store = pagedEditor?.store;
+    const normalizedQuery = query.trim();
+    const revision = store?.revision;
+    searchQuery = normalizedQuery;
+    searchDraft = source.value;
+    searchView = panes.dataset.view;
+    if (!store || !normalizedQuery || normalizedQuery.length > 32_000) {
+      pagedSearchGeneration += 1;
+      pagedSearchIndex = null;
+      pagedSearchPending = null;
+      return { count: 0, index: -1 };
+    }
+    if (pagedSearchIndex?.query === normalizedQuery && pagedSearchIndex.store === store
+        && pagedSearchIndex.revision === revision) {
+      return { count: pagedSearchIndex.count, index: preserve ? pagedSearchIndex.selected : pagedSearchIndex.count ? 0 : -1 };
+    }
+    if (pagedSearchPending?.query === normalizedQuery && pagedSearchPending.store === store
+        && pagedSearchPending.revision === revision) {
+      return { count: 0, index: -1, pending: true };
+    }
+    const generation = ++pagedSearchGeneration;
+    const state = { query: normalizedQuery, store, revision, checkpoints: [], count: 0, selected: -1 };
+    pagedSearchPending = state;
+    pagedSearchIndex = null;
+    const isCurrent = () => generation === pagedSearchGeneration
+      && pagedEditor?.store === store && store.revision === revision;
+    void scanPagedSearch(store, revision, normalizedQuery, 0, isCurrent, (match) => {
+      if (state.count % 4096 === 0) state.checkpoints.push({ index: state.count, offset: match.start });
+      state.count += 1;
+    }).then(() => {
+      if (!isCurrent()) return;
+      pagedSearchPending = null;
+      state.selected = state.count ? 0 : -1;
+      pagedSearchIndex = state;
+      searchDraft = source.value;
+      document.dispatchEvent(new CustomEvent('markdownvision:editorsearchready', {
+        detail: { count: state.count, index: state.selected }
+      }));
+    }).catch((error) => {
+      if (!isCurrent()) return;
+      pagedSearchPending = null;
+      document.dispatchEvent(new CustomEvent('markdownvision:editorsearchfailed', {
+        detail: { error: String(error?.message || error) }
+      }));
+    });
+    return { count: 0, index: -1, pending: true };
+  }
+
+  async function showPagedEditorSearch(index, center) {
+    const navigationGeneration = ++pagedSearchNavigationGeneration;
+    const state = pagedSearchIndex;
+    const editor = pagedEditor;
+    if (!state || !editor || state.store !== editor.store || state.revision !== editor.store.revision
+        || index < 0 || index >= state.count) return;
+    const isCurrent = () => navigationGeneration === pagedSearchNavigationGeneration && state === pagedSearchIndex
+      && editor === pagedEditor && editor.store === state.store && editor.store.revision === state.revision;
+    const checkpointIndex = Math.floor(index / 4096) * 4096;
+    const checkpoint = state.checkpoints[Math.floor(index / 4096)];
+    if (!checkpoint) return;
+    let found = null;
+    let occurrence = checkpointIndex;
+    try {
+      await scanPagedSearch(state.store, state.revision, state.query, checkpoint.offset, isCurrent, (match) => {
+        if (occurrence === index) { found = match; return false; }
+        occurrence += 1;
+      });
+    } catch (error) {
+      if (!isCurrent()) return;
+      throw error;
+    }
+    if (!isCurrent() || !found) return;
+    const changedWindow = found.start < editor.start || found.start >= editor.end;
+    let windowState;
+    try {
+      windowState = await editor.open(found.start);
+    } catch (error) {
+      if (!isCurrent() || String(error?.message || error).includes('superseded')) return;
+      throw error;
+    }
+    if (!isCurrent()) return;
+    source.value = windowState.text;
+    const localStart = found.start - editor.start;
+    const localEnd = found.end - editor.start;
+    source.setSelectionRange(localStart, localEnd);
+    const shouldCenter = center || changedWindow;
+    const view = panes.dataset.view;
+    if (view === 'source') source.focus({ preventScroll: !shouldCenter });
+    searchDraft = source.value;
+    const localMatches = occurrences(source.value, state.query).map((hit) => ({
+      source: { start: hit.start, end: hit.end }, order: editor.start + hit.start,
+    }));
+    state.selected = index;
+    if (view === 'source') {
+      searchMatches = localMatches;
+      searchIndex = Math.max(0, searchMatches.findIndex((match) => match.order === found.start));
+    } else {
+      visualScope = largeVisualScope({
+        start: { sourceOffset: found.start }, end: { sourceOffset: found.end },
+      });
+      previewSource = null;
+      updatePreview();
+      searchMatches = addVisualSearchMatches(state.query, localMatches);
+      searchIndex = Math.max(0, searchMatches.findIndex((match) => match.order === found.start));
+      editingSurface = preview;
+      restoreReaderPosition({
+        start: { sourceOffset: found.start }, end: { sourceOffset: found.end },
+      });
+      if (shouldCenter && searchMatches[searchIndex]?.visual?.range) centerVisualMatch(searchMatches[searchIndex].visual.range);
+    }
+    if (view === 'source' && shouldCenter) centerFieldMatch(source, { start: localStart, end: localEnd });
+    updateCursor();
+  }
+
   function findEditorSearch(query, preserve) {
+    if (pagedStoreMode) return findPagedEditorSearch(query, preserve);
     clearTimeout(searchRefreshTimer);
-    const previous = preserve && query === searchQuery ? searchMatches[searchIndex] : null;
+    let previous = null;
+    if (preserve && query === searchQuery) {
+      previous = searchMatches[searchIndex] || null;
+      if (!previous && virtualSearchIndex) {
+        const active = virtualSearchIndex.find(virtualSearchSelectedIndex);
+        if (active) previous = { source: active, order: active.start };
+      }
+    }
     let previousOrder = previous?.order;
-    if (previous && source.value !== searchDraft) {
+    if (previous && source.value !== searchDraft && !virtualSearchIndex && !virtualSearchPending) {
       const nextDraft = source.value;
       let unchangedTail = 0;
       while (unchangedTail < Math.min(searchDraft.length, nextDraft.length)
@@ -2812,10 +4086,71 @@
       if (previousOrder >= searchDraft.length - unchangedTail) previousOrder += nextDraft.length - searchDraft.length;
     }
     const view = panes.dataset.view;
+    const text = source.value;
+    if (query && text.length > virtualSearchThreshold) {
+      searchQuery = query;
+      searchDraft = text;
+      searchView = view;
+      if (!supportsVirtualSearchView(view) || query.length > 32_000) {
+        clearVirtualSearch();
+        searchMatches = [];
+        searchFields.clear();
+        searchIndex = -1;
+        setTimeout(() => {
+          if (source.value === text && searchQuery === query && panes.dataset.view === view) {
+            document.dispatchEvent(new CustomEvent('markdownvision:editorsearchfailed', {
+              detail: { error: 'Search is unavailable for this document and view.' }
+            }));
+          }
+        }, 0);
+        return { index: -1, count: 0, pending: true };
+      }
+      if (virtualSearchIndex?.query === query && virtualSearchIndex.text === text) {
+        const index = preserve && previousOrder !== undefined
+          ? virtualSearchIndex.nearest(previousOrder)
+          : virtualSearchIndex.count ? 0 : -1;
+        return { index, count: virtualSearchIndex.count };
+      }
+      if (virtualSearchPending?.query === query && virtualSearchPending.text === text) {
+        return { index: -1, count: 0, pending: true };
+      }
+      clearVirtualSearch(false);
+      if (virtualSearchOriginalWrap === null) virtualSearchOriginalWrap = source.wrap;
+      source.wrap = 'off';
+      const generation = ++virtualSearchGeneration;
+      virtualSearchPending = { query, text, previousOrder };
+      virtualSearchIndex = null;
+      virtualSearchSelectedIndex = -1;
+      searchMatches = [];
+      searchFields.clear();
+      searchIndex = -1;
+      buildVirtualSearchIndex(text, query, generation).then((index) => {
+        if (!index || generation !== virtualSearchGeneration || source.value !== text
+            || searchQuery !== query || !supportsVirtualSearchView(panes.dataset.view)) return;
+        virtualSearchIndex = index;
+        index.query = query;
+        index.text = text;
+        virtualSearchPending = null;
+        const selected = previousOrder !== undefined && preserve
+          ? index.nearest(previousOrder) : index.count ? 0 : -1;
+        virtualSearchSelectedIndex = selected;
+        document.dispatchEvent(new CustomEvent('markdownvision:editorsearchready', {
+          detail: { count: index.count, index: selected }
+        }));
+      }).catch((error) => {
+        if (generation !== virtualSearchGeneration) return;
+        virtualSearchPending = null;
+        document.dispatchEvent(new CustomEvent('markdownvision:editorsearchfailed', {
+          detail: { error: String(error?.message || error) }
+        }));
+      });
+      return { index: -1, count: 0, pending: true };
+    }
+    if (virtualSearchIndex || virtualSearchPending || virtualSearchOriginalWrap !== null) clearVirtualSearch();
     if (query && view !== 'source') updatePreview();
-    const raw = query ? occurrences(source.value, query).map((hit) => ({ source: hit, order: hit.start })) : [];
+    const raw = query ? occurrences(text, query).map((hit) => ({ source: hit, order: hit.start })) : [];
     searchQuery = query;
-    searchDraft = source.value;
+    searchDraft = text;
     searchView = view;
     searchMatches = query && view !== 'source' ? addVisualSearchMatches(query, raw) : raw;
     if (view === 'visual') searchMatches = searchMatches.filter((match) => match.visual);
@@ -2833,8 +4168,16 @@
     find: findEditorSearch,
     show: showEditorSearch,
     remeasure: () => scheduleSearchPaint(true),
-    isStale: () => searchDraft !== source.value || searchView !== panes.dataset.view,
+    isStale: () => pagedStoreMode
+      ? !pagedSearchIndex || pagedSearchIndex.store !== pagedEditor?.store
+        || pagedSearchIndex.revision !== pagedEditor?.store.revision
+        || pagedSearchIndex.query !== searchQuery
+      : searchDraft !== source.value || searchView !== panes.dataset.view,
     scope(index) {
+      if (pagedStoreMode && searchMatches.length === 1 && (panes.dataset.view === 'visual' || isSplit(panes.dataset.view))) {
+        return searchMatches[0].visual ? '' : 'sourceOnly';
+      }
+      if (virtualSearchIndex && supportsVirtualSearchView(searchView)) return searchView === 'source' ? '' : 'sourceOnly';
       const match = searchMatches[index];
       if (!match || !isSplit(searchView)) return '';
       if (!match.visual) return 'sourceOnly';
@@ -2842,6 +4185,11 @@
     },
     clear() {
       clearTimeout(searchRefreshTimer);
+      clearVirtualSearch();
+      pagedSearchGeneration += 1;
+      pagedSearchNavigationGeneration += 1;
+      pagedSearchIndex = null;
+      pagedSearchPending = null;
       searchQuery = '';
       searchMatches = [];
       searchFields.clear();
@@ -2883,18 +4231,27 @@
       focusSource(span);
       return;
     }
-    const line = field.value.slice(0, field.selectionStart).split('\n').length - 1;
+    const line = newlineCountBefore(field.value, field.selectionStart);
     const lineOffset = line * parseFloat(getComputedStyle(field).lineHeight) - field.scrollTop;
     focusSource({ start, end }, field, lineOffset);
   }
 
   function codeSelectionSourceOffset(span, field, offset) {
-    const code = closedCodeBlock(span.text);
-    if (!code) return null;
-    if (!code.indented) return span.start + span.text.indexOf('\n') + 1 + offset;
-    const preceding = field.value.slice(0, offset).split('\n');
-    const line = blockLines(span.text)[preceding.length - 1];
-    return line ? span.start + line.start + codeIndentWidth(line.text) + preceding.at(-1).length : null;
+    if (isCodeFenceOpenerText(span.text)) {
+      const firstLineEnd = span.text.indexOf('\n');
+      return span.start + (firstLineEnd < 0 ? span.text.length : firstLineEnd + 1) + offset;
+    }
+    const lineIndex = newlineCountBefore(field.value, offset);
+    const lineStart = lineStartAt(span.text, lineIndex);
+    if (lineStart < 0) return null;
+    const sourceLineEnd = span.text.indexOf('\n', lineStart);
+    const sourceLineLimit = sourceLineEnd < 0 ? span.text.length : sourceLineEnd;
+    const indent = span.text.charCodeAt(lineStart) === 9 ? 1
+      : span.text.charCodeAt(lineStart) === 32 && span.text.charCodeAt(lineStart + 1) === 32
+        && span.text.charCodeAt(lineStart + 2) === 32 && span.text.charCodeAt(lineStart + 3) === 32 ? 4 : 0;
+    if (lineStart + indent > sourceLineLimit) return null;
+    const fieldLineStart = field.value.lastIndexOf('\n', offset - 1) + 1;
+    return span.start + lineStart + indent + offset - fieldLineStart;
   }
 
   function applyVisualPatch(start, end, text) {
@@ -2967,7 +4324,7 @@
       // the dialog's translated labels.
       input.lang = '';
       if (multiline) {
-        input.rows = Math.min(10, Math.max(3, value.split('\n').length));
+        input.rows = Math.min(10, Math.max(3, countLines(value, 10)));
         input.setSelectionRange(caret, caret);
         input.addEventListener('input', () => resizeDialogTextarea(input));
         input.addEventListener('keydown', (event) => {
@@ -3149,6 +4506,135 @@
       outdent: listIndentEdit(lines, items, index, subtreeEnd, true) };
   }
 
+  function sourceListItemAt(text, start, end) {
+    let markerStart = start;
+    while (markerStart < end && (text.charCodeAt(markerStart) === 32 || text.charCodeAt(markerStart) === 9)) markerStart += 1;
+    const marker = text.charCodeAt(markerStart);
+    if (marker === 45 || marker === 43 || marker === 42) markerStart += 1;
+    else {
+      const digitsStart = markerStart;
+      while (text.charCodeAt(markerStart) >= 48 && text.charCodeAt(markerStart) <= 57) markerStart += 1;
+      if (markerStart === digitsStart || (text.charCodeAt(markerStart) !== 46 && text.charCodeAt(markerStart) !== 41)) return null;
+      markerStart += 1;
+    }
+    if (text.charCodeAt(markerStart) !== 32 && text.charCodeAt(markerStart) !== 9) return null;
+    return window.markdownVisionReader.readListItem(text.slice(start, end));
+  }
+
+  function sourceListBlock(text, rowStart, rowEnd) {
+    let start = rowStart;
+    while (start > 0 && text.charCodeAt(start - 1) === 10) {
+      const previousEnd = start - 1;
+      const previousStart = text.lastIndexOf('\n', previousEnd - 1) + 1;
+      if (!sourceListItemAt(text, previousStart, previousEnd)) break;
+      start = previousStart;
+    }
+    let end = rowEnd;
+    while (end < text.length && text.charCodeAt(end) === 10) {
+      const nextStart = end + 1;
+      const nextNewline = text.indexOf('\n', nextStart);
+      const nextEnd = nextNewline < 0 ? text.length : nextNewline;
+      if (!sourceListItemAt(text, nextStart, nextEnd)) break;
+      end = nextEnd;
+    }
+    if (start === rowStart && end === rowEnd) return null;
+    return { start, end, text: text.slice(start, end) };
+  }
+
+  function sourceFenceOpenAt(text, limit) {
+    let opening = null;
+    let search = 0;
+    while (search < limit) {
+      const backticks = text.indexOf('```', search);
+      const tildes = text.indexOf('~~~', search);
+      const markerStart = backticks < 0 ? tildes : tildes < 0 ? backticks : Math.min(backticks, tildes);
+      if (markerStart < 0 || markerStart >= limit) break;
+      const lineStart = text.lastIndexOf('\n', markerStart - 1) + 1;
+      let indentEnd = lineStart;
+      while (indentEnd < markerStart && text.charCodeAt(indentEnd) === 32) indentEnd += 1;
+      const newline = text.indexOf('\n', markerStart);
+      const lineEnd = newline < 0 || newline > limit ? limit : newline;
+      if (indentEnd === markerStart && markerStart - lineStart <= 3) {
+        const marker = text.charCodeAt(markerStart);
+        let runEnd = markerStart;
+        while (runEnd < lineEnd && text.charCodeAt(runEnd) === marker) runEnd += 1;
+        const runLength = runEnd - markerStart;
+        if (runLength >= 3) {
+          if (!opening) {
+            let invalidBacktickInfo = false;
+            if (marker === 96) {
+              const extraBacktick = text.indexOf('`', runEnd);
+              invalidBacktickInfo = extraBacktick >= 0 && extraBacktick < lineEnd;
+            }
+            if (!invalidBacktickInfo) opening = { marker, length: runLength };
+          } else if (marker === opening.marker && runLength >= opening.length) {
+            let suffixEnd = runEnd;
+            while (suffixEnd < lineEnd && (text.charCodeAt(suffixEnd) === 32 || text.charCodeAt(suffixEnd) === 9)) suffixEnd += 1;
+            if (suffixEnd === lineEnd) opening = null;
+          }
+        }
+      }
+      search = lineEnd < limit ? lineEnd + 1 : limit;
+    }
+    return opening !== null;
+  }
+
+  function sourceLineIsBlank(text, start, end) {
+    for (let offset = start; offset < end; offset += 1) {
+      const character = text.charCodeAt(offset);
+      if (character !== 32 && character !== 9) return false;
+    }
+    return true;
+  }
+
+  function sourceListBlockIsLocal(text, block) {
+    if (!block || countLines(block.text, 2) < 2 || text.includes('<') || text.includes(':::')
+        || sourceFenceOpenAt(text, block.start)) return false;
+    let safe = true;
+    forEachBlockLine(block.text, (lineText) => {
+      const item = window.markdownVisionReader.readListItem(lineText);
+      if (!item || item.indent.length >= 4 || /\t/.test(item.prefix)) safe = false;
+    });
+    if (!safe) return false;
+    if (block.start > 0) {
+      const previousEnd = block.start - 1;
+      const previousStart = text.lastIndexOf('\n', previousEnd - 1) + 1;
+      if (!sourceLineIsBlank(text, previousStart, previousEnd)) return false;
+      if (previousStart > 0) {
+        const earlierEnd = previousStart - 1;
+        const earlierStart = text.lastIndexOf('\n', earlierEnd - 1) + 1;
+        if (sourceListItemAt(text, earlierStart, earlierEnd)) return false;
+      }
+    }
+    if (block.end < text.length) {
+      if (text.charCodeAt(block.end) !== 10) return false;
+      const nextStart = block.end + 1;
+      const nextNewline = text.indexOf('\n', nextStart);
+      const nextEnd = nextNewline < 0 ? text.length : nextNewline;
+      if (!sourceLineIsBlank(text, nextStart, nextEnd)) return false;
+      if (nextNewline >= 0 && nextNewline + 1 < text.length) {
+        const followingStart = nextNewline + 1;
+        const followingNewline = text.indexOf('\n', followingStart);
+        const followingEnd = followingNewline < 0 ? text.length : followingNewline;
+        if (sourceListItemAt(text, followingStart, followingEnd)) return false;
+      }
+    }
+    return true;
+  }
+
+  function sourceListIndentSpan(text, rowStart, rowEnd) {
+    const local = sourceListBlock(text, rowStart, rowEnd);
+    if (sourceListBlockIsLocal(text, local)) {
+      const localOffset = rowStart - local.start;
+      const localSpan = window.markdownVisionReader.renderBlocks(local.text, new Set())
+        .find((block) => block.kind === 'list' && localOffset >= block.start && rowEnd - local.start <= block.end);
+      if (localSpan) return { start: local.start + localSpan.start, source: localSpan.source };
+    }
+    const span = window.markdownVisionReader.renderBlocks(text, new Set())
+      .find((block) => block.kind === 'list' && rowStart >= block.start && rowEnd <= block.end);
+    return span ? { start: span.start, source: span.source } : null;
+  }
+
   function editVisualListStructure(span, index) {
     const context = listIndentContext(span.text, index);
     if (!context) return;
@@ -3178,15 +4664,15 @@
   }
 
   function indentSourceListItem(outdent) {
+    if (pagedStoreMode && sourceSelectionTouchesUnknownWindowEdge()) return null;
     const start = source.selectionStart;
     const end = source.selectionEnd;
     const rowStart = start ? source.value.lastIndexOf('\n', start - 1) + 1 : 0;
     const newline = source.value.indexOf('\n', start);
     const rowEnd = newline < 0 ? source.value.length : newline;
-    if (!window.markdownVisionReader.readListItem(source.value.slice(rowStart, rowEnd))) return false;
+    if (!sourceListItemAt(source.value, rowStart, rowEnd)) return false;
     if (end > rowEnd) return null;
-    const span = window.markdownVisionReader.renderBlocks(source.value, new Set())
-      .find((block) => block.kind === 'list' && rowStart >= block.start && rowEnd <= block.end);
+    const span = sourceListIndentSpan(source.value, rowStart, rowEnd);
     if (!span) return false;
     const index = blockLines(span.source).findIndex((line) => span.start + line.start === rowStart);
     const edit = listIndentContext(span.source, index)?.[outdent ? 'outdent' : 'indent'];
@@ -3262,17 +4748,48 @@
     }, choices);
   }
 
+  function uniqueFootnoteDefinitionOffset(markdown, label, expectedText) {
+    const isTrimWhitespace = /\s/u;
+    if (!label) return -1;
+    const marker = `[^${label}]:`;
+    let result = -1;
+    let searchFrom = 0;
+    while (searchFrom <= markdown.length) {
+      const markerStart = markdown.indexOf(marker, searchFrom);
+      if (markerStart < 0) break;
+      searchFrom = markerStart + marker.length;
+      const lineStart = markdown.lastIndexOf('\n', markerStart - 1) + 1;
+      const indentation = markerStart - lineStart;
+      if (indentation > 3) continue;
+      let onlyIndentation = true;
+      for (let index = lineStart; index < markerStart; index += 1) {
+        if (markdown.charCodeAt(index) !== 32) { onlyIndentation = false; break; }
+      }
+      if (!onlyIndentation) continue;
+      const textStartAfterMarker = markerStart + marker.length;
+      const newline = markdown.indexOf('\n', textStartAfterMarker);
+      const lineEnd = newline < 0 ? markdown.length : newline;
+      if (textStartAfterMarker > lineEnd) continue;
+      let textStart = textStartAfterMarker;
+      if (markdown.charCodeAt(textStart) !== 32 && markdown.charCodeAt(textStart) !== 9) continue;
+      while (markdown.charCodeAt(textStart) === 32 || markdown.charCodeAt(textStart) === 9) textStart += 1;
+      let textEnd = lineEnd;
+      while (textEnd > textStart && isTrimWhitespace.test(markdown[textEnd - 1])) textEnd -= 1;
+      if (textEnd - textStart !== expectedText.length) continue;
+      if (markdown.startsWith(expectedText, textStart)) {
+        if (result >= 0) return -1;
+        result = textStart;
+      }
+    }
+    return result;
+  }
+
   function editVisualFootnote(span, index) {
     const block = visualBlocks.get(span.node.dataset.visualBlock);
     const note = block?.footnoteEdits?.find((entry) => entry.index === index);
     if (!note) return;
-    const matches = blockLines(source.value).flatMap((line) => {
-      const prefix = line.text.match(/^ {0,3}\[\^([^\]]+)\]:[ \t]+/);
-      if (!prefix || prefix[1] !== note.label || line.text.slice(prefix[0].length).trimEnd() !== note.text) return [];
-      return [line.start + prefix[0].length];
-    });
-    if (matches.length !== 1) return;
-    const start = matches[0];
+    const start = uniqueFootnoteDefinitionOffset(source.value, note.label, note.text);
+    if (start < 0) return;
     showVisualEdit('Edit footnote', [['text', 'Note text', note.text]], ({ text }) => {
       if (text === note.text) return null;
       if (!text.trim() || /[\r\n]/.test(text)) return 'Enter the note text on one line.';
@@ -3316,14 +4833,19 @@
   }
 
   function writeMultilineCell(value, breaks) {
-    const lines = value.replace(/\r\n?/g, '\n').split('\n');
-    return lines.map((line, index) => {
-      const precedingBreak = index ? breaks[index - 1] || '<br>' : '';
-      const slashes = line.match(/\\+$/)?.[0].length || 0;
-      const escape = index < lines.length - 1 && slashes % 2 ? '\\' : '';
-      return precedingBreak + line + escape;
-    })
-      .join('').trim().replace(/(\\*)\|/g, (match, slashes) => slashes.length % 2 ? match : slashes + '\\|');
+    const normalized = value.includes('\r') ? value.replace(/\r\n?/g, '\n') : value;
+    const lineCount = countLines(normalized);
+    const writer = createChunkedTextWriter();
+    forEachBlockLine(normalized, (line, index) => {
+      if (index) writer.append(breaks[index - 1] || '<br>');
+      writer.append(line);
+      if (index < lineCount - 1) {
+        let slashes = 0;
+        for (let offset = line.length - 1; offset >= 0 && line.charCodeAt(offset) === 92; offset -= 1) slashes += 1;
+        if (slashes % 2) writer.append('\\');
+      }
+    });
+    return writer.finish().trim().replace(/(\\*)\|/g, (match, slashes) => slashes.length % 2 ? match : slashes + '\\|');
   }
 
   function renderedCellText(root) {
@@ -3390,7 +4912,7 @@
       if (action === 'save') {
         if (data.cell === value) return null;
         const text = writeMultilineCell(data.cell, breaks);
-        if (readMultilineCell(text).breaks.length < data.cell.split('\n').length - 1) {
+        if (readMultilineCell(text).breaks.length < countLines(data.cell) - 1) {
           return 'Close inline code before adding a line break.';
         }
         const next = row.text.slice(0, cell.start) + text + row.text.slice(cell.end);
@@ -3518,6 +5040,8 @@
   function syncVisualDraft() {
     if (!active || !preview.isContentEditable) return false;
     clearTimeout(previewTimer);
+    const pagedSelection = pagedStoreMode && pagedEditor
+      ? visualSelectionPosition(window.getSelection()) : null;
     const intact = new Set([...preview.children]
       .filter((node) => node.contentEditable === 'false')
       .map((node) => node.dataset.visualBlock));
@@ -3529,17 +5053,33 @@
       if (restored) showRestriction(restored);
       return false;
     }
-    const onBaseline = visualBaseline?.html === preview.innerHTML
+    const onBaseline = !visualDomDirty
       && ![...preview.querySelectorAll('.visual-code-editor')].some((field) => {
         const baseline = visualBlocks.get(field.closest('[data-visual-block]').dataset.visualBlock);
         return !baseline || field.value !== closedCodeBlock(baseline.source)?.body;
       });
     const markdown = replaceVisualSource(onBaseline ? visualBaseline.markdown : visualMarkdown(preview));
     if (onBaseline) visualRanges = new Map([...visualBlocks].map(([id, { start, end }]) => [id, { start, end }]));
-    lastVisualHtml = preview.innerHTML;
+    lastVisualHtml = snapshotVisualHtml();
     if (markdown !== source.value) {
+      const previousSelectionStart = source.selectionStart;
+      const previousSelectionEnd = source.selectionEnd;
       resizeVisualScope(markdown);
       source.value = markdown;
+      if (pagedStoreMode && pagedEditor) {
+        const pageBase = pagedEditor.start;
+        const start = Math.max(0, Math.min(source.value.length,
+          (pagedSelection?.start?.sourceOffset ?? pageBase + previousSelectionStart) - pageBase));
+        const end = Math.max(start, Math.min(source.value.length,
+          (pagedSelection?.end?.sourceOffset ?? pageBase + previousSelectionEnd) - pageBase));
+        source.setSelectionRange(start, end, pagedSelection?.backward ? 'backward' : 'forward');
+        // Visual edits share the same revisioned patch/history pipeline as
+        // Markdown edits. Keep the source window bounded and let the store
+        // capture the diff asynchronously.
+        pagedVisualInputDispatch = true;
+        try { source.dispatchEvent(new Event('input', { bubbles: true })); }
+        finally { pagedVisualInputDispatch = false; }
+      }
     }
     previewSource = source.value;
     updateDirty();
@@ -3547,16 +5087,43 @@
   }
 
   function updateCursor() {
+    if (pagedStoreMode && pagedEditor) {
+      const editor = pagedEditor;
+      const localFocus = source.selectionDirection === 'backward' ? source.selectionStart : source.selectionEnd;
+      if (pagedInputPending || pagedInputError) {
+        const offset = editor.start + localFocus;
+        $('#editorCursor').textContent = interfaceText('Markdown source') + ': ' + offset.toLocaleString();
+        return;
+      }
+      const offset = editor.toDocumentOffset(localFocus);
+      const generation = documentGeneration;
+      const store = editor.store;
+      $('#editorCursor').textContent = interfaceText('Markdown source') + ': ' + offset.toLocaleString();
+      void store.offsetToLineColumn(offset).then(({ line, column }) => {
+        const focus = source.selectionDirection === 'backward' ? source.selectionStart : source.selectionEnd;
+        if (generation !== documentGeneration || editor !== pagedEditor || focus !== offset - editor.start) return;
+        $('#editorCursor').textContent = window.markdownVisionReader.cursorLabel(line + 1, column + 1);
+      }).catch(() => {});
+      return;
+    }
     if (isLargeMarkdownDocument()) {
       $('#editorCursor').textContent = interfaceText('Markdown source') + ': ' + source.selectionStart.toLocaleString();
       return;
     }
-    const before = source.value.slice(0, source.selectionStart);
-    const lines = before.split('\n');
-    $('#editorCursor').textContent = window.markdownVisionReader.cursorLabel(lines.length, lines.at(-1).length + 1);
+    const value = source.value;
+    const offset = source.selectionStart;
+    let line = 1;
+    let lineStart = 0;
+    while (lineStart < offset) {
+      const newline = value.indexOf('\n', lineStart);
+      if (newline < 0 || newline >= offset) break;
+      line += 1;
+      lineStart = newline + 1;
+    }
+    $('#editorCursor').textContent = window.markdownVisionReader.cursorLabel(line, offset - lineStart + 1);
   }
 
-  function selectView(view, surface = view === 'source' ? source : preview) {
+  function selectView(view, surface = view === 'source' ? source : preview, focusSurface = true) {
     if (view === 'source' && waitingForVisualSection) {
       waitingForVisualSection = false;
       visualScope = null;
@@ -3577,7 +5144,8 @@
     }
     if (view !== 'source' && panes.dataset.view === 'source') {
       if (isLargeMarkdownDocument()) {
-        sourcePosition = { start: { sourceOffset: source.selectionStart }, end: { sourceOffset: source.selectionEnd },
+        const pageBase = pagedStoreMode && pagedEditor ? pagedEditor.start : 0;
+        sourcePosition = { start: { sourceOffset: pageBase + source.selectionStart }, end: { sourceOffset: pageBase + source.selectionEnd },
           backward: source.selectionDirection === 'backward' };
         visualScope = largeVisualScope(sourcePosition);
         previewSource = null;
@@ -3593,13 +5161,13 @@
     divider.setAttribute('aria-label', interfaceText(vertical ? 'Visual pane height' : 'Markdown pane width'));
     divider.setAttribute('aria-controls', vertical ? 'editorPreview' : 'editorSourcePane');
     resizeSplit(Number(divider.getAttribute('aria-valuenow')));
-    document.querySelectorAll('[data-view]').forEach((button) => {
+    views.querySelectorAll('[data-view]').forEach((button) => {
       if (button.tagName === 'BUTTON') button.setAttribute('aria-pressed', String(button.dataset.view === view));
     });
     editingSurface = surface;
     updatePreview();
     updateTools();
-    if (editingSurface === source || preview.isContentEditable) editingSurface.focus({ preventScroll: true });
+    if (focusSurface && (editingSurface === source || preview.isContentEditable)) editingSurface.focus({ preventScroll: true });
     if (sourcePosition) restoreReaderPosition(sourcePosition);
     selectVisibleJsonField();
     window.markdownVisionReader.refreshEditorSearch({ preserve: true });
@@ -3690,12 +5258,13 @@
     return cachedReaderMetrics;
   }
 
-  function wordNear(text, offset) {
+  function wordNear(text, offset, minimumLength = 4) {
     const from = Math.max(0, offset - 48);
     const sample = text.slice(from, Math.min(text.length, offset + 48));
     let best = null;
     let distance = Infinity;
-    for (const match of sample.matchAll(/[\p{L}\p{N}_]{4,}/gu)) {
+    const wordPattern = new RegExp(`[\\p{L}\\p{N}_]{${minimumLength},}`, 'gu');
+    for (const match of sample.matchAll(wordPattern)) {
       const start = from + match.index;
       const nextDistance = offset < start ? start - offset : offset > start + match[0].length ? offset - start - match[0].length : 0;
       if (nextDistance < distance || (nextDistance === distance && match[0].length > (best?.text.length || 0))) {
@@ -3719,8 +5288,7 @@
     return best;
   }
 
-  function mappedTextNodes(root, start, end) {
-    const markdown = source.value.slice(start, end);
+  function mappedTextNodes(root, start, end, markdown = source.value.slice(start, end)) {
     const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT, {
       acceptNode: (node) => visibleTextNode(node) ? NodeFilter.FILTER_ACCEPT : NodeFilter.FILTER_REJECT
     });
@@ -3749,12 +5317,27 @@
     return nodes;
   }
 
+  function largeDocumentSourceLength() {
+    const current = window.markdownVisionReader.getDocument();
+    const length = current?.documentStore?.length ?? current?.sourceLength;
+    return Number.isSafeInteger(length) && length >= 0 ? length : source.value.length;
+  }
+
   function sourceOffsetForLargeReaderEndpoint(endpoint, output = $('#markdownOutput')) {
-    if (Number.isInteger(endpoint.sourceOffset)) return Math.max(0, Math.min(source.value.length, endpoint.sourceOffset));
+    const maximumOffset = largeDocumentSourceLength();
+    if (Number.isInteger(endpoint.sourceOffset)) return Math.max(0, Math.min(maximumOffset, endpoint.sourceOffset));
     const node = output.children[endpoint.blockIndex];
     if (Number.isInteger(endpoint.mappedStart) && Number.isInteger(endpoint.mappedEnd)) {
-      const start = Math.max(0, Math.min(source.value.length, endpoint.mappedStart));
-      const end = Math.max(start, Math.min(source.value.length, endpoint.mappedEnd));
+      const start = Math.max(0, Math.min(maximumOffset, endpoint.mappedStart));
+      const end = Math.max(start, Math.min(maximumOffset, endpoint.mappedEnd));
+      if (end - start > 256 * 1024 && Number.isFinite(endpoint.mappedWithin)
+          && Number.isFinite(endpoint.mappedLength) && endpoint.nodeText) {
+        const guess = start + Math.round((end - start) * endpoint.mappedWithin / Math.max(1, endpoint.mappedLength));
+        const radius = Math.min(64 * 1024, Math.max(256, end - start));
+        const exact = nearestOccurrence(source.value, endpoint.nodeText, guess - (endpoint.nodeOffset || 0), radius);
+        if (exact >= start && exact < end) return Math.min(end, exact + (endpoint.nodeOffset || 0));
+        return Math.max(start, Math.min(end, guess));
+      }
       const mapped = node?.querySelector(`[data-md-start="${start}"][data-md-end="${end}"]`);
       if (mapped) {
         const segments = mappedTextNodes(mapped, start, end);
@@ -3776,29 +5359,80 @@
       const radius = Math.min(64_000, Math.max(256, sourceEnd - sourceStart));
       const nodeStart = guess - (endpoint.nodeOffset || 0);
       const exact = nearestOccurrence(source.value, endpoint.nodeText, nodeStart, radius);
-      if (exact >= 0) return Math.max(0, Math.min(source.value.length, exact + (endpoint.nodeOffset || 0)));
+      if (exact >= 0) return Math.max(0, Math.min(maximumOffset, exact + (endpoint.nodeOffset || 0)));
       const word = wordNear(endpoint.nodeText || '', endpoint.nodeOffset || 0);
       if (word) {
         const found = nearestOccurrence(source.value, word.text, guess - word.within, radius);
-        if (found >= 0) return Math.max(0, Math.min(source.value.length, found + word.within));
+        if (found >= 0) return Math.max(0, Math.min(maximumOffset, found + word.within));
       }
-      return Math.max(0, Math.min(source.value.length, guess));
+      return Math.max(0, Math.min(maximumOffset, guess));
     }
     const metrics = getReaderMetrics(output);
     const block = metrics.blocks[endpoint.blockIndex];
-    if (!block || !metrics.total) return Math.round(source.value.length * endpoint.blockIndex / Math.max(1, metrics.blocks.length));
+    if (!block || !metrics.total) return Math.round(maximumOffset * endpoint.blockIndex / Math.max(1, metrics.blocks.length));
     const visibleOffset = block.start + Math.max(0, Math.min(block.length, endpoint.within));
-    const guess = Math.round(visibleOffset / metrics.total * source.value.length);
-    const radius = Math.min(1_000_000, Math.max(16_000, Math.round(source.value.length * 0.03)));
+    const guess = Math.round(visibleOffset / metrics.total * maximumOffset);
+    const radius = Math.min(1_000_000, Math.max(16_000, Math.round(maximumOffset * 0.03)));
     const nodeStart = guess - (endpoint.nodeOffset || 0);
     const exact = nearestOccurrence(source.value, endpoint.nodeText, nodeStart, radius);
-    if (exact >= 0) return Math.max(0, Math.min(source.value.length, exact + (endpoint.nodeOffset || 0)));
+    if (exact >= 0) return Math.max(0, Math.min(maximumOffset, exact + (endpoint.nodeOffset || 0)));
     const word = wordNear(endpoint.nodeText || '', endpoint.nodeOffset || 0);
     if (word) {
       const found = nearestOccurrence(source.value, word.text, guess - word.within, radius);
-      if (found >= 0) return Math.max(0, Math.min(source.value.length, found + word.within));
+      if (found >= 0) return Math.max(0, Math.min(maximumOffset, found + word.within));
     }
     return guess;
+  }
+
+  async function resolvePagedReaderEndpoint(endpoint, store, revision, output = $('#markdownOutput')) {
+    if (Number.isSafeInteger(endpoint?.sourceOffset)) {
+      return Math.max(0, Math.min(store.length, endpoint.sourceOffset));
+    }
+    let start = Number(endpoint?.mappedStart);
+    let end = Number(endpoint?.mappedEnd);
+    let within = Number(endpoint?.mappedWithin);
+    let visibleLength = Number(endpoint?.mappedLength);
+    if (!Number.isSafeInteger(start) || !Number.isSafeInteger(end) || end < start) {
+      const block = output.children[endpoint?.blockIndex];
+      start = Number(block?.dataset.sourceStart);
+      end = Number(block?.dataset.sourceEnd);
+      within = Number(endpoint?.within);
+      visibleLength = block ? visibleTextLength(block) : 0;
+    }
+    if (!Number.isSafeInteger(start) || !Number.isSafeInteger(end) || end < start
+        || !Number.isFinite(within) || !Number.isFinite(visibleLength)) return null;
+    start = Math.max(0, Math.min(store.length, start));
+    end = Math.max(start, Math.min(store.length, end));
+    const sourceLength = end - start;
+    const ratio = Math.max(0, Math.min(1, within / Math.max(1, visibleLength)));
+    const expected = start + Math.round(ratio * sourceLength);
+    const nodeText = typeof endpoint.nodeText === 'string' ? endpoint.nodeText : '';
+    if (!nodeText || !sourceLength) return expected;
+
+    // Read a complete small mapped block for exact matching. For larger blocks,
+    // search a bounded window around the estimated position.
+    const readBudget = 128 * 1024;
+    const readWholeBlock = sourceLength <= readBudget;
+    const searchRadius = readWholeBlock ? sourceLength
+      : Math.floor((readBudget - nodeText.length) / 2);
+    const expectedNodeStart = expected - (endpoint.nodeOffset || 0);
+    const readStart = readWholeBlock ? start : Math.max(start, expectedNodeStart - searchRadius);
+    const readEnd = readWholeBlock ? end : Math.min(end, expectedNodeStart + searchRadius + nodeText.length);
+    if (readEnd > readStart) {
+      const markdown = await store.readTextRange(readStart, readEnd, {
+        revision, maxChars: readEnd - readStart,
+      });
+      if (store.revision !== revision) throw new Error('The document changed while restoring the reader selection');
+      const exact = nearestOccurrence(markdown, nodeText, expectedNodeStart - readStart, searchRadius * 2);
+      if (exact >= 0) return Math.max(start, Math.min(end, readStart + exact + (endpoint.nodeOffset || 0)));
+      const word = wordNear(nodeText, endpoint.nodeOffset || 0);
+      if (word) {
+        const found = nearestOccurrence(markdown, word.text,
+          expected - word.within - readStart, searchRadius * 2);
+        if (found >= 0) return Math.max(start, Math.min(end, readStart + found + word.within));
+      }
+    }
+    return expected;
   }
 
   function visibleOccurrenceOffset(root, needle, expected) {
@@ -3822,21 +5456,50 @@
   }
 
   function largeReaderEndpointForSourceOffset(offset, preferEnd, output = $('#markdownOutput')) {
-    const clampedOffset = Math.max(0, Math.min(source.value.length, offset));
+    // Paged documents intentionally release the bounded textarea when the
+    // editor closes. Reader restoration still uses document-wide offsets, so
+    // clamping against source.value here would collapse every saved position
+    // to zero after that release.
+    const document = window.markdownVisionReader.getDocument();
+    const documentLength = document?.documentStore?.length ?? document?.sourceLength;
+    const maximumOffset = Number.isSafeInteger(documentLength) && documentLength >= 0
+      ? documentLength : source.value.length;
+    const clampedOffset = Math.max(0, Math.min(maximumOffset, offset));
     let block = null;
     let blockIndex = -1;
-    for (let index = 0; index < output.children.length; index += 1) {
-      const node = output.children[index];
-      const start = Number(node.dataset.sourceStart);
-      const end = Number(node.dataset.sourceEnd);
-      if (Number.isFinite(start) && Number.isFinite(end) && clampedOffset >= start && clampedOffset <= end) {
-        block = { node, index, sourceStart: start, sourceEnd: end };
-        blockIndex = index;
-        break;
-      }
+    const sections = syncLargeReaderSectionIndex(output);
+    let low = 0;
+    let high = sections.length;
+    while (low < high) {
+      const middle = (low + high) >>> 1;
+      if (sections[middle].end < clampedOffset) low = middle + 1;
+      else high = middle;
+    }
+    const indexedSection = sections[low];
+    if (indexedSection && clampedOffset >= indexedSection.start && clampedOffset <= indexedSection.end) {
+      block = { node: indexedSection.node, sourceStart: indexedSection.start, sourceEnd: indexedSection.end };
+      blockIndex = indexedSection.index;
     }
     let target;
     if (block) {
+      const streamedCode = block.node.querySelector(':scope > pre > code.large-code-streamed');
+      const codeSegments = streamedCode?.children;
+      if (codeSegments?.length) {
+        let codeLow = 0;
+        let codeHigh = codeSegments.length;
+        while (codeLow < codeHigh) {
+          const middle = (codeLow + codeHigh) >>> 1;
+          if (Number(codeSegments[middle].dataset.sourceEnd) < clampedOffset) codeLow = middle + 1;
+          else codeHigh = middle;
+        }
+        const segment = codeSegments[Math.min(codeLow, codeSegments.length - 1)];
+        const segmentSourceStart = Number(segment.dataset.sourceStart);
+        const segmentVisibleStart = Number(segment.dataset.visibleStart);
+        const segmentTextLength = segment.firstChild?.length ?? segment.textContent.length;
+        const withinSegment = Math.max(0, Math.min(segmentTextLength, clampedOffset - segmentSourceStart));
+        return { blockIndex, within: segmentVisibleStart + withinSegment,
+          nodeText: '', nodeOffset: 0, sourceOffset: offset, preferEnd };
+      }
       block.length = visibleTextLength(block.node);
       const sourceSpan = Math.max(1, block.sourceEnd - block.sourceStart);
       target = Math.max(0, Math.min(block.length, (clampedOffset - block.sourceStart) / sourceSpan * block.length));
@@ -3861,7 +5524,7 @@
     } else {
       const metrics = getReaderMetrics(output);
       if (!metrics.blocks.length || !metrics.total) return null;
-      target = Math.max(0, Math.min(metrics.total, clampedOffset / Math.max(1, source.value.length) * metrics.total));
+      target = Math.max(0, Math.min(metrics.total, clampedOffset / Math.max(1, maximumOffset) * metrics.total));
       let low = 0;
       let high = metrics.blocks.length - 1;
       while (low < high) {
@@ -3870,7 +5533,7 @@
         else high = middle - 1;
       }
       const indexed = metrics.blocks[low];
-      block = { ...indexed, sourceStart: 0, sourceEnd: source.value.length };
+      block = { ...indexed, sourceStart: 0, sourceEnd: maximumOffset };
       blockIndex = indexed.index;
       target = Math.max(0, Math.min(block.length, target - block.start));
     }
@@ -3969,6 +5632,14 @@
       const contextStart = Math.max(0, offset - 24);
       nodeText = node.data.slice(contextStart, Math.min(node.length, contextStart + 48));
       nodeOffset = offset - contextStart;
+    }
+    const codeSegment = !visualOnly && element?.closest('.large-code-segment');
+    if (codeSegment && block.contains(codeSegment)) {
+      const sourceStart = Number(codeSegment.dataset.sourceStart);
+      const segmentWithin = visibleTextOffset(codeSegment, node, offset);
+      if (Number.isSafeInteger(sourceStart) && Number.isSafeInteger(segmentWithin)) {
+        return { blockIndex, within, nodeText, nodeOffset, sourceOffset: sourceStart + segmentWithin };
+      }
     }
     const mapped = !visualOnly && element?.closest('[data-md-start][data-md-end]');
     if (mapped && block.contains(mapped)) {
@@ -4113,8 +5784,9 @@
     const startOffset = codeSelectionSourceOffset(span, code, code.selectionStart);
     const endOffset = codeSelectionSourceOffset(span, code, code.selectionEnd);
     if (startOffset === null || endOffset === null) return null;
-    const start = { blockIndex: Number(id), within: code.selectionStart, sourceOffset: startOffset };
-    const end = { blockIndex: Number(id), within: code.selectionEnd, sourceOffset: endOffset };
+    const pageBase = pagedStoreMode && pagedEditor ? pagedEditor.start : 0;
+    const start = { blockIndex: Number(id), within: code.selectionStart, sourceOffset: pageBase + startOffset };
+    const end = { blockIndex: Number(id), within: code.selectionEnd, sourceOffset: pageBase + endOffset };
     return { start, end, backward: code.selectionDirection === 'backward' };
   }
 
@@ -4129,9 +5801,11 @@
     }
     if (editingSurface === source || document.activeElement === source) {
       if (isLargeMarkdownDocument()) {
-        const start = { sourceOffset: source.selectionStart };
+        const pageBase = pagedStoreMode && pagedEditor ? pagedEditor.start : 0;
+        const start = { sourceOffset: pageBase + source.selectionStart };
         const end = source.selectionStart === source.selectionEnd
           ? { ...start } : { sourceOffset: source.selectionEnd };
+        if (source.selectionStart !== source.selectionEnd) end.sourceOffset += pageBase;
         readerPosition = { start, end, backward: source.selectionDirection === 'backward' };
         return;
       }
@@ -4169,6 +5843,9 @@
     const start = endpointInRoot(preview, range.startContainer, range.startOffset, true);
     const end = endpointInRoot(preview, range.endContainer, range.endOffset, true);
     if (!start || !end) return null;
+    const pageBase = pagedStoreMode && pagedEditor ? pagedEditor.start : 0;
+    if (Number.isSafeInteger(start.sourceOffset)) start.sourceOffset += pageBase;
+    if (Number.isSafeInteger(end.sourceOffset)) end.sourceOffset += pageBase;
     return {
       start,
       end,
@@ -4183,20 +5860,31 @@
     return matches[endpoint.earlier] || null;
   }
 
+  function sourceLineAtOffset(text, offset) {
+    let line = 0;
+    let searchFrom = 0;
+    let newline;
+    while ((newline = text.indexOf('\n', searchFrom)) >= 0 && newline < offset) {
+      line += 1;
+      searchFrom = newline + 1;
+    }
+    return line;
+  }
+
   function restoreReaderPosition(position) {
     if (!position) return;
     const startPosition = position.start || position;
     const endPosition = position.end || position;
     if (panes.dataset.view === 'source' && isLargeMarkdownDocument()) {
       const output = $('#markdownOutput');
-      const start = sourceOffsetForLargeReaderEndpoint(startPosition, output);
-      const end = sourceOffsetForLargeReaderEndpoint(endPosition, output);
-      source.focus({ preventScroll: true });
+      const pageBase = pagedStoreMode && pagedEditor ? pagedEditor.start : 0;
+      const start = sourceOffsetForLargeReaderEndpoint(startPosition, output) - pageBase;
+      const end = sourceOffsetForLargeReaderEndpoint(endPosition, output) - pageBase;
       source.setSelectionRange(start, end, position.backward ? 'backward' : 'forward');
-      const before = source.value.slice(0, start);
-      const totalLines = (source.value.match(/\n/g) || []).length + 1;
-      const currentLine = (before.match(/\n/g) || []).length;
-      source.scrollTop = Math.max(0, (source.scrollHeight - source.clientHeight) * currentLine / totalLines);
+      source.focus();
+      const line = sourceLineAtOffset(source.value, start);
+      const lineHeight = Number.parseFloat(getComputedStyle(source).lineHeight) || 20;
+      source.scrollTop = Math.max(0, (line - 3) * lineHeight);
       updateCursor();
       return;
     }
@@ -4219,6 +5907,16 @@
       selection?.setBaseAndExtent(...(position.backward
         ? [endNode, mappedEndOffset, startNode, mappedStartOffset]
         : [startNode, mappedStartOffset, endNode, mappedEndOffset]));
+      if (pagedStoreMode && pagedEditor && selection) {
+        const pageBase = pagedEditor.start;
+        const localStart = Math.max(0, Math.min(source.value.length, startOffset - pageBase));
+        const localEnd = Math.max(localStart, Math.min(source.value.length, endOffset - pageBase));
+        source.setSelectionRange(localStart, localEnd, position.backward ? 'backward' : 'forward');
+        pagedProgrammaticVisualSelection = {
+          anchorNode: selection.anchorNode, anchorOffset: selection.anchorOffset,
+          focusNode: selection.focusNode, focusOffset: selection.focusOffset,
+        };
+      }
       (startNode.nodeType === Node.ELEMENT_NODE ? startNode : startNode.parentElement)
         ?.scrollIntoView({ block: 'center', inline: 'nearest' });
       return;
@@ -4299,16 +5997,239 @@
       ?.scrollIntoView({ block: 'center', inline: 'nearest' });
   }
 
+  async function hydratePagedSourceEditor(document) {
+    if (pagedActivation || !document?.documentStore) return;
+    pagedActivation = true;
+    const generation = documentGeneration;
+    toggle.disabled = true;
+    try {
+      const Editor = window.MarkdownVisionPagedSourceEditor?.PagedSourceEditor;
+      if (!Editor) throw new Error(interfaceText('Markdown Vision could not read this file.'));
+      const editor = new Editor(document.documentStore);
+      let positionStart = readerPosition?.start?.sourceOffset;
+      let positionEnd = readerPosition?.end?.sourceOffset;
+      if (readerPosition && (!Number.isSafeInteger(positionStart) || !Number.isSafeInteger(positionEnd))) {
+        const revision = document.documentStore.revision;
+        const [resolvedStart, resolvedEnd] = await Promise.all([
+          resolvePagedReaderEndpoint(readerPosition.start || readerPosition, document.documentStore, revision),
+          resolvePagedReaderEndpoint(readerPosition.end || readerPosition.start || readerPosition,
+            document.documentStore, revision),
+        ]);
+        if (document.documentStore.revision !== revision) {
+          throw new Error('The document changed while restoring the reader selection');
+        }
+        if (Number.isSafeInteger(resolvedStart) && Number.isSafeInteger(resolvedEnd)) {
+          positionStart = resolvedStart;
+          positionEnd = resolvedEnd;
+          readerPosition = {
+            start: { sourceOffset: Math.min(positionStart, positionEnd) },
+            end: { sourceOffset: Math.max(positionStart, positionEnd) },
+            backward: readerPosition.backward === true,
+          };
+        }
+      }
+      const hasRange = Number.isSafeInteger(positionStart) && Number.isSafeInteger(positionEnd)
+        && positionStart !== positionEnd;
+      const direction = readerPosition?.backward === true ? 'backward' : 'forward';
+      const anchor = direction === 'backward' ? positionEnd : positionStart;
+      const focus = direction === 'backward' ? positionStart : positionEnd;
+      const maxSelection = window.MarkdownVisionPagedSourceEditor?.MAX_WINDOW_CHARS ?? 512 * 1024;
+      const keepReaderRange = hasRange && Math.abs(positionEnd - positionStart) <= maxSelection;
+      const offset = Number.isSafeInteger(focus) ? focus
+        : Number.isSafeInteger(positionStart) ? positionStart : largeReaderViewportOffset();
+      const windowState = keepReaderRange
+        ? await editor.openSelection(anchor, focus, direction) : await editor.open(offset);
+      if (generation !== documentGeneration
+          || window.markdownVisionReader.getDocument()?.documentStore !== document.documentStore) return;
+      pagedEditor = editor;
+      source.value = windowState.text;
+      source.setSelectionRange(windowState.selectionStart, windowState.selectionEnd,
+        windowState.selectionDirection || 'none');
+      sourceMaterialized = true;
+      sourceBaselineReady = true;
+      setActive(true);
+      if (hasRange && !keepReaderRange) {
+        restrictionAnnouncement.textContent = interfaceText(
+          'This selection is too large to edit in the current bounded source window. Reduce the selection and try again.'
+        );
+      }
+    } catch (error) {
+      if (generation === documentGeneration) {
+        saveError.textContent = interfaceText('Could not open document');
+        saveError.hidden = false;
+      }
+    } finally {
+      pagedActivation = false;
+      if (generation === documentGeneration) toggle.disabled = window.markdownVisionReader.isOpeningDocument();
+    }
+  }
+
+  function schedulePagedRepage() {
+    const editor = pagedEditor;
+    if (!active || !pagedStoreMode || !editor || pagedInputPending || pagedInputError
+        || source.selectionStart !== source.selectionEnd) return;
+    const local = source.selectionStart;
+    const margin = Math.min(4096, Math.floor(editor.windowChars / 8));
+    const nearStart = editor.start > 0 && local <= margin;
+    const nearEnd = editor.end < editor.length && editor.text.length - local <= margin;
+    if (!nearStart && !nearEnd) return;
+    const sequence = ++pagedRepageSequence;
+    pagedSelectionExpansionSequence += 1;
+    const generation = documentGeneration;
+    const globalOffset = editor.toDocumentOffset(local);
+    source.readOnly = true;
+    void (async () => {
+      try {
+        await editor.drain();
+        if (sequence !== pagedRepageSequence || generation !== documentGeneration || editor !== pagedEditor) return;
+        const windowState = await editor.open(globalOffset);
+        if (sequence !== pagedRepageSequence || generation !== documentGeneration || editor !== pagedEditor) return;
+        source.value = windowState.text;
+        source.setSelectionRange(windowState.selectionStart, windowState.selectionEnd);
+        sourceRevision += 1;
+        visualSectionIndex = null;
+        if (panes.dataset.view !== 'source') {
+          editingSurface = source;
+          positionInEditor(null);
+          const position = readerPosition;
+          visualScope = largeVisualScope(position);
+          previewSource = null;
+          editingSurface = preview;
+          updatePreview();
+          restoreReaderPosition(position);
+          preview.focus({ preventScroll: true });
+        }
+        updateCursor();
+      } catch {
+        // Keep the current bounded window usable if a range read fails.
+      } finally {
+        if (generation === documentGeneration && sequence === pagedRepageSequence) source.readOnly = false;
+      }
+    })();
+  }
+
+  function schedulePagedSelectionExpansion() {
+    const editor = pagedEditor;
+    if (!active || !pagedStoreMode || !editor || pagedInputPending || pagedInputError
+        || source.readOnly || source.selectionStart === source.selectionEnd) return;
+    const direction = source.selectionDirection === 'backward' ? 'backward' : 'forward';
+    const anchorLocal = direction === 'backward' ? source.selectionEnd : source.selectionStart;
+    const focusLocal = direction === 'backward' ? source.selectionStart : source.selectionEnd;
+    const extendsBeforeWindow = focusLocal === 0 && editor.start > 0;
+    const extendsAfterWindow = focusLocal === source.value.length && editor.end < editor.length;
+    if (!extendsBeforeWindow && !extendsAfterWindow) return;
+
+    const anchor = editor.toDocumentOffset(anchorLocal);
+    const focus = editor.toDocumentOffset(focusLocal);
+    if (restrictionAnnouncement.textContent === interfaceText(
+      'This selection is too large to edit in the current bounded source window. Reduce the selection and try again.'
+    )) restrictionAnnouncement.textContent = '';
+    const previousStart = editor.start;
+    const previousEnd = editor.end;
+    const sequence = ++pagedSelectionExpansionSequence;
+    const generation = documentGeneration;
+    source.readOnly = true;
+    void (async () => {
+      try {
+        await editor.drain();
+        if (sequence !== pagedSelectionExpansionSequence || generation !== documentGeneration
+            || editor !== pagedEditor || !active) return;
+        const state = await editor.openSelection(anchor, focus, direction);
+        if (sequence !== pagedSelectionExpansionSequence || generation !== documentGeneration
+            || editor !== pagedEditor || !active) return;
+        if (state.start === previousStart && state.end === previousEnd) return;
+        source.value = state.text;
+        source.setSelectionRange(state.selectionStart, state.selectionEnd, state.selectionDirection);
+        editor.setSelection(anchor, focus, direction);
+        sourceRevision += 1;
+        updateCursor();
+        updateTools();
+      } catch (error) {
+        if (sequence === pagedSelectionExpansionSequence && generation === documentGeneration
+            && /cannot exceed \d+ characters/i.test(String(error?.message))) {
+          restrictionAnnouncement.textContent = interfaceText(
+            'This selection is too large to edit in the current bounded source window. Reduce the selection and try again.'
+          );
+        }
+        // Keep the current selection and window usable if expansion exceeds
+        // the editing budget or a backing range read fails.
+      } finally {
+        if (sequence === pagedSelectionExpansionSequence && generation === documentGeneration) {
+          source.readOnly = false;
+        }
+      }
+    })();
+  }
+
+  function capturePagedSelection() {
+    const editor = pagedEditor;
+    if (!editor || !pagedStoreMode) return;
+    const collapsed = source.selectionStart === source.selectionEnd;
+    const direction = collapsed ? 'none'
+      : source.selectionDirection === 'backward' ? 'backward' : 'forward';
+    const anchorLocal = direction === 'backward' ? source.selectionEnd : source.selectionStart;
+    const focusLocal = direction === 'backward' ? source.selectionStart : source.selectionEnd;
+    editor.setSelection(editor.start + anchorLocal, editor.start + focusLocal, direction);
+  }
+
   function setActive(value) {
+    if (value && !sourceMaterialized) {
+      const document = window.markdownVisionReader.getDocument();
+      if (document?.documentStore) {
+        const selection = window.getSelection();
+        const output = $('#markdownOutput');
+        const hasReaderSelection = selection?.rangeCount
+          && output.contains(selection.anchorNode) && output.contains(selection.focusNode);
+        if (hasReaderSelection) rememberReaderPosition(selection);
+        else if (isLargeMarkdownDocument()
+            && ((!output.firstElementChild?.matches('.reader-page-source-fallback') && output.firstElementChild)
+              || !readerPosition)) {
+          const offset = largeReaderViewportOffset();
+          readerPosition = { start: { sourceOffset: offset }, end: { sourceOffset: offset }, backward: false };
+        }
+        void hydratePagedSourceEditor(document);
+        return;
+      }
+      source.value = normalizeMarkdown(document?.content || '');
+      if (!sourceBaselineReady) {
+        original = source.value;
+        sourceBaselineReady = true;
+      }
+      sourceMaterialized = true;
+    }
+    const deferLargeVisualFocus = value && !active && !pagedStoreMode
+      && isLargeMarkdownDocument() && panes.dataset.view !== 'source';
     if (!value && active) {
+      pagedSelectionExpansionSequence += 1;
+      source.readOnly = false;
       waitingForVisualSection = false;
-      positionInEditor(window.getSelection());
+      if (pagedEditor) {
+        const visualPosition = editingSurface === preview
+          ? visualSelectionPosition(window.getSelection()) : null;
+        const direction = visualPosition?.backward === true ? 'backward'
+          : source.selectionDirection === 'backward' ? 'backward' : 'forward';
+        const visualAnchor = direction === 'backward' ? visualPosition?.end?.sourceOffset : visualPosition?.start?.sourceOffset;
+        const visualFocus = direction === 'backward' ? visualPosition?.start?.sourceOffset : visualPosition?.end?.sourceOffset;
+        const anchorLocal = visualAnchor !== undefined
+          ? visualAnchor : pagedEditor.start + (direction === 'backward' ? source.selectionEnd : source.selectionStart);
+        const focusLocal = visualFocus !== undefined
+          ? visualFocus : pagedEditor.start + (direction === 'backward' ? source.selectionStart : source.selectionEnd);
+        const anchor = anchorLocal;
+        const focus = focusLocal;
+        pagedEditor.setSelection(anchor, focus, anchor === focus ? 'none' : direction);
+        readerPosition = {
+          start: { sourceOffset: Math.min(anchor, focus) },
+          end: { sourceOffset: Math.max(anchor, focus) },
+          backward: direction === 'backward',
+        };
+      } else {
+        positionInEditor(window.getSelection());
+      }
       visualScope = null;
       visualSectionIndex = null;
-      visualReferenceRevision = null;
       previewSource = null;
     }
-    else if (value && !active) {
+    else if (value && !active && !pagedActivation) {
       const selection = window.getSelection();
       const output = $('#markdownOutput');
       const hasReaderSelection = selection?.rangeCount && output.contains(selection.anchorNode)
@@ -4320,7 +6241,15 @@
       }
     }
     hideRestriction();
-    const position = value && !active ? readerPosition : null;
+    const position = value && !active
+      ? pagedStoreMode && pagedEditor
+        ? {
+          start: { sourceOffset: pagedEditor.start + source.selectionStart },
+          end: { sourceOffset: pagedEditor.start + source.selectionEnd },
+          backward: source.selectionDirection === 'backward',
+        }
+        : readerPosition
+      : null;
     const newDocument = value && !window.markdownVisionReader.getDocument();
     if (newDocument) {
       window.markdownVisionReader.showDocument('', interfaceText('Untitled.md'));
@@ -4344,20 +6273,55 @@
     reader.hidden = value || !window.markdownVisionReader.getDocument();
     document.body.classList.toggle('is-editing', value);
     if (value) {
-      tools.scrollLeft = 0;
-      updateWordCount();
+      if (!pagedStoreMode) updateWordCount();
       if (standaloneJson) createJsonTools(source, $('#standaloneJsonTools'));
-      selectView(standaloneJson ? 'source' : newDocument ? 'visual' : panes.dataset.view);
+      selectView(standaloneJson ? 'source' : newDocument ? 'visual' : panes.dataset.view,
+        undefined, !deferLargeVisualFocus);
       if (standaloneJson) { selectJsonField(source); updateStandaloneJsonColors(); }
-      if (!newDocument) restoreReaderPosition(position);
+      if (!newDocument) {
+        if (deferLargeVisualFocus && panes.dataset.view === 'source') {
+          restoreReaderPosition(position);
+        } else if (deferLargeVisualFocus) {
+          const generation = documentGeneration;
+          setTimeout(() => {
+            if (!active || generation !== documentGeneration) return;
+            const readyStartedAt = performance.now();
+            const focusStartedAt = readyStartedAt;
+            if (preview.isContentEditable) preview.focus({ preventScroll: true });
+            const focusMs = performance.now() - focusStartedAt;
+            const restoreStartedAt = performance.now();
+            restoreReaderPosition(position);
+            const restoreMs = performance.now() - restoreStartedAt;
+            document.dispatchEvent(new CustomEvent('markdownvision:largevisualready', {
+              detail: { focusMs, restoreMs, totalMs: performance.now() - readyStartedAt }
+            }));
+          }, 34);
+        } else {
+          restoreReaderPosition(position);
+        }
+      }
       if ((newDocument || !position) && window.matchMedia('(max-width: 235px)').matches) {
         requestAnimationFrame(() => { if (active) panes.scrollIntoView({ block: 'nearest', inline: 'nearest' }); });
       }
+    } else if (pagedStoreMode) {
+      const document = window.markdownVisionReader.getDocument();
+      if (document?.documentStore) void window.markdownVisionReader.refreshCurrentDocumentStore(document.documentId);
+      pagedRepageSequence += 1;
+      pagedSelectionExpansionSequence += 1;
+      pagedEditor = null;
+      source.readOnly = false;
+      source.value = '';
+      sourceMaterialized = false;
+      updateDirty();
     } else if (normalizeMarkdown(window.markdownVisionReader.getDocument()?.content || '') !== source.value
         || window.markdownVisionReader.getDocument()?.documentId !== documentId) {
       showDraftInReader();
       updateDirty();
     } else window.markdownVisionReader.refreshEditorSearch();
+    if (!value && batchedMarkdown && sourceMaterialized) {
+      source.value = '';
+      sourceMaterialized = false;
+    }
     if (!value && isLargeMarkdownDocument() && window.markdownVisionReader.isLargeDocumentRendering?.()) {
       pendingReaderRestore = readerPosition;
     } else if (!value) {
@@ -4368,6 +6332,7 @@
   }
 
   document.addEventListener('markdownvision:largedocumentbatch', (event) => {
+    syncLargeReaderSectionIndex();
     if (active && waitingForVisualSection) {
       waitingForVisualSection = false;
       visualSectionIndex = null;
@@ -4387,7 +6352,8 @@
     pendingReaderRestore = null;
     restoreReaderSelectionInReader(position);
   });
-  document.addEventListener('markdownvision:largedocumentrendered', () => {
+  document.addEventListener('markdownvision:largedocumentrendered', (event) => {
+    syncLargeReaderSectionIndex($('#markdownOutput'), event.detail?.reusedPreparedPrintDocument === true);
     if (active && waitingForVisualSection) selectView('source', source);
     if (active || !pendingReaderRestore) return;
     const position = pendingReaderRestore;
@@ -4395,15 +6361,16 @@
     restoreReaderSelectionInReader(position);
   });
   document.addEventListener('markdownvision:largedocumentrenderfailed', () => {
+    resetLargeReaderSectionIndex($('#markdownOutput'));
     pendingReaderRestore = null;
     if (active && waitingForVisualSection) selectView('source', source);
   });
 
-  function replaceSelection(transform, block = false) {
+  function replaceSelection(transform, block = false, readSelection = true) {
     const start = source.selectionStart;
     const end = source.selectionEnd;
     const direction = source.selectionDirection;
-    const selected = source.value.slice(start, end);
+    const selected = block || !readSelection ? '' : source.value.slice(start, end);
     let from = start;
     let to = end;
     if (block) {
@@ -4411,7 +6378,7 @@
       const nextLine = source.value.indexOf('\n', end > start && source.value[end - 1] === '\n' ? end - 1 : end);
       to = nextLine < 0 ? source.value.length : nextLine;
     }
-    const changed = transform(block ? source.value.slice(from, to) : selected);
+    const changed = readSelection ? transform(block ? source.value.slice(from, to) : selected) : transform();
     source.focus();
     source.setSelectionRange(from, to, direction);
     if (!document.execCommand(changed.text ? 'insertText' : 'delete', false, changed.text)) {
@@ -4443,29 +6410,88 @@
     return levels.every((level) => level === current) ? (current + 1) % 7 : 1;
   }
 
+  function forEachBlockLine(text, callback) {
+    let start = 0;
+    let index = 0;
+    while (start <= text.length) {
+      const newline = text.indexOf('\n', start);
+      const end = newline < 0 ? text.length : newline;
+      callback(text.slice(start, end), index++, start, end, newline >= 0);
+      if (newline < 0) break;
+      start = newline + 1;
+    }
+  }
+
+  function transformBlockLines(text, transform) {
+    const chunks = [];
+    let parts = [];
+    let chunkLength = 0;
+    let changed = false;
+    forEachBlockLine(text, (line, index, start, end, hasNewline) => {
+      const next = transform(line, index);
+      if (!changed && next !== line) {
+        changed = true;
+        parts.push(text.slice(0, start));
+        chunkLength += start;
+      }
+      if (!changed) return;
+      parts.push(next);
+      if (hasNewline) parts.push('\n');
+      chunkLength += next.length + (hasNewline ? 1 : 0);
+      if (chunkLength >= 64 * 1024) {
+        chunks.push(parts.join(''));
+        parts = [];
+        chunkLength = 0;
+      }
+    });
+    if (!changed) return text;
+    if (parts.length) chunks.push(parts.join(''));
+    return chunks.join('');
+  }
+
   function sourceBlockToggle(command) {
     const pattern = sourceBlockFormats[command];
     replaceSelection((text) => {
-      const lines = text.split('\n');
-      const nonblank = lines.filter((line) => line.trim());
       if (command === 'heading') {
-        const level = nextHeadingLevel(nonblank.map((line) => line.match(pattern)?.[1].length || 0));
+        let firstLevel = null;
+        let uniform = true;
+        let hasNonblank = false;
+        forEachBlockLine(text, (line) => {
+          if (!line.trim()) return;
+          hasNonblank = true;
+          const level = line.match(pattern)?.[1].length || 0;
+          if (firstLevel === null) firstLevel = level;
+          else if (level !== firstLevel) uniform = false;
+        });
+        const level = uniform ? ((hasNonblank ? firstLevel : 0) + 1) % 7 : 1;
         const prefix = level ? '#'.repeat(level) + ' ' : '';
-        const output = lines.map((line) => line.trim() || lines.length === 1
-          ? prefix + line.replace(pattern, '') : line).join('\n');
+        const multipleLines = text.includes('\n');
+        const output = transformBlockLines(text, (line) => line.trim() || !multipleLines
+          ? prefix + line.replace(pattern, '') : line);
         return { text: output, start: 0, end: output.length };
       }
-      const remove = nonblank.length > 0 && nonblank.every((line) => pattern.test(line));
+      let hasNonblank = false;
+      let allFormatted = true;
+      forEachBlockLine(text, (line) => {
+        if (!line.trim()) return;
+        hasNonblank = true;
+        if (!pattern.test(line)) allFormatted = false;
+      });
+      const remove = hasNonblank && allFormatted;
       let number = 0;
-      const output = lines.map((line) => {
-        if (!line.trim() && lines.length > 1) return line;
+      const multipleLines = text.includes('\n');
+      const output = transformBlockLines(text, (line) => {
+        if (!line.trim() && multipleLines) return line;
         if (remove) return line.replace(pattern, command === 'quote' ? '' : '$1');
         if (pattern.test(line) && command !== 'ordered') return line;
         if (command === 'quote') return '> ' + line;
-        const indent = line.match(/^[ \t]*/)[0];
+        let indentEnd = 0;
+        while (line.charCodeAt(indentEnd) === 32 || line.charCodeAt(indentEnd) === 9) indentEnd += 1;
+        const indent = line.slice(0, indentEnd);
         const prefix = command === 'ordered' ? (++number) + '. ' : command === 'task' ? '- [ ] ' : '- ';
-        return indent + prefix + line.replace(listPrefix, '$1').slice(indent.length);
-      }).join('\n');
+        const existingPrefix = line.match(listPrefix);
+        return indent + prefix + line.slice(existingPrefix ? existingPrefix[0].length : indentEnd);
+      });
       return { text: output, start: 0, end: output.length };
     }, true);
   }
@@ -4480,46 +6506,217 @@
     const firstLine = selectionStart ? value.lastIndexOf('\n', selectionStart - 1) + 1 : 0;
     const followingNewline = value.indexOf('\n', selectionEnd);
     const lastLineEnd = followingNewline < 0 ? value.length : followingNewline;
-    const matches = [...value.slice(firstLine, lastLineEnd).matchAll(markerExpressions[command])];
-    for (const match of matches) match.index += firstLine;
     const isCaret = selectionStart === selectionEnd;
-    const matchingCaret = matches.find((match) => match.index < selectionStart && match.index + match[0].length > selectionStart);
-    if (isCaret && matchingCaret) {
-      const after = matchingCaret.index + matchingCaret[0].length;
-      source.setSelectionRange(after, after);
-      updateCursor();
-      return;
+    const expression = markerExpressions[command];
+    if (isCaret) {
+      let matchingCaret = null;
+      forEachInlineMarker(value, expression, firstLine, lastLineEnd, (match) => {
+        if (match.index < selectionStart && match.index + match[0].length > selectionStart) {
+          matchingCaret = { index: match.index, length: match[0].length };
+          return false;
+        }
+        return true;
+      });
+      if (matchingCaret) {
+        const after = matchingCaret.index + matchingCaret.length;
+        source.setSelectionRange(after, after);
+        updateCursor();
+        return;
+      }
     }
     if (isCaret && value.slice(selectionStart - marker.length, selectionStart + marker.length) === marker + marker) {
       source.setSelectionRange(selectionStart - marker.length, selectionStart + marker.length);
-      replaceSelection(() => ({ text: '', start: 0, end: 0 }));
+      replaceSelection(() => ({ text: '', start: 0, end: 0 }), false, false);
       return;
     }
     const from = selectionStart;
     const to = selectionEnd;
-    const spans = matches.filter((match) => match.index < to && match.index + match[0].length > from);
-    // Expand to whole formatted runs at the edges. This keeps delimiters paired
-    // even when the user selects only part of an existing run.
-    const start = Math.min(from, spans[0]?.index ?? from);
-    const last = spans.at(-1);
-    const end = Math.max(to, last ? last.index + last[0].length : to);
+    let spanCount = 0;
+    let start = from;
+    let end = to;
+    let precedingEnd = from;
+    let hasNonWhitespaceGap = false;
+    forEachInlineMarker(value, expression, firstLine, lastLineEnd, (match) => {
+      const matchEnd = match.index + match[0].length;
+      if (match.index >= to || matchEnd <= from) return true;
+      if (!isBlankRange(value, precedingEnd, match.index)) hasNonWhitespaceGap = true;
+      if (!spanCount) start = Math.min(from, match.index);
+      spanCount += 1;
+      precedingEnd = matchEnd;
+      end = Math.max(to, matchEnd);
+      return true;
+    });
+    if (spanCount && !isBlankRange(value, precedingEnd, end)) hasNonWhitespaceGap = true;
+    const remove = spanCount > 0 && !hasNonWhitespaceGap;
+    const writer = createChunkedTextWriter();
     let cursor = start;
-    const parts = [];
-    for (const span of spans) {
-      parts.push({ text: value.slice(cursor, span.index), formatted: false });
-      parts.push({ text: span[0], formatted: true });
-      cursor = span.index + span[0].length;
-    }
-    parts.push({ text: value.slice(cursor, end), formatted: false });
-    const remove = spans.length > 0 && parts.every((part) => part.formatted || !part.text.trim());
-    const changed = remove
-      ? parts.map(({ text, formatted }) => formatted ? text.slice(marker.length, -marker.length) : text).join('')
-      : parts.map(({ text, formatted }) => formatted ? text.slice(marker.length, -marker.length) : text)
-        .join('').replace(/\S(?:[^\n]*\S)?/g, (line) => command === 'code' ? inlineCodeMarkdown(line) : marker + line + marker);
+    forEachInlineMarker(value, expression, firstLine, lastLineEnd, (match) => {
+      const matchEnd = match.index + match[0].length;
+      if (match.index >= to || matchEnd <= from) return true;
+      writer.append(value.slice(cursor, match.index));
+      writer.append(value.slice(match.index + marker.length, matchEnd - marker.length));
+      cursor = matchEnd;
+      return true;
+    });
+    writer.append(value.slice(cursor, end));
+    const base = writer.finish();
+    const changed = remove ? base : wrapInlineTextLines(base, command, marker);
     source.setSelectionRange(start, end, source.selectionDirection);
     replaceSelection(() => isCaret
       ? { text: marker + marker, start: marker.length, end: marker.length }
-      : { text: changed, start: 0, end: changed.length });
+      : { text: changed, start: 0, end: changed.length }, false, false);
+  }
+
+  function forEachInlineMarker(text, expression, start, end, callback) {
+    const scanner = new RegExp(expression.source, expression.flags);
+    scanner.lastIndex = start;
+    let match;
+    while ((match = scanner.exec(text)) && match.index < end) {
+      if (callback(match) === false) break;
+    }
+  }
+
+  function createChunkedTextWriter() {
+    const chunks = [];
+    let parts = [];
+    let length = 0;
+    const flush = () => {
+      if (!parts.length) return;
+      chunks.push(parts.join(''));
+      parts = [];
+      length = 0;
+    };
+    return {
+      append(text) {
+        let offset = 0;
+        while (offset < text.length) {
+          const available = 64 * 1024 - length;
+          const end = Math.min(text.length, offset + available);
+          parts.push(offset === 0 && end === text.length ? text : text.slice(offset, end));
+          length += end - offset;
+          offset = end;
+          if (length >= 64 * 1024) flush();
+        }
+      },
+      finish() {
+        flush();
+        return chunks.join('');
+      },
+    };
+  }
+
+  function wrapInlineTextLines(text, command, marker) {
+    const writer = createChunkedTextWriter();
+    let start = 0;
+    while (start <= text.length) {
+      const newline = text.indexOf('\n', start);
+      const hasNewline = newline >= 0;
+      const end = hasNewline ? newline : text.length;
+      let contentStart = start;
+      while (contentStart < end && whitespaceCodeUnit.test(text[contentStart])) contentStart += 1;
+      let contentEnd = end;
+      while (contentEnd > contentStart && whitespaceCodeUnit.test(text[contentEnd - 1])) contentEnd -= 1;
+      writer.append(text.slice(start, contentStart));
+      if (contentEnd > contentStart) {
+        const line = text.slice(contentStart, contentEnd);
+        writer.append(command === 'code' ? inlineCodeMarkdown(line) : marker + line + marker);
+      }
+      writer.append(text.slice(contentEnd, end));
+      if (hasNewline) writer.append('\n');
+      if (!hasNewline) break;
+      start = end + 1;
+    }
+    return writer.finish();
+  }
+
+  function readCodeFenceAt(text, start, end, opening = '') {
+    const marker = text.charCodeAt(start);
+    if (marker !== 96 && marker !== 126) return null;
+    let runEnd = start;
+    while (text.charCodeAt(runEnd) === marker) runEnd += 1;
+    if (runEnd - start < 3) return null;
+    return window.markdownVisionReader.readCodeFence(text.slice(start, end), opening);
+  }
+
+  function isBlankRange(text, start, end) {
+    if (start < end && !whitespaceCodeUnit.test(text[start])) return false;
+    for (let offset = start + 1; offset < end; offset += 1) {
+      if (!whitespaceCodeUnit.test(text[offset])) return false;
+    }
+    return true;
+  }
+
+  function forEachSourceRangeLine(text, start, end, callback) {
+    let lineStart = start;
+    let index = 0;
+    while (lineStart <= end) {
+      const newline = text.indexOf('\n', lineStart);
+      const hasNewline = newline >= 0 && newline < end;
+      const lineEnd = hasNewline ? newline : end;
+      callback(lineStart, lineEnd, hasNewline, index++);
+      if (!hasNewline) break;
+      lineStart = lineEnd + 1;
+    }
+  }
+
+  function createSourceLineWriter() {
+    const chunks = [];
+    let parts = [];
+    let chunkLength = 0;
+    let hasLine = false;
+    const flush = () => {
+      if (!parts.length) return;
+      chunks.push(parts.join(''));
+      parts = [];
+      chunkLength = 0;
+    };
+    const append = (text) => {
+      parts.push(text);
+      chunkLength += text.length;
+      if (chunkLength >= 64 * 1024 || parts.length >= 4096) flush();
+    };
+    return {
+      line(text) {
+        if (hasLine) append('\n');
+        append(text);
+        hasLine = true;
+      },
+      finish() {
+        flush();
+        return chunks.join('');
+      },
+    };
+  }
+
+  function appendSourceLines(writer, text, start, end, includeFinalEmpty = false) {
+    let lineStart = start;
+    while (lineStart < end) {
+      const newline = text.indexOf('\n', lineStart);
+      const hasNewline = newline >= 0 && newline < end;
+      const lineEnd = hasNewline ? newline : end;
+      writer.line(text.slice(lineStart, lineEnd));
+      if (!hasNewline) break;
+      lineStart = lineEnd + 1;
+    }
+    if (includeFinalEmpty) writer.line('');
+  }
+
+  function appendFenceCodeRange(writer, text, start, end) {
+    let longest = 0;
+    let offset = start;
+    while (offset < end) {
+      const runStart = text.indexOf('\x60', offset);
+      if (runStart < 0 || runStart >= end) break;
+      let runEnd = runStart + 1;
+      while (runEnd < end && text.charCodeAt(runEnd) === 96) runEnd += 1;
+      longest = Math.max(longest, runEnd - runStart);
+      offset = runEnd;
+    }
+    const delimiter = '\x60'.repeat(Math.max(3, longest + 1));
+    writer.line(delimiter);
+    if (start === end) writer.line('');
+    else appendSourceLines(writer, text, start, end);
+    writer.line(delimiter);
   }
 
   function sourceFenceToggle() {
@@ -4530,76 +6727,98 @@
     let rangeStart = source.selectionStart ? value.lastIndexOf('\n', source.selectionStart - 1) + 1 : 0;
     const nextNewline = value.indexOf('\n', selectionEnd);
     let rangeEnd = nextNewline < 0 ? value.length : nextNewline;
-    // Scan only fence candidates to establish context, then allocate lines
-    // for the actual replacement. A fence may begin or end outside it.
     let openFence = null;
-    for (const match of value.matchAll(/(^|\n)([\x60~]{3}[^\n]*)/g)) {
-      const offset = match.index + match[1].length;
+    for (let offset = 0; offset <= value.length;) {
+      const newline = value.indexOf('\n', offset);
+      const lineEnd = newline < 0 ? value.length : newline;
       if (!openFence && offset > rangeEnd) break;
-      const fence = window.markdownVisionReader.readCodeFence(match[2], openFence?.delimiter);
-      if (!fence) continue;
-      if (!openFence) openFence = { start: offset, delimiter: fence[1] };
-      else {
-        const closeEnd = offset + match[2].length;
-        if (closeEnd >= rangeStart) {
-          rangeStart = Math.min(rangeStart, openFence.start);
-          rangeEnd = Math.max(rangeEnd, closeEnd);
+      const fence = readCodeFenceAt(value, offset, lineEnd, openFence?.delimiter);
+      if (fence) {
+        if (!openFence) openFence = { start: offset, delimiter: fence[1] };
+        else {
+          const closeEnd = offset + lineEnd - offset;
+          if (closeEnd >= rangeStart) {
+            rangeStart = Math.min(rangeStart, openFence.start);
+            rangeEnd = Math.max(rangeEnd, closeEnd);
+          }
+          openFence = null;
         }
-        openFence = null;
       }
+      if (newline < 0) break;
+      offset = newline + 1;
     }
     if (openFence) {
       rangeStart = Math.min(rangeStart, openFence.start);
       rangeEnd = value.length;
     }
-    const lines = value.slice(rangeStart, rangeEnd).split('\n');
-    const fenced = new Map();
-    let opening = null;
-    for (const [index, line] of lines.entries()) {
-      const fence = window.markdownVisionReader.readCodeFence(line, opening?.delimiter);
-      if (!fence) continue;
-      if (!opening) opening = { start: index, delimiter: fence[1], end: lines.length - 1 };
-      else {
-        opening.end = index;
-        opening.closed = true;
-        for (let row = opening.start; row <= opening.end; row += 1) fenced.set(row, opening);
-        opening = null;
+
+    let opening = '';
+    let hasFence = false;
+    let allCodeOrBlank = true;
+    forEachSourceRangeLine(value, rangeStart, rangeEnd, (start, end) => {
+      const wasInside = Boolean(opening);
+      const fence = readCodeFenceAt(value, start, end, opening);
+      if (fence) {
+        hasFence = true;
+        opening = wasInside ? '' : fence[1];
       }
+      if (!wasInside && !fence && !isBlankRange(value, start, end)) allCodeOrBlank = false;
+    });
+    const remove = hasFence && allCodeOrBlank;
+    const writer = createSourceLineWriter();
+    if (remove) {
+      opening = '';
+      forEachSourceRangeLine(value, rangeStart, rangeEnd, (start, end) => {
+        const fence = readCodeFenceAt(value, start, end, opening);
+        if (fence) opening = opening ? '' : fence[1];
+        else writer.line(value.slice(start, end));
+      });
+    } else if (!hasFence && value.indexOf('\n', rangeStart) >= rangeEnd
+        && isBlankRange(value, rangeStart, rangeEnd)) {
+      appendFenceCodeRange(writer, value, rangeStart, rangeEnd);
+    } else {
+      opening = '';
+      let groupStart = -1;
+      let lastNonblankEnd = -1;
+      const flushGroup = (boundary) => {
+        if (groupStart < 0) return;
+        appendFenceCodeRange(writer, value, groupStart, lastNonblankEnd);
+        let blankStart = lastNonblankEnd;
+        if (value.charCodeAt(blankStart) === 10) blankStart += 1;
+        appendSourceLines(writer, value, blankStart, boundary,
+          boundary === rangeEnd && rangeEnd > rangeStart && value.charCodeAt(rangeEnd - 1) === 10);
+        groupStart = -1;
+        lastNonblankEnd = -1;
+      };
+      forEachSourceRangeLine(value, rangeStart, rangeEnd, (start, end) => {
+        const wasInside = Boolean(opening);
+        const fence = readCodeFenceAt(value, start, end, opening);
+        if (fence) opening = wasInside ? '' : fence[1];
+        if (wasInside || fence) {
+          flushGroup(start);
+          writer.line(value.slice(start, end));
+          return;
+        }
+        if (isBlankRange(value, start, end)) {
+          if (groupStart < 0) writer.line(value.slice(start, end));
+          return;
+        }
+        if (groupStart < 0) groupStart = start;
+        lastNonblankEnd = end;
+      });
+      flushGroup(rangeEnd);
     }
-    if (opening) for (let row = opening.start; row <= opening.end; row += 1) fenced.set(row, opening);
-    const from = 0;
-    const to = lines.length - 1;
-    const remove = lines.slice(from, to + 1).every((line, i) => !line.trim() || fenced.has(from + i))
-      && lines.slice(from, to + 1).some((_, i) => fenced.has(from + i));
-    const output = [];
-    for (let row = from; row <= to;) {
-      const block = fenced.get(row);
-      if (block) {
-        output.push(...lines.slice(remove ? row + 1 : row, block.end + (remove && block.closed ? 0 : 1)));
-        row = block.end + 1;
-      } else if (remove || !lines[row].trim()) {
-        output.push(lines[row++]);
-      } else {
-        const first = row++;
-        while (row <= to && !fenced.has(row)) row += 1;
-        const content = lines.slice(first, row);
-        while (content.length > 1 && !content.at(-1).trim()) content.pop();
-        output.push(fenceCode(content.join('\n')), ...lines.slice(first + content.length, row));
-      }
-    }
-    if (from === to && !lines[from].trim() && !fenced.has(from)) output.splice(0, 1, fenceCode(lines[from]));
+
     source.setSelectionRange(rangeStart, rangeEnd, source.selectionDirection);
-    const text = output.join('\n');
-    const inserted = !remove && output.length === 1 && closedCodeBlock(output[0])?.closer;
+    const text = writer.finish();
+    const inserted = !remove && closedCodeBlock(text)?.closer;
     if (inserted) {
       const bodyStart = text.indexOf('\n') + 1;
       const bodyEnd = text.lastIndexOf('\n');
-      // Keep an empty block ready for typing and keep the fence outside the selection.
       const point = caret === null ? null : Math.min(bodyEnd, bodyStart + caret - rangeStart);
-      replaceSelection(() => ({ text, start: point ?? bodyStart, end: point ?? bodyEnd }));
-    } else replaceSelection(() => ({ text, start: 0, end: text.length }));
+      replaceSelection(() => ({ text, start: point ?? bodyStart, end: point ?? bodyEnd }), false, false);
+    } else replaceSelection(() => ({ text, start: 0, end: text.length }), false, false);
   }
-
   function parseTableColumnCount(value) {
     if (typeof value !== 'string') return null;
     const digitSets = ['0123456789', '٠١٢٣٤٥٦٧٨٩', '۰۱۲۳۴۵۶۷۸۹', '०१२३४५६७८९', '๐๑๒๓๔๕๖๗๘๙'];
@@ -4621,6 +6840,20 @@
     }
     if (/^mailto:/i.test(value)) return /^mailto:[^@]+@[^@]+$/i.test(value);
     return !/^[a-z][a-z\d+.-]*:/i.test(value);
+  }
+
+  function hasBlankLineBefore(text, offset) {
+    if (offset <= 0 || text.charCodeAt(offset - 1) !== 10) return false;
+    let index = offset - 2;
+    while (index >= 0 && (text.charCodeAt(index) === 32 || text.charCodeAt(index) === 9)) index -= 1;
+    return index < 0 || text.charCodeAt(index) === 10;
+  }
+
+  function hasBlankLineAfter(text, offset) {
+    if (offset >= text.length || text.charCodeAt(offset) !== 10) return false;
+    let index = offset + 1;
+    while (text.charCodeAt(index) === 32 || text.charCodeAt(index) === 9) index += 1;
+    return index === text.length || text.charCodeAt(index) === 10;
   }
 
   function insertAlert(range = null) {
@@ -4653,9 +6886,8 @@
         lines = lines.map((line) => line.replace(/^ {0,3}>[ \t]?/, ''));
       }
       if (/^\[!(?:NOTE|TIP|IMPORTANT|WARNING|CAUTION)\][ \t]*$/.test(lines[0])) lines.shift();
-      const before = source.value.slice(0, start), after = source.value.slice(end);
-      const prefix = before && !/(?:^|\n)[ \t]*\n$/.test(before) ? '\n' : '';
-      const suffix = after && !/^\n[ \t]*(?:\n|$)/.test(after) ? '\n' : '';
+      const prefix = start && !hasBlankLineBefore(source.value, start) ? '\n' : '';
+      const suffix = end < source.value.length && !hasBlankLineAfter(source.value, end) ? '\n' : '';
       const text = prefix + '> [!' + type + ']\n' + (lines.length ? lines.map((line) => line ? '> ' + line : '> ').join('\n') : '> ') + suffix;
       const caret = text.length - suffix.length;
       if (inSource) return { sourcePatch: [start, end, text, caret, caret] };
@@ -4711,6 +6943,9 @@
       : [...preview.querySelectorAll('a')].filter((link) => range.intersectsNode(link));
     const existing = startLink && (range.collapsed || startLink === endLink) ? startLink
       : intersectingLinks.length === 1 ? intersectingLinks[0] : null;
+    const rangeElement = range.startContainer.nodeType === Node.ELEMENT_NODE
+      ? range.startContainer : range.startContainer.parentElement;
+    const dirtyBlock = existing?.closest('[data-visual-block]') || rangeElement?.closest('[data-visual-block]');
     const selected = range.toString();
     const before = visualSnapshot();
     const label = existing?.textContent ?? (selected || interfaceText('link text'));
@@ -4731,6 +6966,7 @@
     const commitVisual = (apply) => {
       preview.focus({ preventScroll: true });
       apply();
+      markVisualDomDirty(dirtyBlock);
       if (!syncVisualDraft()) return;
       rememberVisualChange(before);
       updateTools();
@@ -4821,7 +7057,7 @@
         ? `<iframe src="${media.embed}"></iframe>\n\n[${interfaceText('Watch on YouTube')}](${media.watch})`
         : `<video controls src="${escapeMediaAttribute(media.direct)}"></video>`;
       const text = '\n\n' + markup + '\n\n';
-      replaceSelection(() => ({ text, start: text.length, end: text.length }));
+      replaceSelection(() => ({ text, start: text.length, end: text.length }), false, false);
       return;
     }
     const player = document.createElement(media.embed ? 'iframe' : 'video');
@@ -4853,9 +7089,21 @@
 
   function sourceHtmlMark(open, close) {
     replaceSelection((selected) => {
-      const text = selected.startsWith(open) && selected.endsWith(close)
-        ? selected.slice(open.length, -close.length) : selected.split('\n')
-          .map((line) => line ? open + line + close : line).join('\n');
+      let hasText = false;
+      let allWrapped = true;
+      forEachBlockLine(selected, (line) => {
+        if (!line) return;
+        hasText = true;
+        if (!line.startsWith(open) || !line.endsWith(close)) allWrapped = false;
+      });
+      const removeLines = hasText && allWrapped;
+      const wrappedSelection = !removeLines && selected.startsWith(open) && selected.endsWith(close);
+      const text = wrappedSelection ? selected.slice(open.length, -close.length)
+        : transformBlockLines(selected, (line) => {
+          if (!line) return line;
+          if (removeLines) return line.slice(open.length, -close.length);
+          return line.startsWith(open) && line.endsWith(close) ? line : open + line + close;
+        });
       return selected ? { text, start: 0, end: text.length }
         : { text: open + close, start: open.length, end: open.length };
     });
@@ -4872,7 +7120,7 @@
       const insertAt = lineEnd < 0 ? source.value.length : lineEnd;
       source.setSelectionRange(insertAt, insertAt);
       const text = (insertAt ? '\n\n' : '') + '---\n\n';
-      replaceSelection(() => ({ text, start: text.length, end: text.length }));
+      replaceSelection(() => ({ text, start: text.length, end: text.length }), false, false);
     },
     video: () => insertVideo(),
     table: () => {
@@ -4887,7 +7135,7 @@
       source.setSelectionRange(insertAt, insertAt);
       const prefix = insertAt ? '\n\n' : '';
       const suffix = insertAt < source.value.length ? '\n' : '';
-      replaceSelection(() => ({ text: prefix + value + suffix, start: prefix.length + 2, end: prefix.length + 2 + heading[0].length }));
+      replaceSelection(() => ({ text: prefix + value + suffix, start: prefix.length + 2, end: prefix.length + 2 + heading[0].length }), false, false);
     },
     link: sourceLinkCommand,
     undo: () => document.execCommand('undo'),
@@ -4929,6 +7177,25 @@
     const range = currentVisualRange();
     if (tableFormatCell(range) || directEditableTableCell(range)) return range;
     return protectedEditTarget(null, range) ? null : range;
+  }
+
+  function markVisualDomDirty(target) {
+    visualDomDirty = true;
+    let blocks = [];
+    if (target?.startContainer && target?.endContainer) {
+      blocks = [...preview.children].filter((node) => target.intersectsNode(node));
+      if (!blocks.length) target = target.startContainer;
+    }
+    if (!blocks.length) {
+      const element = target?.nodeType === Node.ELEMENT_NODE ? target : target?.parentElement;
+      const block = element?.closest('[data-visual-block]');
+      if (block) blocks = [block];
+    }
+    if (blocks.length) {
+      for (const block of blocks) visualDirtyBlocks.add(block.dataset.visualBlock);
+    } else {
+      for (const id of visualBlocks.keys()) visualDirtyBlocks.add(id);
+    }
   }
 
   function visualRuns(range, root = preview) {
@@ -4996,7 +7263,7 @@
     window.getSelection().setBaseAndExtent(...(backward ? [...last, ...first] : [...first, ...last]));
   }
 
-  function visualSnapshot(html = preview.innerHTML) {
+  function visualSnapshot(html = snapshotVisualHtml()) {
     const selection = window.getSelection();
     const point = (node, offset) => preview.contains(node) ? textOffset(preview, node, offset) : 0;
     const field = document.activeElement.closest('.visual-code-editor');
@@ -5050,7 +7317,7 @@
     resizeVisualScope(markdown);
     source.value = markdown;
     previewSource = source.value;
-    lastVisualHtml = preview.innerHTML;
+    visualScope = snapshot.scope ? { ...snapshot.scope } : null;
     const nodes = new Map([...preview.children].map((node) => [node.dataset.visualBlock, node]));
     visualBlocks = new Map([...snapshot.blocks].flatMap(([id, block]) => {
       const node = nodes.get(id);
@@ -5063,6 +7330,9 @@
       return [id, { ...origin, block }];
     }));
     visualBaseline = { ...snapshot.baseline, html: rebaseSnapshotHtml(snapshot.baseline.html, snapshot.imageBase) };
+    lastVisualHtml = snapshot.html;
+    visualDirtyBlocks.clear();
+    visualDomDirty = visualBaseline.html !== lastVisualHtml;
     restoreCodeEditors();
     const caret = snapshot.codeSelection;
     const field = caret && preview.querySelector('[data-visual-block="' + caret.id + '"] .visual-code-editor');
@@ -5139,6 +7409,10 @@
   }
 
   function stepVisualHistory(command) {
+    if (pagedStoreMode) {
+      void stepPagedHistory(command);
+      return;
+    }
     const undo = command === 'undo';
     const from = undo ? visualUndo : visualRedo;
     const to = undo ? visualRedo : visualUndo;
@@ -5174,6 +7448,7 @@
     transform(draft, start, end);
     if (draft.innerHTML === root.innerHTML) return;
     root.replaceChildren(...draft.childNodes);
+    markVisualDomDirty(range);
     if (root === preview) restoreCodeEditors();
     selectTextOffsets(root, start, end, backward);
   }
@@ -5267,6 +7542,7 @@
     visualTypingMarks = null;
     const text = document.createTextNode(event.data);
     range.insertNode(text);
+    markVisualDomDirty(text);
     const selection = window.getSelection();
     selection.setBaseAndExtent(text, 0, text, text.length);
     for (const [command, enabled] of marks) {
@@ -5654,10 +7930,17 @@
     for (const button of tools.querySelectorAll('[data-command]')) {
       const { command } = button.dataset;
       const history = command === 'undo' || command === 'redo';
-      button.disabled = editingSurface === preview && (!preview.isContentEditable
-        || (!history && ((inCode && command !== 'codeblock') || (inTable && (!tableFormatCell(range) || !tableInlineCommands.includes(command)
-          || (command !== 'code' && tableSelectionContainsCode(range, tableFormatCell(range)))))
-          || !(command in visualCommands || command in visualMarks || command in visualBlocksByCommand || command === 'task' || command === 'video' || command === 'alert'))));
+      const sourceContextBlocked = editingSurface === source && pagedStoreMode && !history
+        && sourceSelectionTouchesUnknownWindowEdge();
+      const previewCommandBlocked = editingSurface === preview && (!preview.isContentEditable
+        || (!history && ((inCode && command !== 'codeblock')
+          || (inTable && (!tableFormatCell(range) || !tableInlineCommands.includes(command)
+            || (command !== 'code' && tableSelectionContainsCode(range, tableFormatCell(range)))))
+          || !(command in visualCommands || command in visualMarks || command in visualBlocksByCommand
+            || command === 'task' || command === 'video' || command === 'alert'))));
+      const pagedHistoryBlocked = pagedStoreMode && history
+        && !pagedEditor?.[command === 'undo' ? 'canUndo' : 'canRedo'];
+      button.disabled = sourceContextBlocked || previewCommandBlocked || pagedHistoryBlocked;
       if (editingSurface === preview && command === 'video' && !acceptablePictureRange(range)) button.disabled = true;
       if (command in visualMarks || command in visualBlocksByCommand || command in sourceBlockFormats) {
         if (editingSurface === preview && !button.disabled) {
@@ -5674,8 +7957,54 @@
     $('#editorCursor').hidden = editingSurface === preview;
   }
 
+  async function stepPagedHistory(command) {
+    if (!pagedEditor || saving || pagedInputError) return;
+    const editor = pagedEditor;
+    const preserveVisual = editingSurface === preview && panes.dataset.view !== 'source';
+    if (!preserveVisual) source.focus();
+    try {
+      await editor.drain();
+      const focus = source.selectionDirection === 'backward' ? source.selectionStart : source.selectionEnd;
+      const offset = editor.toDocumentOffset(focus);
+      const state = await editor[command](offset);
+      if (editor !== pagedEditor) return;
+      if (!state) return;
+      pagedInputSequence += 1;
+      pagedInputPending = false;
+      source.value = state.text;
+      source.setSelectionRange(state.selectionStart, state.selectionEnd);
+      if (preserveVisual) {
+        visualSectionIndex = null;
+        previewSource = null;
+        editingSurface = source;
+        positionInEditor(null);
+        const position = readerPosition;
+        editingSurface = preview;
+        updatePreview();
+        restoreReaderPosition(position);
+        preview.focus({ preventScroll: true });
+      }
+      updateDirty();
+      updateTools();
+      updateCursor();
+      scheduleCounterpart(80);
+    } catch {
+      if (editor !== pagedEditor) return;
+      pagedInputError = true;
+      source.readOnly = true;
+      saveError.textContent = interfaceText('Could not save the draft. Your edits are still open.');
+      saveError.hidden = false;
+      updateDirty();
+    }
+  }
+
   function runCommand(command) {
     if (editingSurface === source) {
+      if (pagedStoreMode && (command === 'undo' || command === 'redo')) {
+        void stepPagedHistory(command);
+        return;
+      }
+      if (pagedStoreMode && command !== 'undo' && command !== 'redo' && sourceSelectionTouchesUnknownWindowEdge()) return;
       source.focus();
       if (command === 'alert') insertAlert();
       else if (command in sourceMarkers) sourceInlineToggle(command);
@@ -5698,6 +8027,7 @@
       if (pre?.parentElement === preview) {
         const before = visualSnapshot();
         toggleVisualCodeBlocks(selection, [pre]);
+        if (preview.innerHTML !== before.html) markVisualDomDirty(selection);
         syncVisualDraft();
         rememberVisualChange(before);
         updateTools();
@@ -5763,10 +8093,21 @@
       }
     } finally {
       visualCommandActive = false;
+      if (preview.innerHTML !== before.html) markVisualDomDirty(range);
       syncVisualDraft();
       rememberVisualChange(before);
       updateTools();
     }
+  }
+
+  function sourceSelectionTouchesUnknownWindowEdge() {
+    const editor = pagedEditor;
+    if (!editor) return false;
+    const start = Math.min(source.selectionStart, source.selectionEnd);
+    const end = Math.max(source.selectionStart, source.selectionEnd);
+    const startLine = source.value.lastIndexOf('\n', Math.max(0, start - 1)) + 1;
+    const endLine = source.value.indexOf('\n', end);
+    return (editor.start > 0 && startLine === 0) || (editor.end < editor.length && endLine < 0);
   }
 
   restrictionSource.addEventListener('click', () => {
@@ -5800,22 +8141,24 @@
   });
   document.addEventListener('keydown', (event) => {
     if (!active || editDialog.open || event.isComposing) return;
-    if (event.target.matches('[data-editable-list-link],[data-direct-table-cell]')) return;
+    const eventTarget = event.target instanceof Element ? event.target : document.activeElement;
+    if (!eventTarget) return;
+    if (eventTarget.matches('[data-editable-list-link],[data-direct-table-cell]')) return;
     if (event.key === 'Escape' && restrictionAnchor) {
       event.preventDefault();
       hideRestriction(restriction.contains(document.activeElement));
       return;
     }
-    if (!preview.contains(event.target) && event.target !== document.body) return;
+    if (!preview.contains(eventTarget) && eventTarget !== document.body) return;
     if (event.key === 'Tab' && !event.shiftKey && restrictionAnchor) {
       event.preventDefault();
       restrictionSource.focus({ preventScroll: true });
       return;
     }
-    if (event.ctrlKey || event.metaKey || event.altKey || event.target.closest('button,input,select,textarea')) return;
-    const activatingControl = ['Enter', ' '].includes(event.key) && event.target.matches('td[data-visual-edit],th[data-visual-edit],img[tabindex]');
+    if (event.ctrlKey || event.metaKey || event.altKey || eventTarget.closest('button,input,select,textarea')) return;
+    const activatingControl = ['Enter', ' '].includes(event.key) && eventTarget.matches('td[data-visual-edit],th[data-visual-edit],img[tabindex]');
     if (activatingControl || !(event.key.length === 1 || ['Backspace', 'Delete', 'Enter'].includes(event.key))) return;
-    const target = protectedEditTarget(event.target);
+    const target = protectedEditTarget(eventTarget);
     if (target) {
       event.preventDefault();
       showRestriction(target);
@@ -5847,7 +8190,7 @@
     if (closeConfirmation) return closeConfirmation;
     if (closeDialog.open || newFileDialog.open || editDialog.open) return false;
     closeDialog.returnValue = 'cancel';
-    $('#closeSave').hidden = !window.desktop?.saveMarkdownFile;
+    $('#closeSave').hidden = !canSaveCurrentDocument();
     closeConfirmation = new Promise((resolve) => {
       closeDialog.addEventListener('close', async () => {
         if (closeDialog.returnValue === 'save') {
@@ -5869,7 +8212,7 @@
   newFileButton.addEventListener('click', () => {
     if (saving || newFileDialog.open) return;
     if (dirty) {
-      $('#newFileSave').hidden = !window.desktop?.saveMarkdownFile;
+      $('#newFileSave').hidden = !canSaveCurrentDocument();
       newFileDialog.returnValue = 'cancel';
       newFileDialog.showModal();
       return;
@@ -5884,15 +8227,25 @@
     startNewFile();
   });
   function startNewFile() {
-    if (window.markdownVisionReader.isOpeningDocument()) return;
+    const partialDocument = window.markdownVisionReader.isPartialDocument?.() === true;
+    if (window.markdownVisionReader.isOpeningDocument() && !partialDocument) return;
+    if (partialDocument) window.markdownVisionReader.cancelCurrentDocumentOpen?.();
     window.markdownVisionReader.showDocument('', interfaceText('Untitled.md'));
     reader.hidden = true;
     selectView(panes.dataset.view);
   }
-  $('#editorSaveActions').hidden = !window.desktop?.saveMarkdownFile;
+  $('#editorSaveActions').hidden = !canSaveCurrentDocument();
   window.markdownVisionReader.isSaving = () => saving;
   window.markdownVisionReader.hasUnsavedChanges = () => dirty;
-  window.markdownVisionReader.getPrintDraft = () => active ? { content: source.value, name: fileName } : null;
+  window.markdownVisionReader.getPrintDraft = () => {
+    if (!active) return null;
+    if (pagedStoreMode) {
+      const document = window.markdownVisionReader.getDocument();
+      return document?.documentStore ? { ...document, name: fileName } : null;
+    }
+    return { content: source.value, name: fileName };
+  };
+  window.markdownVisionReader.isEditingDocumentBusy = () => saving || pagedInputPending;
   saveButton.addEventListener('click', () => saveDraft());
   saveAsButton.addEventListener('click', () => saveDraft(true));
   document.addEventListener('keydown', (event) => {
@@ -5909,7 +8262,7 @@
       newFileButton.click();
       return;
     }
-    if (key !== 's' || !window.desktop?.saveMarkdownFile) return;
+    if (key !== 's' || !canSaveCurrentDocument()) return;
     event.preventDefault();
     if (event.repeat) return;
     if (!active) setActive(true);
@@ -5949,6 +8302,24 @@
     }
     if (!active) {
       scheduleReaderPositionCapture();
+    }
+    if (active && pagedStoreMode && pagedEditor && editingSurface === preview
+        && document.activeElement !== source) {
+      const selection = window.getSelection();
+      if (pagedProgrammaticVisualSelection) {
+        const expected = pagedProgrammaticVisualSelection;
+        pagedProgrammaticVisualSelection = null;
+        if (selection?.anchorNode === expected.anchorNode && selection.anchorOffset === expected.anchorOffset
+            && selection.focusNode === expected.focusNode && selection.focusOffset === expected.focusOffset) return;
+      }
+      const visualPosition = visualSelectionPosition(selection);
+      if (visualPosition) {
+        const pageBase = pagedEditor.start;
+        const start = Math.max(0, Math.min(source.value.length, visualPosition.start.sourceOffset - pageBase));
+        const end = Math.max(start, Math.min(source.value.length, visualPosition.end.sourceOffset - pageBase));
+        source.setSelectionRange(start, end, visualPosition.backward ? 'backward' : 'forward');
+        schedulePagedRepage();
+      }
     }
     if (active && editingSurface === preview) updateTools();
     if (active) scheduleCounterpart();
@@ -6075,6 +8446,7 @@
       }
       selection.removeAllRanges();
       selection.addRange(range);
+      markVisualDomDirty(image);
       if (!syncVisualDraft() || !source.value.includes(name)) {
         restoreVisualSnapshot(before);
         pictureError();
@@ -6113,9 +8485,58 @@
     button.addEventListener('mousedown', (event) => { if (event.button === 0) event.preventDefault(); });
     button.addEventListener('click', () => selectView(button.dataset.view));
   });
-  source.addEventListener('beforeinput', captureWordEdit);
+  source.addEventListener('beforeinput', (event) => {
+    if (pagedStoreMode && (event.inputType === 'historyUndo' || event.inputType === 'historyRedo')) {
+      event.preventDefault();
+      runCommand(event.inputType === 'historyUndo' ? 'undo' : 'redo');
+      return;
+    }
+    if (pagedStoreMode && pagedEditor) {
+      pagedInputHistoryGroup = event.inputType === 'insertText' && event.data && !/[\r\n]/.test(event.data)
+        ? 'typing'
+        : event.inputType === 'deleteContentBackward' ? 'delete-backward'
+          : event.inputType === 'deleteContentForward' ? 'delete-forward' : null;
+      pagedInputHistoryStart = pagedInputHistoryGroup
+        ? Math.min(pagedEditor.length, pagedEditor.start + source.selectionStart) : null;
+    }
+    captureWordEdit(event);
+  });
   source.addEventListener('input', (event) => {
-    applyWordEdit(event);
+    if (!pagedVisualInputDispatch) sourceRevision += 1;
+    pagedSelectionExpansionSequence += 1;
+    if (pagedEditor) {
+      const sequence = ++pagedInputSequence;
+      const target = source.value;
+      const historyOptions = { historyGroup: pagedInputHistoryGroup, historyStart: pagedInputHistoryStart,
+        historyCaret: pagedEditor.start + source.selectionStart };
+      pagedInputHistoryGroup = null;
+      pagedInputHistoryStart = null;
+      pagedInputPending = true;
+      void pagedEditor.applyInput(target, historyOptions).then(() => {
+        if (sequence !== pagedInputSequence) return;
+        pagedInputPending = false;
+        // If one input snapshot failed (for example under memory pressure), a
+        // later snapshot contains the complete textarea value. Retry from the
+        // last committed revision and clear the transient error once it lands.
+        if (pagedInputError && !source.readOnly) {
+          pagedInputError = false;
+          saveError.hidden = true;
+        }
+        updateDirty();
+        updateTools();
+        updateCursor();
+        schedulePagedRepage();
+      }).catch(() => {
+        if (sequence !== pagedInputSequence) return;
+        pagedInputPending = false;
+        pagedInputError = true;
+        saveError.textContent = interfaceText('Could not save the draft. Your edits are still open.');
+        saveError.hidden = false;
+        updateDirty();
+      });
+    } else {
+      applyWordEdit(event);
+    }
     if (/\.json$/i.test(fileName)) { selectJsonField(source); scheduleJsonValidation(source); updateStandaloneJsonColors(); }
     else selectJsonField(null);
     updateDirty(true);
@@ -6219,6 +8640,13 @@
   });
   preview.addEventListener('input', (event) => {
     if (visualCommandActive) return;
+    visualDomDirty = true;
+    const selectionNode = window.getSelection()?.anchorNode;
+    const changedBlock = event.target.closest?.('[data-visual-block]')
+      || (selectionNode?.nodeType === Node.ELEMENT_NODE ? selectionNode : selectionNode?.parentElement)
+        ?.closest('[data-visual-block]');
+    if (changedBlock) visualDirtyBlocks.add(changedBlock.dataset.visualBlock);
+    else for (const id of visualBlocks.keys()) visualDirtyBlocks.add(id);
     const before = visualInput || visualSnapshot(lastVisualHtml);
     visualInput = null;
     if (event.target.matches('.visual-code-editor')) {
@@ -6382,9 +8810,34 @@
     else editDirectListItem(event.target);
   });
   source.addEventListener('click', updateCursor);
-  source.addEventListener('keyup', updateCursor);
+  source.addEventListener('click', schedulePagedRepage);
+  source.addEventListener('keyup', () => {
+    capturePagedSelection();
+    updateCursor();
+    schedulePagedRepage();
+    schedulePagedSelectionExpansion();
+  });
+  source.addEventListener('select', () => {
+    capturePagedSelection();
+    updateTools();
+    schedulePagedSelectionExpansion();
+  });
+  source.addEventListener('mouseup', () => {
+    capturePagedSelection();
+    updateTools();
+    schedulePagedSelectionExpansion();
+  });
   source.addEventListener('keydown', (event) => {
     if (event.isComposing) return;
+    if (pagedStoreMode && (event.ctrlKey || event.metaKey) && !event.altKey) {
+      const key = event.key.toLowerCase();
+      const historyCommand = key === 'z' ? (event.shiftKey ? 'redo' : 'undo') : key === 'y' ? 'redo' : null;
+      if (historyCommand) {
+        event.preventDefault();
+        runCommand(historyCommand);
+        return;
+      }
+    }
     if (/\.json$/i.test(fileName) && event.key !== 'Tab') return;
     if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'b') { event.preventDefault(); runCommand('bold'); }
     else if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'i') { event.preventDefault(); runCommand('italic'); }
@@ -6402,6 +8855,7 @@
       source.dispatchEvent(new Event('input', { bubbles: true }));
     } else if (event.key === 'Enter' && source.selectionStart === source.selectionEnd) {
       const lineStart = source.value.lastIndexOf('\n', source.selectionStart - 1) + 1;
+      if (pagedStoreMode && pagedEditor?.start > 0 && lineStart === 0) return;
       const line = source.value.slice(lineStart, source.selectionStart);
       const list = line.match(/^(\s*)([-+*]|\d+\.)(?:\s+\[[ xX]\])?\s+(.*)$/);
       if (list) {
@@ -6420,12 +8874,24 @@
   });
   document.addEventListener('markdownvision:documentchanged', (event) => {
     resetReaderMetrics();
+    resetLargeReaderSectionIndex($('#markdownOutput'));
     if (!showingDraft) {
       readerPosition = null;
       pendingReaderRestore = null;
     }
     fileName = event.detail.name;
     batchedMarkdown = event.detail.batched === true;
+    pagedStoreMode = Boolean(event.detail.documentStore);
+    pagedSavedRevision = event.detail.documentStore?.revision ?? null;
+    pagedEditor = null;
+    pagedActivation = false;
+    pagedRebindRequired = false;
+    pagedRepageSequence += 1;
+    pagedSelectionExpansionSequence += 1;
+    source.readOnly = false;
+    pagedInputPending = false;
+    pagedInputError = false;
+    pagedInputSequence += 1;
     if (showingDraft) return;
     clearTimeout(wordCountTimer);
     wordCountTimer = null;
@@ -6435,14 +8901,24 @@
     documentId = event.detail.documentId || null;
     imageBase = event.detail.imageBase || '';
     documentGeneration += 1;
+    sourceRevision += 1;
     pictureTarget = null;
     pictureRange = null;
     saved = false;
     saveError.hidden = true;
     pictureErrorVisible = false;
-    source.value = event.detail.content;
+    if (active || !batchedMarkdown) {
+      source.value = normalizeMarkdown(event.detail.content || '');
+      original = source.value;
+      sourceMaterialized = true;
+      sourceBaselineReady = true;
+    } else {
+      source.value = '';
+      original = '';
+      sourceMaterialized = false;
+      sourceBaselineReady = false;
+    }
     clearVisualHistory();
-    original = source.value;
     previewSource = null;
     visualScope = null;
     visualSectionIndex = null;
@@ -6451,6 +8927,8 @@
     updateDirty();
     if (active) setActive(true);
   });
+  document.addEventListener('markdownvision:documentloadfinished', () => updateDirty());
+  document.addEventListener('markdownvision:documentopencomplete', () => updateDirty());
 
   source.value = original;
   original = source.value;

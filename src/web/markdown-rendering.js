@@ -142,11 +142,11 @@
       : '<pre' + attributes + '><code class="syntax-code">' + highlighted + '</code></pre>\n';
   }
 
-  function decorateMarkdown(tokens, lines, locale, taskLabel, alertLabels = {}) {
+  function decorateMarkdown(tokens, lines, locale, taskLabel, alertLabels = {}, decorationState = null) {
     filterGfmHtml(tokens);
-    const aliases = new Map();
-    const usedIds = new Set();
-    const nextSuffix = new Map();
+    const aliases = decorationState?.aliases || new Map();
+    const usedIds = decorationState?.usedIds || new Set();
+    const nextSuffix = decorationState?.nextSuffix || new Map();
     for (const token of tokens) {
       if (token.type !== 'inline') continue;
       const children = token.children;

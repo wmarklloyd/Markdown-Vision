@@ -1,14 +1,331 @@
+use base64::{engine::general_purpose::STANDARD as BASE64, Engine as _};
 use serde_json::{json, Value};
-use std::{collections::VecDeque, fs, io::Write, path::PathBuf, sync::Mutex};
+use std::{
+    collections::{HashMap, VecDeque},
+    fs::{self, File},
+    io::{Read, Seek, SeekFrom, Write},
+    path::{Path, PathBuf},
+    sync::{atomic::{AtomicBool, Ordering}, Arc, Mutex},
+    time::{SystemTime, UNIX_EPOCH},
+};
 use tauri::{Manager, State};
+
+const DOCUMENT_READ_BYTES: usize = 256 * 1024;
+const MAX_SAFE_DOCUMENT_OFFSET: u64 = 9_007_199_254_740_991;
 
 #[derive(Default)]
 pub struct Documents {
     current: Option<OpenDocument>,
     sequence: u64,
     initial_consumed: bool,
+    renderer_recovery_attempted: bool,
+    renderer_recovery_pending: bool,
+    renderer_recovery_had_document: bool,
     pending: VecDeque<PathBuf>,
     staged_images: Vec<(String, Vec<u8>)>,
+    read_sessions: HashMap<String, Arc<DocumentReadSession>>,
+    read_session_sequence: u64,
+    stream_saves: HashMap<String, StreamSaveSession>,
+    stream_save_sequence: u64,
+}
+
+struct DocumentReadSession {
+    owner: String,
+    file: Mutex<File>,
+    byte_length: u64,
+    snapshot: FileSnapshot,
+    cancelled: AtomicBool,
+}
+
+struct StreamSaveSession {
+    owner: String,
+    document_id: String,
+    path: PathBuf,
+    snapshot: FileSnapshot,
+    bom: bool,
+    ending: &'static str,
+    temp: tempfile::NamedTempFile,
+    next_sequence: u64,
+    written_bytes: u64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct FileSnapshot {
+    byte_length: u64,
+    modified: SystemTime,
+    #[cfg(unix)]
+    device: u64,
+    #[cfg(unix)]
+    inode: u64,
+    #[cfg(unix)]
+    changed_seconds: i64,
+    #[cfg(unix)]
+    changed_nanoseconds: i64,
+}
+
+fn file_snapshot(metadata: &fs::Metadata) -> FileSnapshot {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        FileSnapshot {
+            byte_length: metadata.len(),
+            modified: metadata.modified().unwrap_or(UNIX_EPOCH),
+            device: metadata.dev(),
+            inode: metadata.ino(),
+            changed_seconds: metadata.ctime(),
+            changed_nanoseconds: metadata.ctime_nsec(),
+        }
+    }
+    #[cfg(not(unix))]
+    {
+        FileSnapshot {
+            byte_length: metadata.len(),
+            modified: metadata.modified().unwrap_or(UNIX_EPOCH),
+        }
+    }
+}
+
+fn file_session_info(documents: &mut Documents, owner: &str, path: &Path) -> Result<Value, String> {
+    close_read_sessions_for_owner(documents, owner);
+    documents.read_session_sequence = documents.read_session_sequence.wrapping_add(1);
+    let clock = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_nanos();
+    let id = format!("{:016x}{:016x}", clock as u64, documents.read_session_sequence);
+    file_session_info_with_id(documents, owner, path, id)
+}
+
+fn file_session_info_with_id(documents: &mut Documents, owner: &str, path: &Path, id: String) -> Result<Value, String> {
+    let file = File::open(path).map_err(|_| "Markdown Vision could not read this file.".to_string())?;
+    let metadata = file.metadata().map_err(|_| "Markdown Vision could not read this file.")?;
+    if !metadata.is_file() || metadata.len() > MAX_SAFE_DOCUMENT_OFFSET {
+        return Err("Markdown Vision could not read this file.".into());
+    }
+    let snapshot = file_snapshot(&metadata);
+    if documents.current.as_ref().is_some_and(|document| document.path.as_path() == path && document.snapshot != snapshot) {
+        return Err("Markdown Vision could not read this file.".into());
+    }
+    let byte_length = metadata.len();
+    let session = Arc::new(DocumentReadSession {
+        owner: owner.to_owned(),
+        file: Mutex::new(file),
+        byte_length,
+        snapshot,
+        cancelled: AtomicBool::new(false),
+    });
+    documents.read_sessions.insert(id.clone(), session);
+    Ok(json!({ "id": id, "byteLength": byte_length, "chunkBytes": DOCUMENT_READ_BYTES }))
+}
+
+fn attach_file_session(documents: &mut Documents, owner: &str, entry: &mut Value) -> Result<(), String> {
+    let document_id = entry.get("documentId").and_then(Value::as_str)
+        .ok_or_else(|| "Markdown Vision could not read this file.".to_string())?;
+    let path = documents.current.as_ref()
+        .filter(|document| document.id == document_id)
+        .map(|document| document.path.clone())
+        .ok_or_else(|| "Markdown Vision could not read this file.".to_string())?;
+    let session = file_session_info(documents, owner, &path)?;
+    let object = entry.as_object_mut().ok_or_else(|| "Markdown Vision could not read this file.".to_string())?;
+    object.remove("content");
+    object.insert("fileSession".into(), session);
+    Ok(())
+}
+
+fn close_read_sessions_for_owner(documents: &mut Documents, owner: &str) {
+    let ids: Vec<_> = documents.read_sessions.iter()
+        .filter(|(_, session)| session.owner == owner)
+        .map(|(id, _)| id.clone()).collect();
+    for id in ids {
+        if let Some(session) = documents.read_sessions.remove(&id) {
+            session.cancelled.store(true, Ordering::Release);
+        }
+    }
+    documents.stream_saves.retain(|_, session| session.owner != owner);
+}
+
+/// Prepare a single reload after the web renderer has exited. A second
+/// termination before the user acknowledges the clean restart is treated as a
+/// fatal repeat, so an unstable renderer cannot cause a reload loop.
+pub fn prepare_renderer_recovery(documents: &mut Documents, owner: &str) -> bool {
+    if documents.renderer_recovery_attempted { return false; }
+    documents.renderer_recovery_attempted = true;
+    documents.renderer_recovery_pending = true;
+    documents.renderer_recovery_had_document = documents.current.is_some();
+    documents.initial_consumed = false;
+    // Invalidate file reads that were still in flight when the renderer died.
+    documents.sequence = documents.sequence.wrapping_add(1);
+    documents.staged_images.clear();
+    close_read_sessions_for_owner(documents, owner);
+    documents.current = None;
+    true
+}
+
+pub fn mark_renderer_recovery_complete(documents: &mut Documents) {
+    documents.renderer_recovery_attempted = false;
+}
+
+fn consume_renderer_recovery_notice(documents: &mut Documents) -> bool {
+    if !documents.renderer_recovery_pending { return false; }
+    documents.renderer_recovery_pending = false;
+    documents.renderer_recovery_had_document = false;
+    documents.initial_consumed = true;
+    true
+}
+
+#[tauri::command]
+pub fn acknowledge_renderer_recovery(state: State<'_, Mutex<Documents>>) -> Result<(), String> {
+    let mut documents = state.lock().map_err(|error| error.to_string())?;
+    mark_renderer_recovery_complete(&mut documents);
+    Ok(())
+}
+
+fn close_read_session(documents: &mut Documents, owner: &str, id: &str) {
+    let Some(session) = documents.read_sessions.get(id) else { return };
+    if session.owner != owner { return; }
+    if let Some(session) = documents.read_sessions.remove(id) {
+        session.cancelled.store(true, Ordering::Release);
+    }
+}
+
+fn begin_stream_save(
+    documents: &mut Documents, owner: &str, document_id: &str, bom: bool, ending: &str,
+) -> Result<Value, String> {
+    if !matches!(ending, "\n" | "\r\n" | "\r") {
+        return Err("The save request could not be completed.".into());
+    }
+    let current = current_for_save(documents, Some(document_id), false)?
+        .ok_or_else(|| "The document is no longer open. Use Save As.".to_string())?;
+    if current.bom != bom || current.ending != ending {
+        return Err("Markdown Vision could not read this file.".into());
+    }
+    let path = current.path.clone();
+    let expected = current.snapshot.clone();
+    let metadata = fs::symlink_metadata(&path).map_err(|_| "The destination changed on disk. Use Save As to preserve your edits.")?;
+    if metadata.file_type().is_symlink() || file_snapshot(&metadata) != expected {
+        return Err("The destination changed on disk. Use Save As to preserve your edits.".into());
+    }
+    let parent = path.parent().ok_or("Invalid destination")?;
+    let temp = tempfile::NamedTempFile::new_in(parent).map_err(|error| error.to_string())?;
+    temp.as_file().set_permissions(metadata.permissions()).map_err(|error| error.to_string())?;
+    documents.stream_save_sequence = documents.stream_save_sequence.wrapping_add(1);
+    let save_id = format!("{}-{}", documents.stream_save_sequence, SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_nanos());
+    documents.stream_saves.insert(save_id.clone(), StreamSaveSession {
+        owner: owner.to_owned(), document_id: document_id.to_owned(), path, snapshot: expected,
+        bom, ending: match ending { "\r\n" => "\r\n", "\r" => "\r", _ => "\n" },
+        temp, next_sequence: 0, written_bytes: 0,
+    });
+    Ok(json!({ "status": "ready", "saveId": save_id }))
+}
+
+fn write_stream_save(
+    documents: &mut Documents, owner: &str, save_id: &str, sequence: u64, bytes: &[u8],
+) -> Result<(), String> {
+    let session = documents.stream_saves.get_mut(save_id)
+        .filter(|session| session.owner == owner)
+        .ok_or_else(|| "The save request could not be completed.".to_string())?;
+    if sequence != session.next_sequence || bytes.is_empty() || bytes.len() > 4 * 1024 * 1024 {
+        return Err("The save request could not be completed.".into());
+    }
+    let written_bytes = session.written_bytes.checked_add(bytes.len() as u64)
+        .filter(|length| *length <= MAX_SAFE_DOCUMENT_OFFSET)
+        .ok_or_else(|| "Markdown Vision could not read this file.".to_string())?;
+    session.temp.write_all(bytes).map_err(|error| error.to_string())?;
+    session.written_bytes = written_bytes;
+    session.next_sequence += 1;
+    Ok(())
+}
+
+fn commit_stream_save(
+    documents: &mut Documents, owner: &str, save_id: &str, chunk_count: u64, written_bytes: u64,
+) -> Result<Value, String> {
+    let session = documents.stream_saves.remove(save_id)
+        .filter(|session| session.owner == owner)
+        .ok_or_else(|| "The save request could not be completed.".to_string())?;
+    if session.next_sequence != chunk_count || session.written_bytes != written_bytes {
+        return Err("The save request could not be completed.".into());
+    }
+    let current = current_for_save(documents, Some(&session.document_id), false)?
+        .ok_or_else(|| "The document is no longer open. Use Save As.".to_string())?;
+    if current.path != session.path || current.snapshot != session.snapshot || current.bom != session.bom || current.ending != session.ending {
+        return Err("The destination changed on disk. Use Save As to preserve your edits.".into());
+    }
+    let metadata = fs::symlink_metadata(&session.path).map_err(|_| "The destination changed on disk. Use Save As to preserve your edits.")?;
+    if metadata.file_type().is_symlink() || file_snapshot(&metadata) != session.snapshot {
+        return Err("The destination changed on disk. Use Save As to preserve your edits.".into());
+    }
+    session.temp.as_file().sync_all().map_err(|error| error.to_string())?;
+    let old_session_ids: Vec<_> = documents.read_sessions.iter()
+        .filter(|(_, open)| open.owner == owner)
+        .map(|(id, _)| id.clone())
+        .collect();
+    close_read_sessions_for_owner(documents, owner);
+    if let Err(error) = session.temp.persist(&session.path) {
+        for id in old_session_ids {
+            let _ = file_session_info_with_id(documents, owner, &session.path, id);
+        }
+        return Err(error.error.to_string());
+    }
+    let metadata = match fs::metadata(&session.path) {
+        Ok(metadata) => metadata,
+        Err(_) => return Ok(json!({ "status": "saved", "documentId": session.document_id })),
+    };
+    let snapshot = file_snapshot(&metadata);
+    if let Some(current) = documents.current.as_mut().filter(|document| document.id == session.document_id) {
+        current.snapshot = snapshot;
+        current.bom = session.bom;
+        current.ending = session.ending;
+        current.editable = true;
+        current.encoding_verified = true;
+    }
+    match file_session_info(documents, owner, &session.path) {
+        Ok(file_session) => Ok(json!({ "status": "saved", "documentId": session.document_id, "fileSession": file_session })),
+        Err(_) => Ok(json!({ "status": "saved", "documentId": session.document_id })),
+    }
+}
+
+fn cancel_stream_save(documents: &mut Documents, owner: &str, save_id: &str) {
+    if documents.stream_saves.get(save_id).is_some_and(|session| session.owner == owner) {
+        documents.stream_saves.remove(save_id);
+    }
+}
+
+fn read_session_range(session: &DocumentReadSession, offset: u64) -> Result<Vec<u8>, String> {
+    if session.cancelled.load(Ordering::Acquire) { return Err("Markdown Vision could not read this file.".into()); }
+    if offset > session.byte_length || offset > MAX_SAFE_DOCUMENT_OFFSET {
+        return Err("Markdown Vision could not read this file.".into());
+    }
+    let expected = (session.byte_length - offset).min(DOCUMENT_READ_BYTES as u64) as usize;
+    let mut bytes = vec![0; expected];
+    let mut file = session.file.lock().map_err(|_| "Markdown Vision could not read this file.".to_string())?;
+    verify_read_session_file(&file, session)?;
+    file.seek(SeekFrom::Start(offset)).map_err(|_| "Markdown Vision could not read this file.".to_string())?;
+    file.read_exact(&mut bytes).map_err(|_| "Markdown Vision could not read this file.".to_string())?;
+    verify_read_session_file(&file, session)?;
+    if session.cancelled.load(Ordering::Acquire) { return Err("Markdown Vision could not read this file.".into()); }
+    Ok(bytes)
+}
+
+fn encode_read_base64(bytes: &[u8]) -> String {
+    const ALPHABET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut encoded = String::with_capacity(bytes.len().div_ceil(3) * 4);
+    for chunk in bytes.chunks(3) {
+        let first = chunk[0] as usize;
+        let second = chunk.get(1).copied().unwrap_or(0) as usize;
+        let third = chunk.get(2).copied().unwrap_or(0) as usize;
+        encoded.push(ALPHABET[first >> 2] as char);
+        encoded.push(ALPHABET[((first & 3) << 4) | (second >> 4)] as char);
+        if chunk.len() > 1 { encoded.push(ALPHABET[((second & 15) << 2) | (third >> 6)] as char); }
+        else { encoded.push('='); }
+        if chunk.len() > 2 { encoded.push(ALPHABET[third & 63] as char); }
+        else { encoded.push('='); }
+    }
+    encoded
+}
+
+fn verify_read_session_file(file: &File, session: &DocumentReadSession) -> Result<(), String> {
+    let metadata = file.metadata().map_err(|_| "Markdown Vision could not read this file.")?;
+    if file_snapshot(&metadata) != session.snapshot {
+        return Err("Markdown Vision could not read this file.".into());
+    }
+    Ok(())
 }
 
 pub fn current_path(documents: &Documents, document_id: Option<&str>) -> Option<PathBuf> {
@@ -49,57 +366,121 @@ pub fn discard_staged_image(state: State<'_, Mutex<Documents>>, name: String) ->
     Ok(())
 }
 
+#[derive(Clone)]
 struct OpenDocument {
     id: String,
     path: PathBuf,
-    bytes: Vec<u8>,
+    snapshot: FileSnapshot,
     bom: bool,
     ending: &'static str,
     editable: bool,
+    encoding_verified: bool,
+}
+
+fn open_document_record(path: PathBuf) -> Result<OpenDocument, String> {
+    let mut file = File::open(&path).map_err(|_| "Markdown Vision could not read this file.")?;
+    let metadata = file.metadata().map_err(|_| "Markdown Vision could not read this file.")?;
+    if !metadata.is_file() || metadata.len() > MAX_SAFE_DOCUMENT_OFFSET {
+        return Err("Markdown Vision could not read this file.".into());
+    }
+    let snapshot = file_snapshot(&metadata);
+    let mut prefix = [0u8; 3];
+    let mut prefix_length = 0;
+    while prefix_length < prefix.len() {
+        let count = file.read(&mut prefix[prefix_length..]).map_err(|_| "Markdown Vision could not read this file.")?;
+        if count == 0 { break; }
+        prefix_length += count;
+    }
+    let bom = prefix_length == prefix.len() && prefix == [0xef, 0xbb, 0xbf];
+    if file_snapshot(&file.metadata().map_err(|_| "Markdown Vision could not read this file.")?) != snapshot {
+        return Err("Markdown Vision could not read this file.".into());
+    }
+    Ok(OpenDocument {
+        id: String::new(), path, snapshot, bom, ending: "\n", editable: true, encoding_verified: false,
+    })
+}
+
+fn inspect_document(path: PathBuf) -> Result<OpenDocument, String> {
+    let mut file = File::open(&path).map_err(|_| "Markdown Vision could not read this file.")?;
+    let before = file.metadata().map_err(|_| "Markdown Vision could not read this file.")?;
+    if !before.is_file() || before.len() > MAX_SAFE_DOCUMENT_OFFSET {
+        return Err("Markdown Vision could not read this file.".into());
+    }
+    let snapshot = file_snapshot(&before);
+    let mut prefix = [0u8; 3];
+    let mut prefix_length = 0;
+    while prefix_length < prefix.len() {
+        let read = file.read(&mut prefix[prefix_length..]).map_err(|_| "Markdown Vision could not read this file.")?;
+        if read == 0 { break; }
+        prefix_length += read;
+    }
+    let bom = prefix_length == 3 && prefix == [0xef, 0xbb, 0xbf];
+    file.seek(SeekFrom::Start(if bom { 3 } else { 0 })).map_err(|_| "Markdown Vision could not read this file.")?;
+
+    let mut buffer = vec![0u8; DOCUMENT_READ_BYTES];
+    let mut utf8_tail = Vec::with_capacity(4);
+    let mut valid_utf8 = true;
+    let (mut crlf, mut cr, mut lf, mut pending_cr) = (false, false, false, false);
+    loop {
+        let read = file.read(&mut buffer).map_err(|_| "Markdown Vision could not read this file.")?;
+        if read == 0 { break; }
+        for byte in &buffer[..read] {
+            if pending_cr {
+                if *byte == b'\n' { crlf = true; pending_cr = false; continue; }
+                cr = true;
+                pending_cr = false;
+            }
+            if *byte == b'\r' { pending_cr = true; }
+            else if *byte == b'\n' { lf = true; }
+        }
+        if valid_utf8 {
+            let mut candidate = std::mem::take(&mut utf8_tail);
+            candidate.extend_from_slice(&buffer[..read]);
+            match std::str::from_utf8(&candidate) {
+                Ok(_) => {}
+                Err(error) if error.error_len().is_none() => {
+                    utf8_tail.extend_from_slice(&candidate[error.valid_up_to()..]);
+                }
+                Err(_) => { valid_utf8 = false; }
+            }
+        }
+    }
+    if pending_cr { cr = true; }
+    if !utf8_tail.is_empty() { valid_utf8 = false; }
+    let after = file.metadata().map_err(|_| "Markdown Vision could not read this file.")?;
+    if file_snapshot(&after) != snapshot { return Err("Markdown Vision could not read this file.".into()); }
+    let mixed = (crlf && (cr || lf)) || (cr && lf);
+    let ending = if crlf { "\r\n" } else if cr { "\r" } else { "\n" };
+    Ok(OpenDocument { id: String::new(), path, snapshot, bom, ending, editable: valid_utf8 && !mixed, encoding_verified: true })
 }
 
 fn read_document(path: PathBuf) -> Result<(OpenDocument, String), String> {
+    let document = inspect_document(path.clone())?;
     let bytes = fs::read(&path).map_err(|_| "Markdown Vision could not read this file.")?;
-    let bom = bytes.starts_with(&[0xef, 0xbb, 0xbf]);
-    let body = if bom { &bytes[3..] } else { &bytes[..] };
-    let (text, valid) = match std::str::from_utf8(body) {
-        Ok(text) => (std::borrow::Cow::Borrowed(text), true),
-        Err(_) => (String::from_utf8_lossy(body), false),
-    };
-    let (content, ending, mixed) = if text.contains('\r') {
-        let mut normalized = String::with_capacity(text.len());
-        let mut start = 0;
-        let (mut crlf, mut cr, mut lf) = (false, false, false);
-        for (index, newline) in text.match_indices(['\r', '\n']) {
-            if index < start { continue; }
-            if newline == "\n" {
-                lf = true;
-                continue;
-            }
-            normalized.push_str(&text[start..index]);
-            normalized.push('\n');
-            let paired = text.as_bytes().get(index + 1) == Some(&b'\n');
-            crlf |= paired;
-            cr |= !paired;
-            start = index + if paired { 2 } else { 1 };
-        }
-        normalized.push_str(&text[start..]);
-        (normalized, if crlf { "\r\n" } else { "\r" }, (crlf && (cr || lf)) || (cr && lf))
-    } else {
-        (text.into_owned(), "\n", false)
-    };
-    Ok((OpenDocument { id: String::new(), path, bytes, bom, ending, editable: valid && !mixed }, content))
+    if bytes.len() as u64 != document.snapshot.byte_length {
+        return Err("Markdown Vision could not read this file.".into());
+    }
+    let body = if document.bom { &bytes[3..] } else { &bytes[..] };
+    let text = String::from_utf8_lossy(body);
+    let content = text.replace("\r\n", "\n").replace('\r', "\n");
+    Ok((document, content))
 }
 
-fn register_document(documents: &mut Documents, mut document: OpenDocument, content: String) -> Value {
+fn register_document_record(documents: &mut Documents, mut document: OpenDocument) -> Value {
     let name = document.path.file_name().unwrap_or_default().to_string_lossy().into_owned();
     documents.sequence += 1;
     let id = documents.sequence.to_string();
     document.id.clone_from(&id);
     documents.current = Some(document);
     let scheme = if cfg!(windows) { "http://mvimage.localhost" } else { "mvimage://localhost" };
-    json!({ "content": content, "name": name, "documentId": id,
+    json!({ "name": name, "documentId": id,
         "imageBase": format!("{scheme}/{id}/") })
+}
+
+fn register_document(documents: &mut Documents, document: OpenDocument, content: String) -> Value {
+    let mut entry = register_document_record(documents, document);
+    entry["content"] = json!(content);
+    entry
 }
 
 fn open_path(documents: &mut Documents, path: PathBuf) -> Result<Value, String> {
@@ -108,17 +489,31 @@ fn open_path(documents: &mut Documents, path: PathBuf) -> Result<Value, String> 
     Ok(register_document(documents, document, content))
 }
 
+fn open_record_path(documents: &mut Documents, path: PathBuf) -> Result<Value, String> {
+    let document = open_document_record(path)?;
+    documents.staged_images.clear();
+    Ok(register_document_record(documents, document))
+}
+
 async fn read_and_register(
-    state: &Mutex<Documents>, path: PathBuf, sequence: u64,
+    state: &Mutex<Documents>, path: PathBuf, sequence: u64, owner: &str,
 ) -> Result<Option<Value>, String> {
-    // Slow reads and text decoding must not run on the desktop event loop or
-    // hold the lock needed by open requests from the operating system.
-    let (document, content) = tauri::async_runtime::spawn_blocking(move || read_document(path))
+    // Session inspection scans in bounded buffers and does not retain or
+    // transfer the file contents.
+    let document = tauri::async_runtime::spawn_blocking(move || open_document_record(path))
         .await.map_err(|_| "Markdown Vision could not read this file.".to_string())??;
     let mut documents = state.lock().map_err(|error| error.to_string())?;
     if documents.sequence != sequence { return Ok(None); }
+    let previous_document = documents.current.clone();
+    let previous_sequence = documents.sequence;
+    let mut entry = register_document_record(&mut documents, document);
+    if let Err(error) = attach_file_session(&mut documents, owner, &mut entry) {
+        documents.current = previous_document;
+        documents.sequence = previous_sequence;
+        return Err(error);
+    }
     documents.staged_images.clear();
-    Ok(Some(register_document(&mut documents, document, content)))
+    Ok(Some(entry))
 }
 
 pub fn read_image(documents: &Documents, request_path: &str) -> Option<(&'static str, Vec<u8>)> {
@@ -146,8 +541,15 @@ pub fn read_image(documents: &Documents, request_path: &str) -> Option<(&'static
 }
 
 #[tauri::command]
-pub fn initial_document(state: State<'_, Mutex<Documents>>) -> Result<Option<Value>, String> {
+pub fn initial_document(window: tauri::WebviewWindow, state: State<'_, Mutex<Documents>>) -> Result<Option<Value>, String> {
+    let owner = window.label().to_owned();
     let mut documents = state.lock().map_err(|e| e.to_string())?;
+    if documents.renderer_recovery_pending {
+        let had_document = documents.renderer_recovery_had_document;
+        consume_renderer_recovery_notice(&mut documents);
+        return Ok(Some(json!({ "rendererRecoveryOnly": true, "recoveredAfterRendererFailure": true,
+            "hadDocument": had_document })));
+    }
     if documents.initial_consumed { return Ok(None); }
     documents.initial_consumed = true;
     #[cfg(target_os = "macos")]
@@ -163,7 +565,11 @@ pub fn initial_document(state: State<'_, Mutex<Documents>>) -> Result<Option<Val
     }
     #[cfg(not(any(target_os = "macos", target_os = "linux")))]
     match std::env::args_os().nth(1) {
-        Some(path) => open_path(&mut documents, path.into()).map(Some),
+        Some(path) => {
+            let mut entry = open_record_path(&mut documents, path.into())?;
+            attach_file_session(&mut documents, &owner, &mut entry)?;
+            Ok(Some(entry))
+        }
         None => Ok(None),
     }
 }
@@ -193,14 +599,14 @@ pub fn has_pending_document(state: State<'_, Mutex<Documents>>) -> Result<bool, 
 }
 
 #[tauri::command]
-pub async fn pending_document(state: State<'_, Mutex<Documents>>, accept: bool) -> Result<Option<Value>, String> {
+pub async fn pending_document(window: tauri::WebviewWindow, state: State<'_, Mutex<Documents>>, accept: bool) -> Result<Option<Value>, String> {
     let (path, sequence) = {
         let mut documents = state.lock().map_err(|e| e.to_string())?;
         let Some(path) = documents.pending.pop_front() else { return Ok(None) };
         (path, documents.sequence)
     };
     if !accept { return Ok(Some(json!({ "discarded": true }))); }
-    match read_and_register(state.inner(), path, sequence).await {
+    match read_and_register(state.inner(), path, sequence, window.label()).await {
         Ok(Some(document)) => Ok(Some(document)),
         Ok(None) => Ok(Some(json!({ "discarded": true }))),
         Err(error) => Ok(Some(json!({ "error": error }))),
@@ -256,7 +662,109 @@ pub async fn open_document(app: tauri::AppHandle, window: tauri::WebviewWindow, 
         let _ = remember_open_directory(&location_file, directory);
     }
     let _ = window.eval("window.__markdownVisionDocumentSelected?.()");
-    read_and_register(state.inner(), file.path().to_path_buf(), sequence).await
+    let Some(entry) = read_and_register(state.inner(), file.path().to_path_buf(), sequence, window.label()).await? else {
+        return Ok(None);
+    };
+    Ok(Some(entry))
+}
+
+#[tauri::command]
+pub async fn read_document_range(
+    window: tauri::WebviewWindow,
+    state: State<'_, Mutex<Documents>>,
+    id: String,
+    offset: u64,
+) -> Result<String, String> {
+    let owner = window.label().to_owned();
+    let session = {
+        let documents = state.lock().map_err(|error| error.to_string())?;
+        documents.read_sessions.get(&id).filter(|session| session.owner == owner).cloned()
+            .ok_or_else(|| "Markdown Vision could not read this file.".to_string())?
+    };
+    let bytes = tauri::async_runtime::spawn_blocking(move || read_session_range(&session, offset))
+        .await.map_err(|_| "Markdown Vision could not read this file.".to_string())??;
+    Ok(encode_read_base64(&bytes))
+}
+
+#[tauri::command]
+pub fn close_document_read_session(
+    window: tauri::WebviewWindow,
+    state: State<'_, Mutex<Documents>>,
+    id: String,
+) -> Result<(), String> {
+    let mut documents = state.lock().map_err(|error| error.to_string())?;
+    close_read_session(&mut documents, window.label(), &id);
+    Ok(())
+}
+
+#[tauri::command]
+pub fn set_document_encoding(
+    state: State<'_, Mutex<Documents>>,
+    document_id: String,
+    bom: bool,
+    line_ending: String,
+    valid_utf8: bool,
+    mixed_line_endings: bool,
+) -> Result<(), String> {
+    let ending = match line_ending.as_str() {
+        "\n" => "\n",
+        "\r\n" => "\r\n",
+        "\r" => "\r",
+        _ => return Err("Markdown Vision could not read this file.".into()),
+    };
+    let mut documents = state.lock().map_err(|error| error.to_string())?;
+    let current = documents.current.as_mut()
+        .filter(|document| document.id == document_id)
+        .ok_or_else(|| "Markdown Vision could not read this file.".to_string())?;
+    current.bom = bom;
+    current.ending = ending;
+    current.editable = valid_utf8 && !mixed_line_endings;
+    current.encoding_verified = true;
+    Ok(())
+}
+
+pub fn close_read_sessions_for_window(documents: &mut Documents, owner: &str) {
+    close_read_sessions_for_owner(documents, owner);
+}
+
+#[tauri::command]
+pub fn begin_document_save(
+    window: tauri::WebviewWindow, state: State<'_, Mutex<Documents>>,
+    document_id: String, bom: bool, line_ending: String,
+) -> Result<Value, String> {
+    let mut documents = state.lock().map_err(|error| error.to_string())?;
+    begin_stream_save(&mut documents, window.label(), &document_id, bom, &line_ending)
+}
+
+#[tauri::command]
+pub fn write_document_save_chunk(
+    window: tauri::WebviewWindow, state: State<'_, Mutex<Documents>>,
+    save_id: String, sequence: u64, bytes_base64: String,
+) -> Result<(), String> {
+    if bytes_base64.len() > 6 * 1024 * 1024 {
+        return Err("The save request could not be completed.".into());
+    }
+    let bytes = BASE64.decode(bytes_base64).map_err(|_| "The save request could not be completed.")?;
+    let mut documents = state.lock().map_err(|error| error.to_string())?;
+    write_stream_save(&mut documents, window.label(), &save_id, sequence, &bytes)
+}
+
+#[tauri::command]
+pub fn commit_document_save(
+    window: tauri::WebviewWindow, state: State<'_, Mutex<Documents>>,
+    save_id: String, chunk_count: u64, written_bytes: u64,
+) -> Result<Value, String> {
+    let mut documents = state.lock().map_err(|error| error.to_string())?;
+    commit_stream_save(&mut documents, window.label(), &save_id, chunk_count, written_bytes)
+}
+
+#[tauri::command]
+pub fn cancel_document_save(
+    window: tauri::WebviewWindow, state: State<'_, Mutex<Documents>>, save_id: String,
+) -> Result<(), String> {
+    let mut documents = state.lock().map_err(|error| error.to_string())?;
+    cancel_stream_save(&mut documents, window.label(), &save_id);
+    Ok(())
 }
 
 #[tauri::command]
@@ -301,12 +809,12 @@ fn save_impl(state: State<'_, Mutex<Documents>>, document_id: Option<String>, co
         None => current.ok_or("The document is no longer open. Use Save As.")?.path.clone(),
     };
     let previous = if choose {
-        match fs::read(&path) {
-            Ok(bytes) => Some(bytes),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
-            Err(e) => return Err(e.to_string()),
+        match fs::metadata(&path) {
+            Ok(metadata) => Some(file_snapshot(&metadata)),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
+            Err(error) => return Err(error.to_string()),
         }
-    } else { Some(current.unwrap().bytes.clone()) };
+    } else { current.map(|document| document.snapshot.clone()) };
     let ending = current.filter(|d| d.editable).map_or("\n", |d| d.ending);
     let bom = current.is_some_and(|d| d.editable && d.bom);
     let bytes = encode_content(&content, bom, ending);
@@ -362,7 +870,7 @@ fn save_impl(state: State<'_, Mutex<Documents>>, document_id: Option<String>, co
             }
         }
     }
-    if let Err(error) = replace_document(&path, &bytes, previous.as_deref()) {
+    if let Err(error) = replace_document_snapshot(&path, &bytes, previous.as_ref()) {
         for created in &created_images { let _ = fs::remove_file(created); }
         return Err(error);
     }
@@ -370,8 +878,12 @@ fn save_impl(state: State<'_, Mutex<Documents>>, document_id: Option<String>, co
         let _ = remember_open_directory(location_file, directory);
     }
     documents.staged_images.retain(|(name, _)| !managed_images.contains(name));
-    let (document, saved_content) = read_document(path)?;
-    let document = register_document(&mut documents, document, saved_content);
+    let mut document = open_document_record(path)?;
+    document.bom = bom;
+    document.ending = ending;
+    document.editable = true;
+    document.encoding_verified = true;
+    let document = register_document_record(&mut documents, document);
     Ok(Some(json!({ "status": "saved", "documentId": document["documentId"],
         "name": document["name"], "imageBase": document["imageBase"] })))
 }
@@ -383,6 +895,9 @@ fn current_for_save<'a>(documents: &'a Documents, document_id: Option<&str>, sav
     }
     if !save_as && current.is_some_and(|d| !d.editable) {
         return Err("This file has mixed line endings or invalid UTF-8. Use Save As.".into());
+    }
+    if !save_as && current.is_some_and(|document| !document.encoding_verified) {
+        return Err("Markdown Vision could not read this file.".into());
     }
     Ok(current)
 }
@@ -420,8 +935,131 @@ fn replace_document(path: &std::path::Path, bytes: &[u8], previous: Option<&[u8]
     Ok(())
 }
 
+fn replace_document_snapshot(path: &Path, bytes: &[u8], previous: Option<&FileSnapshot>) -> Result<(), String> {
+    if fs::symlink_metadata(path).is_ok_and(|metadata| metadata.file_type().is_symlink()) {
+        return Err("Saving through a symbolic link is not supported. Use Save As.".into());
+    }
+    let parent = path.parent().ok_or("Invalid destination")?;
+    let mut temp = tempfile::NamedTempFile::new_in(parent).map_err(|error| error.to_string())?;
+    if previous.is_some() {
+        let metadata = fs::metadata(path).map_err(|error| error.to_string())?;
+        temp.as_file().set_permissions(metadata.permissions()).map_err(|error| error.to_string())?;
+    }
+    temp.write_all(bytes).and_then(|_| temp.as_file().sync_all()).map_err(|error| error.to_string())?;
+    match (previous, fs::metadata(path)) {
+        (Some(expected), Ok(current)) if file_snapshot(&current) == *expected => {}
+        (None, Err(error)) if error.kind() == std::io::ErrorKind::NotFound => {}
+        _ => return Err("The destination changed on disk. Use Save As to preserve your edits.".into()),
+    }
+    if previous.is_some() {
+        temp.persist(path).map_err(|error| error.to_string())?;
+    } else {
+        temp.persist_noclobber(path).map_err(|error| error.to_string())?;
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
+    use super::*;
+
+    #[test]
+    fn renderer_memory_recovery_restarts_cleanly_once_and_clears_transient_state() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("large.md");
+        fs::write(&path, b"# Saved version\n").unwrap();
+
+        let mut documents = Documents::default();
+        let mut initial = open_record_path(&mut documents, path.clone()).unwrap();
+        attach_file_session(&mut documents, "main", &mut initial).unwrap();
+        let old_session_id = initial["fileSession"]["id"].as_str().unwrap().to_owned();
+        let old_session = documents.read_sessions.get(&old_session_id).unwrap().clone();
+        documents.initial_consumed = true;
+        documents.staged_images.push(("pending.png".into(), vec![1, 2, 3]));
+        documents.pending.push_back(path.clone());
+        let previous_sequence = documents.sequence;
+
+        assert!(prepare_renderer_recovery(&mut documents, "main"));
+        assert!(!prepare_renderer_recovery(&mut documents, "main"));
+        assert_eq!(documents.sequence, previous_sequence.wrapping_add(1));
+        assert!(!documents.initial_consumed);
+        assert!(documents.staged_images.is_empty());
+        assert_eq!(documents.pending.len(), 1);
+        assert!(documents.read_sessions.is_empty());
+        assert!(read_session_range(&old_session, 0).is_err());
+
+        assert!(documents.current.is_none());
+        assert!(consume_renderer_recovery_notice(&mut documents));
+        assert!(!documents.renderer_recovery_pending);
+        assert!(documents.initial_consumed);
+        assert!(!consume_renderer_recovery_notice(&mut documents));
+
+        mark_renderer_recovery_complete(&mut documents);
+        assert!(prepare_renderer_recovery(&mut documents, "main"));
+    }
+
+    #[test]
+    fn byte_sessions_enforce_owner_ranges_detect_changes_and_close_cleanly() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("large.md");
+        let bytes = vec![b'x'; DOCUMENT_READ_BYTES + 17];
+        fs::write(&path, &bytes).unwrap();
+        let mut documents = Documents::default();
+        let info = file_session_info(&mut documents, "main", &path).unwrap();
+        let id = info["id"].as_str().unwrap().to_owned();
+        assert_eq!(info["byteLength"], bytes.len() as u64);
+        assert_eq!(info["chunkBytes"], DOCUMENT_READ_BYTES);
+        let session = documents.read_sessions.get(&id).unwrap().clone();
+
+        let first = read_session_range(&session, 0).unwrap();
+        assert_eq!(first.len(), DOCUMENT_READ_BYTES);
+        assert_eq!(first, bytes[..DOCUMENT_READ_BYTES]);
+        let tail = read_session_range(&session, DOCUMENT_READ_BYTES as u64).unwrap();
+        assert_eq!(tail, bytes[DOCUMENT_READ_BYTES..]);
+        assert!(read_session_range(&session, bytes.len() as u64).unwrap().is_empty());
+        assert!(read_session_range(&session, bytes.len() as u64 + 1).is_err());
+
+        close_read_session(&mut documents, "other-window", &id);
+        assert_eq!(read_session_range(&session, 0).unwrap().len(), DOCUMENT_READ_BYTES);
+        close_read_session(&mut documents, "main", &id);
+        assert!(read_session_range(&session, 0).is_err());
+
+        let changed_info = file_session_info(&mut documents, "main", &path).unwrap();
+        let changed_id = changed_info["id"].as_str().unwrap();
+        let changed = documents.read_sessions.get(changed_id).unwrap().clone();
+        fs::OpenOptions::new().append(true).open(&path).unwrap().write_all(b"changed").unwrap();
+        assert!(read_session_range(&changed, 0).is_err());
+        close_read_sessions_for_owner(&mut documents, "main");
+        assert!(read_session_range(&changed, 0).is_err());
+    }
+
+    #[test]
+    fn byte_session_base64_is_padded_and_round_trips_binary_data() {
+        assert_eq!(encode_read_base64(b"Man"), "TWFu");
+        assert_eq!(encode_read_base64(b"M"), "TQ==");
+        assert_eq!(encode_read_base64(b"Ma"), "TWE=");
+        assert_eq!(encode_read_base64(&[0, 0xff, 0x80]), "AP+A");
+    }
+
+    #[test]
+    fn quick_open_record_handles_sparse_gigabyte_files_without_content_strings() {
+        use std::io::{Seek, SeekFrom};
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("sparse.md");
+        let mut file = File::create(&path).unwrap();
+        file.set_len(1_000_000_001).unwrap();
+        file.seek(SeekFrom::Start(999_999_997)).unwrap();
+        file.write_all(b"tail").unwrap();
+        drop(file);
+
+        let mut documents = Documents::default();
+        let entry = open_record_path(&mut documents, path).unwrap();
+        assert!(entry.get("content").is_none());
+        assert_eq!(documents.current.as_ref().unwrap().snapshot.byte_length, 1_000_000_001);
+        assert!(!documents.current.as_ref().unwrap().encoding_verified);
+        assert!(current_for_save(&documents, Some("1"), false).is_err());
+    }
+
     #[test]
     fn open_directory_survives_reloads_and_ignores_missing_folders() {
         let temp = tempfile::tempdir().unwrap();
@@ -434,8 +1072,6 @@ mod tests {
         std::fs::remove_dir(&folder).unwrap();
         assert!(super::read_open_directory(&stored).is_none());
     }
-    use super::*;
-
     #[test]
     fn localized_suggested_filename_rejects_paths_and_invalid_names() {
         assert_eq!(suggested_filename(&Some(json!({"untitled": "Sans titre.md"}))), "Sans titre.md");
@@ -584,6 +1220,132 @@ mod tests {
         assert_eq!(saved["documentId"], "2");
         assert!(read_image(&documents, "/1/image.png").is_none());
         assert_eq!(read_image(&documents, "/2/image.png").unwrap().1, b"destination image");
+    }
+
+    #[test]
+    fn streamed_save_orders_chunks_preserves_encoding_and_refreshes_the_read_session() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("streamed.md");
+        fs::write(&path, b"\xef\xbb\xbfold\r\n").unwrap();
+        let mut document = open_document_record(path.clone()).unwrap();
+        document.ending = "\r\n";
+        document.encoding_verified = true;
+        let mut documents = Documents::default();
+        let mut entry = register_document_record(&mut documents, document);
+        let document_id = entry["documentId"].as_str().unwrap().to_owned();
+        attach_file_session(&mut documents, "main", &mut entry).unwrap();
+        let old_session_id = entry["fileSession"]["id"].as_str().unwrap().to_owned();
+
+        let begun = begin_stream_save(&mut documents, "main", &document_id, true, "\r\n").unwrap();
+        let save_id = begun["saveId"].as_str().unwrap().to_owned();
+        assert!(write_stream_save(&mut documents, "main", &save_id, 1, b"wrong order").is_err());
+        write_stream_save(&mut documents, "main", &save_id, 0, b"\xef\xbb").unwrap();
+        write_stream_save(&mut documents, "main", &save_id, 1, b"\xbfnew\r\n").unwrap();
+        let saved = commit_stream_save(&mut documents, "main", &save_id, 2, 8).unwrap();
+
+        assert_eq!(fs::read(&path).unwrap(), b"\xef\xbb\xbfnew\r\n");
+        assert_eq!(saved["status"], "saved");
+        assert_eq!(saved["documentId"], document_id);
+        assert!(!documents.read_sessions.contains_key(&old_session_id), "successful save closes the stale read session");
+        let session_id = saved["fileSession"]["id"].as_str().unwrap();
+        let session = documents.read_sessions.get(session_id).unwrap();
+        assert_eq!(read_session_range(session, 0).unwrap(), b"\xef\xbb\xbfnew\r\n");
+    }
+
+    #[test]
+    fn streamed_save_replaces_and_reopens_a_physical_gigabyte_document() {
+        const BYTE_LENGTH: u64 = 1_000_000_001;
+        const CHUNK_BYTES: usize = 4 * 1024 * 1024;
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("gigabyte.md");
+        let mut initial = fs::OpenOptions::new().create_new(true).read(true).write(true).open(&path).unwrap();
+        initial.set_len(BYTE_LENGTH).unwrap();
+        initial.seek(SeekFrom::Start(0)).unwrap();
+        initial.write_all(b"# Start\n").unwrap();
+        initial.seek(SeekFrom::Start(500_000_000)).unwrap();
+        initial.write_all(b"MIDDLE-MARKER\n").unwrap();
+        initial.seek(SeekFrom::Start(BYTE_LENGTH - 32)).unwrap();
+        initial.write_all(b"TAIL-MARKER-1GB").unwrap();
+        initial.sync_all().unwrap();
+        drop(initial);
+
+        // Record inspection reads only metadata and a short prefix, so this
+        // exercises the same range-backed document setup used by the editor.
+        let mut document = open_document_record(path.clone()).unwrap();
+        document.encoding_verified = true;
+        let mut documents = Documents::default();
+        let mut entry = register_document_record(&mut documents, document);
+        let document_id = entry["documentId"].as_str().unwrap().to_owned();
+        attach_file_session(&mut documents, "main", &mut entry).unwrap();
+        let old_session_id = entry["fileSession"]["id"].as_str().unwrap().to_owned();
+
+        let begun = begin_stream_save(&mut documents, "main", &document_id, false, "\n").unwrap();
+        let save_id = begun["saveId"].as_str().unwrap().to_owned();
+        let markers: &[(u64, &[u8])] = &[
+            (0, b"> Start\n"),
+            (500_000_000, b"mIDDLE-MARKER\n"),
+            (BYTE_LENGTH - 32, b"tAIL-MARKER-1GB"),
+        ];
+        let mut chunk = vec![0u8; CHUNK_BYTES];
+        let mut offset = 0u64;
+        let mut sequence = 0u64;
+        while offset < BYTE_LENGTH {
+            let length = (BYTE_LENGTH - offset).min(CHUNK_BYTES as u64) as usize;
+            chunk[..length].fill(0);
+            for (marker_offset, bytes) in markers {
+                let marker_end = *marker_offset + bytes.len() as u64;
+                let chunk_end = offset + length as u64;
+                let overlap_start = offset.max(*marker_offset);
+                let overlap_end = chunk_end.min(marker_end);
+                if overlap_start < overlap_end {
+                    let source_start = (overlap_start - *marker_offset) as usize;
+                    let target_start = (overlap_start - offset) as usize;
+                    let count = (overlap_end - overlap_start) as usize;
+                    chunk[target_start..target_start + count]
+                        .copy_from_slice(&bytes[source_start..source_start + count]);
+                }
+            }
+            write_stream_save(&mut documents, "main", &save_id, sequence, &chunk[..length]).unwrap();
+            offset += length as u64;
+            sequence += 1;
+        }
+
+        let saved = commit_stream_save(&mut documents, "main", &save_id, sequence, BYTE_LENGTH).unwrap();
+        assert_eq!(saved["status"], "saved");
+        assert_eq!(fs::metadata(&path).unwrap().len(), BYTE_LENGTH);
+        assert!(!documents.read_sessions.contains_key(&old_session_id));
+        let new_session_id = saved["fileSession"]["id"].as_str().unwrap();
+        let session = documents.read_sessions.get(new_session_id).unwrap();
+        assert_eq!(&read_session_range(session, 0).unwrap()[..8], b"> Start\n");
+        assert_eq!(&read_session_range(session, 500_000_000).unwrap()[..14], b"mIDDLE-MARKER\n");
+        assert_eq!(&read_session_range(session, BYTE_LENGTH - 32).unwrap()[..15], b"tAIL-MARKER-1GB");
+        assert_eq!(fs::read_dir(directory.path()).unwrap().count(), 1, "atomic save leaves no staging file");
+    }
+
+    #[test]
+    fn streamed_save_conflicts_and_cancel_discard_staged_files() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("streamed.md");
+        fs::write(&path, b"original").unwrap();
+        let mut document = open_document_record(path.clone()).unwrap();
+        document.encoding_verified = true;
+        let mut documents = Documents::default();
+        let entry = register_document_record(&mut documents, document);
+        let document_id = entry["documentId"].as_str().unwrap().to_owned();
+
+        let cancelled = begin_stream_save(&mut documents, "main", &document_id, false, "\n").unwrap();
+        let cancelled_id = cancelled["saveId"].as_str().unwrap().to_owned();
+        write_stream_save(&mut documents, "main", &cancelled_id, 0, b"discard").unwrap();
+        cancel_stream_save(&mut documents, "main", &cancelled_id);
+        assert_eq!(fs::read_dir(directory.path()).unwrap().count(), 1);
+
+        let begun = begin_stream_save(&mut documents, "main", &document_id, false, "\n").unwrap();
+        let save_id = begun["saveId"].as_str().unwrap().to_owned();
+        write_stream_save(&mut documents, "main", &save_id, 0, b"our version").unwrap();
+        fs::write(&path, b"external version").unwrap();
+        assert!(commit_stream_save(&mut documents, "main", &save_id, 1, 11).is_err());
+        assert_eq!(fs::read(&path).unwrap(), b"external version");
+        assert_eq!(fs::read_dir(directory.path()).unwrap().count(), 1);
     }
 
     #[test]

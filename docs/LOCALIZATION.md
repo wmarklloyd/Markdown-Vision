@@ -243,6 +243,7 @@ Each JSON array contains the language name, the language label, the restart noti
 | `percent_visual_a8635d` | {percent}% Visual | `src/web/index.html:154` | Percentage of the editing split assigned to the Visual pane. Preserve the percentage placeholder. |
 | `visual_editor_5665dd` | Visual editor | `src/web/index.html:157`, `src/web/index.html:158` | The rich text editor pane, where editing is visual. |
 | `visual_editing_restriction_d42cea` | Visual editing restriction | `src/web/index.html:159` | Heading for guidance about content the visual editor cannot safely modify; users can switch to Markdown editing. |
+| `large_selection_source_window` | This selection is too large to edit in the current bounded source window. Reduce the selection and try again. | `src/web/editor-ui.js:6120` | Notice shown when a selection crosses the maximum source window size; ask the user to select less text and retry. |
 | `edit_in_markdown_165fd4` | Edit in Markdown | `src/web/editor-ui.js:1162`, `src/web/editor-ui.js:739`, `src/web/index.html:162` | Action that opens the current item’s Markdown source for editing when the visual editor cannot safely represent its structure. |
 | `dismiss_48845b` | Dismiss | `src/web/index.html:163` | Hide the visual editing restriction notice. |
 | `count_word_1f505c` | {count} word | `src/web/editor-ui.js:312`, `src/web/index.html:169` | Singular reference for the editor status bar. The count describes the open document. |
@@ -518,6 +519,9 @@ Each JSON array contains the language name, the language label, the restart noti
 | `link_text_insert_default` | link text | `src/web/editor-ui.js:2457` | Initial text inserted inside a new Markdown link when no text is selected. |
 | `back_to_footnote_reference` | Back to footnote reference | `src/web/app.js` | Accessible name for the arrow returning from a footnote to its reference in the document. |
 | `large_document_loading` | Loading document… | `src/web/app.js:1691` | Status shown above a large Markdown document while it is being parsed and rendered. |
+| `large_document_partial` | Loading stopped. This preview is incomplete. | `src/web/app.js` | Status shown when the user cancels loading after a partial preview is available. |
+| `search_could_not_be_completed` | Search could not be completed. | `src/web/app.js` | Status shown when an editor search fails or is unavailable for a very large document. |
+| `renderer_stopped_unexpectedly_7ea192` | Markdown Vision restarted after the document view stopped unexpectedly. The original file remains on disk; unsaved edits could not be recovered. | `src/web/app.js` | Recovery notice after a native renderer process exits. Clarify that the disk file remains and unsaved renderer state was lost. |
 
 ## Locale ar
 
@@ -525,6 +529,8 @@ Arabic
 
 | Key | Translation |
 | --- | --- |
+| `large_document_partial` | توقف التحميل. هذه المعاينة غير مكتملة. |
+| `search_could_not_be_completed` | تعذر إكمال البحث. |
 | `json_go_to_issue` | انتقل إلى موضع المشكلة في JSON |
 | `json_format` | نسّق JSON |
 | `json_valid` | JSON صالح |
@@ -606,6 +612,7 @@ Arabic
 | `percent_visual_a8635d` | {percent}% المحرر المرئي |
 | `visual_editor_5665dd` | المحرر المرئي |
 | `visual_editing_restriction_d42cea` | تقييد التحرير المرئي |
+| `large_selection_source_window` | هذا التحديد كبير جدًا لتحريره في نافذة المصدر المحدودة الحالية. قلّص التحديد وحاول مرة أخرى. |
 | `edit_in_markdown_165fd4` | تحرير في Markdown |
 | `dismiss_48845b` | إغلاق الإشعار |
 | `count_word_1f505c` | عدد الكلمات: {count} |
@@ -881,6 +888,7 @@ Arabic
 | `link_text_insert_default` | نص الرابط |
 | `back_to_footnote_reference` | العودة إلى موضع الحاشية |
 | `large_document_loading` | جارٍ تحميل المستند… |
+| `renderer_stopped_unexpectedly_7ea192` | أُعيد تشغيل Markdown Vision بعد توقف عرض المستند بشكل غير متوقع. لا يزال الملف الأصلي على القرص؛ وتعذر استرداد التعديلات غير المحفوظة. |
 
 ## Locale zh-hans
 
@@ -888,6 +896,8 @@ Chinese (Simplified)
 
 | Key | Translation |
 | --- | --- |
+| `large_document_partial` | 加载已停止。此预览不完整。 |
+| `search_could_not_be_completed` | 无法完成搜索。 |
 | `json_go_to_issue` | 转到 JSON 问题 |
 | `json_format` | 格式化 JSON |
 | `json_valid` | JSON 有效 |
@@ -969,6 +979,7 @@ Chinese (Simplified)
 | `percent_visual_a8635d` | {percent}%视觉 |
 | `visual_editor_5665dd` | 可视化编辑器 |
 | `visual_editing_restriction_d42cea` | 可视化编辑限制 |
+| `large_selection_source_window` | 此选区过大，无法在当前受限的源代码窗口中编辑。请缩小选区后重试。 |
 | `edit_in_markdown_165fd4` | 编辑于Markdown |
 | `dismiss_48845b` | 关闭提示 |
 | `count_word_1f505c` | {count}字 |
@@ -1244,6 +1255,7 @@ Chinese (Simplified)
 | `link_text_insert_default` | 链接文本 |
 | `back_to_footnote_reference` | 返回脚注引用处 |
 | `large_document_loading` | 正在加载文档… |
+| `renderer_stopped_unexpectedly_7ea192` | 文档视图意外停止后，Markdown Vision 已重新启动。原文件仍保存在磁盘上；无法恢复未保存的编辑。 |
 
 ## Locale zh-hant
 
@@ -1251,6 +1263,8 @@ Chinese (Traditional)
 
 | Key | Translation |
 | --- | --- |
+| `large_document_partial` | 載入已停止。此預覽尚未完成。 |
+| `search_could_not_be_completed` | 無法完成搜尋。 |
 | `json_go_to_issue` | 移至 JSON 問題 |
 | `json_format` | 格式化 JSON |
 | `json_valid` | JSON 有效 |
@@ -1332,6 +1346,7 @@ Chinese (Traditional)
 | `percent_visual_a8635d` | {percent}%視覺 |
 | `visual_editor_5665dd` | 視覺化編輯器 |
 | `visual_editing_restriction_d42cea` | 視覺化編輯限制 |
+| `large_selection_source_window` | 此選取範圍過大，無法在目前受限的原始碼視窗中編輯。請縮小選取範圍後再試一次。 |
 | `edit_in_markdown_165fd4` | 在 Markdown 中編輯 |
 | `dismiss_48845b` | 關閉通知 |
 | `count_word_1f505c` | {count}字 |
@@ -1607,6 +1622,7 @@ Chinese (Traditional)
 | `link_text_insert_default` | 連結文字 |
 | `back_to_footnote_reference` | 返回註腳引用處 |
 | `large_document_loading` | 正在載入文件… |
+| `renderer_stopped_unexpectedly_7ea192` | 文件檢視意外停止後，Markdown Vision 已重新啟動。原始檔案仍保存在磁碟上；無法復原未儲存的編輯。 |
 
 ## Locale cs
 
@@ -1614,6 +1630,8 @@ Czech
 
 | Key | Translation |
 | --- | --- |
+| `large_document_partial` | Načítání se zastavilo. Tento náhled není úplný. |
+| `search_could_not_be_completed` | Hledání se nepodařilo dokončit. |
 | `json_go_to_issue` | Přejít na problém v JSON |
 | `json_format` | Formátovat JSON |
 | `json_valid` | Platný JSON |
@@ -1695,6 +1713,7 @@ Czech
 | `percent_visual_a8635d` | {percent}% Vizuální |
 | `visual_editor_5665dd` | Vizuální editor |
 | `visual_editing_restriction_d42cea` | Omezení vizuální úpravy |
+| `large_selection_source_window` | Tento výběr je příliš velký na úpravu v aktuálním omezeném okně zdroje. Zmenšete výběr a zkuste to znovu. |
 | `edit_in_markdown_165fd4` | Upravit v Markdown |
 | `dismiss_48845b` | Zavřít oznámení |
 | `count_word_1f505c` | Slovo {count} |
@@ -1970,6 +1989,7 @@ Czech
 | `link_text_insert_default` | text odkazu |
 | `back_to_footnote_reference` | Zpět na odkaz na poznámku |
 | `large_document_loading` | Načítání dokumentu… |
+| `renderer_stopped_unexpectedly_7ea192` | Markdown Vision se restartoval po neočekávaném zastavení zobrazení dokumentu. Původní soubor zůstává na disku; neuložené úpravy se nepodařilo obnovit. |
 
 ## Locale nl
 
@@ -1977,6 +1997,8 @@ Dutch
 
 | Key | Translation |
 | --- | --- |
+| `large_document_partial` | Het laden is gestopt. Dit voorbeeld is onvolledig. |
+| `search_could_not_be_completed` | Zoeken kon niet worden voltooid. |
 | `json_go_to_issue` | Naar JSON-probleem |
 | `json_format` | JSON opmaken |
 | `json_valid` | Geldige JSON |
@@ -2058,6 +2080,7 @@ Dutch
 | `percent_visual_a8635d` | {percent}% Visueel |
 | `visual_editor_5665dd` | Visuele editor |
 | `visual_editing_restriction_d42cea` | Beperking voor visuele bewerking |
+| `large_selection_source_window` | Deze selectie is te groot om in het huidige beperkte bronvenster te bewerken. Verklein de selectie en probeer het opnieuw. |
 | `edit_in_markdown_165fd4` | Bewerken in Markdown |
 | `dismiss_48845b` | Melding sluiten |
 | `count_word_1f505c` | {count}-woord |
@@ -2333,6 +2356,7 @@ Dutch
 | `link_text_insert_default` | linktekst |
 | `back_to_footnote_reference` | Terug naar de voetnootverwijzing |
 | `large_document_loading` | Document laden… |
+| `renderer_stopped_unexpectedly_7ea192` | Markdown Vision is opnieuw gestart nadat de documentweergave onverwacht stopte. Het oorspronkelijke bestand staat nog op schijf; niet-opgeslagen bewerkingen konden niet worden hersteld. |
 
 ## Locale fr
 
@@ -2340,6 +2364,8 @@ French
 
 | Key | Translation |
 | --- | --- |
+| `large_document_partial` | Le chargement est arrêté. Cet aperçu est incomplet. |
+| `search_could_not_be_completed` | La recherche n'a pas pu aboutir. |
 | `json_go_to_issue` | Aller au problème JSON |
 | `json_format` | Formater le JSON |
 | `json_valid` | JSON valide |
@@ -2421,6 +2447,7 @@ French
 | `percent_visual_a8635d` | {percent}% Visuel |
 | `visual_editor_5665dd` | Éditeur visuel |
 | `visual_editing_restriction_d42cea` | Restriction d’édition visuelle |
+| `large_selection_source_window` | Cette sélection est trop grande pour être modifiée dans la fenêtre source limitée actuelle. Réduisez la sélection et réessayez. |
 | `edit_in_markdown_165fd4` | Modifier dans Markdown |
 | `dismiss_48845b` | Fermer la notification |
 | `count_word_1f505c` | {count} mot |
@@ -2696,6 +2723,7 @@ French
 | `link_text_insert_default` | texte du lien |
 | `back_to_footnote_reference` | Retour à l’appel de note |
 | `large_document_loading` | Chargement du document… |
+| `renderer_stopped_unexpectedly_7ea192` | Markdown Vision a redémarré après l’arrêt inattendu de l’affichage du document. Le fichier d’origine est toujours sur le disque ; les modifications non enregistrées n’ont pas pu être récupérées. |
 
 ## Locale de
 
@@ -2703,6 +2731,8 @@ German
 
 | Key | Translation |
 | --- | --- |
+| `large_document_partial` | Das Laden wurde angehalten. Diese Vorschau ist unvollständig. |
+| `search_could_not_be_completed` | Die Suche konnte nicht abgeschlossen werden. |
 | `json_go_to_issue` | Zum JSON-Problem springen |
 | `json_format` | JSON formatieren |
 | `json_valid` | Gültiges JSON |
@@ -2784,6 +2814,7 @@ German
 | `percent_visual_a8635d` | {percent}% Visuell |
 | `visual_editor_5665dd` | Visueller Editor |
 | `visual_editing_restriction_d42cea` | Einschränkung der visuellen Bearbeitung |
+| `large_selection_source_window` | Diese Auswahl ist zu groß, um sie im aktuellen begrenzten Quellfenster zu bearbeiten. Verkleinern Sie die Auswahl und versuchen Sie es erneut. |
 | `edit_in_markdown_165fd4` | Bearbeiten in Markdown |
 | `dismiss_48845b` | Hinweis schließen |
 | `count_word_1f505c` | {count} Wort |
@@ -3059,6 +3090,7 @@ German
 | `link_text_insert_default` | Linktext |
 | `back_to_footnote_reference` | Zurück zum Fußnotenverweis |
 | `large_document_loading` | Dokument wird geladen… |
+| `renderer_stopped_unexpectedly_7ea192` | Markdown Vision wurde neu gestartet, nachdem die Dokumentansicht unerwartet beendet wurde. Die Originaldatei ist weiterhin auf dem Datenträger; nicht gespeicherte Änderungen konnten nicht wiederhergestellt werden. |
 
 ## Locale hi
 
@@ -3066,6 +3098,8 @@ Hindi
 
 | Key | Translation |
 | --- | --- |
+| `large_document_partial` | लोडिंग रुक गई है। यह पूर्वावलोकन अधूरा है। |
+| `search_could_not_be_completed` | खोज पूरी नहीं की जा सकी। |
 | `json_go_to_issue` | JSON समस्या पर जाएँ |
 | `json_format` | JSON फ़ॉर्मैट करें |
 | `json_valid` | मान्य JSON |
@@ -3147,6 +3181,7 @@ Hindi
 | `percent_visual_a8635d` | {percent}% दृश्य |
 | `visual_editor_5665dd` | विज़ुअल संपादक |
 | `visual_editing_restriction_d42cea` | दृश्य संपादन प्रतिबंध |
+| `large_selection_source_window` | मौजूदा सीमित स्रोत विंडो में संपादित करने के लिए यह चयन बहुत बड़ा है। चयन छोटा करें और फिर कोशिश करें। |
 | `edit_in_markdown_165fd4` | Markdown में संपादित करें |
 | `dismiss_48845b` | सूचना बंद करें |
 | `count_word_1f505c` | {count} शब्द |
@@ -3422,6 +3457,7 @@ Hindi
 | `link_text_insert_default` | लिंक का पाठ |
 | `back_to_footnote_reference` | पाद-टिप्पणी के संदर्भ पर वापस जाएँ |
 | `large_document_loading` | दस्तावेज़ लोड हो रहा है… |
+| `renderer_stopped_unexpectedly_7ea192` | दस्तावेज़ दृश्य अप्रत्याशित रूप से रुकने के बाद Markdown Vision पुनः शुरू हुआ। मूल फ़ाइल डिस्क पर बनी हुई है; सहेजे नहीं गए बदलाव वापस नहीं लाए जा सके। |
 
 ## Locale id
 
@@ -3429,6 +3465,8 @@ Indonesian
 
 | Key | Translation |
 | --- | --- |
+| `large_document_partial` | Pemuatan dihentikan. Pratinjau ini belum lengkap. |
+| `search_could_not_be_completed` | Pencarian tidak dapat diselesaikan. |
 | `json_go_to_issue` | Buka lokasi masalah JSON |
 | `json_format` | Rapikan JSON |
 | `json_valid` | JSON valid |
@@ -3510,6 +3548,7 @@ Indonesian
 | `percent_visual_a8635d` | {percent}% Visual |
 | `visual_editor_5665dd` | Editor visual |
 | `visual_editing_restriction_d42cea` | Pembatasan pengeditan visual |
+| `large_selection_source_window` | Pilihan ini terlalu besar untuk diedit di jendela sumber terbatas saat ini. Perkecil pilihan dan coba lagi. |
 | `edit_in_markdown_165fd4` | Sunting di Markdown |
 | `dismiss_48845b` | Tutup pemberitahuan |
 | `count_word_1f505c` | kata {count} |
@@ -3785,6 +3824,7 @@ Indonesian
 | `link_text_insert_default` | teks tautan |
 | `back_to_footnote_reference` | Kembali ke rujukan catatan kaki |
 | `large_document_loading` | Memuat dokumen… |
+| `renderer_stopped_unexpectedly_7ea192` | Markdown Vision dimulai ulang setelah tampilan dokumen berhenti secara tak terduga. File asli tetap ada di disk; perubahan yang belum disimpan tidak dapat dipulihkan. |
 
 ## Locale it
 
@@ -3792,6 +3832,8 @@ Italian
 
 | Key | Translation |
 | --- | --- |
+| `large_document_partial` | Caricamento interrotto. Questa anteprima è incompleta. |
+| `search_could_not_be_completed` | Impossibile completare la ricerca. |
 | `json_go_to_issue` | Vai al problema JSON |
 | `json_format` | Formatta JSON |
 | `json_valid` | JSON valido |
@@ -3873,6 +3915,7 @@ Italian
 | `percent_visual_a8635d` | {percent}% visuale |
 | `visual_editor_5665dd` | Editor visuale |
 | `visual_editing_restriction_d42cea` | Restrizione alla modifica visiva |
+| `large_selection_source_window` | Questa selezione è troppo grande per essere modificata nella finestra sorgente limitata attuale. Riduci la selezione e riprova. |
 | `edit_in_markdown_165fd4` | Modifica in Markdown |
 | `dismiss_48845b` | Chiudi avviso |
 | `count_word_1f505c` | Parola {count} |
@@ -4148,6 +4191,7 @@ Italian
 | `link_text_insert_default` | testo del link |
 | `back_to_footnote_reference` | Torna al riferimento della nota |
 | `large_document_loading` | Caricamento del documento… |
+| `renderer_stopped_unexpectedly_7ea192` | Markdown Vision è stato riavviato dopo l'arresto imprevisto della visualizzazione del documento. Il file originale è ancora sul disco; non è stato possibile recuperare le modifiche non salvate. |
 
 ## Locale ja
 
@@ -4155,6 +4199,8 @@ Japanese
 
 | Key | Translation |
 | --- | --- |
+| `large_document_partial` | 読み込みを停止しました。このプレビューは未完了です。 |
+| `search_could_not_be_completed` | 検索を完了できませんでした。 |
 | `json_go_to_issue` | JSON の問題箇所へ移動 |
 | `json_format` | JSON を整形 |
 | `json_valid` | 有効な JSON |
@@ -4236,6 +4282,7 @@ Japanese
 | `percent_visual_a8635d` | {percent}% ビジュアル |
 | `visual_editor_5665dd` | ビジュアルエディター |
 | `visual_editing_restriction_d42cea` | ビジュアル編集の制限 |
+| `large_selection_source_window` | この選択範囲は現在の制限付きソースウィンドウで編集するには大きすぎます。選択範囲を縮小して、もう一度お試しください。 |
 | `edit_in_markdown_165fd4` | Markdownで編集 |
 | `dismiss_48845b` | 通知を閉じる |
 | `count_word_1f505c` | {count}語 |
@@ -4511,6 +4558,7 @@ Japanese
 | `link_text_insert_default` | リンクテキスト |
 | `back_to_footnote_reference` | 脚注の参照元に戻る |
 | `large_document_loading` | 文書を読み込み中… |
+| `renderer_stopped_unexpectedly_7ea192` | ドキュメントの表示が予期せず停止したため、Markdown Vision を再起動しました。元のファイルはディスク上に残っていますが、未保存の編集内容は復元できませんでした。 |
 
 ## Locale ko
 
@@ -4518,6 +4566,8 @@ Korean
 
 | Key | Translation |
 | --- | --- |
+| `large_document_partial` | 로드를 중지했습니다. 이 미리보기는 불완전합니다. |
+| `search_could_not_be_completed` | 검색을 완료하지 못했습니다. |
 | `json_go_to_issue` | JSON 문제 위치로 이동 |
 | `json_format` | JSON 서식 지정 |
 | `json_valid` | 유효한 JSON |
@@ -4599,6 +4649,7 @@ Korean
 | `percent_visual_a8635d` | {percent}% 시각 편집 |
 | `visual_editor_5665dd` | 시각 편집기 |
 | `visual_editing_restriction_d42cea` | 시각적 편집 제한 |
+| `large_selection_source_window` | 이 선택 영역은 현재 제한된 소스 창에서 편집하기에 너무 큽니다. 선택 영역을 줄이고 다시 시도하세요. |
 | `edit_in_markdown_165fd4` | Markdown에서 편집 |
 | `dismiss_48845b` | 알림 닫기 |
 | `count_word_1f505c` | {count} 워드 |
@@ -4874,6 +4925,7 @@ Korean
 | `link_text_insert_default` | 링크 텍스트 |
 | `back_to_footnote_reference` | 각주 참조로 돌아가기 |
 | `large_document_loading` | 문서를 불러오는 중… |
+| `renderer_stopped_unexpectedly_7ea192` | 문서 보기가 예기치 않게 중지되어 Markdown Vision이 다시 시작되었습니다. 원본 파일은 디스크에 남아 있지만 저장하지 않은 편집 내용은 복구할 수 없습니다. |
 
 ## Locale pl
 
@@ -4881,6 +4933,8 @@ Polish
 
 | Key | Translation |
 | --- | --- |
+| `large_document_partial` | Wczytywanie zostało zatrzymane. Ten podgląd jest niekompletny. |
+| `search_could_not_be_completed` | Nie udało się ukończyć wyszukiwania. |
 | `json_go_to_issue` | Przejdź do problemu w JSON |
 | `json_format` | Formatuj JSON |
 | `json_valid` | Poprawny JSON |
@@ -4962,6 +5016,7 @@ Polish
 | `percent_visual_a8635d` | {percent}% widoku wizualnego |
 | `visual_editor_5665dd` | Edytor wizualny |
 | `visual_editing_restriction_d42cea` | Ograniczenia edycji wizualnej |
+| `large_selection_source_window` | To zaznaczenie jest zbyt duże, aby edytować je w bieżącym ograniczonym oknie źródła. Zmniejsz zaznaczenie i spróbuj ponownie. |
 | `edit_in_markdown_165fd4` | Edytuj w Markdown |
 | `dismiss_48845b` | Zamknij powiadomienie |
 | `count_word_1f505c` | Słowo {count} |
@@ -5237,6 +5292,7 @@ Polish
 | `link_text_insert_default` | tekst linku |
 | `back_to_footnote_reference` | Wróć do odwołania do przypisu |
 | `large_document_loading` | Wczytywanie dokumentu… |
+| `renderer_stopped_unexpectedly_7ea192` | Markdown Vision uruchomiono ponownie po nieoczekiwanym zatrzymaniu widoku dokumentu. Oryginalny plik nadal znajduje się na dysku; nie można było odzyskać niezapisanych zmian. |
 
 ## Locale pt-br
 
@@ -5244,6 +5300,8 @@ Portuguese (Brazil)
 
 | Key | Translation |
 | --- | --- |
+| `large_document_partial` | O carregamento foi interrompido. Esta prévia está incompleta. |
+| `search_could_not_be_completed` | Não foi possível concluir a pesquisa. |
 | `json_go_to_issue` | Ir para o problema no JSON |
 | `json_format` | Formatar JSON |
 | `json_valid` | JSON válido |
@@ -5325,6 +5383,7 @@ Portuguese (Brazil)
 | `percent_visual_a8635d` | {percent}% Visual |
 | `visual_editor_5665dd` | Editor visual |
 | `visual_editing_restriction_d42cea` | Restrição de edição visual |
+| `large_selection_source_window` | Esta seleção é grande demais para ser editada na janela de origem limitada atual. Reduza a seleção e tente novamente. |
 | `edit_in_markdown_165fd4` | Editar em Markdown |
 | `dismiss_48845b` | Fechar aviso |
 | `count_word_1f505c` | Palavra {count} |
@@ -5600,6 +5659,7 @@ Portuguese (Brazil)
 | `link_text_insert_default` | texto do link |
 | `back_to_footnote_reference` | Voltar à referência da nota de rodapé |
 | `large_document_loading` | Carregando documento… |
+| `renderer_stopped_unexpectedly_7ea192` | O Markdown Vision foi reiniciado após a exibição do documento parar inesperadamente. O arquivo original continua no disco; não foi possível recuperar as edições não salvas. |
 
 ## Locale ru
 
@@ -5607,6 +5667,8 @@ Russian
 
 | Key | Translation |
 | --- | --- |
+| `large_document_partial` | Загрузка остановлена. Этот предварительный просмотр неполный. |
+| `search_could_not_be_completed` | Не удалось завершить поиск. |
 | `json_go_to_issue` | Перейти к проблеме в JSON |
 | `json_format` | Форматировать JSON |
 | `json_valid` | Корректный JSON |
@@ -5688,6 +5750,7 @@ Russian
 | `percent_visual_a8635d` | {percent}% Визуальный |
 | `visual_editor_5665dd` | Визуальный редактор |
 | `visual_editing_restriction_d42cea` | Ограничение визуального редактирования |
+| `large_selection_source_window` | Это выделение слишком велико для редактирования в текущем ограниченном окне исходного кода. Уменьшите выделение и попробуйте снова. |
 | `edit_in_markdown_165fd4` | Редактировать в Markdown |
 | `dismiss_48845b` | Закрыть уведомление |
 | `count_word_1f505c` | слово {count} |
@@ -5963,6 +6026,7 @@ Russian
 | `link_text_insert_default` | текст ссылки |
 | `back_to_footnote_reference` | Вернуться к ссылке на сноску |
 | `large_document_loading` | Загрузка документа… |
+| `renderer_stopped_unexpectedly_7ea192` | Markdown Vision перезапустился после неожиданной остановки отображения документа. Исходный файл остался на диске; несохранённые изменения восстановить не удалось. |
 
 ## Locale es
 
@@ -5970,6 +6034,8 @@ Spanish
 
 | Key | Translation |
 | --- | --- |
+| `large_document_partial` | La carga se detuvo. Esta vista previa está incompleta. |
+| `search_could_not_be_completed` | No se pudo completar la búsqueda. |
 | `json_go_to_issue` | Ir al problema de JSON |
 | `json_format` | Formatear JSON |
 | `json_valid` | JSON válido |
@@ -6051,6 +6117,7 @@ Spanish
 | `percent_visual_a8635d` | {percent}% visual |
 | `visual_editor_5665dd` | Editor visual |
 | `visual_editing_restriction_d42cea` | Restricción de edición visual |
+| `large_selection_source_window` | Esta selección es demasiado grande para editarla en la ventana de código fuente limitada actual. Reduzca la selección e inténtelo de nuevo. |
 | `edit_in_markdown_165fd4` | Editar en Markdown |
 | `dismiss_48845b` | Cerrar aviso |
 | `count_word_1f505c` | {count} palabra |
@@ -6326,6 +6393,7 @@ Spanish
 | `link_text_insert_default` | texto del enlace |
 | `back_to_footnote_reference` | Volver a la referencia de la nota al pie |
 | `large_document_loading` | Cargando documento… |
+| `renderer_stopped_unexpectedly_7ea192` | Markdown Vision se reinició después de que la vista del documento se detuviera inesperadamente. El archivo original sigue en el disco; no se pudieron recuperar los cambios sin guardar. |
 
 ## Locale sv
 
@@ -6333,6 +6401,8 @@ Swedish
 
 | Key | Translation |
 | --- | --- |
+| `large_document_partial` | Inläsningen har stoppats. Förhandsvisningen är ofullständig. |
+| `search_could_not_be_completed` | Sökningen kunde inte slutföras. |
 | `json_go_to_issue` | Gå till JSON-problemet |
 | `json_format` | Formatera JSON |
 | `json_valid` | Giltig JSON |
@@ -6414,6 +6484,7 @@ Swedish
 | `percent_visual_a8635d` | {percent} % Visuell |
 | `visual_editor_5665dd` | Visuell redigerare |
 | `visual_editing_restriction_d42cea` | Visuell redigeringsbegränsning |
+| `large_selection_source_window` | Markeringen är för stor för att redigeras i det aktuella begränsade källfönstret. Minska markeringen och försök igen. |
 | `edit_in_markdown_165fd4` | Redigera i Markdown |
 | `dismiss_48845b` | Stäng meddelandet |
 | `count_word_1f505c` | {count} ord |
@@ -6689,6 +6760,7 @@ Swedish
 | `link_text_insert_default` | länktext |
 | `back_to_footnote_reference` | Tillbaka till fotnotshänvisningen |
 | `large_document_loading` | Läser in dokumentet… |
+| `renderer_stopped_unexpectedly_7ea192` | Markdown Vision startades om efter att dokumentvyn oväntat slutade fungera. Originalfilen finns kvar på disken; ändringar som inte sparats kunde inte återställas. |
 
 ## Locale th
 
@@ -6696,6 +6768,8 @@ Thai
 
 | Key | Translation |
 | --- | --- |
+| `large_document_partial` | หยุดโหลดแล้ว ตัวอย่างนี้ยังไม่สมบูรณ์ |
+| `search_could_not_be_completed` | ไม่สามารถค้นหาให้เสร็จสิ้นได้ |
 | `json_go_to_issue` | ไปยังจุดที่มีปัญหาใน JSON |
 | `json_format` | จัดรูปแบบ JSON |
 | `json_valid` | JSON ถูกต้อง |
@@ -6777,6 +6851,7 @@ Thai
 | `percent_visual_a8635d` | {percent}% ตัวแก้ไขแบบภาพ |
 | `visual_editor_5665dd` | ตัวแก้ไขแบบภาพ |
 | `visual_editing_restriction_d42cea` | ข้อจำกัดในการแก้ไขภาพ |
+| `large_selection_source_window` | ส่วนที่เลือกมีขนาดใหญ่เกินกว่าจะแก้ไขในหน้าต่างแหล่งข้อมูลที่จำกัดในขณะนี้ โปรดย่อส่วนที่เลือกแล้วลองอีกครั้ง |
 | `edit_in_markdown_165fd4` | แก้ไขใน Markdown |
 | `dismiss_48845b` | ปิดการแจ้งเตือน |
 | `count_word_1f505c` | คำว่า {count} |
@@ -7052,6 +7127,7 @@ Thai
 | `link_text_insert_default` | ข้อความลิงก์ |
 | `back_to_footnote_reference` | กลับไปยังจุดอ้างอิงเชิงอรรถ |
 | `large_document_loading` | กำลังโหลดเอกสาร… |
+| `renderer_stopped_unexpectedly_7ea192` | Markdown Vision เริ่มต้นใหม่หลังจากมุมมองเอกสารหยุดทำงานโดยไม่คาดคิด ไฟล์ต้นฉบับยังคงอยู่บนดิสก์ แต่ไม่สามารถกู้คืนการแก้ไขที่ยังไม่ได้บันทึกได้ |
 
 ## Locale tr
 
@@ -7059,6 +7135,8 @@ Turkish
 
 | Key | Translation |
 | --- | --- |
+| `large_document_partial` | Yükleme durduruldu. Bu önizleme eksik. |
+| `search_could_not_be_completed` | Arama tamamlanamadı. |
 | `json_go_to_issue` | JSON sorununa git |
 | `json_format` | JSON’u biçimlendir |
 | `json_valid` | Geçerli JSON |
@@ -7140,6 +7218,7 @@ Turkish
 | `percent_visual_a8635d` | {percent}% Görsel |
 | `visual_editor_5665dd` | Görsel düzenleyici |
 | `visual_editing_restriction_d42cea` | Görsel düzenleme kısıtlaması |
+| `large_selection_source_window` | Bu seçim geçerli sınırlı kaynak penceresinde düzenlenemeyecek kadar büyük. Seçimi küçültüp yeniden deneyin. |
 | `edit_in_markdown_165fd4` | Markdown'da düzenle |
 | `dismiss_48845b` | Bildirimi kapat |
 | `count_word_1f505c` | {count} kelime |
@@ -7415,6 +7494,7 @@ Turkish
 | `link_text_insert_default` | bağlantı metni |
 | `back_to_footnote_reference` | Dipnot başvurusuna dön |
 | `large_document_loading` | Belge yükleniyor… |
+| `renderer_stopped_unexpectedly_7ea192` | Belge görünümü beklenmedik biçimde durduktan sonra Markdown Vision yeniden başlatıldı. Özgün dosya diskte duruyor; kaydedilmemiş düzenlemeler kurtarılamadı. |
 
 ## Locale uk
 
@@ -7422,6 +7502,8 @@ Ukrainian
 
 | Key | Translation |
 | --- | --- |
+| `large_document_partial` | Завантаження зупинено. Цей попередній перегляд неповний. |
+| `search_could_not_be_completed` | Не вдалося завершити пошук. |
 | `json_go_to_issue` | Перейти до проблеми в JSON |
 | `json_format` | Форматувати JSON |
 | `json_valid` | Коректний JSON |
@@ -7503,6 +7585,7 @@ Ukrainian
 | `percent_visual_a8635d` | {percent}% Візуальний |
 | `visual_editor_5665dd` | Візуальний редактор |
 | `visual_editing_restriction_d42cea` | Обмеження візуального редагування |
+| `large_selection_source_window` | Це виділення завелике для редагування в поточному обмеженому вікні джерела. Зменште виділення й спробуйте ще раз. |
 | `edit_in_markdown_165fd4` | Редагувати в Markdown |
 | `dismiss_48845b` | Закрити сповіщення |
 | `count_word_1f505c` | Слово {count} |
@@ -7778,6 +7861,7 @@ Ukrainian
 | `link_text_insert_default` | текст посилання |
 | `back_to_footnote_reference` | Повернутися до посилання на виноску |
 | `large_document_loading` | Завантаження документа… |
+| `renderer_stopped_unexpectedly_7ea192` | Markdown Vision перезапущено після неочікуваної зупинки перегляду документа. Оригінальний файл залишився на диску; незбережені зміни не вдалося відновити. |
 
 ## Locale vi
 
@@ -7785,6 +7869,8 @@ Vietnamese
 
 | Key | Translation |
 | --- | --- |
+| `large_document_partial` | Đã dừng tải. Bản xem trước này chưa đầy đủ. |
+| `search_could_not_be_completed` | Không thể hoàn tất tìm kiếm. |
 | `json_go_to_issue` | Đến vị trí có vấn đề trong JSON |
 | `json_format` | Định dạng JSON |
 | `json_valid` | JSON hợp lệ |
@@ -7866,6 +7952,7 @@ Vietnamese
 | `percent_visual_a8635d` | {percent}% trực quan |
 | `visual_editor_5665dd` | Trình chỉnh sửa trực quan |
 | `visual_editing_restriction_d42cea` | Hạn chế chỉnh sửa trực quan |
+| `large_selection_source_window` | Lựa chọn này quá lớn để chỉnh sửa trong cửa sổ nguồn giới hạn hiện tại. Hãy thu nhỏ lựa chọn rồi thử lại. |
 | `edit_in_markdown_165fd4` | Chỉnh sửa trong Markdown |
 | `dismiss_48845b` | Đóng thông báo |
 | `count_word_1f505c` | Từ {count} |
@@ -8141,3 +8228,4 @@ Vietnamese
 | `link_text_insert_default` | văn bản liên kết |
 | `back_to_footnote_reference` | Quay lại vị trí tham chiếu chú thích |
 | `large_document_loading` | Đang tải tài liệu… |
+| `renderer_stopped_unexpectedly_7ea192` | Markdown Vision đã khởi động lại sau khi chế độ xem tài liệu dừng đột ngột. Tệp gốc vẫn còn trên đĩa; không thể khôi phục các chỉnh sửa chưa lưu. |

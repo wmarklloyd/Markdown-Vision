@@ -13,7 +13,7 @@ const serializedEditedMarker = editedMarker.replace(/_/g, '\\_');
 const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
 app.whenReady().then(async () => {
-  const window = new BrowserWindow({ show: false, webPreferences: { contextIsolation: true } });
+  const window = new BrowserWindow({ show: false, webPreferences: { contextIsolation: true, backgroundThrottling: false } });
   await window.loadFile(path.resolve(__dirname, '../../src/web/index.html'));
   const run = async (script) => {
     try { return await window.webContents.executeJavaScript(script); }
@@ -47,6 +47,8 @@ app.whenReady().then(async () => {
     return markdown.length;
   })()`);
   assert.ok(generatedLength >= 10 * 1024 * 1024, 'torture fixture is at least 10 MB');
+  await run(`document.addEventListener('markdownvision:largedocumentrenderfailed',
+    (event) => { window.__largeRenderFailure = event.detail; });`);
 
   async function waitForReader() {
     const deadline = Date.now() + 180000;
@@ -76,6 +78,7 @@ app.whenReady().then(async () => {
       documentLength: window.markdownVisionReader.getDocument().content.length,
       sectionCount: document.querySelectorAll('#markdownOutput .large-markdown-section').length,
       statusHidden: document.querySelector('#documentOpenStatus').hidden,
+      renderFailure: window.__largeRenderFailure || null,
       hasFirstMarker: document.querySelector('#markdownOutput').textContent.includes(${JSON.stringify(firstMarker)}),
       outputStart: document.querySelector('#markdownOutput').textContent.slice(0, 120)
     }))()`);
@@ -100,11 +103,20 @@ app.whenReady().then(async () => {
         sourceOffset: window.markdownVisionReader.getDocument().content.indexOf(marker) };
       await new Promise((resolve) => requestAnimationFrame(resolve));
       const started = performance.now();
+      const ready = new Promise((resolve) => document.addEventListener('markdownvision:largevisualready', (event) => {
+        resolve({ elapsed: performance.now() - started, detail: event.detail });
+      }, { once: true }));
       document.querySelector('#editorToggle').click();
       const elapsed = performance.now() - started;
+      const readyResult = await ready;
+      const readyElapsed = readyResult.elapsed;
+      const activeReadyMs = (readyResult.detail?.totalMs || 0) + 34;
       const selection = window.getSelection();
       return {
         elapsed,
+        readyElapsed,
+        activeReadyMs,
+        readyProfile: readyResult.detail,
         readerBefore,
         view: document.querySelector('#editorPanes').dataset.view,
         actual: selection.toString(),
@@ -112,24 +124,41 @@ app.whenReady().then(async () => {
         focusText: selection.focusNode?.data || '', focusOffset: selection.focusOffset,
         markerVisible: document.querySelector('#editorPreview').textContent.includes(marker),
         crossSectionLink: !!document.querySelector('#editorPreview a[href="https://example.org/guide"]'),
+        crossSectionText: document.querySelector('#editorPreview').textContent.includes('Cross-section guide'),
+        previewStart: document.querySelector('#editorPreview').firstElementChild?.dataset.sourceStart,
+        previewEnd: document.querySelector('#editorPreview').lastElementChild?.dataset.sourceEnd,
+        visualStart: document.querySelector('#editorPreview').dataset.visualSourceStart,
+        visualEnd: document.querySelector('#editorPreview').dataset.visualSourceEnd,
+        visualSourceLength: document.querySelector('#editorPreview').dataset.visualSourceLength,
+        sourceMarkerOffset: document.querySelector('#markdownSource').value.indexOf(marker),
+        referenceCount: Object.keys(window.markdownVisionReader.documentReferencesFor(document.querySelector('#markdownSource').value) || {}).length,
+        sourceLength: document.querySelector('#markdownSource').value.length,
+        sourceSelection: document.querySelector('#markdownSource').selectionStart,
+        contentEditable: document.querySelector('#editorPreview').isContentEditable,
         inEditor: document.querySelector('#editorPreview').contains(selection.focusNode),
         previewTextLength: document.querySelector('#editorPreview').textContent.length,
         previewBlockCount: document.querySelector('#editorPreview').children.length
       };
     })()`);
-    assert.equal(selected.view, 'visual', 'a 10 MB document opens in the Visual editor');
+    assert.equal(selected.view, 'visual', `a 10 MB document opens in the Visual editor: ${JSON.stringify(selected)}`);
     assert.equal(selected.actual, firstMarker, 'Reader selection is preserved in Visual editing');
     assert.equal(selected.inEditor, true, 'selection focus is inside the Visual editor');
-    assert.equal(selected.crossSectionLink, true, 'Visual resolves a link defined in another section');
-    assert.ok(selected.previewTextLength < 120000, `Visual editing stays bounded (${selected.previewTextLength} rendered characters)`);
-    assert.ok(selected.previewBlockCount < 1000, `Visual editing stays bounded (${selected.previewBlockCount} blocks)`);
-    assert.ok(selected.elapsed < 1500, `Reader-to-Visual transition stays responsive (${selected.elapsed.toFixed(0)} ms)`);
+    assert.equal(selected.crossSectionLink, true, `Visual resolves a link defined in another section: ${JSON.stringify(selected)}`);
+    assert.ok(Number(selected.visualSourceLength) <= 32 * 1024,
+      `Visual source stays within one 32 KiB window (${selected.visualSourceLength} source characters)`);
+    assert.ok(selected.previewTextLength < 50000, `Visual editor DOM stays bounded (${selected.previewTextLength} rendered characters)`);
+    assert.ok(selected.previewBlockCount < 350, `Visual editing stays bounded (${selected.previewBlockCount} blocks)`);
+    assert.ok(selected.elapsed < 1500 && selected.activeReadyMs < 1500,
+      `Reader-to-Visual active work stays responsive through selection restore (${selected.elapsed.toFixed(0)} ms click, ${selected.activeReadyMs.toFixed(0)} ms including the scheduled focus delay; hidden harness wall time ${selected.readyElapsed.toFixed(0)} ms): ${JSON.stringify(selected.readyProfile)}`);
 
-    await run(`document.querySelector('#editorToggle').click()`);
+    await run("document.querySelector('#editorToggle').click()");
     assert.equal(await run('window.getSelection().toString()'), firstMarker, 'Visual selection returns to Reader');
     assert.equal(await run('document.querySelector("#markdownOutput").contains(window.getSelection().focusNode)'), true,
       'returned selection is inside the Reader');
-    await run(`document.querySelector('#editorToggle').click()`);
+    await run(`new Promise((resolve) => {
+      document.addEventListener('markdownvision:largevisualready', resolve, { once: true });
+      document.querySelector('#editorToggle').click();
+    })`);
     assert.equal(await run('window.getSelection().toString()'), firstMarker, 'selection survives a repeated transition');
 
     const sectionNavigation = await run(`(() => {
@@ -180,7 +209,11 @@ app.whenReady().then(async () => {
       }
       redo();
       if (sourceField.value !== firstEdit || !preview.textContent.includes(replacement)) {
-        return { error: 'Redo did not restore the first edit and section' };
+        return { error: 'Redo did not restore the first edit and section', sourceIsFirst: sourceField.value === firstEdit,
+          sourceHasReplacement: sourceField.value.includes(replacement), previewHasReplacement: preview.textContent.includes(replacement),
+          previewText: preview.textContent.slice(0, 500), sourceLength: sourceField.value.length,
+          firstEditLength: firstEdit.length, visualStart: preview.dataset.visualSourceStart,
+          visualEnd: preview.dataset.visualSourceEnd, scopeSource: sourceField.value.slice(Number(preview.dataset.visualSourceStart), Number(preview.dataset.visualSourceEnd)) };
       }
       redo();
       if (sourceField.value !== bothEdits || !preview.textContent.includes('neighboring section edit')) {
@@ -213,7 +246,7 @@ app.whenReady().then(async () => {
       } catch (error) { return { error: String(error), stack: error.stack }; }
     })()`);
     assert.equal(edit.completeDocumentPreserved, true,
-      'editing the bounded Visual window preserves the complete 10 MB document around the change');
+      `editing the bounded Visual window preserves the complete 10 MB document around the change: ${JSON.stringify(edit)}`);
     assert.equal(edit.length, edit.expectedLength);
     assert.equal(edit.workspaceHidden, true, 'editing returns to Reader mode');
     await waitForReader();
@@ -283,6 +316,13 @@ app.whenReady().then(async () => {
       "const section = [...document.querySelectorAll('#markdownOutput .large-markdown-section')].find((node) => node.textContent.includes(marker));",
       "const reader = document.querySelector('#readerShell');",
       "const sections = [...document.querySelectorAll('#markdownOutput .large-markdown-section')];",
+      "const mappedBlocks = [...section.querySelectorAll('[data-md-start][data-md-end]')].filter(node => !node.parentElement?.closest('[data-md-start][data-md-end]'));",
+      'const targetBlock = mappedBlocks.find(node => node.textContent.includes(marker));',
+      'const targetBlockIndex = mappedBlocks.indexOf(targetBlock);',
+      'mappedBlocks.forEach((node, index) => {',
+      '  const top = node === targetBlock ? 0 : index < targetBlockIndex ? -100 : 1000;',
+      '  Object.defineProperty(node, "getBoundingClientRect", { configurable: true, value: () => ({ top, bottom: top + 100 }) });',
+      '});',
       'const targetIndex = sections.indexOf(section);',
       'Object.defineProperty(reader, "getBoundingClientRect", { configurable: true, value: () => ({ top: 0 }) });',
       'sections.forEach((node, index) => {',
@@ -296,11 +336,12 @@ app.whenReady().then(async () => {
       'const elapsed = performance.now() - started;',
       'delete reader.getBoundingClientRect;',
       'sections.forEach((node) => delete node.getBoundingClientRect);',
+      'mappedBlocks.forEach((node) => delete node.getBoundingClientRect);',
       'return { view: document.querySelector("#editorPanes").dataset.view,',
       '  workspaceVisible: !document.querySelector("#editorWorkspace").hidden,',
       '  readerHidden: reader.hidden, markerVisible: document.querySelector("#editorPreview").textContent.includes(marker),',
       '  previewBlockCount: document.querySelector("#editorPreview").children.length, elapsed,',
-      '  expectedStart: section.dataset.sourceStart, expectedEnd: section.dataset.sourceEnd,',
+      '  expectedStart: section.dataset.sourceStart, expectedEnd: section.dataset.sourceEnd, targetBlockStart: targetBlock?.dataset.mdStart,',
       '  cursor: document.querySelector("#markdownSource").selectionStart,',
       '  markerOffset: document.querySelector("#markdownSource").value.indexOf(marker),',
       '  sourceContainsMarker: document.querySelector("#markdownSource").value.slice(Number(section.dataset.sourceStart), Number(section.dataset.sourceEnd)).includes(marker),',
@@ -314,7 +355,7 @@ app.whenReady().then(async () => {
     assert.equal(viewport.readerHidden, true);
     assert.equal(viewport.markerVisible, true, 'Visual mode opens at the Reader viewport');
     assert.ok(viewport.previewBlockCount < 1000, 'viewport restoration stays bounded');
-    assert.ok(viewport.elapsed < 1500, 'viewport transition stays responsive');
+    assert.ok(viewport.elapsed < 1500, `viewport transition stays responsive: ${JSON.stringify(viewport)}`);
 
     await run("document.querySelector('#editorToggle').click()");
     const largeCodeLength = await run([
@@ -355,6 +396,7 @@ app.whenReady().then(async () => {
       '  selected: source.value.slice(source.selectionStart, source.selectionEnd),',
       '  readerSelected, markerOffset: source.value.indexOf(marker),',
       '  sourceStart: source.selectionStart, sourceEnd: source.selectionEnd,',
+      '  sourceScrollTop: source.scrollTop, sourceClientHeight: source.clientHeight,',
       '  elapsed, workspaceVisible: !document.querySelector("#editorWorkspace").hidden };',
       '})()'
     ].join('\n'));
@@ -363,6 +405,8 @@ app.whenReady().then(async () => {
     assert.equal(largeCodeTransition.selected, largeCodeMarker,
       'the oversized block selection is preserved in source editing');
     assert.equal(largeCodeTransition.workspaceVisible, true);
+    assert.ok(largeCodeTransition.sourceScrollTop > 0,
+      `the large Source selection is scrolled into view without counting all document lines: ${JSON.stringify(largeCodeTransition)}`);
     assert.ok(largeCodeTransition.elapsed < 1500,
       'oversized-block transition stays responsive (' + largeCodeTransition.elapsed.toFixed(0) + ' ms)');
     await run("document.querySelector('#editorToggle').click()");
@@ -433,9 +477,14 @@ app.whenReady().then(async () => {
       document.removeEventListener('markdownvision:largedocumentbatch', checkPosition);
       return { pending, completed: status.hidden && !document.querySelector('#editorWorkspace').inert
         && source.value === markdown && !document.querySelector('#openButton').disabled,
+        statusHidden: status.hidden, workspaceInert: document.querySelector('#editorWorkspace').inert,
+        sourceLength: source.value.length, markdownLength: markdown.length,
+        openDisabled: document.querySelector('#openButton').disabled,
         steady: steady && visibleBatches > 1 };
     })()`);
-    assert.deepEqual(pendingOpen, { pending: true, completed: true, steady: true });
+    assert.equal(pendingOpen.pending, true);
+    assert.equal(pendingOpen.completed, true, JSON.stringify(pendingOpen));
+    assert.equal(pendingOpen.steady, true, JSON.stringify(pendingOpen));
 
     console.log('10 MB Reader ↔ Visual transitions passed', {
       sourceLength: generatedLength,

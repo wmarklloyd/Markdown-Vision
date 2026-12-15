@@ -9,6 +9,21 @@ use tauri::menu::{MenuBuilder, MenuItemBuilder, SubmenuBuilder};
 
 fn main() {
     let builder = tauri::Builder::default();
+    #[cfg(target_os = "macos")]
+    let builder = builder.on_web_content_process_terminate(|webview| {
+        let app = webview.app_handle();
+        let recovered = {
+            let state = app.state::<std::sync::Mutex<document::Documents>>();
+            state.lock().map(|mut documents| {
+                document::prepare_renderer_recovery(&mut documents, webview.label())
+            }).unwrap_or(false)
+        };
+        if recovered {
+            if webview.reload().is_err() { app.exit(1); }
+        } else {
+            app.exit(1);
+        }
+    });
     #[cfg(target_os = "linux")]
     let builder = builder.plugin(tauri_plugin_single_instance::init(|app, args, cwd| {
         let base = std::path::Path::new(&cwd);
@@ -52,11 +67,25 @@ fn main() {
                     let _ = window.set_title(&title);
                 })
                 .build()?;
+            #[cfg(target_os = "linux")]
+            install_linux_memory_recovery(&window, app.handle())?;
             let close_window = window.clone();
+            let session_owner = window.label().to_owned();
+            let app_handle = app.handle().clone();
             window.on_window_event(move |event| {
-                if let tauri::WindowEvent::CloseRequested { api, .. } = event {
-                    api.prevent_close();
-                    let _ = close_window.eval("window.__markdownVisionRequestClose?.()");
+                match event {
+                    tauri::WindowEvent::CloseRequested { api, .. } => {
+                        api.prevent_close();
+                        let _ = close_window.eval("window.__markdownVisionRequestClose?.()");
+                    }
+                    tauri::WindowEvent::Destroyed => {
+                        if let Some(state) = app_handle.try_state::<std::sync::Mutex<document::Documents>>() {
+                            if let Ok(mut documents) = state.lock() {
+                                document::close_read_sessions_for_window(&mut documents, &session_owner);
+                            }
+                        }
+                    }
+                    _ => {}
                 }
             });
 
@@ -77,7 +106,7 @@ fn main() {
                 None => tauri::http::Response::builder().status(404).body(Vec::new()).unwrap(),
             }
         })
-        .invoke_handler(tauri::generate_handler![platform_info, list_system_fonts, update_menu_labels, associations::is_markdown_default, associations::associate_markdown, updater::install_linux_update, updater::restart_after_update, document::initial_document, document::open_document, document::save_document, document::stage_image, document::clear_staged_images, document::discard_staged_image, document::has_pending_document, document::pending_document, preferences::get_preferences, preferences::save_preferences, confirm_discard, show_open_error, print_document, close_window, quit_application])
+        .invoke_handler(tauri::generate_handler![platform_info, list_system_fonts, update_menu_labels, associations::is_markdown_default, associations::associate_markdown, updater::install_linux_update, updater::restart_after_update, document::initial_document, document::acknowledge_renderer_recovery, document::open_document, document::read_document_range, document::close_document_read_session, document::set_document_encoding, document::begin_document_save, document::write_document_save_chunk, document::commit_document_save, document::cancel_document_save, document::save_document, document::stage_image, document::clear_staged_images, document::discard_staged_image, document::has_pending_document, document::pending_document, preferences::get_preferences, preferences::save_preferences, confirm_discard, show_open_error, print_document, close_window, quit_application])
         .build(tauri::generate_context!())
         .expect("failed to build Markdown Vision")
         .run(|_app, _event| {
@@ -96,6 +125,34 @@ fn main() {
                 }
             }
         });
+}
+
+#[cfg(target_os = "linux")]
+fn install_linux_memory_recovery(
+    window: &tauri::WebviewWindow,
+    app: &tauri::AppHandle,
+) -> tauri::Result<()> {
+    use webkit2gtk::{WebProcessTerminationReason, WebViewExt};
+
+    let owner = window.label().to_owned();
+    let recovery_window = window.clone();
+    let recovery_app = app.clone();
+    window.with_webview(move |platform| {
+        platform.inner().connect_web_process_terminated(move |_, reason| {
+            if reason != WebProcessTerminationReason::ExceededMemoryLimit { return; }
+            let recovered = {
+                let state = recovery_app.state::<std::sync::Mutex<document::Documents>>();
+                state.lock().map(|mut documents| {
+                    document::prepare_renderer_recovery(&mut documents, &owner)
+                }).unwrap_or(false)
+            };
+            if recovered {
+                if recovery_window.reload().is_err() { recovery_app.exit(1); }
+            } else {
+                recovery_app.exit(1);
+            }
+        });
+    })
 }
 
 #[cfg(not(target_os = "linux"))]

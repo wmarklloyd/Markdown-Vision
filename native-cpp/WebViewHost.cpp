@@ -13,10 +13,13 @@
 
 #include <algorithm>
 #include <atomic>
+#include <cstdint>
+#include <cstring>
 #include <filesystem>
 #include <fstream>
 #include <initializer_list>
 #include <limits>
+#include <map>
 #include <memory>
 #include <optional>
 #include <string>
@@ -39,7 +42,11 @@ constexpr wchar_t kAppVirtualHost[] = L"markdownvision-app.invalid";
 constexpr UINT kPrintShortcut = WM_APP + 1;
 constexpr UINT kUpdateDownloaded = WM_APP + 2;
 constexpr UINT kCloseDecision = WM_APP + 3;
+constexpr UINT kRendererOutOfMemory = WM_APP + 4;
 constexpr UINT_PTR kDocumentOpenTimer = 1;
+constexpr UINT_PTR kDocumentReadTimer = 2;
+constexpr UINT_PTR kDocumentSaveTimer = 3;
+constexpr size_t kMaximumSaveChunkBytes = 256 * 1024;
 
 HWND g_window = nullptr;
 ComPtr<ICoreWebView2Controller> g_controller;
@@ -50,6 +57,7 @@ std::wstring ModuleDirectory();
 bool g_initialTaken = false;
 bool g_saving = false;
 bool g_closePending = false;
+bool g_rendererRecoveryPromptShown = false;
 unsigned long long g_documentSequence = 0;
 std::wstring g_webContentDirectory;
 struct FileDialogLabels {
@@ -66,24 +74,80 @@ FileDialogLabels g_fileDialogLabels;
 
 enum class LineEnding { lf, crlf, cr, mixed };
 
+struct DocumentFileSnapshot {
+    BY_HANDLE_FILE_INFORMATION identity{};
+    FILE_BASIC_INFO basic{};
+};
+
 struct OpenDocument {
     std::wstring id;
     std::wstring path;
-    std::string bytes;
+    DocumentFileSnapshot snapshot{};
     LineEnding lineEnding = LineEnding::lf;
     bool bom = false;
     bool validUtf8 = true;
+    bool encodingVerified = false;
+    std::wstring verifiedContentHash;
+};
+
+struct DocumentReadSession {
+    std::wstring id;
+    std::wstring path;
+    DocumentFileSnapshot snapshot{};
+    uint64_t byteLength = 0;
+    std::atomic<bool> cancelled{false};
+};
+
+struct PendingDocumentRead {
+    std::wstring requestId;
+    std::shared_ptr<DocumentReadSession> session;
+    std::wstring response;
+    std::atomic<bool> succeeded{false};
+    std::atomic<bool> ready{false};
+};
+
+struct StagedDocumentSave {
+    std::wstring id;
+    std::wstring documentId;
+    std::wstring path;
+    DocumentFileSnapshot expectedSnapshot{};
+    std::wstring expectedHash;
+    std::filesystem::path temporary;
+    HANDLE file = INVALID_HANDLE_VALUE;
+    HANDLE commitFile = INVALID_HANDLE_VALUE;
+    uint64_t bytesWritten = 0;
+    uint64_t nextSequence = 0;
+    bool failed = false;
+    std::atomic<bool> cancelled{false};
+};
+
+struct PendingDocumentSave {
+    std::wstring requestId;
+    std::shared_ptr<StagedDocumentSave> session;
+    std::wstring contentHash;
+    DocumentFileSnapshot savedSnapshot{};
+    uint64_t savedByteLength = 0;
+    std::wstring readSessionId;
+    std::wstring response;
+    std::atomic<bool> fileCommitted{false};
+    std::atomic<bool> succeeded{false};
+    std::atomic<bool> ready{false};
 };
 
 struct PendingDocumentOpen {
     std::wstring requestId;
     std::optional<OpenDocument> document;
+    std::shared_ptr<DocumentReadSession> readSession;
     std::wstring response;
     std::atomic<bool> ready{false};
 };
 
 std::shared_ptr<PendingDocumentOpen> g_pendingDocumentOpen;
+std::shared_ptr<PendingDocumentRead> g_pendingDocumentRead;
+std::shared_ptr<StagedDocumentSave> g_documentSaveSession;
+std::shared_ptr<PendingDocumentSave> g_pendingDocumentSave;
 std::optional<OpenDocument> g_document;
+std::map<std::wstring, std::shared_ptr<DocumentReadSession>> g_documentReadSessions;
 std::vector<std::pair<std::wstring, std::string>> g_stagedImages;
 std::wstring Lower(std::wstring value);
 bool ReadFileBytes(const std::wstring& path, std::string& bytes);
@@ -282,6 +346,390 @@ bool ReadFileBytes(const std::wstring& path, std::string& bytes) {
     return stream.eof() && !stream.bad();
 }
 
+uint64_t FileSnapshotSize(const DocumentFileSnapshot& snapshot) {
+    return (static_cast<uint64_t>(snapshot.identity.nFileSizeHigh) << 32) | snapshot.identity.nFileSizeLow;
+}
+
+bool SameFileSnapshot(const DocumentFileSnapshot& left, const DocumentFileSnapshot& right) {
+    return left.identity.dwVolumeSerialNumber == right.identity.dwVolumeSerialNumber
+        && left.identity.nFileIndexHigh == right.identity.nFileIndexHigh
+        && left.identity.nFileIndexLow == right.identity.nFileIndexLow
+        && left.identity.nFileSizeHigh == right.identity.nFileSizeHigh
+        && left.identity.nFileSizeLow == right.identity.nFileSizeLow
+        && left.basic.ChangeTime.QuadPart == right.basic.ChangeTime.QuadPart
+        && left.basic.LastWriteTime.QuadPart == right.basic.LastWriteTime.QuadPart;
+}
+
+bool GetFileSnapshot(const std::wstring& path, DocumentFileSnapshot& snapshot) {
+    const HANDLE file = CreateFileW(path.c_str(), FILE_READ_ATTRIBUTES,
+        FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING,
+        FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (file == INVALID_HANDLE_VALUE) return false;
+    const bool ok = GetFileInformationByHandle(file, &snapshot.identity) != FALSE
+        && GetFileInformationByHandleEx(file, FileBasicInfo, &snapshot.basic, sizeof(snapshot.basic)) != FALSE;
+    CloseHandle(file);
+    return ok;
+}
+
+bool AdvanceContentHash(BCRYPT_ALG_HANDLE algorithm, unsigned char digest[32], const char* bytes, ULONG length) {
+    unsigned char previous[32]{};
+    std::memcpy(previous, digest, sizeof(previous));
+    BCRYPT_HASH_HANDLE hash = nullptr;
+    bool ok = BCryptCreateHash(algorithm, &hash, nullptr, 0, nullptr, 0, 0) == 0
+        && BCryptHashData(hash, previous, sizeof(previous), 0) == 0;
+    if (ok && length) ok = BCryptHashData(hash, reinterpret_cast<PUCHAR>(const_cast<char*>(bytes)), length, 0) == 0;
+    ok = ok && BCryptFinishHash(hash, digest, 32, 0) == 0;
+    if (hash) BCryptDestroyHash(hash);
+    return ok;
+}
+
+bool HashBytesChain(const char* bytes, size_t length, std::wstring& hex) {
+    BCRYPT_ALG_HANDLE algorithm = nullptr;
+    if (BCryptOpenAlgorithmProvider(&algorithm, BCRYPT_SHA256_ALGORITHM, nullptr, 0) != 0) return false;
+    unsigned char digest[32]{};
+    bool ok = true;
+    if (!length) ok = AdvanceContentHash(algorithm, digest, nullptr, 0);
+    for (size_t offset = 0; ok && offset < length;) {
+        const ULONG count = static_cast<ULONG>(std::min<size_t>(length - offset, 256 * 1024));
+        ok = AdvanceContentHash(algorithm, digest, bytes + offset, count);
+        offset += count;
+    }
+    BCryptCloseAlgorithmProvider(algorithm, 0);
+    if (!ok) return false;
+    constexpr wchar_t digits[] = L"0123456789abcdef";
+    hex.clear();
+    hex.reserve(64);
+    for (unsigned char byte : digest) {
+        hex.push_back(digits[byte >> 4]);
+        hex.push_back(digits[byte & 0x0f]);
+    }
+    return true;
+}
+
+bool HashFileChain(const std::wstring& path, std::wstring& hex,
+    const std::atomic<bool>* cancelled = nullptr) {
+    const HANDLE file = CreateFileW(path.c_str(), GENERIC_READ,
+        FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING,
+        FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (file == INVALID_HANDLE_VALUE) return false;
+    DocumentFileSnapshot before{};
+    bool ok = GetFileInformationByHandle(file, &before.identity)
+        && GetFileInformationByHandleEx(file, FileBasicInfo, &before.basic, sizeof(before.basic));
+    const uint64_t size = ok ? FileSnapshotSize(before) : 0;
+    BCRYPT_ALG_HANDLE algorithm = nullptr;
+    if (ok) ok = BCryptOpenAlgorithmProvider(&algorithm, BCRYPT_SHA256_ALGORITHM, nullptr, 0) == 0;
+    unsigned char digest[32]{};
+    if (ok && !size) ok = AdvanceContentHash(algorithm, digest, nullptr, 0);
+    char buffer[256 * 1024];
+    uint64_t offset = 0;
+    while (ok && offset < size) {
+        if (cancelled && cancelled->load(std::memory_order_acquire)) { ok = false; break; }
+        const DWORD request = static_cast<DWORD>(std::min<uint64_t>(sizeof(buffer), size - offset));
+        DWORD received = 0;
+        ok = ReadFile(file, buffer, request, &received, nullptr) && received == request
+            && AdvanceContentHash(algorithm, digest, buffer, received);
+        offset += received;
+    }
+    DocumentFileSnapshot after{};
+    ok = ok && GetFileInformationByHandle(file, &after.identity)
+        && GetFileInformationByHandleEx(file, FileBasicInfo, &after.basic, sizeof(after.basic))
+        && SameFileSnapshot(before, after)
+        && !(cancelled && cancelled->load(std::memory_order_acquire));
+    if (algorithm) BCryptCloseAlgorithmProvider(algorithm, 0);
+    CloseHandle(file);
+    if (!ok) return false;
+    constexpr wchar_t digits[] = L"0123456789abcdef";
+    hex.clear();
+    hex.reserve(64);
+    for (unsigned char byte : digest) {
+        hex.push_back(digits[byte >> 4]);
+        hex.push_back(digits[byte & 0x0f]);
+    }
+    return true;
+}
+
+std::wstring NewDocumentReadSessionId() {
+    GUID id{};
+    wchar_t value[40]{};
+    if (FAILED(CoCreateGuid(&id)) || !StringFromGUID2(id, value, static_cast<int>(std::size(value)))) return {};
+    return value;
+}
+
+bool ReadFileRange(const DocumentReadSession& session, uint64_t offset, std::string& bytes) {
+    if (session.cancelled.load(std::memory_order_acquire) || offset > session.byteLength
+        || offset > 9007199254740991ULL) return false;
+    const HANDLE file = CreateFileW(session.path.c_str(), GENERIC_READ,
+        FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING,
+        FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (file == INVALID_HANDLE_VALUE) return false;
+    DocumentFileSnapshot before{};
+    bool ok = GetFileInformationByHandle(file, &before.identity)
+        && GetFileInformationByHandleEx(file, FileBasicInfo, &before.basic, sizeof(before.basic))
+        && SameFileSnapshot(session.snapshot, before);
+    const size_t length = static_cast<size_t>(std::min<uint64_t>(session.byteLength - offset, 256 * 1024));
+    bytes.assign(length, '\0');
+    LARGE_INTEGER position{};
+    position.QuadPart = static_cast<LONGLONG>(offset);
+    ok = ok && SetFilePointerEx(file, position, nullptr, FILE_BEGIN);
+    size_t readTotal = 0;
+    while (ok && readTotal < length) {
+        if (session.cancelled.load(std::memory_order_acquire)) { ok = false; break; }
+        const DWORD request = static_cast<DWORD>(std::min<size_t>(length - readTotal, 65536));
+        DWORD read = 0;
+        ok = ReadFile(file, bytes.data() + readTotal, request, &read, nullptr) && read > 0;
+        readTotal += read;
+    }
+    DocumentFileSnapshot after{};
+    ok = ok && GetFileInformationByHandle(file, &after.identity)
+        && GetFileInformationByHandleEx(file, FileBasicInfo, &after.basic, sizeof(after.basic))
+        && SameFileSnapshot(session.snapshot, after)
+        && !session.cancelled.load(std::memory_order_acquire);
+    CloseHandle(file);
+    if (!ok) bytes.clear();
+    return ok;
+}
+
+enum class FileWriteResult { saved, changed, error, recovery };
+void Resolve(const std::wstring& id, const std::wstring& result);
+FileWriteResult ReplaceDocument(const std::wstring& path, const std::string& bytes,
+    const DocumentFileSnapshot* previous, const std::wstring& previousHash,
+    std::wstring& recoveryPath);
+FileWriteResult CommitStagedDocument(const std::wstring& path, const std::filesystem::path& temporary,
+    const DocumentFileSnapshot* previous, const std::wstring& previousHash,
+    std::wstring& recoveryPath, const std::atomic<bool>* cancelled = nullptr);
+bool WriteEncodedTextToStaging(const std::wstring& path, const std::wstring& text,
+    LineEnding ending, bool bom, std::filesystem::path& temporary, bool& encodingFailed);
+bool AppendDocumentSaveChunk(const std::wstring& saveId, const std::wstring& sequenceText,
+    const std::wstring& encoded);
+void ProcessDocumentSave(const std::shared_ptr<PendingDocumentSave>& pending);
+
+#ifdef MARKDOWN_VISION_ISOLATED_TEST
+int RunDocumentReadSessionTests() {
+    wchar_t directory[MAX_PATH]{};
+    wchar_t path[MAX_PATH]{};
+    if (!GetTempPathW(MAX_PATH, directory) || !GetTempFileNameW(directory, L"mvr", 0, path)) return 1;
+    auto writeBytes = [&](const char* bytes, DWORD length, bool truncate) {
+        const HANDLE file = CreateFileW(path, GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+            nullptr, truncate ? CREATE_ALWAYS : OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+        if (file == INVALID_HANDLE_VALUE) return false;
+        DWORD written = 0;
+        const bool ok = (!length || WriteFile(file, bytes, length, &written, nullptr))
+            && written == length && FlushFileBuffers(file);
+        CloseHandle(file);
+        return ok;
+    };
+    if (!writeBytes("abc", 3, true)) { DeleteFileW(path); return 2; }
+    DocumentFileSnapshot original{};
+    if (!GetFileSnapshot(path, original)) { DeleteFileW(path); return 3; }
+    std::wstring originalHash, actualHash;
+    if (!HashBytesChain("abc", 3, originalHash) || !HashFileChain(path, actualHash) || originalHash != actualHash) {
+        DeleteFileW(path);
+        return 17;
+    }
+    DocumentReadSession session;
+    session.path = path;
+    session.snapshot = original;
+    session.byteLength = 3;
+    std::string bytes;
+    if (!ReadFileRange(session, 0, bytes) || bytes != "abc") { DeleteFileW(path); return 4; }
+    if (!ReadFileRange(session, 3, bytes) || !bytes.empty()) { DeleteFileW(path); return 5; }
+    if (ReadFileRange(session, 4, bytes)) { DeleteFileW(path); return 6; }
+
+    const HANDLE changedFile = CreateFileW(path, GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+        nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (changedFile == INVALID_HANDLE_VALUE) { DeleteFileW(path); return 7; }
+    DWORD written = 0;
+    const FILETIME restoredLastWrite = original.identity.ftLastWriteTime;
+    const bool changed = WriteFile(changedFile, "xyz", 3, &written, nullptr) && written == 3
+        && SetFileTime(changedFile, nullptr, nullptr, &restoredLastWrite) && FlushFileBuffers(changedFile);
+    CloseHandle(changedFile);
+    DocumentFileSnapshot edited{};
+    if (!changed) { DeleteFileW(path); return 8; }
+    if (!GetFileSnapshot(path, edited)) { DeleteFileW(path); return 13; }
+    std::wstring editedHash, recoveryPath;
+    if (!HashFileChain(path, editedHash)) { DeleteFileW(path); return 14; }
+    if (editedHash == originalHash) { DeleteFileW(path); return 15; }
+    if (ReplaceDocument(path, "draft", &original, originalHash, recoveryPath) != FileWriteResult::changed) {
+        DeleteFileW(path);
+        return 16;
+    }
+
+    wchar_t stagedPath[MAX_PATH]{};
+    if (!GetTempFileNameW(directory, L"mvs", 0, stagedPath)) { DeleteFileW(path); return 20; }
+    const HANDLE stagedFile = CreateFileW(stagedPath, GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (stagedFile == INVALID_HANDLE_VALUE) { DeleteFileW(stagedPath); DeleteFileW(path); return 21; }
+    constexpr char stagedContent[] = "streamed draft";
+    DWORD stagedWritten = 0;
+    const bool stagedWriteOk = WriteFile(stagedFile, stagedContent, sizeof(stagedContent) - 1, &stagedWritten, nullptr)
+        && stagedWritten == sizeof(stagedContent) - 1 && FlushFileBuffers(stagedFile);
+    const bool stagedClosed = CloseHandle(stagedFile);
+    if (!stagedWriteOk || !stagedClosed) { DeleteFileW(stagedPath); DeleteFileW(path); return 22; }
+    if (CommitStagedDocument(path, stagedPath, &edited, editedHash, recoveryPath) != FileWriteResult::saved) {
+        DeleteFileW(stagedPath); DeleteFileW(path); return 23;
+    }
+    std::wstring stagedExpectedHash, stagedActualHash;
+    if (!HashBytesChain(stagedContent, sizeof(stagedContent) - 1, stagedExpectedHash)
+        || !HashFileChain(path, stagedActualHash) || stagedExpectedHash != stagedActualHash) {
+        DeleteFileW(path); return 24;
+    }
+    std::wstring encodingSample(32 * 1024 - 1, L'x');
+    encodingSample += L"\U0001F600\r\nend\n";
+    std::filesystem::path encodedStaging;
+    bool encodingFailed = false;
+    if (!WriteEncodedTextToStaging(path, encodingSample, LineEnding::crlf, true, encodedStaging, encodingFailed)) {
+        DeleteFileW(path); return 25;
+    }
+    std::string encodedActual;
+    std::string encodedExpected = "\xef\xbb\xbf";
+    encodedExpected.append(32 * 1024 - 1, 'x');
+    encodedExpected += "\xf0\x9f\x98\x80\r\nend\r\n";
+    const bool encodingMatches = ReadFileBytes(encodedStaging.wstring(), encodedActual)
+        && encodedActual == encodedExpected;
+    DeleteFileW(encodedStaging.c_str());
+    if (!encodingMatches) { DeleteFileW(path); return 26; }
+
+    wchar_t streamPath[MAX_PATH]{};
+    if (!GetTempFileNameW(directory, L"mvs", 0, streamPath)) { DeleteFileW(path); return 27; }
+    auto streamSession = std::make_shared<StagedDocumentSave>();
+    streamSession->id = L"isolated-save";
+    streamSession->temporary = streamPath;
+    streamSession->file = CreateFileW(streamPath, GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (streamSession->file == INVALID_HANDLE_VALUE) { DeleteFileW(streamPath); DeleteFileW(path); return 28; }
+    g_documentSaveSession = streamSession;
+    if (!AppendDocumentSaveChunk(streamSession->id, L"0", L"Y2h1bms=")) {
+        CloseHandle(streamSession->file); DeleteFileW(streamPath); DeleteFileW(path); return 29;
+    }
+    if (!AppendDocumentSaveChunk(streamSession->id, L"1", L"IQ==") || streamSession->bytesWritten != 6) {
+        CloseHandle(streamSession->file); DeleteFileW(streamPath); DeleteFileW(path); return 30;
+    }
+    FlushFileBuffers(streamSession->file);
+    CloseHandle(streamSession->file);
+    streamSession->file = INVALID_HANDLE_VALUE;
+    std::string streamedActual;
+    if (!ReadFileBytes(streamPath, streamedActual) || streamedActual != "chunk!") {
+        DeleteFileW(streamPath); DeleteFileW(path); return 31;
+    }
+    DeleteFileW(streamPath);
+    g_documentSaveSession.reset();
+    wchar_t rejectedPath[MAX_PATH]{};
+    if (!GetTempFileNameW(directory, L"mvs", 0, rejectedPath)) { DeleteFileW(path); return 32; }
+    auto rejectedSession = std::make_shared<StagedDocumentSave>();
+    rejectedSession->id = L"out-of-order-save";
+    rejectedSession->temporary = rejectedPath;
+    rejectedSession->file = CreateFileW(rejectedPath, GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (rejectedSession->file == INVALID_HANDLE_VALUE) { DeleteFileW(rejectedPath); DeleteFileW(path); return 33; }
+    g_documentSaveSession = rejectedSession;
+    const bool rejectedOutOfOrder = !AppendDocumentSaveChunk(rejectedSession->id, L"1", L"YQ==")
+        && rejectedSession->failed && rejectedSession->bytesWritten == 0;
+    CloseHandle(rejectedSession->file);
+    rejectedSession->file = INVALID_HANDLE_VALUE;
+    DeleteFileW(rejectedPath);
+    g_documentSaveSession.reset();
+    if (!rejectedOutOfOrder) { DeleteFileW(path); return 34; }
+
+    DocumentFileSnapshot saveOriginal{};
+    std::wstring saveOriginalHash;
+    if (!GetFileSnapshot(path, saveOriginal) || !HashFileChain(path, saveOriginalHash)) { DeleteFileW(path); return 35; }
+    wchar_t streamedTarget[MAX_PATH]{};
+    if (!GetTempFileNameW(directory, L"mvs", 0, streamedTarget)) { DeleteFileW(path); return 36; }
+    auto streamedSession = std::make_shared<StagedDocumentSave>();
+    streamedSession->id = L"streamed-commit";
+    streamedSession->documentId = L"isolated-document";
+    streamedSession->path = path;
+    streamedSession->expectedSnapshot = saveOriginal;
+    streamedSession->expectedHash = saveOriginalHash;
+    streamedSession->temporary = streamedTarget;
+    streamedSession->file = CreateFileW(streamedTarget, GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (streamedSession->file == INVALID_HANDLE_VALUE) { DeleteFileW(streamedTarget); DeleteFileW(path); return 37; }
+    g_documentSaveSession = streamedSession;
+    if (!AppendDocumentSaveChunk(streamedSession->id, L"0", L"aGVsbG8g")
+        || !AppendDocumentSaveChunk(streamedSession->id, L"1", L"d29ybGQ=")) {
+        CloseHandle(streamedSession->file); DeleteFileW(streamedTarget); DeleteFileW(path); return 38;
+    }
+    streamedSession->commitFile = streamedSession->file;
+    streamedSession->file = INVALID_HANDLE_VALUE;
+    auto streamedPending = std::make_shared<PendingDocumentSave>();
+    streamedPending->session = streamedSession;
+    ProcessDocumentSave(streamedPending);
+    std::wstring savedStreamHash, expectedStreamHash;
+    if (!streamedPending->fileCommitted.load(std::memory_order_relaxed)
+        || !streamedPending->succeeded.load(std::memory_order_relaxed)
+        || streamedPending->savedByteLength != 11
+        || !HashBytesChain("hello world", 11, expectedStreamHash)
+        || !HashFileChain(path, savedStreamHash) || savedStreamHash != expectedStreamHash) {
+        DeleteFileW(path); return 40;
+    }
+    g_documentSaveSession.reset();
+
+    DocumentFileSnapshot conflictSnapshot{};
+    std::wstring conflictHash;
+    if (!GetFileSnapshot(path, conflictSnapshot) || !HashFileChain(path, conflictHash)) { DeleteFileW(path); return 41; }
+    wchar_t conflictStagePath[MAX_PATH]{};
+    if (!GetTempFileNameW(directory, L"mvs", 0, conflictStagePath)) { DeleteFileW(path); return 42; }
+    auto conflictSession = std::make_shared<StagedDocumentSave>();
+    conflictSession->id = L"conflict-commit";
+    conflictSession->documentId = L"isolated-document";
+    conflictSession->path = path;
+    conflictSession->expectedSnapshot = conflictSnapshot;
+    conflictSession->expectedHash = conflictHash;
+    conflictSession->temporary = conflictStagePath;
+    conflictSession->file = CreateFileW(conflictStagePath, GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (conflictSession->file == INVALID_HANDLE_VALUE) { DeleteFileW(conflictStagePath); DeleteFileW(path); return 43; }
+    g_documentSaveSession = conflictSession;
+    if (!AppendDocumentSaveChunk(conflictSession->id, L"0", L"bWluZQ==")) {
+        CloseHandle(conflictSession->file); DeleteFileW(conflictStagePath); DeleteFileW(path); return 44;
+    }
+    conflictSession->commitFile = conflictSession->file;
+    conflictSession->file = INVALID_HANDLE_VALUE;
+    if (!writeBytes("outside", 7, true)) { DeleteFileW(conflictStagePath); DeleteFileW(path); return 45; }
+    auto conflictPending = std::make_shared<PendingDocumentSave>();
+    conflictPending->session = conflictSession;
+    ProcessDocumentSave(conflictPending);
+    std::string externalContents;
+    const bool externalPreserved = !conflictPending->fileCommitted.load(std::memory_order_relaxed)
+        && conflictPending->response.find(L"changed on disk") != std::wstring::npos
+        && ReadFileBytes(path, externalContents) && externalContents == "outside";
+    g_documentSaveSession.reset();
+    DeleteFileW(conflictStagePath);
+    if (!externalPreserved) { DeleteFileW(path); return 46; }
+
+    if (!writeBytes(nullptr, 0, true)) { DeleteFileW(path); return 9; }
+    std::wstring emptyBytesHash, emptyFileHash;
+    if (!HashBytesChain(nullptr, 0, emptyBytesHash) || !HashFileChain(path, emptyFileHash)
+        || emptyBytesHash != emptyFileHash) { DeleteFileW(path); return 18; }
+    DocumentFileSnapshot emptySnapshot{};
+    if (!GetFileSnapshot(path, emptySnapshot)) { DeleteFileW(path); return 10; }
+    DocumentReadSession empty;
+    empty.path = path;
+    empty.snapshot = emptySnapshot;
+    if (!ReadFileRange(empty, 0, bytes) || !bytes.empty()) { DeleteFileW(path); return 11; }
+    empty.cancelled.store(true, std::memory_order_release);
+    if (ReadFileRange(empty, 0, bytes)) { DeleteFileW(path); return 12; }
+    std::string multiChunk(256 * 1024 + 17, 'x');
+    if (!writeBytes(multiChunk.data(), static_cast<DWORD>(multiChunk.size()), true)) { DeleteFileW(path); return 19; }
+    std::wstring multiBytesHash, multiFileHash;
+    if (!HashBytesChain(multiChunk.data(), multiChunk.size(), multiBytesHash)
+        || !HashFileChain(path, multiFileHash) || multiBytesHash != multiFileHash) {
+        DeleteFileW(path);
+        return 20;
+    }
+    DeleteFileW(path);
+    return 0;
+}
+#endif
+
+std::wstring Base64String(const std::string& bytes) {
+    if (bytes.empty()) return {};
+    DWORD length = 0;
+    if (!CryptBinaryToStringA(reinterpret_cast<const BYTE*>(bytes.data()), static_cast<DWORD>(bytes.size()),
+        CRYPT_STRING_BASE64 | CRYPT_STRING_NOCRLF, nullptr, &length) || !length) return {};
+    std::string encoded(length, '\0');
+    if (!CryptBinaryToStringA(reinterpret_cast<const BYTE*>(bytes.data()), static_cast<DWORD>(bytes.size()),
+        CRYPT_STRING_BASE64 | CRYPT_STRING_NOCRLF, encoded.data(), &length)) return {};
+    if (!encoded.empty() && encoded.back() == '\0') encoded.pop_back();
+    return std::wstring(encoded.begin(), encoded.end());
+}
+
 bool WriteEmbeddedWebAssets(const std::filesystem::path& webDirectory) {
     try {
         for (const auto& asset : kEmbeddedWebAssets) {
@@ -335,33 +783,6 @@ bool PrepareEmbeddedWebAssets() {
 #endif
 }
 
-LineEnding DetectLineEnding(const std::string& bytes) {
-    bool crlf = false, cr = false, lf = false;
-    for (size_t i = 0; i < bytes.size(); ++i) {
-        if (bytes[i] == '\r') {
-            if (i + 1 < bytes.size() && bytes[i + 1] == '\n') { crlf = true; ++i; }
-            else cr = true;
-        } else if (bytes[i] == '\n') lf = true;
-        if ((crlf && (cr || lf)) || (cr && lf)) return LineEnding::mixed;
-    }
-    return crlf ? LineEnding::crlf : cr ? LineEnding::cr : LineEnding::lf;
-}
-
-std::wstring DecodeText(OpenDocument& document) {
-    document.bom = document.bytes.compare(0, 3, "\xef\xbb\xbf") == 0;
-    document.lineEnding = DetectLineEnding(document.bytes);
-    const size_t skip = document.bom ? 3 : 0;
-    if (document.bytes.size() == skip) return {};
-    const char* bytes = document.bytes.data() + skip;
-    const int length = static_cast<int>(document.bytes.size() - skip);
-    int count = MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, bytes, length, nullptr, 0);
-    document.validUtf8 = count > 0;
-    if (!document.validUtf8) count = MultiByteToWideChar(CP_UTF8, 0, bytes, length, nullptr, 0);
-    std::wstring result(count, L'\0');
-    if (count) MultiByteToWideChar(CP_UTF8, 0, bytes, length, result.data(), count);
-    return result;
-}
-
 void AppendJsonString(std::wstring& output, const std::wstring& value) {
     output.push_back(L'"');
     for (wchar_t ch : value) {
@@ -390,17 +811,23 @@ std::wstring JsonString(const std::wstring& value) {
 }
 
 void ReadDocumentForOpen(PendingDocumentOpen& pending, OpenDocument document) {
-    if (!ReadFileBytes(document.path, document.bytes) ||
-        document.bytes.size() > static_cast<size_t>((std::numeric_limits<int>::max)())) return;
-    const auto text = DecodeText(document);
+    if (!GetFileSnapshot(document.path, document.snapshot)
+        || (document.snapshot.identity.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0) return;
+    auto session = std::make_shared<DocumentReadSession>();
+    session->id = NewDocumentReadSessionId();
+    if (session->id.empty()) return;
+    session->path = document.path;
+    session->snapshot = document.snapshot;
+    session->byteLength = FileSnapshotSize(document.snapshot);
+    if (session->byteLength > 9007199254740991ULL) return;
     auto json = L"{\"id\":" + JsonString(pending.requestId) + L",\"result\":{\"name\":" +
         JsonString(std::filesystem::path(document.path).filename().wstring()) +
         L",\"documentId\":" + JsonString(document.id) + L",\"imageBase\":" +
-        JsonString(MapDocumentImages(document)) + L",\"content\":";
-    json.reserve(json.size() + text.size() + 4);
-    AppendJsonString(json, text);
-    json += L"}}";
+        JsonString(MapDocumentImages(document)) + L",\"fileSession\":{\"id\":" + JsonString(session->id) +
+        L",\"byteLength\":" + std::to_wstring(session->byteLength)
+        + L",\"chunkBytes\":262144,\"contentHashAlgorithm\":\"sha256-chain-v1\"}}}";
     pending.response = std::move(json);
+    pending.readSession = std::move(session);
     pending.document = std::move(document);
 }
 
@@ -518,34 +945,125 @@ std::wstring PickSavePath(const OpenDocument* document) {
     return GetSaveFileNameW(&dialog) ? std::wstring(path) : L"";
 }
 
-bool EncodeText(const std::wstring& text, LineEnding ending, bool bom, std::string& bytes) {
-    std::wstring normalized;
-    normalized.reserve(text.size());
-    for (size_t i = 0; i < text.size(); ++i) {
-        const wchar_t ch = text[i];
-        if (ch != L'\r' && ch != L'\n') {
-            normalized += ch;
-            continue;
-        }
-        if (ch == L'\r' && i + 1 < text.size() && text[i + 1] == L'\n') ++i;
-        if (ending == LineEnding::cr || ending == LineEnding::crlf) normalized += L'\r';
-        if (ending != LineEnding::cr) normalized += L'\n';
-    }
-    bytes = bom ? "\xef\xbb\xbf" : "";
-    if (normalized.empty()) return true;
-    if (normalized.size() > static_cast<size_t>((std::numeric_limits<int>::max)())) return false;
-    const int length = static_cast<int>(normalized.size());
-    const int count = WideCharToMultiByte(CP_UTF8, WC_ERR_INVALID_CHARS, normalized.data(), length, nullptr, 0, nullptr, nullptr);
-    if (!count) return false;
-    const size_t offset = bytes.size();
-    bytes.resize(offset + count);
-    return WideCharToMultiByte(CP_UTF8, WC_ERR_INVALID_CHARS, normalized.data(), length,
-        bytes.data() + offset, count, nullptr, nullptr) == count;
+std::filesystem::path NewStagedDocumentPath(const std::wstring& path) {
+    GUID id{};
+    wchar_t suffix[40]{};
+    if (FAILED(CoCreateGuid(&id)) || !StringFromGUID2(id, suffix, static_cast<int>(std::size(suffix)))) return {};
+    return std::filesystem::path(path).parent_path() /
+        (std::wstring(L".markdown-vision-") + suffix + L".tmp");
 }
 
-enum class FileWriteResult { saved, changed, error, recovery };
+bool WriteAll(HANDLE file, const char* bytes, size_t length) {
+    size_t offset = 0;
+    while (offset < length) {
+        const DWORD request = static_cast<DWORD>(std::min<size_t>(length - offset, 1024 * 1024));
+        DWORD written = 0;
+        if (!WriteFile(file, bytes + offset, request, &written, nullptr) || !written) return false;
+        offset += written;
+    }
+    return true;
+}
 
-FileWriteResult ReplaceDocument(const std::wstring& path, const std::string& bytes, const std::string* previous,
+bool WriteEncodedText(HANDLE file, const std::wstring& text, LineEnding ending, bool bom, bool& encodingFailed) {
+    if (bom && !WriteAll(file, "\xef\xbb\xbf", 3)) return false;
+    std::wstring normalized;
+    normalized.reserve(32 * 1024);
+    const auto flush = [&]() {
+        if (normalized.empty()) return true;
+        if (normalized.size() > static_cast<size_t>((std::numeric_limits<int>::max)())) return false;
+        const int wideLength = static_cast<int>(normalized.size());
+        const int byteLength = WideCharToMultiByte(CP_UTF8, WC_ERR_INVALID_CHARS,
+            normalized.data(), wideLength, nullptr, 0, nullptr, nullptr);
+        if (byteLength <= 0) { encodingFailed = true; return false; }
+        std::string encoded(static_cast<size_t>(byteLength), '\0');
+        if (WideCharToMultiByte(CP_UTF8, WC_ERR_INVALID_CHARS, normalized.data(), wideLength,
+            encoded.data(), byteLength, nullptr, nullptr) != byteLength) { encodingFailed = true; return false; }
+        if (!WriteAll(file, encoded.data(), encoded.size())) return false;
+        normalized.clear();
+        return true;
+    };
+    const auto appendEnding = [&]() {
+        if (ending == LineEnding::cr || ending == LineEnding::crlf) normalized.push_back(L'\r');
+        if (ending != LineEnding::cr) normalized.push_back(L'\n');
+    };
+    for (size_t index = 0; index < text.size(); ++index) {
+        const wchar_t ch = text[index];
+        if (ch == L'\r' || ch == L'\n') {
+            if (ch == L'\r' && index + 1 < text.size() && text[index + 1] == L'\n') ++index;
+            appendEnding();
+        } else {
+            normalized.push_back(ch);
+        }
+        if (normalized.size() >= 32 * 1024) {
+            // Keep a UTF-16 surrogate pair together for strict UTF-8 conversion.
+            if (!normalized.empty() && normalized.back() >= 0xd800 && normalized.back() <= 0xdbff
+                && index + 1 < text.size() && text[index + 1] >= 0xdc00 && text[index + 1] <= 0xdfff) {
+                normalized.pop_back();
+                if (!flush()) return false;
+                normalized.push_back(text[index]);
+            } else if (!flush()) return false;
+        }
+    }
+    return flush() && FlushFileBuffers(file);
+}
+
+bool WriteEncodedTextToStaging(const std::wstring& path, const std::wstring& text,
+    LineEnding ending, bool bom, std::filesystem::path& temporary, bool& encodingFailed) {
+    encodingFailed = false;
+    temporary = NewStagedDocumentPath(path);
+    if (temporary.empty()) return false;
+    const HANDLE file = CreateFileW(temporary.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_NEW,
+        FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (file == INVALID_HANDLE_VALUE) return false;
+    bool ok = false;
+    try { ok = WriteEncodedText(file, text, ending, bom, encodingFailed); }
+    catch (...) { ok = false; }
+    const bool closed = CloseHandle(file) != FALSE;
+    if (!ok || !closed) {
+        DeleteFileW(temporary.c_str());
+        temporary.clear();
+        return false;
+    }
+    return true;
+}
+
+FileWriteResult CommitStagedDocument(const std::wstring& path, const std::filesystem::path& temporary,
+    const DocumentFileSnapshot* previous, const std::wstring& previousHash,
+    std::wstring& recoveryPath, const std::atomic<bool>* cancelled) {
+    // A streamed save writes and flushes this same-directory staging file before
+    // calling here. Recheck the destination at commit time so a long save does
+    // not overwrite an external edit that happened while chunks were arriving.
+    auto result = FileWriteResult::error;
+    if (previous) {
+        DocumentFileSnapshot current{};
+        std::wstring currentHash;
+        if ((cancelled && cancelled->load(std::memory_order_acquire))
+            || !GetFileSnapshot(path, current) || !SameFileSnapshot(current, *previous)
+            || !HashFileChain(path, currentHash, cancelled) || currentHash != previousHash
+            || (cancelled && cancelled->load(std::memory_order_acquire))) {
+            result = FileWriteResult::changed;
+        } else {
+            const std::wstring backup = temporary.wstring() + L".bak";
+            if (ReplaceFileW(path.c_str(), temporary.c_str(), backup.c_str(), 0, nullptr, nullptr)) {
+                DeleteFileW(backup.c_str());
+                result = FileWriteResult::saved;
+            } else if (GetLastError() == ERROR_UNABLE_TO_MOVE_REPLACEMENT_2
+                && !MoveFileExW(backup.c_str(), path.c_str(), MOVEFILE_WRITE_THROUGH)) {
+                recoveryPath = backup;
+                result = FileWriteResult::recovery;
+            }
+        }
+    } else if (!(cancelled && cancelled->load(std::memory_order_acquire))
+        && MoveFileExW(temporary.c_str(), path.c_str(), MOVEFILE_WRITE_THROUGH)) {
+        result = FileWriteResult::saved;
+    }
+    if (result != FileWriteResult::saved) DeleteFileW(temporary.c_str());
+    return result;
+}
+
+FileWriteResult ReplaceDocument(const std::wstring& path, const std::string& bytes,
+    const DocumentFileSnapshot* previous,
+    const std::wstring& previousHash,
     std::wstring& recoveryPath) {
     GUID id{};
     wchar_t suffix[40]{};
@@ -563,33 +1081,235 @@ FileWriteResult ReplaceDocument(const std::wstring& path, const std::string& byt
     }
     const bool flushed = offset == bytes.size() && FlushFileBuffers(file);
     const bool closed = CloseHandle(file);
-    auto result = FileWriteResult::error;
-    if (flushed && closed) {
-        if (previous) {
-            std::string current;
-            if (!ReadFileBytes(path, current) || current != *previous) {
-                result = FileWriteResult::changed;
-            } else {
-                const std::wstring backup = temporary.wstring() + L".bak";
-                if (ReplaceFileW(path.c_str(), temporary.c_str(), backup.c_str(), 0, nullptr, nullptr)) {
-                    DeleteFileW(backup.c_str());
-                    result = FileWriteResult::saved;
-                } else if (GetLastError() == ERROR_UNABLE_TO_MOVE_REPLACEMENT_2
-                    && !MoveFileExW(backup.c_str(), path.c_str(), MOVEFILE_WRITE_THROUGH)) {
-                    recoveryPath = backup;
-                    result = FileWriteResult::recovery;
-                }
-            }
-        } else if (MoveFileExW(temporary.c_str(), path.c_str(), MOVEFILE_WRITE_THROUGH)) {
-            result = FileWriteResult::saved;
-        }
+    if (!flushed || !closed) {
+        DeleteFileW(temporary.c_str());
+        return FileWriteResult::error;
     }
-    if (result != FileWriteResult::saved) DeleteFileW(temporary.c_str());
-    return result;
+    return CommitStagedDocument(path, temporary, previous, previousHash, recoveryPath);
 }
 
 std::wstring SaveError(const std::wstring& message) {
     return L"{\"status\":\"error\",\"message\":" + JsonString(message) + L"}";
+}
+
+void DeleteStagedSave(const std::shared_ptr<StagedDocumentSave>& session) {
+    if (!session) return;
+    if (session->file != INVALID_HANDLE_VALUE) {
+        CloseHandle(session->file);
+        session->file = INVALID_HANDLE_VALUE;
+    }
+    if (!session->temporary.empty()) DeleteFileW(session->temporary.c_str());
+}
+
+void CancelStagedSave() {
+    if (!g_documentSaveSession) return;
+    g_documentSaveSession->cancelled.store(true, std::memory_order_release);
+    DeleteStagedSave(g_documentSaveSession);
+    g_documentSaveSession.reset();
+    g_saving = false;
+}
+
+void BeginDocumentSaveStream(const std::wstring& requestId, const std::wstring& documentId,
+    const std::wstring& bom, const std::wstring& ending) {
+    const OpenDocument* document = g_document && g_document->id == documentId ? &*g_document : nullptr;
+    if (g_saving || g_pendingDocumentOpen || !document || !document->encodingVerified
+        || !document->validUtf8 || document->lineEnding == LineEnding::mixed
+        || (bom != L"0" && bom != L"1") || (ending != L"0" && ending != L"1" && ending != L"2")
+        || (bom == L"1") != document->bom
+        || (ending == L"0" && document->lineEnding != LineEnding::lf)
+        || (ending == L"1" && document->lineEnding != LineEnding::crlf)
+        || (ending == L"2" && document->lineEnding != LineEnding::cr)) {
+        Resolve(requestId, SaveError(L"The save request could not be completed."));
+        return;
+    }
+    std::shared_ptr<StagedDocumentSave> session;
+    try {
+        session = std::make_shared<StagedDocumentSave>();
+        session->id = NewDocumentReadSessionId();
+        if (session->id.empty()) { Resolve(requestId, SaveError(L"The save request could not be completed.")); return; }
+        session->documentId = document->id;
+        session->path = document->path;
+        session->expectedSnapshot = document->snapshot;
+        session->expectedHash = document->verifiedContentHash;
+        session->temporary = NewStagedDocumentPath(document->path);
+        if (session->temporary.empty()) { Resolve(requestId, SaveError(L"The save request could not be completed.")); return; }
+        session->file = CreateFileW(session->temporary.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_NEW,
+            FILE_ATTRIBUTE_NORMAL, nullptr);
+        if (session->file == INVALID_HANDLE_VALUE) {
+            Resolve(requestId, SaveError(L"Windows could not save the file. Check that the file is writable, or use Save As."));
+            return;
+        }
+        g_documentSaveSession = session;
+        g_saving = true;
+        Resolve(requestId, L"{\"status\":\"ready\",\"saveId\":" + JsonString(session->id) + L"}");
+    } catch (...) {
+        if (g_documentSaveSession == session) {
+            g_documentSaveSession.reset();
+            g_saving = false;
+        }
+        DeleteStagedSave(session);
+        Resolve(requestId, SaveError(L"The save request could not be completed."));
+    }
+}
+
+bool DecodeSaveChunk(const std::wstring& encoded, std::string& bytes) {
+    if (encoded.empty() || encoded.size() > (kMaximumSaveChunkBytes * 4 / 3) + 8) return false;
+    DWORD size = 0;
+    if (!CryptStringToBinaryW(encoded.c_str(), static_cast<DWORD>(encoded.size()), CRYPT_STRING_BASE64,
+        nullptr, &size, nullptr, nullptr) || size == 0 || size > kMaximumSaveChunkBytes) return false;
+    bytes.resize(size);
+    if (!CryptStringToBinaryW(encoded.c_str(), static_cast<DWORD>(encoded.size()), CRYPT_STRING_BASE64,
+        reinterpret_cast<BYTE*>(bytes.data()), &size, nullptr, nullptr) || size != bytes.size()) {
+        bytes.clear();
+        return false;
+    }
+    return true;
+}
+
+bool AppendDocumentSaveChunk(const std::wstring& saveId, const std::wstring& sequenceText,
+    const std::wstring& encoded) {
+    const auto& session = g_documentSaveSession;
+    if (!session || session->id != saveId || session->file == INVALID_HANDLE_VALUE || session->failed
+        || session->cancelled.load(std::memory_order_acquire)
+        || sequenceText.empty() || sequenceText.find_first_not_of(L"0123456789") != std::wstring::npos) return false;
+    uint64_t sequence = 0;
+    try { sequence = std::stoull(sequenceText); } catch (...) { session->failed = true; return false; }
+    if (sequence != session->nextSequence) { session->failed = true; return false; }
+    std::string bytes;
+    bool accepted = false;
+    try {
+        accepted = DecodeSaveChunk(encoded, bytes)
+            && session->bytesWritten <= 9007199254740991ULL - bytes.size()
+            && WriteAll(session->file, bytes.data(), bytes.size());
+    } catch (...) {
+        accepted = false;
+    }
+    if (!accepted) {
+        session->failed = true;
+        return false;
+    }
+    session->bytesWritten += bytes.size();
+    ++session->nextSequence;
+    return true;
+}
+
+void BeginCommitDocumentSave(const std::wstring& requestId, const std::wstring& saveId) {
+    const auto session = g_documentSaveSession;
+    if (!session || session->id != saveId || session->file == INVALID_HANDLE_VALUE || session->failed
+        || session->cancelled.load(std::memory_order_acquire)) {
+        Resolve(requestId, SaveError(L"The save request could not be completed."));
+        CancelStagedSave();
+        return;
+    }
+    if (!SetTimer(g_window, kDocumentSaveTimer, 20, nullptr)) {
+        Resolve(requestId, SaveError(L"Windows could not save the file. Check that the file is writable, or use Save As."));
+        CancelStagedSave();
+        return;
+    }
+    try {
+        auto pending = std::make_shared<PendingDocumentSave>();
+        pending->requestId = requestId;
+        pending->session = session;
+        session->commitFile = session->file;
+        session->file = INVALID_HANDLE_VALUE;
+        g_pendingDocumentSave = pending;
+        std::thread([pending]() { ProcessDocumentSave(pending); }).detach();
+    } catch (...) {
+        KillTimer(g_window, kDocumentSaveTimer);
+        g_pendingDocumentSave.reset();
+        if (session->commitFile != INVALID_HANDLE_VALUE) {
+            CloseHandle(session->commitFile);
+            session->commitFile = INVALID_HANDLE_VALUE;
+        }
+        Resolve(requestId, SaveError(L"The save request could not be completed."));
+        CancelStagedSave();
+    }
+}
+
+void ProcessDocumentSave(const std::shared_ptr<PendingDocumentSave>& pending) {
+    try {
+        auto& session = *pending->session;
+        const bool cancelledBeforeFlush = session.cancelled.load(std::memory_order_acquire);
+        bool flushed = cancelledBeforeFlush;
+        if (session.commitFile != INVALID_HANDLE_VALUE) {
+            flushed = !cancelledBeforeFlush && FlushFileBuffers(session.commitFile) != FALSE;
+            const bool closed = CloseHandle(session.commitFile) != FALSE;
+            session.commitFile = INVALID_HANDLE_VALUE;
+            flushed = flushed && closed;
+        }
+        if (cancelledBeforeFlush) {
+            pending->response = L"{\"status\":\"canceled\"}";
+        } else if (!flushed) {
+            pending->response = SaveError(L"Windows could not save the file. Check that the file is writable, or use Save As.");
+        } else if (session.cancelled.load(std::memory_order_acquire)
+            || !HashFileChain(session.temporary.wstring(), pending->contentHash, &session.cancelled)) {
+            pending->response = session.cancelled.load(std::memory_order_acquire)
+                ? L"{\"status\":\"canceled\"}"
+                : SaveError(L"Windows could not save the file. Check that the file is writable, or use Save As.");
+        } else {
+            std::wstring recoveryPath;
+            const auto result = CommitStagedDocument(session.path, session.temporary,
+                &session.expectedSnapshot, session.expectedHash, recoveryPath, &session.cancelled);
+            if (result == FileWriteResult::saved && GetFileSnapshot(session.path, pending->savedSnapshot)) {
+                pending->fileCommitted.store(true, std::memory_order_relaxed);
+                pending->savedByteLength = FileSnapshotSize(pending->savedSnapshot);
+                pending->readSessionId = NewDocumentReadSessionId();
+                pending->succeeded.store(!pending->readSessionId.empty(), std::memory_order_relaxed);
+            } else if (result == FileWriteResult::changed) {
+                pending->response = SaveError(L"The file changed on disk or is unavailable. Use Save As to keep your edits in a separate copy.");
+            } else if (result == FileWriteResult::recovery) {
+                pending->response = SaveError(L"Windows could not restore the original file during the save. The original is at " + recoveryPath);
+            } else {
+                pending->response = SaveError(L"Windows could not save the file. Check that the file is writable, or use Save As.");
+            }
+        }
+    } catch (...) {
+        pending->response = SaveError(L"The save request could not be completed.");
+    }
+    pending->ready.store(true, std::memory_order_release);
+}
+
+void FinishDocumentSave() {
+    if (!g_pendingDocumentSave || !g_pendingDocumentSave->ready.load(std::memory_order_acquire)) return;
+    KillTimer(g_window, kDocumentSaveTimer);
+    auto pending = std::move(g_pendingDocumentSave);
+    std::wstring response = pending->response;
+    bool sessionAttached = false;
+    if (pending->fileCommitted.load(std::memory_order_relaxed) && g_document
+        && g_document->id == pending->session->documentId) {
+        g_document->snapshot = pending->savedSnapshot;
+        g_document->verifiedContentHash = pending->contentHash;
+        for (auto& entry : g_documentReadSessions) entry.second->cancelled.store(true, std::memory_order_release);
+        g_documentReadSessions.clear();
+        if (pending->succeeded.load(std::memory_order_relaxed)) {
+            try {
+                auto readSession = std::make_shared<DocumentReadSession>();
+                readSession->id = pending->readSessionId;
+                readSession->path = g_document->path;
+                readSession->snapshot = pending->savedSnapshot;
+                readSession->byteLength = pending->savedByteLength;
+                g_documentReadSessions.emplace(readSession->id, std::move(readSession));
+                sessionAttached = true;
+            } catch (...) {
+                sessionAttached = false;
+            }
+        }
+    }
+    if (pending->fileCommitted.load(std::memory_order_relaxed)) {
+        response = L"{\"status\":\"saved\",\"documentId\":" + JsonString(pending->session->documentId)
+            + L",\"contentHash\":" + JsonString(pending->contentHash);
+        if (sessionAttached) {
+            response += L",\"fileSession\":{\"id\":" + JsonString(pending->readSessionId)
+                + L",\"byteLength\":" + std::to_wstring(pending->savedByteLength)
+                + L",\"chunkBytes\":262144,\"contentHashAlgorithm\":\"sha256-chain-v1\"}}";
+        } else {
+            response += L",\"fileSession\":null,\"rebindRequired\":true}";
+        }
+    }
+    DeleteStagedSave(pending->session);
+    g_documentSaveSession.reset();
+    g_saving = false;
+    Resolve(pending->requestId, response);
 }
 
 void RemoveCreatedImages(const std::vector<std::filesystem::path>& paths) {
@@ -645,7 +1365,9 @@ std::wstring SaveDocument(const std::wstring& id, const std::wstring& text, bool
     const OpenDocument* current = g_document && g_document->id == id ? &*g_document : nullptr;
     if (!id.empty() && !current && !saveAs) return SaveError(L"This document is no longer open. Reopen the file or use Save As.");
     const bool choosePath = saveAs || !current;
-    if (!choosePath && !current->validUtf8) return SaveError(L"Use Save As to create a UTF-8 copy of this file.");
+    if (!choosePath && (!current->encodingVerified || !current->validUtf8)) {
+        return SaveError(L"Use Save As to create a UTF-8 copy of this file.");
+    }
     if (!choosePath && current->lineEnding == LineEnding::mixed) {
         return SaveError(L"This file uses mixed line endings. Use Save As to create a copy with consistent line endings.");
     }
@@ -660,8 +1382,6 @@ std::wstring SaveDocument(const std::wstring& id, const std::wstring& text, bool
         next.lineEnding = current->lineEnding;
         next.bom = current->bom;
     }
-    if (!EncodeText(text, next.lineEnding, next.bom, next.bytes)) return SaveError(L"The draft could not be encoded as UTF-8.");
-
     const auto managedImages = ReferencedManagedImages(text);
     std::vector<std::wstring> imagesToCopy;
     std::set<std::wstring> seenImages;
@@ -714,17 +1434,34 @@ std::wstring SaveDocument(const std::wstring& id, const std::wstring& text, bool
         }
     }
 
-    std::string confirmed;
-    const std::string* previous = !choosePath ? &current->bytes : nullptr;
+    DocumentFileSnapshot confirmed{};
+    const DocumentFileSnapshot* previous = !choosePath ? &current->snapshot : nullptr;
+    std::wstring previousHash = !choosePath ? current->verifiedContentHash : L"";
     if (choosePath && GetFileAttributesW(next.path.c_str()) != INVALID_FILE_ATTRIBUTES) {
-        if (!ReadFileBytes(next.path, confirmed)) {
+        if (!GetFileSnapshot(next.path, confirmed)) {
+            RemoveCreatedImages(createdImages);
+            return SaveError(L"Windows could not read the selected destination.");
+        }
+        if (!HashFileChain(next.path, previousHash)) {
             RemoveCreatedImages(createdImages);
             return SaveError(L"Windows could not read the selected destination.");
         }
         previous = &confirmed;
     }
+    std::filesystem::path temporary;
+    bool encodingFailed = false;
+    if (!WriteEncodedTextToStaging(next.path, text, next.lineEnding, next.bom, temporary, encodingFailed)) {
+        RemoveCreatedImages(createdImages);
+        if (encodingFailed) return SaveError(L"The draft could not be encoded as UTF-8.");
+        return SaveError(L"Windows could not save the file. Check that the file is writable, or use Save As.");
+    }
+    if (!HashFileChain(temporary.wstring(), next.verifiedContentHash)) {
+        DeleteFileW(temporary.c_str());
+        RemoveCreatedImages(createdImages);
+        return SaveError(L"Windows could not save the file. Check that the file is writable, or use Save As.");
+    }
     std::wstring recoveryPath;
-    switch (ReplaceDocument(next.path, next.bytes, previous, recoveryPath)) {
+    switch (CommitStagedDocument(next.path, temporary, previous, previousHash, recoveryPath)) {
     case FileWriteResult::changed:
         RemoveCreatedImages(createdImages);
         return SaveError(L"The file changed on disk or is unavailable. Use Save As to keep your edits in a separate copy.");
@@ -742,6 +1479,10 @@ std::wstring SaveDocument(const std::wstring& id, const std::wstring& text, bool
         return managedImages.find(entry.first) != managedImages.end();
     }), g_stagedImages.end());
     next.id = choosePath ? std::to_wstring(++g_documentSequence) : current->id;
+    next.encodingVerified = true;
+    if (!GetFileSnapshot(next.path, next.snapshot)) {
+        return SaveError(L"Windows could not save the file. Check that the file is writable, or use Save As.");
+    }
     const auto json = L"{\"status\":\"saved\",\"documentId\":" + JsonString(next.id) + L",\"name\":" +
         JsonString(std::filesystem::path(next.path).filename().wstring()) + L",\"imageBase\":" +
         JsonString(MapDocumentImages(next)) + L"}";
@@ -862,9 +1603,84 @@ void FinishDocumentOpen() {
         ReportDocumentReadFailure(pending->requestId);
         return;
     }
+    for (auto& entry : g_documentReadSessions) entry.second->cancelled.store(true, std::memory_order_release);
+    g_documentReadSessions.clear();
+    if (pending->readSession) g_documentReadSessions.emplace(pending->readSession->id, pending->readSession);
     g_document = std::move(pending->document);
     g_stagedImages.clear();
     if (g_webView) g_webView->PostWebMessageAsJson(pending->response.c_str());
+}
+
+void BeginDocumentRead(const std::wstring& requestId, const std::wstring& sessionId, const std::wstring& offsetText) {
+    if (g_pendingDocumentRead || offsetText.empty()
+        || offsetText.find_first_not_of(L"0123456789") != std::wstring::npos) {
+        Resolve(requestId, L"null");
+        return;
+    }
+    uint64_t offset = 0;
+    try { offset = std::stoull(offsetText); }
+    catch (...) { Resolve(requestId, L"null"); return; }
+    const auto found = g_documentReadSessions.find(sessionId);
+    if (found == g_documentReadSessions.end() || offset > 9007199254740991ULL) {
+        Resolve(requestId, L"null");
+        return;
+    }
+    try {
+        auto pending = std::make_shared<PendingDocumentRead>();
+        pending->requestId = requestId;
+        pending->session = found->second;
+        if (!SetTimer(g_window, kDocumentReadTimer, 20, nullptr)) {
+            Resolve(requestId, L"null");
+            return;
+        }
+        g_pendingDocumentRead = pending;
+        std::thread([pending, offset]() {
+            std::string bytes;
+            if (ReadFileRange(*pending->session, offset, bytes)) {
+                pending->response = JsonString(Base64String(bytes));
+                pending->succeeded.store(true, std::memory_order_relaxed);
+            }
+            pending->ready.store(true, std::memory_order_release);
+        }).detach();
+    } catch (...) {
+        KillTimer(g_window, kDocumentReadTimer);
+        g_pendingDocumentRead.reset();
+        Resolve(requestId, L"null");
+    }
+}
+
+void FinishDocumentRead() {
+    if (!g_pendingDocumentRead || !g_pendingDocumentRead->ready.load(std::memory_order_acquire)) return;
+    KillTimer(g_window, kDocumentReadTimer);
+    auto pending = std::move(g_pendingDocumentRead);
+    Resolve(pending->requestId,
+        pending->succeeded.load(std::memory_order_relaxed) ? pending->response : L"null");
+}
+
+void CloseDocumentReadSession(const std::wstring& id) {
+    const auto found = g_documentReadSessions.find(id);
+    if (found == g_documentReadSessions.end()) return;
+    found->second->cancelled.store(true, std::memory_order_release);
+    g_documentReadSessions.erase(found);
+}
+
+bool SetDocumentEncoding(const std::wstring& documentId, const std::wstring& bom,
+    const std::wstring& ending, const std::wstring& validUtf8, const std::wstring& mixed,
+    const std::wstring& contentHash) {
+    if (!g_document || g_document->id != documentId
+        || (bom != L"0" && bom != L"1") || (validUtf8 != L"0" && validUtf8 != L"1")
+        || (mixed != L"0" && mixed != L"1") || contentHash.size() != 64
+        || contentHash.find_first_not_of(L"0123456789abcdef") != std::wstring::npos) return false;
+    if (ending == L"0") g_document->lineEnding = LineEnding::lf;
+    else if (ending == L"1") g_document->lineEnding = LineEnding::crlf;
+    else if (ending == L"2") g_document->lineEnding = LineEnding::cr;
+    else return false;
+    g_document->bom = bom == L"1";
+    g_document->validUtf8 = validUtf8 == L"1";
+    g_document->encodingVerified = true;
+    g_document->verifiedContentHash = contentHash;
+    if (mixed == L"1") g_document->lineEnding = LineEnding::mixed;
+    return true;
 }
 
 struct UpdateResult {
@@ -971,6 +1787,7 @@ void HandleMessage(ICoreWebView2WebMessageReceivedEventArgs* args) {
             && FitReadingWindow(message.substr(argument + 1));
         Resolve(id, fitted ? L"true" : L"false");
     } else if (method == L"document.initial") {
+        g_rendererRecoveryPromptShown = false;
         const bool alreadyTaken = g_initialTaken;
         g_initialTaken = true;
         BeginDocumentOpen(id, alreadyTaken ? L"" : g_startupPath);
@@ -993,7 +1810,57 @@ void HandleMessage(ICoreWebView2WebMessageReceivedEventArgs* args) {
         if (valid) g_fileDialogLabels = { labels[0], labels[1], labels[2], labels[3], labels[4], labels[5], labels[6], labels[7] == L"rtl" };
         Resolve(id, valid ? L"true" : L"false");
     } else if (method == L"document.open") BeginDocumentOpen(id, g_saving || g_pendingDocumentOpen ? L"" : PickDocument());
-    else if (method == L"document.save" || method == L"document.saveAs") {
+    else if (method == L"document.readRange") {
+        const size_t split = argument == std::wstring::npos ? argument : message.find(L'|', argument + 1);
+        if (split == std::wstring::npos || !IsLocalAppMessage(args)) { Resolve(id, L"null"); return; }
+        BeginDocumentRead(id, message.substr(argument + 1, split - argument - 1), message.substr(split + 1));
+    } else if (method == L"document.closeReadSession") {
+        if (argument != std::wstring::npos && IsLocalAppMessage(args)) CloseDocumentReadSession(message.substr(argument + 1));
+        Resolve(id, L"true");
+    } else if (method == L"document.setEncoding") {
+        std::vector<std::wstring> values;
+        size_t start = argument == std::wstring::npos ? message.size() : argument + 1;
+        while (start <= message.size()) {
+            const auto end = message.find(L'|', start);
+            values.push_back(message.substr(start, end == std::wstring::npos ? end : end - start));
+            if (end == std::wstring::npos) break;
+            start = end + 1;
+        }
+        const bool valid = values.size() == 6 && IsLocalAppMessage(args)
+            && SetDocumentEncoding(values[0], values[1], values[2], values[3], values[4], values[5]);
+        Resolve(id, valid ? L"true" : L"false");
+    } else if (method == L"document.saveStreamBegin") {
+        const size_t documentIdEnd = argument == std::wstring::npos ? argument : message.find(L'|', argument + 1);
+        const size_t bomEnd = documentIdEnd == std::wstring::npos ? documentIdEnd : message.find(L'|', documentIdEnd + 1);
+        if (documentIdEnd == std::wstring::npos || bomEnd == std::wstring::npos || !IsLocalAppMessage(args)) {
+            Resolve(id, SaveError(L"The save request could not be completed."));
+            return;
+        }
+        BeginDocumentSaveStream(id, message.substr(argument + 1, documentIdEnd - argument - 1),
+            message.substr(documentIdEnd + 1, bomEnd - documentIdEnd - 1), message.substr(bomEnd + 1));
+    } else if (method == L"document.saveStreamChunk") {
+        const size_t saveIdEnd = argument == std::wstring::npos ? argument : message.find(L'|', argument + 1);
+        const size_t sequenceEnd = saveIdEnd == std::wstring::npos ? saveIdEnd : message.find(L'|', saveIdEnd + 1);
+        if (saveIdEnd == std::wstring::npos || sequenceEnd == std::wstring::npos || !IsLocalAppMessage(args)) {
+            Resolve(id, L"false");
+            return;
+        }
+        const bool accepted = AppendDocumentSaveChunk(message.substr(argument + 1, saveIdEnd - argument - 1),
+            message.substr(saveIdEnd + 1, sequenceEnd - saveIdEnd - 1), message.substr(sequenceEnd + 1));
+        Resolve(id, accepted ? L"true" : L"false");
+    } else if (method == L"document.saveStreamCommit") {
+        if (argument == std::wstring::npos || !IsLocalAppMessage(args)) {
+            Resolve(id, SaveError(L"The save request could not be completed."));
+            return;
+        }
+        BeginCommitDocumentSave(id, message.substr(argument + 1));
+    } else if (method == L"document.saveStreamCancel") {
+        const auto saveId = argument == std::wstring::npos ? std::wstring() : message.substr(argument + 1);
+        const bool valid = IsLocalAppMessage(args) && g_documentSaveSession && g_documentSaveSession->id == saveId
+            && !g_pendingDocumentSave;
+        if (valid) CancelStagedSave();
+        Resolve(id, valid ? L"true" : L"false");
+    } else if (method == L"document.save" || method == L"document.saveAs") {
         const size_t references = argument == std::wstring::npos ? argument : message.find(L'|', argument + 1);
         const size_t body = references == std::wstring::npos ? references : message.find(L'|', references + 1);
         std::vector<std::wstring> imageReferences;
@@ -1230,6 +2097,33 @@ void InitializeWebView() {
       await updateFileDialogLabels();
       return request('document.open');
     },
+    readDocumentRange: async (sessionId, offset) => {
+      const encoded = await request('document.readRange', '|' + sessionId + '|' + offset);
+      if (typeof encoded !== 'string') return null;
+      const binary = atob(encoded);
+      const bytes = new Uint8Array(binary.length);
+      for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
+      return bytes;
+    },
+    closeDocumentReadSession: (sessionId) => request('document.closeReadSession', '|' + sessionId),
+    setDocumentEncoding: (documentId, encoding) => {
+      const ending = encoding.lineEnding === '\r\n' ? '1' : encoding.lineEnding === '\r' ? '2' : '0';
+      return request('document.setEncoding', '|' + documentId + '|' + (encoding.bom ? '1' : '0')
+        + '|' + ending + '|' + (encoding.validUtf8 ? '1' : '0') + '|' + (encoding.mixedLineEndings ? '1' : '0')
+        + '|' + encoding.contentHash);
+    },
+    beginSave: ({ documentId, bom, lineEnding }) => {
+      const ending = lineEnding === '\r\n' ? '1' : lineEnding === '\r' ? '2' : '0';
+      return request('document.saveStreamBegin', '|' + documentId + '|' + (bom ? '1' : '0') + '|' + ending);
+    },
+    writeSaveChunk: async (saveId, sequence, bytes) => {
+      if (!(bytes instanceof Uint8Array) || bytes.length < 1 || bytes.length > 262144) return false;
+      let binary = '';
+      for (let i = 0; i < bytes.length; i += 32768) binary += String.fromCharCode(...bytes.subarray(i, i + 32768));
+      return request('document.saveStreamChunk', '|' + saveId + '|' + sequence + '|' + btoa(binary));
+    },
+    commitSave: (saveId) => request('document.saveStreamCommit', '|' + saveId),
+    cancelSave: (saveId) => request('document.saveStreamCancel', '|' + saveId),
     stageImage: async (name, bytes) => {
       let binary = '';
       for (let i = 0; i < bytes.length; i += 32768) binary += String.fromCharCode(...bytes.subarray(i, i + 32768));
@@ -1295,6 +2189,37 @@ void InitializeWebView() {
                                         HandleMessage(args);
                                         return S_OK;
                                     }).Get(), &token);
+                            g_webView->add_ProcessFailed(
+                                Callback<ICoreWebView2ProcessFailedEventHandler>(
+                                    [](ICoreWebView2*, ICoreWebView2ProcessFailedEventArgs* args) -> HRESULT {
+                                        if (g_rendererRecoveryPromptShown) return S_OK;
+                                        COREWEBVIEW2_PROCESS_FAILED_KIND kind{};
+                                        if (FAILED(args->get_ProcessFailedKind(&kind)) ||
+                                            kind != COREWEBVIEW2_PROCESS_FAILED_KIND_RENDER_PROCESS_EXITED) return S_OK;
+                                        ComPtr<ICoreWebView2ProcessFailedEventArgs2> extendedArgs;
+                                        if (FAILED(args->QueryInterface(IID_PPV_ARGS(&extendedArgs))) || !extendedArgs) return S_OK;
+                                        COREWEBVIEW2_PROCESS_FAILED_REASON reason{};
+                                        if (FAILED(extendedArgs->get_Reason(&reason)) ||
+                                            reason != COREWEBVIEW2_PROCESS_FAILED_REASON_OUT_OF_MEMORY) return S_OK;
+
+                                        g_rendererRecoveryPromptShown = true;
+                                        if (g_pendingDocumentOpen) {
+                                            if (g_pendingDocumentOpen->readSession)
+                                                g_pendingDocumentOpen->readSession->cancelled.store(true, std::memory_order_release);
+                                            g_pendingDocumentOpen.reset();
+                                            KillTimer(g_window, kDocumentOpenTimer);
+                                        }
+                                        if (g_pendingDocumentRead) {
+                                            g_pendingDocumentRead->session->cancelled.store(true, std::memory_order_release);
+                                            g_pendingDocumentRead.reset();
+                                            KillTimer(g_window, kDocumentReadTimer);
+                                        }
+                                        for (auto& entry : g_documentReadSessions)
+                                            entry.second->cancelled.store(true, std::memory_order_release);
+                                        g_documentReadSessions.clear();
+                                        PostMessageW(g_window, kRendererOutOfMemory, 0, 0);
+                                        return S_OK;
+                                    }).Get(), &token);
                             g_webView->add_DocumentTitleChanged(
                                 Callback<ICoreWebView2DocumentTitleChangedEventHandler>(
                                     [](ICoreWebView2* sender, IUnknown*) -> HRESULT {
@@ -1353,6 +2278,14 @@ LRESULT CALLBACK WindowProcedure(HWND window, UINT message, WPARAM wParam, LPARA
             FinishDocumentOpen();
             return 0;
         }
+        if (wParam == kDocumentReadTimer) {
+            FinishDocumentRead();
+            return 0;
+        }
+        if (wParam == kDocumentSaveTimer) {
+            FinishDocumentSave();
+            return 0;
+        }
         break;
     case WM_CLOSE:
         if (g_closePending) return 0;
@@ -1368,6 +2301,20 @@ LRESULT CALLBACK WindowProcedure(HWND window, UINT message, WPARAM wParam, LPARA
     case kCloseDecision:
         g_closePending = false;
         if (wParam) DestroyWindow(window);
+        return 0;
+    case kRendererOutOfMemory:
+        g_closePending = false;
+        CancelStagedSave();
+        if (MessageBoxW(window,
+            L"Markdown Vision ran out of memory while displaying this document. Your file remains on disk. Any edits not saved before the crash may be lost. Reopen Markdown Vision without this document, then try again after closing other apps or opening a smaller file?",
+            kAppName, MB_YESNO | MB_ICONWARNING | MB_DEFBUTTON1) == IDYES) {
+            // Do not reopen a startup file that just exhausted renderer memory.
+            g_initialTaken = true;
+            if (g_webView && SUCCEEDED(g_webView->Reload())) return 0;
+            DestroyWindow(window);
+        } else {
+            DestroyWindow(window);
+        }
         return 0;
     case kPrintShortcut:
         if (g_webView) g_webView->ExecuteScript(L"window.markdownVisionReader?.printDocument()", nullptr);
@@ -1387,7 +2334,18 @@ LRESULT CALLBACK WindowProcedure(HWND window, UINT message, WPARAM wParam, LPARA
         return 0;
     case WM_DESTROY:
         KillTimer(window, kDocumentOpenTimer);
+        KillTimer(window, kDocumentReadTimer);
+        KillTimer(window, kDocumentSaveTimer);
         g_pendingDocumentOpen.reset();
+        if (g_pendingDocumentRead) g_pendingDocumentRead->session->cancelled.store(true, std::memory_order_release);
+        CancelStagedSave();
+        if (g_pendingDocumentSave) {
+            g_pendingDocumentSave->session->cancelled.store(true, std::memory_order_release);
+            DeleteStagedSave(g_pendingDocumentSave->session);
+            g_pendingDocumentSave.reset();
+        }
+        for (auto& entry : g_documentReadSessions) entry.second->cancelled.store(true, std::memory_order_release);
+        g_documentReadSessions.clear();
         g_webView.Reset();
         g_controller.Reset();
         PostQuitMessage(0);
@@ -1417,6 +2375,11 @@ int StartupShowCommand(int showCommand) {
 }
 
 int APIENTRY wWinMain(HINSTANCE instance, HINSTANCE, LPWSTR, int showCommand) {
+#ifdef MARKDOWN_VISION_ISOLATED_TEST
+    if (std::wstring(GetCommandLineW()).find(L"--markdown-vision-test-document-sessions") != std::wstring::npos) {
+        return RunDocumentReadSessionTests();
+    }
+#endif
     CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
     g_startupPath = StartupDocument();
     if (!g_startupPath.empty() && std::wstring(GetCommandLineW()).find(kDetachedFlag) == std::wstring::npos) {
