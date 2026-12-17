@@ -88,7 +88,7 @@ function ensureFixture() {
 }
 
 async function connect() {
-  for (let attempt = 0; attempt < 150; attempt += 1) {
+  for (let attempt = 0; attempt < 300; attempt += 1) {
     await sleep(200);
     try {
       const targets = await (await fetch(`http://127.0.0.1:${port}/json/list`)).json();
@@ -100,7 +100,7 @@ async function connect() {
       }
     } catch { /* host is still starting */ }
   }
-  throw new Error('The host did not expose a DevTools page within 30 s.');
+  throw new Error('The host did not expose a DevTools page within 60 s.');
 }
 
 async function main() {
