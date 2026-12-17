@@ -6,15 +6,20 @@
   "author": "Markdown Vision",
   "license": "GPL-3.0-only",
   "scripts": {
-    "check:semantic-core": "node tools/qa/test-markdown-page-worker.cjs && node tools/qa/test-markdown-page-reconstruction.cjs && node tools/qa/check-markdown-semantic-oracle.cjs",
-    "predist": "node tools/export-localization.cjs --check-generated && node tools/check-cross-platform-metadata.cjs && npm run check:semantic-core",
-    "preinstaller": "node tools/export-localization.cjs --check-generated && node tools/check-cross-platform-metadata.cjs && npm run check:semantic-core",
+    "check:semantic-core": "node tools/qa/test-markdown-page-worker.cjs && node tools/qa/test-markdown-page-reconstruction.cjs",
+    "predist": "node tools/export-localization.cjs --check-generated && node tools/check-cross-platform-metadata.cjs && node tools/check-web-asset-lists.cjs && npm run check:semantic-core",
+    "preinstaller": "node tools/export-localization.cjs --check-generated && node tools/check-cross-platform-metadata.cjs && node tools/check-web-asset-lists.cjs && npm run check:semantic-core",
     "start": "electron .",
     "dist": "electron-builder --win",
     "installer": "electron-builder --win nsis",
     "installer-native": "native-cpp\\build-installer.bat",
     "dist-native": "powershell -ExecutionPolicy Bypass -File native-windows\\build.ps1",
-    "dist-native-self-contained": "powershell -ExecutionPolicy Bypass -File native-windows\\build-self-contained.ps1"
+    "dist-native-self-contained": "powershell -ExecutionPolicy Bypass -File native-windows\\build-self-contained.ps1",
+    "report:semantic-oracle": "node tools/qa/check-markdown-semantic-oracle.cjs",
+    "check:web-assets": "node tools/check-web-asset-lists.cjs",
+    "qa:native-build": "native-cpp\\build.bat qa-native x64 isolated-test",
+    "qa:native-100mb": "node tools/qa/native-cpp-large-document.cjs --bytes 100000000",
+    "qa:native-1gb": "node tools/qa/native-cpp-large-document.cjs --bytes 1073741825"
   },
   "devDependencies": {
     "electron": "42.4.1",

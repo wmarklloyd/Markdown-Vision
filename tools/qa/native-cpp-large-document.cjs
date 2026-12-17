@@ -1,0 +1,229 @@
+// Acceptance check for the shipping Windows host (native-cpp, WebView2).
+//
+// Opens a generated mixed-GFM document in an isolated-test build, drives it
+// through the WebView2 DevTools protocol, and checks the core-engine standards
+// in docs/project/CORE_ENGINE_AUDIT_AND_PLAN_2026-12-17.md:
+//   100 MB  responsive: first content < 1 s, open < 15 s, peak memory < 1.5 GiB
+//   1 GB    working:    open and tail Find complete, peak memory < 2 GiB
+//
+// Build first:   npm run qa:native-build
+// Then:          npm run qa:native-100mb   |   npm run qa:native-1gb
+// Options:       --bytes N  --exe PATH  --fixture-dir DIR  --out FILE.json  --port N
+//                --timeout-minutes N  --no-guard
+'use strict';
+const { spawn, spawnSync, execFileSync } = require('node:child_process');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+
+const root = path.resolve(__dirname, '..', '..');
+const GiB = 1024 ** 3;
+const argument = (name, fallback) => {
+  const index = process.argv.indexOf(`--${name}`);
+  return index >= 0 && process.argv[index + 1] !== undefined ? process.argv[index + 1] : fallback;
+};
+const bytes = Number(argument('bytes', '100000000'));
+const exe = path.resolve(argument('exe', path.join(root, 'dist', 'qa-native', 'Markdown-Vision.exe')));
+const fixtureDir = path.resolve(argument('fixture-dir', path.join(os.tmpdir(), 'markdown-vision-qa')));
+const outFile = argument('out', null);
+const port = Number(argument('port', '9361'));
+const timeoutMs = Number(argument('timeout-minutes', bytes > 500e6 ? '40' : '10')) * 60000;
+const useGuard = !process.argv.includes('--no-guard');
+
+if (process.platform !== 'win32') throw new Error('The native C++ host check runs on Windows only.');
+if (!Number.isSafeInteger(bytes) || bytes < 4096) throw new Error('--bytes must be an integer of at least 4096.');
+if (!fs.existsSync(exe)) throw new Error(`Build the isolated test host first (npm run qa:native-build). Missing: ${exe}`);
+if (!fs.existsSync(path.join(path.dirname(exe), 'web', 'index.html'))) {
+  throw new Error('The isolated test host needs its adjacent web folder. Rebuild with npm run qa:native-build.');
+}
+
+// Standards. The responsive budget applies up to 100 MB, the working budget above it.
+const responsive = bytes <= 100_000_000;
+const budget = responsive
+  ? { firstContentMs: 1000, openMs: 15000, peakBytes: 1.5 * GiB, findMs: 10000 }
+  : { firstContentMs: 2000, openMs: null, peakBytes: 2 * GiB, findMs: null };
+// Stop a run that is far over budget before it destabilizes the machine.
+const guardBytes = budget.peakBytes * 3;
+
+const log = (...values) => console.log(new Date().toISOString().slice(11, 19), ...values);
+const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+const mib = (value) => Math.round(value / 1048576);
+const hostDirectory = path.dirname(exe).toLowerCase();
+
+function hostProcesses() {
+  const script = "Get-CimInstance Win32_Process -Filter \"Name='msedgewebview2.exe' OR Name='Markdown-Vision.exe'\" | "
+    + "ForEach-Object { '{0}|{1}|{2}|{3}' -f $_.ProcessId,$_.PrivatePageCount,$_.WorkingSetSize,$_.CommandLine }";
+  const output = execFileSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', script], { encoding: 'utf8' });
+  const processes = [];
+  for (const line of output.split(/\r?\n/)) {
+    const [pid, privateBytes, workingSet, ...command] = line.split('|');
+    // Only processes started from this test build: its exe or its test-profile folder.
+    if (pid && command.join('|').toLowerCase().includes(hostDirectory)) {
+      processes.push({ pid: Number(pid), privateBytes: Number(privateBytes), workingSet: Number(workingSet) });
+    }
+  }
+  return processes;
+}
+
+function stopHost() {
+  for (const { pid } of hostProcesses()) {
+    try { process.kill(pid); } catch { /* already exited */ }
+  }
+}
+
+function ensureFixture() {
+  fs.mkdirSync(fixtureDir, { recursive: true });
+  const file = path.join(fixtureDir, `mixed-gfm-${bytes}.md`);
+  if (fs.existsSync(file) && fs.statSync(file).size === bytes) return file;
+  if (fs.existsSync(file)) fs.rmSync(file);
+  log(`Generating ${bytes.toLocaleString()} byte fixture at ${file}`);
+  const result = spawnSync(process.execPath, [path.join(root, 'tools', 'generate-large-document.cjs'), file, String(bytes)],
+    { stdio: 'inherit' });
+  if (result.status !== 0) throw new Error('Fixture generation failed.');
+  return file;
+}
+
+async function connect() {
+  for (let attempt = 0; attempt < 150; attempt += 1) {
+    await sleep(200);
+    try {
+      const targets = await (await fetch(`http://127.0.0.1:${port}/json/list`)).json();
+      const page = targets.find((target) => target.type === 'page' && /index\.html/.test(target.url));
+      if (page) {
+        const socket = new WebSocket(page.webSocketDebuggerUrl);
+        await new Promise((resolve, reject) => { socket.onopen = resolve; socket.onerror = reject; });
+        return socket;
+      }
+    } catch { /* host is still starting */ }
+  }
+  throw new Error('The host did not expose a DevTools page within 30 s.');
+}
+
+async function main() {
+  stopHost();
+  const fixture = ensureFixture();
+  const result = { host: 'native-cpp', exe, fixture, bytes, standard: responsive ? 'responsive' : 'working',
+    budget: { ...budget, peakMiB: mib(budget.peakBytes) }, checks: {}, failures: [] };
+  const started = Date.now();
+  const host = spawn(exe, ['--markdown-vision-detached', fixture], { stdio: 'ignore',
+    env: { ...process.env, WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS: `--remote-debugging-port=${port}` } });
+  host.on('exit', (code) => { result.hostExit = { code, afterMs: Date.now() - started }; });
+
+  const socket = await connect();
+  let nextId = 0;
+  let closed = false;
+  const pending = new Map();
+  socket.onclose = () => { closed = true; };
+  socket.onmessage = ({ data }) => {
+    const message = JSON.parse(data);
+    if (message.id && pending.has(message.id)) { pending.get(message.id)(message); pending.delete(message.id); }
+  };
+  // Resolves to the expression's value, or to { unresponsive } when the renderer cannot answer.
+  const evaluate = (expression, waitMs = 30000) => new Promise((resolve) => {
+    if (closed) { resolve({ unresponsive: 'DevTools connection closed' }); return; }
+    const id = ++nextId;
+    const timer = setTimeout(() => { pending.delete(id); resolve({ unresponsive: `no answer in ${waitMs} ms` }); }, waitMs);
+    pending.set(id, (message) => {
+      clearTimeout(timer);
+      const value = message.result?.result?.value;
+      resolve(value !== undefined ? value : { unresponsive: message.result?.exceptionDetails?.text || 'evaluation failed' });
+    });
+    socket.send(JSON.stringify({ id, method: 'Runtime.evaluate', params: { expression, awaitPromise: true, returnByValue: true } }));
+  });
+
+  const peak = { privateBytes: 0, workingSet: 0, largestProcess: 0 };
+  let lastSample = 0;
+  const sample = (phase, force = false) => {
+    if (!force && Date.now() - lastSample < 2000) return null;
+    lastSample = Date.now();
+    const processes = hostProcesses();
+    const total = processes.reduce((sum, item) => sum + item.privateBytes, 0);
+    peak.privateBytes = Math.max(peak.privateBytes, total);
+    peak.workingSet = Math.max(peak.workingSet, processes.reduce((sum, item) => sum + item.workingSet, 0));
+    peak.largestProcess = Math.max(peak.largestProcess, ...processes.map((item) => item.privateBytes), 0);
+    if (useGuard && total > guardBytes) {
+      throw Object.assign(new Error(`${phase}: ${mib(total)} MiB exceeded the ${mib(guardBytes)} MiB safety stop`), { guard: true });
+    }
+    return total;
+  };
+
+  try {
+    // Open.
+    const openState = `(() => { const reader = window.markdownVisionReader; const status = document.querySelector('#documentOpenStatus');
+      return { opening: reader?.isOpeningDocument?.(), rendering: reader?.isLargeDocumentRendering?.(),
+        name: reader?.getDocument?.()?.name || null, failed: reader?.getDocument?.()?.renderFailed === true,
+        progress: status && !status.hidden ? document.querySelector('#documentOpenProgress')?.value ?? null : null,
+        text: document.querySelector('#markdownOutput')?.textContent.length || 0,
+        nodes: document.getElementsByTagName('*').length }; })()`;
+    let firstContentMs = null;
+    let lastLog = 0;
+    for (;;) {
+      const state = await evaluate(openState, 60000);
+      const elapsed = Date.now() - started;
+      if (state.unresponsive) { result.failures.push(`open: renderer unresponsive (${state.unresponsive})`); break; }
+      if (firstContentMs === null && state.text > 0) firstContentMs = elapsed;
+      if (state.failed) { result.failures.push('open: the document reported a render failure'); break; }
+      if (state.name && state.text > 0 && !state.opening && !state.rendering) {
+        result.checks.open = { firstContentMs, openMs: elapsed, nodes: state.nodes };
+        break;
+      }
+      const total = sample('open');
+      if (total !== null && Date.now() - lastLog > 10000) {
+        lastLog = Date.now();
+        log(`open ${Math.round((state.progress ?? 0) * 100)}%  ${state.nodes.toLocaleString()} DOM nodes  ${mib(total)} MiB`);
+      }
+      if (elapsed > timeoutMs) { result.failures.push(`open: not finished after ${timeoutMs / 60000} min`); break; }
+      await sleep(250);
+    }
+    sample('after open', true);
+    if (result.checks.open) log('open complete', JSON.stringify(result.checks.open));
+
+    // Reader Find for the marker in the final section.
+    if (result.checks.open) {
+      const findStarted = Date.now();
+      await evaluate(`(() => { document.querySelector('#searchButton').click(); const input = document.querySelector('#searchInput');
+        input.value = 'MV-FIXTURE-LAST'; input.dispatchEvent(new Event('input', { bubbles: true })); return true; })()`);
+      for (;;) {
+        await sleep(500);
+        const state = await evaluate(`(() => { const count = document.querySelector('#searchCount');
+          return { text: count.textContent.trim(), busy: count.getAttribute('aria-busy') === 'true' }; })()`, 60000);
+        if (state.unresponsive) { result.failures.push(`find: renderer unresponsive (${state.unresponsive})`); break; }
+        if (!state.busy && /^[1-9][\d,]*\b/.test(state.text)) {
+          result.checks.find = { ms: Date.now() - findStarted, count: state.text };
+          break;
+        }
+        sample('find');
+        if (Date.now() - findStarted > timeoutMs) { result.failures.push('find: tail marker not found in time'); break; }
+      }
+      if (result.checks.find) log('find complete', JSON.stringify(result.checks.find));
+    }
+  } catch (error) {
+    if (!error.guard) throw error;
+    result.failures.push(error.message);
+  } finally {
+    result.peak = { privateMiB: mib(peak.privateBytes), workingSetMiB: mib(peak.workingSet), largestProcessMiB: mib(peak.largestProcess) };
+    try { socket.close(); } catch { /* closed */ }
+    stopHost();
+  }
+
+  // Compare against the standard.
+  const open = result.checks.open;
+  if (open && open.firstContentMs > budget.firstContentMs) result.failures.push(`first content ${open.firstContentMs} ms > ${budget.firstContentMs} ms`);
+  if (open && budget.openMs && open.openMs > budget.openMs) result.failures.push(`open ${open.openMs} ms > ${budget.openMs} ms`);
+  if (result.checks.find && budget.findMs && result.checks.find.ms > budget.findMs) result.failures.push(`find ${result.checks.find.ms} ms > ${budget.findMs} ms`);
+  if (peak.privateBytes > budget.peakBytes) result.failures.push(`peak private memory ${mib(peak.privateBytes)} MiB > ${mib(budget.peakBytes)} MiB`);
+  result.passed = result.failures.length === 0;
+
+  const report = JSON.stringify(result, null, 2);
+  if (outFile) fs.writeFileSync(path.resolve(outFile), report + '\n');
+  console.log(report);
+  console.log(result.passed ? `PASS: ${result.standard} standard at ${bytes.toLocaleString()} bytes`
+    : `FAIL: ${result.standard} standard at ${bytes.toLocaleString()} bytes\n  - ${result.failures.join('\n  - ')}`);
+  process.exitCode = result.passed ? 0 : 1;
+}
+
+main().catch((error) => {
+  console.error(error);
+  try { stopHost(); } catch { /* best effort */ }
+  process.exitCode = 2;
+});

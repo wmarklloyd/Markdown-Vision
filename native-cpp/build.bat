@@ -6,6 +6,8 @@ node "%ROOT%\tools\export-localization.cjs" --check-generated
 if errorlevel 1 exit /b %errorlevel%
 node "%ROOT%\tools\check-native-error-localization.cjs"
 if errorlevel 1 exit /b %errorlevel%
+node "%ROOT%\tools\check-web-asset-lists.cjs"
+if errorlevel 1 exit /b %errorlevel%
 set "ARCH=%~2"
 if "%ARCH%"=="" set "ARCH=x64"
 if /I not "%ARCH%"=="x64" if /I not "%ARCH%"=="arm64" exit /b 1
@@ -85,6 +87,9 @@ copy /y "%ROOT%\src\web\paged-source-editor.js" "%OUT%\web\paged-source-editor.j
 copy /y "%ROOT%\src\web\code-highlighting.js" "%OUT%\web\code-highlighting.js" >nul
 copy /y "%ROOT%\src\web\markdown-rendering.js" "%OUT%\web\markdown-rendering.js" >nul
 copy /y "%ROOT%\src\web\editor-ui.js" "%OUT%\web\editor-ui.js" >nul
+copy /y "%ROOT%\src\web\streaming-inline-format.js" "%OUT%\web\streaming-inline-format.js" >nul
+copy /y "%ROOT%\src\web\indexeddb-insert-buffer.js" "%OUT%\web\indexeddb-insert-buffer.js" >nul
+copy /y "%ROOT%\src\web\markdown-page-reconstruction.js" "%OUT%\web\markdown-page-reconstruction.js" >nul
 if not exist "%OUT%\web\vendor" mkdir "%OUT%\web\vendor"
 copy /y "%ROOT%\src\web\vendor\*" "%OUT%\web\vendor\" >nul
 if errorlevel 1 exit /b %errorlevel%
