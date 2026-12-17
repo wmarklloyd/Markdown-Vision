@@ -63,7 +63,7 @@ function hostProcesses() {
     const [pid, privateBytes, workingSet, ...command] = line.split('|');
     // Only processes started from this test build: its exe or its test-profile folder.
     if (pid && command.join('|').toLowerCase().includes(hostDirectory)) {
-      processes.push({ pid: Number(pid), privateBytes: Number(privateBytes), workingSet: Number(workingSet) });
+      processes.push({ pid: Number(pid), privateBytes: Number(privateBytes), workingSet: Number(workingSet), command: command.join('|') });
     }
   }
   return processes;
@@ -102,7 +102,9 @@ async function connect(result) {
       }
     } catch (error) { if (!last.startsWith('targets')) last = `DevTools: ${error.cause?.code || error.message}`; }
   }
-  const processes = hostProcesses().length;
+  const listed = hostProcesses();
+  const withSwitch = listed.filter((item) => item.command.includes('--remote-debugging-port')).length;
+  const processes = `${listed.length}, ${withSwitch} with --remote-debugging-port`;
   throw new Error(`The host did not expose a DevTools page within 60 s. Last ${last}. `
     + `Host exit: ${JSON.stringify(result.hostExit ?? 'still running')}. Host processes: ${processes}.`);
 }
