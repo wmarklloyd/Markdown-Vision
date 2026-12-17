@@ -35,6 +35,8 @@ using Microsoft::WRL::Callback;
 using Microsoft::WRL::ComPtr;
 
 namespace {
+// Defined with the other JSON helpers below; save responses use it earlier.
+std::wstring JsonString(const std::wstring& value);
 constexpr wchar_t kClassName[] = L"MarkdownVisionNativeWebView";
 constexpr wchar_t kAppName[] = L"Markdown Vision";
 constexpr wchar_t kDetachedFlag[] = L"--markdown-vision-detached";
