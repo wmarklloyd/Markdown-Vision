@@ -87,20 +87,24 @@ function ensureFixture() {
   return file;
 }
 
-async function connect() {
+async function connect(result) {
+  let last = 'no DevTools response';
   for (let attempt = 0; attempt < 300; attempt += 1) {
     await sleep(200);
     try {
       const targets = await (await fetch(`http://127.0.0.1:${port}/json/list`)).json();
+      last = `targets: ${JSON.stringify(targets.map((target) => ({ type: target.type, url: target.url })))}`;
       const page = targets.find((target) => target.type === 'page' && /index\.html/.test(target.url));
       if (page) {
         const socket = new WebSocket(page.webSocketDebuggerUrl);
         await new Promise((resolve, reject) => { socket.onopen = resolve; socket.onerror = reject; });
         return socket;
       }
-    } catch { /* host is still starting */ }
+    } catch (error) { if (!last.startsWith('targets')) last = `DevTools: ${error.cause?.code || error.message}`; }
   }
-  throw new Error('The host did not expose a DevTools page within 60 s.');
+  const processes = hostProcesses().length;
+  throw new Error(`The host did not expose a DevTools page within 60 s. Last ${last}. `
+    + `Host exit: ${JSON.stringify(result.hostExit ?? 'still running')}. Host processes: ${processes}.`);
 }
 
 async function main() {
@@ -114,7 +118,7 @@ async function main() {
     env: { ...process.env, WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS: `--remote-debugging-port=${port}` } });
   host.on('exit', (code) => { result.hostExit = { code, afterMs: Date.now() - started }; });
 
-  const socket = await connect();
+  const socket = await connect(result);
   let nextId = 0;
   let closed = false;
   const pending = new Map();
