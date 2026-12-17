@@ -2,7 +2,7 @@
 
 2026-12-16. This describes the current worktree and the architectural changes needed for the 1 GB objective. It does not constitute acceptance of that objective.
 
-The [capacity review](LARGE_DOCUMENT_CAPACITY_REVIEW.md) records the sizing envelope, source inventory, known limits, and verification.
+The [capacity review](../LARGE_DOCUMENT_CAPACITY_REVIEW.md) records the sizing envelope, source inventory, known limits, and verification.
 
 The [17 December core engine handoff](CORE_ENGINE_HANDOFF_2026-12-17.md) lists implementation entry points, reproducible Windows checks, remaining assignments and acceptance criteria.
 

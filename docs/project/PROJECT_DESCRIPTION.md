@@ -2,18 +2,24 @@
 
 ## Overview and current status
 
-Markdown Vision is a reading-first Windows desktop application for Markdown and plain-text documents. It combines a formatted reader, configurable typography, document search, and an in-memory Markdown editor. The primary application is the x64 Win32 C++ build in `native-cpp/`. It uses Microsoft Edge WebView2 to display the bundled interface and needs no Electron, Node.js, or .NET runtime.
+Markdown Vision is a reading-first desktop application for Markdown and plain-text documents on Windows, macOS and Linux. It combines a formatted reader, configurable typography, document search, and Visual, Split and Markdown editing. All hosts share the web renderer in `src/web/`.
 
-The current version is **2.8.41**. Visual view supports direct edits to mapped formatting, code spans, and link labels in table cells, including supported tables inside lists and quotes. Empty positions in short rows can be filled through the Visual cell editor. Version 2.8.3 expanded direct editing in references, quotations, and HTML containers.
+| Shipping host | Platforms | Source |
+| --- | --- | --- |
+| Win32 C++ with WebView2 | Windows x64 and ARM64 (installer and portable ZIP) | `native-cpp/` |
+| Tauri | Ubuntu and Fedora (DEB, RPM, AppImage), macOS universal DMG | `native-tauri/` |
+
+Electron (`src/electron/`) and the WPF host (`native-windows/`) are development hosts. They produce no release artifacts.
+
+The last published release is **2.8.91**. Version **2.8.92** is in development on branch `fix/large-document-search`. Its main work is the core document engine for large files. That engine does not yet meet its standards on the shipping hosts. See [the core engine audit and finish plan](CORE_ENGINE_AUDIT_AND_PLAN_2026-12-17.md) for status.
 
 | Area | Current state |
 | --- | --- |
-| Desktop reader | Opens files through the Windows picker or a launch argument. Displays formatted Markdown with light and dark themes, reading settings, and text search. |
-| Editor | The pencil opens Visual, Split, or Markdown view. Edits update an in-memory draft and can be viewed in the reader. |
-| Standalone distribution | The verified x64 build contains the native executable and its adjacent `web/` assets. |
-| NSIS installer | The installer packages the current native app and editor assets. It carries the existing product identity for upgrades. |
-| Explorer Preview Pane | A separate native COM DLL implements a read-only RTF preview. It compiled with the standalone build. Explorer registration and rendering were outside the latest native smoke test. |
-| Document persistence | Save writes an opened file back to disk. Untitled drafts and Save As use a native file dialog. The editor retains the draft when an in-place save detects an external change. Open and close guards and draft recovery are pending. |
+| Reader | Opens files through the picker, a launch argument or the OS file association. Displays formatted GitHub Flavored Markdown with themes, reading settings and search. Large documents stream in pages. |
+| Editor | Visual, Split and Markdown views. Edits go to a revisioned document store with Undo and Redo. |
+| Save | Save and Save As stream the current revision to the host in 256 KiB chunks through an atomic staged write. BOM and line endings are preserved. External changes are detected. |
+| Large documents | Opening, reading and editing at 100 MB and 1 GB is the subject of the core engine plan. On the shipping Windows host, a dense 100 MB file currently exceeds its memory budget during open. |
+| Explorer Preview Pane | A separate native COM DLL implements a read-only RTF preview of the whole file. It is not bounded for large files. |
 
 ## User experience
 
@@ -70,39 +76,37 @@ An unchanged code block can toggle back to its original Visual formatting while 
 
 ## Build and distribution
 
-The primary build script targets x64, uses the configured Visual Studio Community C++ environment and Windows SDK, and looks for WebView2 SDK version `1.0.3537.50` in the user's NuGet cache. The script links the WebView2 static loader. The target machine needs the Microsoft Edge WebView2 Runtime.
+The Windows build script targets x64 or ARM64, uses Visual Studio 18 Community at its default path or the newest Visual Studio with C++ tools found by vswhere and Windows SDK, and looks for WebView2 SDK version `1.0.3537.50` in the user's NuGet cache. The script links the WebView2 static loader. The target machine needs the Microsoft Edge WebView2 Runtime.
 
 ```powershell
 .\native-cpp\build.bat
 .\native-cpp\build-installer.bat
 ```
 
-The default output directory is `dist\MarkdownVision-Native-Editor-2.8.41\`. Its archive is `dist\MarkdownVision-Native-Editor-2.8.41-win-x64.zip`; an ARM64 build produces its own ZIP. Build output folders contain installer assets, while portable ZIPs contain only `Markdown-Vision.exe`. The executable embeds its HTML, CSS, and JavaScript assets and prepares them under `%LOCALAPPDATA%\Markdown Vision Native\web` when no adjacent `web\` directory exists. Both architectures require the target machine's Microsoft Edge WebView2 Runtime.
+The default output directory is `dist\MarkdownVision-Native-Editor-2.8.92\`. Its archive is `dist\MarkdownVision-Native-Editor-2.8.92-win-x64.zip`; an ARM64 build produces its own ZIP. Build output folders contain installer assets, while portable ZIPs contain only `Markdown-Vision.exe`. The executable embeds its HTML, CSS, and JavaScript assets and prepares them under `%LOCALAPPDATA%\Markdown Vision Native\web` when no adjacent `web\` directory exists. Both architectures require the target machine's Microsoft Edge WebView2 Runtime.
 
 The [native installer entry point](../../native-cpp/build-installer.bat) invokes the standalone build and then uses the cached NSIS compiler. The script currently locates that compiler under an Electron Builder cache path. That path is a build-time dependency only. The setup defaults to `%ProgramFiles%\MarkdownVision`, uses the previous product's uninstall identity for replacement, and registers the app and Explorer handler for the four Markdown extensions. The setup checkbox controls the registry association written for `.md`.
 
-NSIS reads the architecture-specific 2.8.41 build directories and includes the complete web asset list. Its outputs are `dist\Markdown-Vision-Native-Setup-2.8.41-Intel-AMD-x64.exe` and `dist\Markdown-Vision-Native-Setup-2.8.41-Windows-ARM64.exe`. The executables and installers expose version 2.8.41 in Windows file properties.
+NSIS reads the architecture-specific 2.8.92 build directories and includes the complete web asset list. Its outputs are `dist\Markdown-Vision-Native-Setup-2.8.92-Intel-AMD-x64.exe` and `dist\Markdown-Vision-Native-Setup-2.8.92-Windows-ARM64.exe`. The executables and installers expose version 2.8.92 in Windows file properties.
 
 ## Repository and integration status
 
-- `src/electron/main.cjs`, `src/electron/preload.cjs`, and the Electron Builder configuration are retained from the earlier Electron edition. `native-windows/` is a separate WPF host with WebView2. The active native build uses neither host.
-- `native-cpp/MarkdownVision.cpp` is the earlier Win32 reader implementation. The active build script compiles `WebViewHost.cpp` and `PreviewHandler.cpp`.
-- `native-github/` is a separate native distribution snapshot. The active build takes shared renderer assets from `src/web/`.
-- `src/prototypes/editor-session.js` prototypes document identity, revision tracking, save snapshots, and leave decisions. `src/prototypes/editor-recovery.js` prototypes debounced draft storage through an injected store. `src/prototypes/editor-fake-host.js` supplies an in-memory host for testing saves and conflicts. These modules are outside the native page's script list and package.
-- [The editor plan](MARKDOWN_EDITOR_PLAN.md) describes file durability, editor controls, and verification. The active implementation uses a textarea and a contenteditable Visual surface. Planned features include close and open guards, recovery, and replace.
+- Development happens on `fix/large-document-search`. The plan, phase status and working rules are in [the core engine audit and finish plan](CORE_ENGINE_AUDIT_AND_PLAN_2026-12-17.md). Earlier handoffs and reviews are in [history](history/README.md).
+- Electron (`src/electron/`) holds the experimental durable owner process, edit journal and isolated Print. These are not used by the shipping hosts. The plan moves the core engine into the shared web layer instead.
+- `native-cpp/MarkdownVision.cpp` is the earlier Win32 reader. The build compiles `WebViewHost.cpp` and `PreviewHandler.cpp`.
+- `native-windows/` (WPF) and `native-github/` are not part of any release.
+- Packaging lists in `native-cpp/build.bat`, `native-cpp/installer.nsi`, `native-cpp/embed-web-assets.ps1`, `tools/stage-tauri.cjs` and the Electron Builder files are checked against the scripts the renderer loads by `tools/check-web-asset-lists.cjs`.
 
 ## Verification
 
-- The 2.0.0 build compiled the x64 native host and Explorer preview DLL. ZIP inspection and NSIS compiler output confirmed that both packages include the editor script. The executable and installer both report file and product version 2.0.0.
-- A smoke test passed against the 2.0.0 Win32 application's WebView2 page. It checked the native bridge, Visual toggle round trips, preserved formatting markers and whitespace, long backtick fences, headings and quotes, empty blocks, undo and redo, and Markdown-mode fence toggles.
-- The separate `dist/MarkdownVision-Native-Visual-Tools-2.0.0-win-x64.zip` build passed native WebView2 checks for task and list actions, labeled fences, link and image edits, table changes, and source selection for complex blocks. The checks compared Markdown before and after each targeted edit and exercised undo and redo.
-- The `dist/MarkdownVision-Native-Visual-Fixture-2.0.0-win-x64.zip` build passed the same checks and added coverage using `test.md` for linked badges, nested list text, ordinary cells in a table with HTML and a spacer row, and exact source selection for protected HTML.
-- The `dist/MarkdownVision-Native-Visual-Feedback-2.0.0-win-x64.zip` build passed the native smoke suite with additional checks for protected-edit messages, selection preservation, keyboard access, and exact-source navigation after the explicit Markdown action.
-- The `dist/MarkdownVision-Native-Visual-Navigation-2.0.0-win-x64.zip` build passed checks for nested item selection, paired scrolling past wrapped source lines, and plain-language code block help.
-- The `dist/MarkdownVision-Native-Inline-Code-2.0.0-win-x64.zip` build passed native checks for typing in the middle of labeled code, preserving surrounding source, undo and redo, and carrying the code selection into Markdown.
-- The `dist/MarkdownVision-Native-Split-Search-2.0.0-win-x64.zip` build passed native checks for matching and centering the same occurrence in both panes, counting repeats, wrapping navigation, handling source-only results, and updating results after edits.
-- The `dist/MarkdownVision-Native-Save-2.0.0-win-x64.zip` build passed native tests for in-place Save, Ctrl+S, UTF-8 BOM and CRLF preservation, external change detection, cancellation, Save As to a separate file, and saving an untitled document.
-- The `dist/MarkdownVision-Native-Print-2.0.0-win-x64.zip` build passed the native editor smoke suite. An offline print sample from an unsaved draft was paginated by WebView2 and visually verified with the Windows PDF renderer. The test session reported no configured printers.
-- The 2.1.0 release packages passed version and asset checks. The bundled native executable passed the WebView2 smoke suite, including file saving, multiline table-cell edits, split search, and print layout from an unsaved draft.
-- Installer execution, upgrade behavior, shell registration, Explorer Preview Pane behavior, and the separate WPF build were outside the latest verification.
-- This describes the local working tree, which includes in-progress and untracked source files. The local standalone build is separate from any published release.
+| Command | Covers |
+| --- | --- |
+| `npm run check:web-assets` | Every packaging list includes the renderer's scripts |
+| `npm run check:semantic-core` | Page worker protocol and page reconstruction |
+| `npm run report:semantic-oracle` | Chunk-size independence of Markdown output. Currently fails; it becomes a release gate in Phase 3 of the plan |
+| `node tools/qa/<suite>.cjs` | Core component suites, listed in `.github/workflows/core-engine-check.yml` |
+| `npm run qa:native-build` then `npm run qa:native-100mb` / `qa:native-1gb` | The shipping Windows host against the 100 MB responsive and 1 GB working standards |
+
+CI (`core-engine-check.yml`) runs the asset check and component suites, reports the oracle, builds the x64 Windows host, runs its document-session self-test and opens a small document in it. Linux and macOS packages are built and checked by `linux-build.yml`, `fedora-build.yml` and `macos-build.yml`.
+
+Latest native results are recorded in the plan's status table. Installer upgrade behavior and the Explorer Preview Pane are outside automated verification.

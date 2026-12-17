@@ -35,7 +35,7 @@ const { createWorker, sendSource, currentRender } = require('./tools/qa/test-mar
 
 On 17 December 2026 this produced 17 fallback chunks, no rendered list, and a whole-document result containing both a list and bold text. The fixture is 1,100,021 UTF-16 code units, well below the requested size. The existing page-stream test explicitly expects source fallback for an oversized single list item and table row.
 
-Relevant implementation is in [MarkdownPageStream](../../src/web/markdown-page-stream.js), [the Markdown worker](../../src/web/large-markdown-worker.js), and [the page reconstruction service](../../src/web/markdown-page-reconstruction.js). Page descriptors still declare `restartable: false`. Splitting only at direct list items, table rows or quote children does not resolve a single oversized child or dependencies that cross a cut.
+Relevant implementation is in [MarkdownPageStream](../../../src/web/markdown-page-stream.js), [the Markdown worker](../../../src/web/large-markdown-worker.js), and [the page reconstruction service](../../../src/web/markdown-page-reconstruction.js). Page descriptors still declare `restartable: false`. Splitting only at direct list items, table rows or quote children does not resolve a single oversized child or dependencies that cross a cut.
 
 ## Required integration
 
@@ -45,7 +45,7 @@ Use the bundled whole-document parser as an independent oracle on materializable
 
 Bounded native Print remains a separate missing output stage. The present Print renderer accumulates the complete DOM before the system dialog. See [the Print review](SOL_LUNA_HANDOFF_2026-12-16_PRINT_CODE_REVIEW.md).
 
-The Save As asset manifest also needs a shared streaming contract. The editor's collector and the Electron and Tauri receivers reject more than 10,000 distinct managed image references, and the WebView2 bridge serializes reference names into a bounded message. A dense document can reach those limits well below 1 GiB. The replacement must preserve required versus history-only assets, avoid retaining the full manifest in memory, and keep the existing transactional Save As and rollback guarantees on every host. See [the capacity review](LARGE_DOCUMENT_CAPACITY_REVIEW.md).
+The Save As asset manifest also needs a shared streaming contract. The editor's collector and the Electron and Tauri receivers reject more than 10,000 distinct managed image references, and the WebView2 bridge serializes reference names into a bounded message. A dense document can reach those limits well below 1 GiB. The replacement must preserve required versus history-only assets, avoid retaining the full manifest in memory, and keep the existing transactional Save As and rollback guarantees on every host. See [the capacity review](../LARGE_DOCUMENT_CAPACITY_REVIEW.md).
 
 The working tree also contains uncommitted editor and store changes. Preserve them while changing the parser. The current branch and prior verification are recorded in [the core handoff](CORE_ENGINE_HANDOFF_2026-12-17.md).
 
