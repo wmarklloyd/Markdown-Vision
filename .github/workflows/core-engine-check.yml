@@ -68,8 +68,18 @@ jobs:
             Expand-Archive -Path $package -DestinationPath $target -Force
           }
       - name: Build the x64 host and run its document-session self-test
-        shell: cmd
-        run: native-cpp\build.bat ci-native x64 isolated-test
+        shell: pwsh
+        run: |
+          # Publish the end of a failed build as an annotation, which is readable without log access.
+          $log = Join-Path $env:RUNNER_TEMP 'native-build.log'
+          cmd /c "native-cpp\build.bat ci-native x64 isolated-test > `"$log`" 2>&1"
+          $code = $LASTEXITCODE
+          Get-Content $log
+          if ($code -ne 0) {
+            $tail = (Get-Content $log -Tail 25) -join '%0A'
+            Write-Output "::error title=Native build failed (exit $code)::$tail"
+            exit $code
+          }
       - name: Open a small document in the built host
         shell: pwsh
         run: node tools/qa/native-cpp-large-document.cjs --exe dist\ci-native\Markdown-Vision.exe --bytes 20000 --timeout-minutes 3
