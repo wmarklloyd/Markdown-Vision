@@ -106,26 +106,105 @@ function footnotesNeedDocumentContext() {
 }
 
 function oversizedBlockStaysBounded() {
+  const inlineCode = 'plain `'+ 'x'.repeat(300) + '` end';
+  const codeResult = stream(inlineCode, 64, 1024, 17);
+  assert.equal(renderPages(codeResult.md, codeResult.pages), codeResult.md.render(inlineCode),
+    'inline code within the bounded carry buffer keeps its complete Markdown meaning');
+  const lateCode = 'plain '.repeat(40) + '`' + 'x'.repeat(300) + '` end';
+  const lateResult = stream(lateCode, 64, 1024, 17);
+  assert.equal(renderPages(lateResult.md, lateResult.pages), lateResult.md.render(lateCode),
+    'a delimiter arriving after earlier input chunks is resolved before the paragraph is emitted');
   assert.throws(() => new MarkdownPageStream({ parser: parser(), pageChars: 512 * 1024,
     maxCarryChars: 1024 * 1024 }), RangeError, 'callers cannot raise the source page bound');
   const fence = String.fromCharCode(96).repeat(3);
   const fixtures = [
-    ['paragraph', 'x'.repeat(1000)],
-    ['list', Array.from({ length: 400 }, (_, index) => `- item ${index}`).join('\n')],
-    ['table', '| cell |\n| --- |\n' + Array.from({ length: 200 }, (_, index) => `| row ${index} |`).join('\n')],
+    ['paragraph with inline formatting', 'x'.repeat(600) + ' **bold**'],
+    ['single list item', '- ' + 'item '.repeat(400)],
+    ['single table row', '| cell |\n| --- |\n| ' + 'cell '.repeat(400) + '|'],
     ['reference definition', '[long]: https://example.test/' + 'x'.repeat(1000)],
     ['footnote', '[^note]: ' + 'x'.repeat(1000)],
   ];
-  for (const [kind, source] of fixtures) {
+  for (const [kind, block] of fixtures) {
+    const source = block + '\n\n# Following block\n\nIt remains parseable.';
     const sourceStream = new MarkdownPageStream({ parser: parser(), pageChars: 128, maxCarryChars: 256 });
-    let failure;
-    for (let offset = 0; offset < source.length && !failure; offset += 32) {
-      try { sourceStream.append(source.slice(offset, offset + 32)); }
-      catch (error) { failure = error; }
+    const pages = [];
+    for (let offset = 0; offset < source.length; offset += 32) {
+      pages.push(...sourceStream.append(source.slice(offset, offset + 32)));
       assert.ok(sourceStream.buffer.length <= 288, `${kind}: carry plus one bounded input page stays below the limit`);
     }
-    assert.ok(failure instanceof OversizedMarkdownBlockError, `${kind}: oversized context is reported without retaining the full block`);
+    pages.push(...sourceStream.append('', { final: true }));
+    const text = pages.map((page) => page.sourceBlock?.text ?? page.paragraph?.text ?? page.source ?? '').join('');
+    assert.equal(text, source, `${kind}: exact content is preserved through fallback and following Markdown`);
+    const fallback = pages.filter((page) => page.sourceBlock);
+    assert.ok(fallback.length > 0, `${kind}: the indivisible block uses bounded source rendering`);
+    assert.ok(fallback.every((page) => page.sourceBlock.text.length <= 128), `${kind}: fallback chunks honor the page bound`);
+    assert.equal(fallback[0].sourceBlock.first, true, `${kind}: first fallback chunk is identified`);
+    assert.equal(fallback.at(-1).sourceBlock.done, true, `${kind}: the final fallback chunk closes the source block`);
+    assert.ok(pages.some((page) => page.source?.includes('# Following block')),
+      `${kind}: ordinary parsing resumes after the oversized block`);
+    const ranges = pages.map(({ start, end }) => ({ start, end }));
+    assert.equal(ranges[0].start, 0, `${kind}: source offsets begin at zero`);
+    assert.equal(ranges.at(-1).end, source.length, `${kind}: source offsets end at the document boundary`);
+    assert.ok(ranges.every(({ start, end }, index) => end >= start
+      && (index === 0 || start === ranges[index - 1].end)), `${kind}: source offsets remain contiguous`);
   }
+  const plain = ('plain words with unicode 😃 remain literal across page edges. ').repeat(90);
+  const plainStream = new MarkdownPageStream({ parser: parser(), pageChars: 128, maxCarryChars: 256 });
+  const plainPages = [];
+  for (let offset = 0; offset < plain.length; offset += 32) {
+    plainPages.push(...plainStream.append(plain.slice(offset, offset + 32)));
+    assert.ok(plainStream.buffer.length <= 288, 'plain paragraph buffering stays bounded');
+  }
+  plainPages.push(...plainStream.append('', { final: true }));
+  const plainChunks = plainPages.filter(({ paragraph }) => paragraph);
+  assert.ok(plainChunks.length > 10, 'a safe oversized paragraph is emitted in bounded chunks');
+  assert.equal(plainChunks.map(({ paragraph }) => paragraph.text).join(''), plain,
+    'streamed plain text remains byte-for-code-unit identical, including Unicode');
+  assert.ok(plainChunks.every(({ paragraph }) => paragraph.text.length <= 128),
+    'plain paragraph chunks respect the configured page bound');
+  assert.equal(plainChunks[0].paragraph.first, true);
+  assert.equal(plainChunks.at(-1).paragraph.done, true);
+  const plainRanges = plainChunks.map(({ start, end }) => ({ start, end }));
+  assert.equal(plainRanges[0].start, 0);
+  assert.equal(plainRanges.at(-1).end, plain.length);
+  assert.ok(plainRanges.every(({ start, end }, index) => end >= start
+    && (index === 0 || start === plainRanges[index - 1].end)),
+  'plain paragraph chunks expose contiguous document-wide UTF-16 source offsets');
+
+  const surrogateBoundary = 'a'.repeat(127) + String.fromCodePoint(0x1f603) + ' visible words '.repeat(30);
+  const surrogateStream = new MarkdownPageStream({ parser: parser(), pageChars: 128, maxCarryChars: 256 });
+  const surrogatePages = [];
+  for (let offset = 0; offset < surrogateBoundary.length; offset += 128) {
+    surrogatePages.push(...surrogateStream.append(surrogateBoundary.slice(offset, offset + 128)));
+  }
+  surrogatePages.push(...surrogateStream.append('', { final: true }));
+  assert.equal(surrogatePages.map(({ paragraph }) => paragraph.text).join(''), surrogateBoundary,
+    'a surrogate pair split between native source ranges remains intact in the emitted chunks');
+  assert.equal(surrogatePages[0].paragraph.text.length, 127,
+    'the page boundary moves before a high surrogate when the matching low surrogate arrives in the next range');
+
+  const multiline = ('first wrapped line continues in ordinary prose\nsecond wrapped line stays in the same paragraph ').repeat(24);
+  const multilineStream = new MarkdownPageStream({ parser: parser(), pageChars: 128, maxCarryChars: 256 });
+  const multilinePages = [];
+  for (let offset = 0; offset < multiline.length; offset += 31) {
+    multilinePages.push(...multilineStream.append(multiline.slice(offset, offset + 31)));
+  }
+  multilinePages.push(...multilineStream.append('', { final: true }));
+  assert.equal(multilinePages.map(({ paragraph, source: page }) => paragraph?.text ?? page ?? '').join(''), multiline,
+    'ordinary source line wraps remain a single streamed prose block with exact text');
+
+  const headingBoundary = 'ordinary words '.repeat(40) + '\n# Following heading\n\nAfter the heading.';
+  const headingStream = new MarkdownPageStream({ parser: parser(), pageChars: 128, maxCarryChars: 256 });
+  const headingPages = [];
+  for (let offset = 0; offset < headingBoundary.length; offset += 29) {
+    headingPages.push(...headingStream.append(headingBoundary.slice(offset, offset + 29)));
+  }
+  headingPages.push(...headingStream.append('', { final: true }));
+  assert.equal(headingPages.map(({ paragraph, source: page }) => paragraph?.text ?? page ?? '').join(''), headingBoundary,
+    'a following block begins after the streamed paragraph without losing source offsets');
+  assert.ok(headingPages.some(({ source: page }) => page?.startsWith('# Following heading')),
+    'the next Markdown block remains on the ordinary parser path');
+
   const sourceStream = new MarkdownPageStream({ parser: parser(), pageChars: 128, maxCarryChars: 256 });
   assert.throws(() => sourceStream.append('x'.repeat(257)), OversizedMarkdownBlockError,
     'a single oversized source range is rejected before it is retained');
@@ -134,7 +213,7 @@ function oversizedBlockStaysBounded() {
 function oversizedTopLevelFencesStreamAsCode() {
   const opener = '  ~~~~javascript example\n';
   const body = Array.from({ length: 900 }, (_, index) => `const value${index} = ${index};\n`).join('')
-    + '~~~\n   ~~~~\n';
+    + '~~~\n    ~~~~\n';
   const closer = '  ~~~~~\t\n';
   const suffix = '\nAfter the fence.\n';
   const source = `Before the fence.\n\n${opener}${body}${closer}${suffix}`;
@@ -154,8 +233,8 @@ function oversizedTopLevelFencesStreamAsCode() {
   assert.equal(codePages[0].code.first, true);
   assert.equal(codePages.at(-1).code.done, true);
   assert.equal(codePages.at(-1).code.terminalNewline, true);
-  assert.ok(codePages.map(({ code }) => code.text).join('').endsWith('~~~\n   ~~~~\n'),
-    'short markers and over-indented closing fences remain literal code');
+  assert.ok(codePages.map(({ code }) => code.text).join('').endsWith('~~~\n    ~~~~\n'),
+    'short markers and four-space indented fences remain literal code');
   assert.ok(codePages.every(({ code }) => code.text.length <= 128), 'emitted source text obeys the page bound');
   assert.equal(codePages[0].start, source.indexOf(opener), 'the first code range includes its opening fence in source offsets');
   assert.equal(codePages.at(-1).end, source.indexOf(suffix), 'the final code range includes the closing fence');
@@ -177,10 +256,52 @@ function oversizedTopLevelFencesStreamAsCode() {
     'Markdown parsing resumes after the oversized fence closes');
 }
 
+function oversizedFenceAcceptsThreeSpaceCloserRegardlessOfOpenerIndent() {
+  const fence = '~'.repeat(3);
+  const body = 'line '.repeat(80) + '\n';
+  const source = `${fence}\n${body}   ${fence}\nAfter the fence.\n`;
+  const sourceStream = new MarkdownPageStream({ parser: parser(), pageChars: 128, maxCarryChars: 256 });
+  const pages = [];
+  for (let offset = 0; offset < source.length; offset += 29) {
+    pages.push(...sourceStream.append(source.slice(offset, offset + 29)));
+  }
+  pages.push(...sourceStream.append('', { final: true }));
+  const codePages = pages.filter(({ type }) => type === 'fence-code');
+  assert.ok(codePages.length > 1, 'the body is emitted through the oversized-fence path');
+  assert.equal(codePages.map(({ code }) => code.text).join(''), body,
+    'a closer indented three spaces closes a fence whose opener has no indentation');
+  const normalCode = parser().parse(source, {}).find(({ type }) => type === 'fence')?.content;
+  assert.equal(codePages.map(({ code }) => code.text).join(''), normalCode,
+    'the streamed code body matches the normal parser for a three-space closer');
+  assert.ok(pages.some(({ source: page }) => page?.includes('After the fence.')),
+    'Markdown after the three-space closer returns to the normal parser path');
+}
+
+function oversizedFenceCarriesFinalMetadataAtExactPageBoundary() {
+  const fence = String.fromCharCode(96).repeat(3);
+  const body = `${'x'.repeat(255)}\n`;
+  const source = `${fence}\n${body}${fence}\n`;
+  const sourceStream = new MarkdownPageStream({ parser: parser(), pageChars: 128, maxCarryChars: 256 });
+  const pages = [];
+  for (let offset = 0; offset < source.length; offset += 31) {
+    pages.push(...sourceStream.append(source.slice(offset, offset + 31)));
+  }
+  pages.push(...sourceStream.append('', { final: true }));
+  const codePages = pages.filter(({ type }) => type === 'fence-code');
+  assert.equal(codePages.length, 3, 'two full pages are followed by the empty terminal metadata chunk');
+  assert.deepEqual(codePages.map(({ code }) => code.text), ['x'.repeat(128), `${'x'.repeat(127)}\n`, ''],
+    'an exact-page body does not duplicate or lose code text');
+  assert.equal(codePages.at(-1).code.done, true);
+  assert.equal(codePages.at(-1).code.terminalNewline, true,
+    'the empty terminal chunk carries the trailing-newline state');
+}
+
 boundedContextBudget();
 blockContextsSurviveTinyInputPages();
 referencesNeedDocumentContext();
 footnotesNeedDocumentContext();
 oversizedBlockStaysBounded();
 oversizedTopLevelFencesStreamAsCode();
+oversizedFenceAcceptsThreeSpaceCloserRegardlessOfOpenerIndent();
+oversizedFenceCarriesFinalMetadataAtExactPageBoundary();
 console.log('Markdown page stream tests passed.');

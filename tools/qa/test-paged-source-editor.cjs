@@ -1,8 +1,9 @@
 'use strict';
 
 const assert = require('node:assert/strict');
-const { OpenDocumentStore } = require('../../src/web/open-document-store.js');
+const { OpenDocumentStore, DocumentContextProbe } = require('../../src/web/open-document-store.js');
 const { PagedSourceEditor, MAX_WINDOW_CHARS } = require('../../src/web/paged-source-editor.js');
+const { MarkdownContextIndex } = require('../../src/web/markdown-context-index.js');
 
 function sourceSession(text, chunkBytes = 4096) {
   const bytes = new TextEncoder().encode(text);
@@ -20,6 +21,237 @@ async function wholeText(store) {
 }
 
 async function main() {
+  {
+    const store = OpenDocumentStore.open(sourceSession('alpha'));
+    await store.ready;
+    const retain = store.retainRevision.bind(store);
+    let rejectLease = false;
+    let rejectCheckout = false;
+    const retainRemotely = async revision => {
+      await Promise.resolve();
+      if (rejectLease) throw new Error('owner unavailable');
+      return retain(revision);
+    };
+    const remoteStore = new Proxy(store, {
+      get(target, property) {
+        if (property === 'retainRevision') return retainRemotely;
+        if (property === 'checkoutRevision') return async revision => {
+          if (rejectCheckout) throw new Error('owner disconnected');
+          return target.checkoutRevision(revision);
+        };
+        const value = target[property];
+        return typeof value === 'function' ? value.bind(target) : value;
+      },
+    });
+    const editor = new PagedSourceEditor(remoteStore);
+    await editor.open(0);
+    await editor.applyInput('alpha beta');
+    rejectLease = true;
+    await assert.rejects(editor.undo(0), /owner unavailable/);
+    assert.equal(editor.canUndo, true, 'a failed remote lease must leave undo available');
+    assert.equal(await wholeText(store), 'alpha beta');
+    rejectLease = false;
+    rejectCheckout = true;
+    await assert.rejects(editor.undo(0), /owner disconnected/);
+    assert.equal(editor.canUndo, true, 'a failed remote checkout must leave undo available');
+    rejectCheckout = false;
+    await editor.undo(0);
+    assert.equal(await wholeText(store), 'alpha');
+    await editor.redo(0);
+    assert.equal(await wholeText(store), 'alpha beta');
+    await editor.dispose();
+    await store.dispose();
+  }
+  {
+    const text = 'First plain paragraph\nwith ordinary words\n\nLater prose';
+    const store = OpenDocumentStore.open(sourceSession(text), { pageBytes: 4096, cacheBytes: 32768 });
+    await store.ready;
+    const context = new MarkdownContextIndex(store, store.revision);
+    context.addPage(0, text.length);
+    context.markComplete();
+    let recorded;
+    const editor = new PagedSourceEditor(store, {
+      getFormattingContext: (start, end, revision) => context.query(start, end, revision),
+      getEditContext: (start, end, revision) => context.query(start, end, revision, { dependenciesOnly: true }),
+      onEdit: (edit) => { recorded = edit; context.recordEdit(edit); },
+    });
+    await editor.open(0);
+    const at = text.indexOf('ordinary');
+    await editor.applyInput(text.slice(0, at) + '\n' + text.slice(at));
+    assert.equal(recorded.structural, false, 'a verified isolated plain paragraph can add a line without a global rebuild');
+    assert.equal(context.query(store.length - 5, store.length).safe, true,
+      'the later context remains available after a proven plain-paragraph edit');
+    await store.dispose();
+  }
+  {
+    const text = 'Καλημέρα κόσμε\n日本語の文章です\n\nLater prose';
+    const store = OpenDocumentStore.open(sourceSession(text), { pageBytes: 4096, cacheBytes: 32768 });
+    await store.ready;
+    const context = new MarkdownContextIndex(store, store.revision);
+    context.addPage(0, text.length);
+    context.markComplete();
+    let recorded;
+    const editor = new PagedSourceEditor(store, {
+      getFormattingContext: (start, end, revision) => context.query(start, end, revision),
+      onEdit: (edit) => { recorded = edit; context.recordEdit(edit); },
+    });
+    await editor.open(0);
+    const at = text.indexOf('κόσμε');
+    await editor.applyInput(text.slice(0, at) + '\n' + text.slice(at));
+    assert.equal(recorded.structural, false, 'verified plain prose in multiple scripts can use the same proof');
+    await store.dispose();
+  }
+  {
+    const text = 'Visit example\ncom for details\n\nLater prose';
+    const store = OpenDocumentStore.open(sourceSession(text), { pageBytes: 4096, cacheBytes: 32768 });
+    await store.ready;
+    const context = new MarkdownContextIndex(store, store.revision);
+    context.addPage(0, text.length);
+    context.markComplete();
+    let recorded;
+    const editor = new PagedSourceEditor(store, {
+      getFormattingContext: (start, end, revision) => context.query(start, end, revision),
+      onEdit: (edit) => { recorded = edit; context.recordEdit(edit); },
+    });
+    await editor.open(0);
+    const at = text.indexOf('\n');
+    await editor.applyInput(text.slice(0, at) + '.' + text.slice(at + 1));
+    assert.equal(recorded.global, true, 'a join that can create an automatic link is not treated as plain prose');
+    await store.dispose();
+  }
+  {
+    const text = '```\nplain code line\n\nmore code\n```\n';
+    const store = OpenDocumentStore.open(sourceSession(text), { pageBytes: 4096, cacheBytes: 32768 });
+    await store.ready;
+    const context = new MarkdownContextIndex(store, store.revision);
+    context.addPage(0, text.length, [{ start: 0, end: text.length, kind: 'code' }]);
+    context.markComplete();
+    let recorded;
+    const editor = new PagedSourceEditor(store, {
+      getFormattingContext: (start, end, revision) => context.query(start, end, revision),
+      onEdit: (edit) => { recorded = edit; context.recordEdit(edit); },
+    });
+    await editor.open(0);
+    const at = text.indexOf('code line');
+    await editor.applyInput(text.slice(0, at) + '\n' + text.slice(at));
+    assert.equal(recorded.global, true, 'plain-looking text inside a code block does not use the prose proof');
+    await store.dispose();
+  }
+  {
+    const text = '[existing]: /existing\n\n[Before][long label]\n\nlong\nlabel]: /created\n';
+    const store = OpenDocumentStore.open(sourceSession(text), { pageBytes: 4096, cacheBytes: 32768 });
+    await store.ready;
+    const context = new MarkdownContextIndex(store, store.revision);
+    context.addPage(0, text.length);
+    context.markComplete();
+    const editor = new PagedSourceEditor(store, {
+      getEditContext: (start, end, revision) => context.query(start, end, revision, { dependenciesOnly: true }),
+      probeDocumentContext: (value) => new DocumentContextProbe().append(value),
+      onEdit: (edit) => context.recordEdit(edit),
+    });
+    await editor.open(0);
+    const position = text.indexOf('long\nlabel]');
+    await editor.applyInput(text.slice(0, position) + '[' + text.slice(position));
+    assert.equal(context.query(25, 30).reason, 'global-syntax-edit',
+      'inserting the first opening bracket of a multiline definition invalidates earlier references');
+    await store.dispose();
+  }
+  {
+    const text = '[Earlier][target]\n\n<script>\nbody\n</script>\n\n[target]: /destination\n';
+    const store = OpenDocumentStore.open(sourceSession(text), { pageBytes: 4096, cacheBytes: 32768 });
+    await store.ready;
+    const htmlStart = text.indexOf('<script>');
+    const htmlEnd = text.indexOf('</script>') + '</script>'.length;
+    const context = new MarkdownContextIndex(store, store.revision);
+    context.addPage(0, text.length, [{ start: htmlStart, end: htmlEnd, kind: 'html-block-dependency' }]);
+    context.markComplete();
+    const editor = new PagedSourceEditor(store, {
+      getEditContext: (start, end, revision) => context.query(start, end, revision, { dependenciesOnly: true }),
+      onEdit: (edit) => context.recordEdit(edit),
+    });
+    await editor.open(0);
+    const changed = text.indexOf('</script>') + 5;
+    await editor.applyInput(text.slice(0, changed) + 'x' + text.slice(changed + 1));
+    assert.equal(context.query(1, 5).reason, 'global-syntax-edit',
+      'changing an HTML block terminator invalidates definitions that may now be swallowed');
+    await store.dispose();
+  }
+  {
+    const text = '[existing]: /existing\n\n[Before][long label]\n\nx[long\nlabel]: /created\n';
+    const store = OpenDocumentStore.open(sourceSession(text), { pageBytes: 4096, cacheBytes: 32768 });
+    await store.ready;
+    assert.equal(store.needsDocumentContext, true);
+    const candidateStart = text.indexOf('x[long');
+    const context = new MarkdownContextIndex(store, store.revision);
+    context.addPage(0, text.length, [{ start: candidateStart, end: text.length, kind: 'potential-reference-definition' }]);
+    context.markComplete();
+    const editor = new PagedSourceEditor(store, {
+      getEditContext: (start, end, revision) => context.query(start, end, revision, { dependenciesOnly: true }),
+      probeDocumentContext: (value) => new DocumentContextProbe().append(value),
+      onEdit: (edit) => context.recordEdit(edit),
+    });
+    await editor.open(0);
+    await editor.applyInput(text.slice(0, candidateStart) + text.slice(candidateStart + 1));
+    assert.equal(context.query(25, 30).reason, 'global-syntax-edit',
+      'creating another multiline definition invalidates earlier references even when context was already enabled');
+    await store.dispose();
+  }
+  {
+    const text = 'Ordinary prose with [an inline link](https://example.test) stays editable.\n';
+    const store = OpenDocumentStore.open(sourceSession(text), { pageBytes: 4096, cacheBytes: 32768 });
+    await store.ready;
+    const context = new MarkdownContextIndex(store, store.revision);
+    context.addPage(0, text.length, [{ start: 0, end: text.length, kind: 'potential-reference-definition' }]);
+    context.markComplete();
+    const editor = new PagedSourceEditor(store, {
+      getEditContext: (start, end, revision) => context.query(start, end, revision, { dependenciesOnly: true }),
+      probeDocumentContext: (value) => new DocumentContextProbe().append(value),
+      onEdit: (edit) => context.recordEdit(edit),
+    });
+    await editor.open(0);
+    await editor.applyInput(text.replace('Ordinary', 'Ordinaryx'));
+    assert.equal(context.query(1, 5).safe, true,
+      'ordinary typing near an inline link does not force a document-wide rebuild');
+    await store.dispose();
+  }
+  {
+    const text = '[early][multi line label]\n\n[multi\nline\nlabel]: /target\n';
+    const definitionStore = OpenDocumentStore.open(sourceSession(text), { pageBytes: 4096, cacheBytes: 32768 });
+    await definitionStore.ready;
+    const definitionStart = text.indexOf('[multi\nline');
+    const definitionEnd = text.length;
+    const context = new MarkdownContextIndex(definitionStore, definitionStore.revision);
+    context.addPage(0, text.length, [{ start: definitionStart, end: definitionEnd, kind: 'reference-definition' }]);
+    context.markComplete();
+    const definitionEditor = new PagedSourceEditor(definitionStore, {
+      getEditContext: (start, end, revision) => context.query(start, end, revision),
+      onEdit: (edit) => context.recordEdit(edit),
+    });
+    await definitionEditor.open(0);
+    const position = text.indexOf('label]:');
+    await definitionEditor.applyInput(text.slice(0, position) + 'L' + text.slice(position + 1));
+    assert.equal(context.query(0, 5).reason, 'global-syntax-edit',
+      'editing a parser-identified multiline definition invalidates earlier references');
+    await definitionStore.dispose();
+  }
+  {
+    const text = 'Earlier prose.\n\n[^note]: body\n    first line\n    second line\n    continuation text\n';
+    const definitionStore = OpenDocumentStore.open(sourceSession(text), { pageBytes: 4096, cacheBytes: 32768 });
+    await definitionStore.ready;
+    const context = new MarkdownContextIndex(definitionStore, definitionStore.revision);
+    context.addPage(0, text.length, [{ start: text.indexOf('[^note]:'), end: text.length, kind: 'footnote-definition' }]);
+    context.markComplete();
+    const definitionEditor = new PagedSourceEditor(definitionStore, {
+      getEditContext: (start, end, revision) => context.query(start, end, revision, { dependenciesOnly: true }),
+      onEdit: (edit) => context.recordEdit(edit),
+    });
+    await definitionEditor.open(0);
+    const position = text.indexOf('continuation') + 5;
+    await definitionEditor.applyInput(text.slice(0, position) + 'x' + text.slice(position));
+    assert.equal(context.query(0, 5).safe, true,
+      'ordinary continuation text does not invalidate unrelated document context');
+    await definitionStore.dispose();
+  }
   const prefix = 'a'.repeat(511);
   const middle = 'b'.repeat(1022);
   const source = `${prefix}\u{1F600}${middle}\u{1F642}${'z'.repeat(20_000)}`;
@@ -67,6 +299,10 @@ async function main() {
   assert.ok(forwardWindow.text.length > selectionEditor.windowChars * 1.8,
     'forward selection can accumulate context across successive source windows');
   await selectionEditor.openSelection(selectionAnchor, selectionFocus, 'backward');
+  selectionEditor.setSelection(selectionAnchor, selectionFocus, 'backward');
+  selectionEditor.setSelection(0, selectionEditor.length, 'forward');
+  assert.equal(selectionEditor.selectionAnchor, 0);
+  assert.equal(selectionEditor.selectionFocus, selectionEditor.length);
   selectionEditor.setSelection(selectionAnchor, selectionFocus, 'backward');
   assert.deepEqual([selectionEditor.selectionAnchor, selectionEditor.selectionFocus, selectionEditor.selectionDirection],
     [selectionAnchor, selectionFocus, 'backward'], 'the editor retains document-wide anchor, focus, and direction');
@@ -196,6 +432,140 @@ async function main() {
   assert.equal(await wholeText(typingStore), 'text12');
   await typingStore.dispose();
 
+  const groupedStore = OpenDocumentStore.open(sourceSession('text'), {
+    pageBytes: 4096, cacheBytes: 8192, maxRetainedRevisions: 4,
+  });
+  await groupedStore.ready;
+  const groupedEditor = new PagedSourceEditor(groupedStore, { windowChars: 1024 });
+  await groupedEditor.open(4);
+  for (let index = 0; index < 20; index++) {
+    const start = groupedEditor.text.length;
+    await groupedEditor.applyInput(groupedEditor.text + 'x', {
+      historyGroup: 'typing', historyStart: start, historyCaret: start + 1,
+    });
+  }
+  assert.equal(groupedEditor.undoStack.length, 1);
+  assert.equal(groupedStore.roots.has(0), true, 'a coalesced history entry pins its starting revision');
+  await groupedEditor.undo();
+  assert.equal(await wholeText(groupedStore), 'text', 'undo survives more edits than the store revision budget');
+  await groupedEditor.redo();
+  assert.equal(await wholeText(groupedStore), 'text' + 'x'.repeat(20));
+  await groupedEditor.dispose();
+  assert.equal(groupedStore.pinnedRevisions.size, 0, 'disposing the editor releases history leases');
+  await groupedStore.dispose();
+
+  const branchingStore = OpenDocumentStore.open(sourceSession('a'), {
+    pageBytes: 4096, cacheBytes: 8192, maxRetainedRevisions: 2,
+  });
+  await branchingStore.ready;
+  const branchingEditor = new PagedSourceEditor(branchingStore, { windowChars: 1024 });
+  await branchingEditor.open(0);
+  await branchingEditor.applyInput('ab');
+  await branchingEditor.undo();
+  await branchingEditor.applyInput('ac');
+  await branchingEditor.undo();
+  assert.equal(await wholeText(branchingStore), 'a',
+    'branching after undo retains the previous revision while clearing redo history');
+  const pinsBeforeFailure = [...branchingStore.pinnedRevisions];
+  const normalReplace = branchingStore.replaceRange.bind(branchingStore);
+  branchingStore.replaceRange = async () => { throw new Error('injected edit failure'); };
+  await assert.rejects(branchingEditor.applyInput('failed'), /injected edit failure/);
+  assert.deepEqual([...branchingStore.pinnedRevisions], pinsBeforeFailure,
+    'a failed edit releases its temporary revision lease');
+  branchingStore.replaceRange = normalReplace;
+  await branchingEditor.dispose();
+  await branchingStore.dispose();
+
+  {
+  const longSelection = 'start\n' + 'x'.repeat(1024 * 1024) + '\nend';
+  const replaceStore = OpenDocumentStore.open(sourceSession(longSelection));
+  await replaceStore.ready;
+  const replaceEditor = new PagedSourceEditor(replaceStore, { windowChars: 1024 });
+  await replaceEditor.open(0);
+  await replaceEditor.replaceSourceRange(6, longSelection.length - 4, 'replacement');
+  assert.equal(await wholeText(replaceStore), 'start\nreplacement\nend');
+  await replaceEditor.undo();
+  assert.equal(await wholeText(replaceStore), longSelection);
+  const retainedRange = replaceEditor.redoStack.at(-1).replacedRange;
+  assert.equal(retainedRange.start, 6);
+  assert.equal(retainedRange.end, longSelection.length - 4);
+  assert.equal(retainedRange.insertedText, 'replacement');
+  assert.equal(retainedRange.revision, 0);
+  assert.equal(typeof retainedRange.release, 'function');
+  await replaceEditor.redo();
+  assert.equal(await wholeText(replaceStore), 'start\nreplacement\nend');
+  const replacementRevision = replaceStore.revision;
+  const replaceOriginal = replaceStore.replaceRange.bind(replaceStore);
+  replaceStore.replaceRange = async () => { throw new Error('replacement failed'); };
+  await assert.rejects(replaceEditor.replaceSourceRange(0, 5, 'broken'), /replacement failed/);
+  assert.equal(replaceStore.revision, replacementRevision);
+  assert.equal(await wholeText(replaceStore), 'start\nreplacement\nend');
+  replaceStore.replaceRange = replaceOriginal;
+  const retainHistory = replaceEditor._retainHistoryRevision.bind(replaceEditor);
+  let retainCalls = 0;
+  replaceEditor._retainHistoryRevision = async revision => {
+    if (++retainCalls === 2) throw new Error('retention failed');
+    return retainHistory(revision);
+  };
+  await assert.rejects(replaceEditor.replaceSourceRange(0, 5, 'x'.repeat(70000)), /retention failed/);
+  assert.equal(replaceStore.revision, replacementRevision);
+  assert.equal(await wholeText(replaceStore), 'start\nreplacement\nend');
+  replaceEditor._retainHistoryRevision = retainHistory;
+  const anotherStore = OpenDocumentStore.open(sourceSession('start\nreplacement\nend'));
+  await anotherStore.ready;
+  await assert.rejects(replaceEditor.rebind(anotherStore), /revision-based selection history/);
+  await anotherStore.dispose();
+  await replaceEditor.dispose();
+  await replaceStore.dispose();
+  const selectionStore = OpenDocumentStore.open(sourceSession(longSelection), { pageBytes: 4096, cacheBytes: 8192 });
+  await selectionStore.ready;
+  let selectionEdit;
+  const selectionEditor = new PagedSourceEditor(selectionStore, { windowChars: 1024, onEdit: edit => { selectionEdit = edit; } });
+  await selectionEditor.open(0);
+  const selectionEnd = longSelection.length - 4;
+  const wrapped = await selectionEditor.wrapSourceRange(6, selectionEnd, '**', '**', { direction: 'backward' });
+  assert.equal(wrapped.selectionStart, 8);
+  assert.equal(wrapped.selectionEnd, selectionEnd + 2);
+  assert.equal(wrapped.direction, 'backward');
+  assert.equal(selectionEdit.global, true, 'both changed boundaries invalidate document-wide context conservatively');
+  assert.equal(await selectionStore.readTextRange(6, 10), '**xx');
+  await selectionEditor.undo();
+  assert.equal(await selectionStore.readTextRange(6, 10), 'xxxx');
+  await selectionEditor.redo();
+  const wrappedText = longSelection.slice(0, 6) + '**' + longSelection.slice(6, selectionEnd) + '**' + longSelection.slice(selectionEnd);
+  assert.equal(await wholeText(selectionStore), wrappedText);
+  const reboundSelectionStore = OpenDocumentStore.open(sourceSession(wrappedText), { pageBytes: 4096, cacheBytes: 8192 });
+  await reboundSelectionStore.ready;
+  await selectionEditor.rebind(reboundSelectionStore);
+  await selectionEditor.undo();
+  assert.equal(await wholeText(reboundSelectionStore), longSelection, 'large selection undo survives save/rebind');
+  await selectionEditor.redo();
+  assert.equal(await wholeText(reboundSelectionStore), wrappedText, 'large selection redo survives save/rebind');
+  await selectionEditor.dispose();
+  await selectionStore.dispose();
+  await reboundSelectionStore.dispose();
+  }
+
+  {
+  const unicodeStore = OpenDocumentStore.open(sourceSession('a😀b'));
+  await unicodeStore.ready;
+  const unicodeEditor = new PagedSourceEditor(unicodeStore, { windowChars: 1024 });
+  await unicodeEditor.open(0);
+  await assert.rejects(unicodeEditor.wrapSourceRange(2, 3, '**', '**'), /splits a Unicode character/);
+  assert.equal(unicodeStore.revision, 0);
+  const openWindow = unicodeEditor._open.bind(unicodeEditor);
+  unicodeEditor._open = async () => { throw new Error('injected window read failure'); };
+  await assert.rejects(unicodeEditor.wrapSourceRange(1, 3, '**', '**'), /injected window read failure/);
+  assert.equal(await wholeText(unicodeStore), 'a**😀**b', 'the committed document remains intact after a window failure');
+  await assert.rejects(unicodeEditor.applyInput('stale text'), /must be reloaded/);
+  unicodeEditor._open = openWindow;
+  await unicodeEditor.open(0);
+  await unicodeEditor.undo();
+  assert.equal(await wholeText(unicodeStore), 'a😀b');
+  await unicodeEditor.dispose();
+  await unicodeStore.dispose();
+  }
+
   const budgetStore = OpenDocumentStore.open(sourceSession('a'), {
     pageBytes: 4096, cacheBytes: 8192, maxRetainedRevisions: 3,
   });
@@ -309,6 +679,78 @@ async function main() {
   assert.equal(raceEditor.start, newestWindow.start, 'the old read cannot replace the rebound editor window');
   await raceStore.dispose();
   await reboundStore.dispose();
+
+  const formattedSource = 'plain text';
+  const formattedStore = OpenDocumentStore.open(sourceSession(formattedSource), { pageBytes: 4096, cacheBytes: 16 * 1024 });
+  await formattedStore.ready;
+  const contextIndex = new MarkdownContextIndex(formattedStore, formattedStore.revision);
+  contextIndex.addPage(0, formattedSource.length);
+  contextIndex.markComplete();
+  const formattedEditor = new PagedSourceEditor(formattedStore, {
+    onEdit: (edit) => contextIndex.recordEdit(edit),
+    onCheckout: (revision) => contextIndex.checkout(revision),
+  });
+  await formattedEditor.open(0);
+  await formattedEditor.applyInput('**plain text**', { contextEditOverride: 'safe-inline' });
+  assert.equal(contextIndex.query(2, 7, formattedStore.revision).safe, true,
+    'a validated formatter-generated strong mark remains known after the edit');
+  formattedEditor.undoStack.at(-1).portable = true;
+  await formattedEditor.undo(2);
+  assert.equal(contextIndex.query(0, 5, formattedStore.revision).safe, true,
+    'portable formatter undo restores known prose context');
+  await formattedEditor.redo(2);
+  assert.equal(contextIndex.query(2, 7, formattedStore.revision).safe, true,
+    'portable formatter redo retains the validated safe-inline classification');
+  await formattedStore.dispose();
+
+  const headingSource = '# Heading\n\nTail prose remains available for formatting.';
+  const headingStore = OpenDocumentStore.open(sourceSession(headingSource),
+    { pageBytes: 4096, cacheBytes: 16 * 1024 });
+  await headingStore.ready;
+  const headingContext = new MarkdownContextIndex(headingStore, headingStore.revision);
+  headingContext.addPage(0, headingSource.length);
+  headingContext.markComplete();
+  const headingEditor = new PagedSourceEditor(headingStore, {
+    onEdit: (edit) => headingContext.recordEdit(edit),
+    onCheckout: (revision) => headingContext.checkout(revision),
+  });
+  await headingEditor.open(0);
+  const revisedHeadingSource = '## Heading\n\nTail prose remains available for formatting.';
+  await headingEditor.applyInput(revisedHeadingSource);
+  const tailStart = revisedHeadingSource.indexOf('Tail');
+  assert.equal(headingContext.query(2, 5, headingStore.revision).safe, false,
+    'the edited heading stays protected from inline formatting');
+  assert.equal(headingContext.query(tailStart, tailStart + 4, headingStore.revision).safe, true,
+    'formatting in a distant block remains available after the heading edit');
+  await headingEditor.undo(0);
+  assert.equal(headingContext.query(headingSource.indexOf('Tail'), headingSource.indexOf('Tail') + 4,
+    headingStore.revision).safe, true, 'undo restores the original document context');
+  await headingEditor.redo(0);
+  assert.equal(headingContext.query(tailStart, tailStart + 4, headingStore.revision).safe, true,
+    'redo keeps distant formatting available in the same session');
+  await headingStore.dispose();
+
+  const escapedLinkSource = '| A | B |\n| --- | --- |\n| target | cell |';
+  const escapedLinkStore = OpenDocumentStore.open(sourceSession(escapedLinkSource),
+    { pageBytes: 4096, cacheBytes: 16 * 1024 });
+  await escapedLinkStore.ready;
+  const escapedLinkIndex = new MarkdownContextIndex(escapedLinkStore, escapedLinkStore.revision);
+  escapedLinkIndex.addPage(0, escapedLinkSource.length, [
+    { start: 0, end: escapedLinkSource.length, kind: 'table' },
+  ]);
+  escapedLinkIndex.markComplete();
+  const escapedLinkEditor = new PagedSourceEditor(escapedLinkStore, {
+    onEdit: (edit) => escapedLinkIndex.recordEdit(edit),
+    onCheckout: (revision) => escapedLinkIndex.checkout(revision),
+  });
+  await escapedLinkEditor.open(0);
+  const escapedLinkText = escapedLinkSource.replace('target', '[la\\|bel](https://example.test/a%7Cb)');
+  await escapedLinkEditor.applyInput(escapedLinkText);
+  const escapedLabelStart = escapedLinkText.indexOf('la\\|bel');
+  assert.deepEqual(escapedLinkIndex.query(escapedLabelStart, escapedLabelStart + 7, escapedLinkStore.revision),
+    { safe: false, kind: 'unknown', reason: 'local-syntax-edit' },
+    'escaped table-link delimiters preserve table structure while marking the post-edit link range uncertain');
+  await escapedLinkStore.dispose();
 
   process.stdout.write('Paged source editor checks passed.\n');
 }

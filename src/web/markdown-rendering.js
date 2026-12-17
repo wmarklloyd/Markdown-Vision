@@ -142,7 +142,8 @@
       : '<pre' + attributes + '><code class="syntax-code">' + highlighted + '</code></pre>\n';
   }
 
-  function decorateMarkdown(tokens, lines, locale, taskLabel, alertLabels = {}, decorationState = null) {
+  function decorateMarkdown(tokens, lines, locale, taskLabel, alertLabels = {}, decorationState = null,
+    allocateHeadings = null) {
     filterGfmHtml(tokens);
     const aliases = decorationState?.aliases || new Map();
     const usedIds = decorationState?.usedIds || new Set();
@@ -157,12 +158,14 @@
         const link = children[index];
         const label = children[index + 1];
         const href = link.type === 'link_open' && link.attrGet('href');
-        if (href && /^#[\w-]+$/.test(href) && label.type === 'text' && children[index + 2].type === 'link_close') {
+        if (!decorationState?.aliasesComplete && href && /^#[\w-]+$/.test(href)
+            && label.type === 'text' && children[index + 2].type === 'link_close') {
           aliases.set(label.content.toLowerCase(), href.slice(1));
         }
       }
     }
 
+    const headings = [];
     for (const [index, token] of tokens.entries()) {
       if (token.type === 'blockquote_open' && token.level === 0 && tokens[index + 1]?.type === 'paragraph_open') {
         const inline = tokens[index + 2];
@@ -185,26 +188,11 @@
         }
       }
       if (token.type === 'heading_open') {
-        const text = tokens[index + 1].children.map(({ type, content }) =>
-          ['text', 'code_inline', 'image'].includes(type) ? content : '').join('').trim().toLowerCase();
+        const text = headingText(tokens[index + 1]);
         const slug = text.replace(/[^\p{L}\p{N}_ -]/gu, '').replace(/\s+/g, '-');
         const section = text.match(/^(\d+)\.\s/);
         const base = aliases.get(text) || slug || 'section';
-        let id = base;
-        if (usedIds.has(id)) {
-          let suffix = nextSuffix.get(base) ?? 1;
-          do { id = base + '-' + suffix++; } while (usedIds.has(id));
-          nextSuffix.set(base, suffix);
-        }
-        usedIds.add(id);
-        token.attrSet('id', id);
-        if (section) {
-          const shortId = 'section-' + section[1];
-          if (!usedIds.has(shortId)) {
-            usedIds.add(shortId);
-            token.attrSet('data-section-anchor', shortId);
-          }
-        }
+        headings.push({ token, base, shortId: section ? 'section-' + section[1] : null });
       }
 
       if (token.type !== 'list_item_open' || !token.map) continue;
@@ -221,6 +209,101 @@
       });
       inline.children.unshift(checkbox);
     }
+    if (allocateHeadings && headings.length) return allocateHeadings(headings, usedIds, nextSuffix);
+    allocateResidentHeadings(headings, usedIds, nextSuffix);
+  }
+
+  function headingText(inlineToken) {
+    return inlineToken.children.map(({ type, content }) =>
+      ['text', 'code_inline', 'image'].includes(type) ? content : '').join('').trim().toLowerCase();
+  }
+
+  function setHeadingId(token, id, shortId) {
+    token.attrSet('id', id);
+    if (shortId) token.attrSet('data-section-anchor', shortId);
+  }
+
+  function allocateResidentHeadings(headings, usedIds, nextSuffix) {
+    for (const { token, base, shortId } of headings) {
+      let id = base;
+      if (usedIds.has(id)) {
+        let suffix = nextSuffix.get(base) ?? 1;
+        do { id = base + '-' + suffix++; } while (usedIds.has(id));
+        nextSuffix.set(base, suffix);
+      }
+      usedIds.add(id);
+      const sectionAnchor = shortId && !usedIds.has(shortId) ? shortId : null;
+      if (sectionAnchor) usedIds.add(sectionAnchor);
+      setHeadingId(token, id, sectionAnchor);
+    }
+  }
+
+  // Record only the output of document-wide heading allocation. A consumer
+  // can replay a page without copying all preceding heading IDs. The caller
+  // must separately verify that the source and global dependencies still
+  // belong to the revision from which these assignments were captured.
+  function captureHeadingAssignments(tokens) {
+    return tokens.filter((token) => token.type === 'heading_open').map((token) => ({
+      line: token.map?.[0], id: token.attrGet('id'), section: token.attrGet('data-section-anchor'),
+    }));
+  }
+
+  function applyHeadingAssignments(tokens, assignments) {
+    const headings = tokens.filter((token) => token.type === 'heading_open');
+    if (!Array.isArray(assignments) || headings.length !== assignments.length
+        || headings.some((token, index) => {
+          const entry = assignments[index];
+          return !entry || !Number.isSafeInteger(entry.line) || token.map?.[0] !== entry.line
+            || typeof entry.id !== 'string' || !entry.id
+            || (entry.section !== null && typeof entry.section !== 'string');
+        })) return false;
+    for (let index = 0; index < headings.length; index += 1) {
+      const token = headings[index];
+      const { id, section } = assignments[index];
+      token.attrSet('id', id);
+      const sectionIndex = token.attrIndex('data-section-anchor');
+      if (section !== null) token.attrSet('data-section-anchor', section);
+      else if (sectionIndex >= 0) token.attrs.splice(sectionIndex, 1);
+    }
+    return true;
+  }
+
+  function pageFootnoteReferences(tokens) {
+    const references = [];
+    for (const token of tokens) {
+      if (token.type !== 'inline' || !Array.isArray(token.children)) continue;
+      for (const child of token.children) {
+        if (child.type === 'footnote_ref') references.push(child);
+      }
+    }
+    return references;
+  }
+
+  // The ordered IDs and occurrence numbers determine both captions and
+  // backlinks. Keep them page-local while the source revision is pinned.
+  function captureFootnoteAssignments(tokens) {
+    return pageFootnoteReferences(tokens).map(({ meta }) => ({
+      id: meta.id, subId: meta.subId ?? null, label: meta.label ?? null,
+    }));
+  }
+
+  function applyFootnoteAssignments(tokens, assignments) {
+    const references = pageFootnoteReferences(tokens);
+    if (!Array.isArray(assignments) || references.length !== assignments.length
+        || references.some((token, index) => {
+          const entry = assignments[index];
+          return !entry || !Number.isSafeInteger(entry.id) || entry.id < 0
+            || (entry.subId !== null && (!Number.isSafeInteger(entry.subId) || entry.subId < 0))
+            || (entry.label !== null && typeof entry.label !== 'string')
+            || (token.meta?.label ?? null) !== entry.label;
+        })) return false;
+    for (let index = 0; index < references.length; index += 1) {
+      const { id, subId } = assignments[index];
+      references[index].meta.id = id;
+      if (subId === null) delete references[index].meta.subId;
+      else references[index].meta.subId = subId;
+    }
+    return true;
   }
 
   function usesBatchedMarkdown(source, name = '') {
@@ -236,5 +319,8 @@
     return true;
   }
 
-  root.markdownVisionRendering = { readListItem, renderFence, decorateMarkdown, usesBatchedMarkdown, configureGfmLinks };
+  root.markdownVisionRendering = { readListItem, renderFence, decorateMarkdown, captureHeadingAssignments,
+    applyHeadingAssignments, captureFootnoteAssignments, applyFootnoteAssignments, allocateResidentHeadings, setHeadingId,
+    headingText,
+    usesBatchedMarkdown, configureGfmLinks };
 })(typeof self === 'undefined' ? globalThis : self);

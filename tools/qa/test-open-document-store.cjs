@@ -1,7 +1,9 @@
 'use strict';
 
 const assert = require('node:assert/strict');
-const { OpenDocumentStore, DocumentContextProbe } = require('../../src/web/open-document-store.js');
+const { OpenDocumentStore, DocumentContextProbe, SavedDocumentIndexBuilder } = require('../../src/web/open-document-store.js');
+const { MarkdownContextIndex } = require('../../src/web/markdown-context-index.js');
+const { RemoteDocumentStore } = require('../../src/web/remote-document-store.js');
 
 function byteSession(text, chunkBytes = 7, options = {}) {
   const bytes = new TextEncoder().encode(text);
@@ -49,6 +51,155 @@ async function basicUnicodeAndLineEndings() {
   assert.equal(fixture.closed, 1);
 }
 
+async function concurrentConsumersShareHostRead() {
+  const bytes = new TextEncoder().encode('0123456789'.repeat(200));
+  let active = 0;
+  let maxActive = 0;
+  const store = OpenDocumentStore.open({ byteLength: bytes.length, chunkBytes: 64,
+    async readRange(offset) {
+      active += 1;
+      maxActive = Math.max(maxActive, active);
+      if (active > 1) throw new Error('host rejects concurrent reads');
+      await new Promise((resolve) => setImmediate(resolve));
+      active -= 1;
+      return bytes.slice(offset, offset + 64);
+    },
+  }, { pageBytes: 64, cacheBytes: 0 });
+  await store.ready;
+  const [first, second, third] = await Promise.all([
+    store.readTextRange(0, 128), store.readTextRange(256, 384), store.readTextRange(512, 640),
+  ]);
+  assert.equal(first, '0123456789'.repeat(200).slice(0, 128));
+  assert.equal(second, '0123456789'.repeat(200).slice(256, 384));
+  assert.equal(third, '0123456789'.repeat(200).slice(512, 640));
+  assert.equal(maxActive, 1, 'all consumers serialize access to the single-read host session');
+  await store.dispose();
+}
+
+async function cancelledQueuedReadDoesNotReachHost() {
+  const bytes = new TextEncoder().encode('x'.repeat(256));
+  let gate = null;
+  let releaseGate;
+  let started;
+  let hostReads = 0;
+  const store = OpenDocumentStore.open({ byteLength: bytes.length, chunkBytes: 64,
+    async readRange(offset) {
+      hostReads += 1;
+      if (gate) { started(); await gate; gate = null; }
+      return bytes.slice(offset, offset + 64);
+    },
+  }, { pageBytes: 64, cacheBytes: 0 });
+  await store.ready;
+  const before = hostReads;
+  const firstStarted = new Promise((resolve) => { started = resolve; });
+  gate = new Promise((resolve) => { releaseGate = resolve; });
+  const first = store.readTextRange(0, 64);
+  await firstStarted;
+  const controller = new AbortController();
+  const cancelled = store.readTextRange(64, 128, { signal: controller.signal });
+  controller.abort();
+  releaseGate();
+  assert.equal((await first).length, 64);
+  await assert.rejects(cancelled, { name: 'AbortError' });
+  assert.equal(hostReads, before + 1, 'a cancelled queued read never reaches the single-read host');
+  assert.equal((await store.readTextRange(128, 192)).length, 64, 'cancellation does not poison later reads');
+  await store.dispose();
+}
+
+async function indexingHonorsPageConsumerBackpressure() {
+  const bytes = new TextEncoder().encode('page data '.repeat(100));
+  let reads = 0;
+  let resume;
+  let markStarted;
+  const started = new Promise((resolve) => { markStarted = resolve; });
+  const gate = new Promise((resolve) => { resume = resolve; });
+  const seen = [];
+  const store = OpenDocumentStore.open({ byteLength: bytes.length, chunkBytes: 64,
+    async readRange(offset) { reads += 1; return bytes.slice(offset, offset + 64); },
+  }, { pageBytes: 64, onPage: async ({ textStart, text }) => {
+    seen.push({ textStart, text });
+    if (seen.length === 1) { markStarted(); await gate; }
+  } });
+  await started;
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(reads, 1, 'indexing does not read ahead while its bounded page consumer is blocked');
+  resume();
+  await store.ready;
+  assert.equal(seen.map(({ text }) => text).join(''), new TextDecoder().decode(bytes));
+  assert.ok(seen.every((page, index) => index === 0 || page.textStart === seen[index - 1].textStart + seen[index - 1].text.length));
+  await store.dispose();
+}
+
+async function streamedSavedIndexMatchesFreshIndex() {
+  const sources = ['', 'abc', '\uFEFF😀\r\nline\rnext\n[ref]: https://example.test\n',
+    'é😀\r\n'.repeat(75), 'a\n'.repeat(1300)];
+  for (const source of sources) {
+    const bytes = new TextEncoder().encode(source);
+    for (const pageBytes of [1, 7, 64, 256, 4096]) {
+      const builder = new SavedDocumentIndexBuilder(pageBytes, { bom: false, lineEnding: '\n' });
+      for (let offset = 0; offset < bytes.length; offset += 11) builder.append(bytes.slice(offset, offset + 11));
+      const index = builder.finish();
+      const store = OpenDocumentStore.open({ byteLength: bytes.length, chunkBytes: 7,
+        async readRange(offset) { return bytes.slice(offset, offset + 7); } }, { pageBytes, cacheBytes: 0 });
+      await store.ready;
+      assert.equal(index.byteLength, bytes.length);
+      assert.equal(index.totalTextLength, store.length);
+      assert.equal(index.totalLines, store.totalLines);
+      assert.equal(index.needsDocumentContext, store.needsDocumentContext);
+      assert.deepEqual(index.encoding, store.encoding);
+      assert.deepEqual(index.linePrefix, store.linePrefix);
+      assert.deepEqual(index.pages, store.pages,
+        `streamed index matches a fresh index with ${pageBytes}-byte pages`);
+      await store.dispose();
+    }
+  }
+}
+
+async function saveBuildsIndexFromAcceptedBytes() {
+  const fixture = byteSession('\uFEFFfirst 😀\r\nsecond\r\n[ref]: https://example.test\r\n', 7);
+  const store = OpenDocumentStore.open(fixture.session, { pageBytes: 16, cacheBytes: 0 });
+  await store.ready;
+  await store.replaceRange(6, 6, 'added 🐝\n');
+  const chunks = [];
+  const host = {
+    async beginSave() { return { status: 'ready', saveId: 'saved-index' }; },
+    async writeSaveChunk(id, sequence, bytes) { chunks.push(bytes.slice()); return { status: 'written' }; },
+    async commitSave() { return { status: 'saved' }; },
+    async cancelSave() {},
+  };
+  const saved = await store.saveRevision(host, { buildSavedIndex: true, chunkChars: 7 });
+  assert.ok(saved.savedIndex, 'a successful save returns the index built from accepted bytes');
+  const bytes = Buffer.concat(chunks.map((chunk) => Buffer.from(chunk)));
+  const fresh = OpenDocumentStore.open({ byteLength: bytes.length, chunkBytes: 7,
+    async readRange(offset) { return new Uint8Array(bytes.subarray(offset, offset + 7)); } },
+  { pageBytes: store.pageBytes, cacheBytes: 0 });
+  await fresh.ready;
+  assert.deepEqual(saved.savedIndex.pages, fresh.pages, 'saved index matches indexing the actual saved bytes');
+  assert.deepEqual(saved.savedIndex.encoding, fresh.encoding);
+  assert.equal(saved.savedIndex.totalTextLength, fresh.length);
+  let reads = 0;
+  const reopened = OpenDocumentStore.open({ byteLength: bytes.length, chunkBytes: 7,
+    async readRange(offset) { reads += 1; return new Uint8Array(bytes.subarray(offset, offset + 7)); } },
+  { pageBytes: store.pageBytes, cacheBytes: 0, savedIndex: saved.savedIndex });
+  await reopened.ready;
+  assert.equal(reads, 0, 'a validated saved index reopens without a full host read');
+  assert.equal(await reopened.readTextRange(0, reopened.length), await fresh.readTextRange(0, fresh.length));
+  for (let offset = 0; offset <= reopened.length; offset += 3) {
+    assert.deepEqual(await reopened.offsetToLineColumn(offset), await fresh.offsetToLineColumn(offset));
+  }
+  await reopened.dispose();
+  reads = 0;
+  const invalid = OpenDocumentStore.open({ byteLength: bytes.length, chunkBytes: 7,
+    async readRange(offset) { reads += 1; return new Uint8Array(bytes.subarray(offset, offset + 7)); } },
+  { pageBytes: store.pageBytes, savedIndex: { ...saved.savedIndex, byteLength: bytes.length + 1 } });
+  await invalid.ready;
+  assert.ok(reads > 0, 'invalid metadata falls back to indexing the actual bytes');
+  assert.equal(await invalid.readTextRange(0, invalid.length), await fresh.readTextRange(0, fresh.length));
+  await invalid.dispose();
+  await fresh.dispose();
+  await store.dispose();
+}
+
 async function streamedDocumentContextDetection() {
   const plain = byteSession('x'.repeat(64), 8);
   const plainStore = OpenDocumentStore.open(plain.session, { pageBytes: 16, cacheBytes: 32 });
@@ -77,6 +228,87 @@ async function streamedDocumentContextDetection() {
   assert.equal(referenceStore.needsDocumentContext, true,
     'the bounded source scan detects a reference definition split across indexed pages');
   await referenceStore.dispose();
+
+  const multiline = byteSession('[Early][long label]\n\n[long\nlabel]: https://example.test/multiline', 7);
+  const multilineStore = OpenDocumentStore.open(multiline.session, { pageBytes: 16, cacheBytes: 32 });
+  await multilineStore.ready;
+  assert.equal(multilineStore.needsDocumentContext, true,
+    'a multiline reference definition split across file reads enables document context');
+  await multilineStore.dispose();
+
+  const quotedDefinition = byteSession('[jump][quoted]\n\n> [quoted]: https://example.test/quoted', 9);
+  const quotedDefinitionStore = OpenDocumentStore.open(quotedDefinition.session,
+    { pageBytes: 16, cacheBytes: 32 });
+  await quotedDefinitionStore.ready;
+  assert.equal(quotedDefinitionStore.needsDocumentContext, true,
+    'reference definitions inside block quotes enable document context');
+  await quotedDefinitionStore.dispose();
+
+  const listedDefinition = byteSession('[jump][listed]\n\n- [listed]: https://example.test/listed', 9);
+  const listedDefinitionStore = OpenDocumentStore.open(listedDefinition.session,
+    { pageBytes: 16, cacheBytes: 32 });
+  await listedDefinitionStore.ready;
+  assert.equal(listedDefinitionStore.needsDocumentContext, true,
+    'reference definitions inside list items enable document context');
+  await listedDefinitionStore.dispose();
+
+  const editedPlain = byteSession('ordinary paragraph\nmore plain text', 9);
+  const editedPlainStore = OpenDocumentStore.open(editedPlain.session, { pageBytes: 16, cacheBytes: 32 });
+  await editedPlainStore.ready;
+  await editedPlainStore.replaceRange(10, 10, ' ordinary');
+  assert.equal(editedPlainStore.needsDocumentContext, false,
+    'ordinary edits keep the full-document context pass disabled');
+  await editedPlainStore.dispose();
+
+  const insertedDefinition = byteSession('x[label]: https://example.test', 9);
+  const insertedDefinitionStore = OpenDocumentStore.open(insertedDefinition.session, { pageBytes: 16, cacheBytes: 32 });
+  await insertedDefinitionStore.ready;
+  await insertedDefinitionStore.replaceRange(1, 1, '\n');
+  assert.equal(insertedDefinitionStore.needsDocumentContext, true,
+    'an edit that creates a reference definition at a line boundary enables document context');
+  await insertedDefinitionStore.checkoutRevision(0);
+  assert.equal(insertedDefinitionStore.needsDocumentContext, true,
+    'undo keeps context enabled so rendering the restored revision remains correct');
+  await insertedDefinitionStore.checkoutRevision(1);
+  assert.equal(insertedDefinitionStore.needsDocumentContext, true,
+    'redo keeps context enabled after restoring the reference definition');
+  await insertedDefinitionStore.dispose();
+
+  const editMultiline = 'x[long\nlabel]: https://example.test/multiline';
+  const editedMultilineStore = OpenDocumentStore.open(byteSession(editMultiline, 7).session,
+    { pageBytes: 16, cacheBytes: 32 });
+  await editedMultilineStore.ready;
+  assert.equal(editedMultilineStore.needsDocumentContext, false);
+  await editedMultilineStore.replaceRange(0, 1, '');
+  assert.equal(editedMultilineStore.needsDocumentContext, true,
+    'an edit that exposes a multiline definition enables context for the active revision');
+  await editedMultilineStore.dispose();
+
+  const footnoteSource = `${'plain text before the note.\n\n'.repeat(20)}x[^note]: Footnote body.`;
+  const insertedFootnoteStore = OpenDocumentStore.open(byteSession(footnoteSource, 9).session,
+    { pageBytes: 16, cacheBytes: 32 });
+  await insertedFootnoteStore.ready;
+  assert.equal(insertedFootnoteStore.needsDocumentContext, false,
+    'an inline-looking sequence does not trigger context before its definition line is formed');
+  const footnoteRevision = await insertedFootnoteStore.replaceRange(footnoteSource.indexOf('x[^note]') + 1,
+    footnoteSource.indexOf('x[^note]') + 1, '\n');
+  assert.equal(insertedFootnoteStore.needsDocumentContext, true,
+    'a footnote definition added at the end of a multi-page document enables document context');
+  await insertedFootnoteStore.checkoutRevision(0);
+  assert.equal(insertedFootnoteStore.needsDocumentContext, true,
+    'undo keeps context enabled after removing a footnote definition');
+  await insertedFootnoteStore.checkoutRevision(footnoteRevision.revision);
+  assert.equal(insertedFootnoteStore.needsDocumentContext, true,
+    'redo keeps context enabled after restoring a footnote definition');
+  await insertedFootnoteStore.dispose();
+
+  const insertedAnchor = byteSession('ordinary link https://example.test', 9);
+  const insertedAnchorStore = OpenDocumentStore.open(insertedAnchor.session, { pageBytes: 16, cacheBytes: 32 });
+  await insertedAnchorStore.ready;
+  await insertedAnchorStore.replaceRange(15, 15, '](#section)');
+  assert.equal(insertedAnchorStore.needsDocumentContext, true,
+    'an inserted local anchor enables document context');
+  await insertedAnchorStore.dispose();
 }
 
 async function boundedDocumentContextProbe() {
@@ -87,13 +319,43 @@ async function boundedDocumentContextProbe() {
   }
   assert.equal(reference.needsDocumentContext, true,
     'a maximum length reference label is detected across small read boundaries');
-  assert.ok(reference.tail.length <= 1024, 'the context probe retains only a bounded overlap');
+  assert.equal(typeof reference.labelChars, 'number', 'the context probe retains counters instead of accumulating source text');
+
+  const multilineReference = new DocumentContextProbe();
+  const multilineSource = `[${'🐝'.repeat(500)}\n${'🐝'.repeat(499)}]: /destination`;
+  for (let offset = 0; offset < multilineSource.length; offset += 31) {
+    multilineReference.append(multilineSource.slice(offset, offset + 31));
+  }
+  assert.equal(multilineReference.needsDocumentContext, true,
+    'a 999-code-point multiline label survives chunk and surrogate boundaries');
+  const ambiguous = new DocumentContextProbe();
+  ambiguous.append('[' + 'x'.repeat(2050));
+  assert.equal(ambiguous.needsDocumentContext, true, 'long ambiguous labels fail conservatively without unbounded state');
+  const nestedCandidate = new DocumentContextProbe();
+  for (const part of ['[unclosed\n\n', '[real', ']: /destination']) nestedCandidate.append(part);
+  assert.equal(nestedCandidate.needsDocumentContext, true,
+    'an unclosed earlier candidate cannot hide a subsequent definition');
 
   const anchor = new DocumentContextProbe();
   for (const part of ['ordinary [link](https://example.test)\n', 'then ](  <#local-section)']) {
     anchor.append(part);
   }
   assert.equal(anchor.needsDocumentContext, true, 'split local anchors are detected');
+  const spacedAnchor = new DocumentContextProbe();
+  for (const part of ['](', ' '.repeat(3000), '<', '#section)']) spacedAnchor.append(part);
+  assert.equal(spacedAnchor.needsDocumentContext, true, 'local anchors survive arbitrarily split destination whitespace');
+
+  const quotedReference = new DocumentContextProbe();
+  for (const part of ['[jump][quoted]\n\n> ', '[quoted]: https://example.test/quoted']) {
+    quotedReference.append(part);
+  }
+  assert.equal(quotedReference.needsDocumentContext, true,
+    'a block-quoted definition split across input chunks is detected');
+
+  const listedReference = new DocumentContextProbe();
+  listedReference.append('- [listed]: https://example.test/listed');
+  assert.equal(listedReference.needsDocumentContext, true,
+    'a list-contained definition is detected');
 
   const plain = new DocumentContextProbe();
   for (const part of ['ordinary [link](', 'https://example.test)']) plain.append(part);
@@ -123,6 +385,12 @@ async function rangeAndCacheBounds() {
   const pairedChunks = [];
   for await (const chunk of pairedStore.iterateTextRanges({ chunkChars: 2 })) pairedChunks.push(chunk);
   assert.deepEqual(pairedChunks, ['a😀', 'b'], 'stream boundaries preserve UTF-16 surrogate pairs');
+  const added = 'q\ud800z\udc00😀end';
+  await pairedStore.replaceRange(0, pairedStore.length, added);
+  const tinyChunks = [];
+  for await (const chunk of pairedStore.iterateTextRanges({ chunkChars: 1 })) tinyChunks.push(chunk);
+  assert.equal(tinyChunks.join(''), added, 'streaming preserves isolated surrogates and valid pairs');
+  assert.ok(tinyChunks.includes('😀'), 'a valid surrogate pair stays together even with one-character chunks');
   await pairedStore.dispose();
   await store.dispose();
 
@@ -249,6 +517,26 @@ async function revisionCheckoutSupportsUndoRedoAndBranches() {
   await store.dispose();
 }
 
+async function printRetainsItsDocumentRevision() {
+  const fixture = byteSession('abc', 8);
+  const store = OpenDocumentStore.open(fixture.session, { pageBytes: 8, maxRetainedRevisions: 2 });
+  await store.ready;
+  const printRevision = store.revision;
+  const release = store.retainRevision(printRevision);
+  await store.replaceRange(1, 1, '1');
+  await store.replaceRange(2, 2, '2');
+  await store.replaceRange(3, 3, '3');
+  assert.equal(store.lengthAtRevision(printRevision), 3,
+    'a print snapshot remains available while newer edits exceed the history limit');
+  assert.equal(await store.readTextRange(0, 3, { revision: printRevision }), 'abc');
+  assert.equal(store.releaseRevision(printRevision), false, 'a pinned print snapshot cannot be released by history cleanup');
+  assert.equal(release(), true);
+  assert.equal(release(), false, 'the print snapshot lease releases only once');
+  assert.equal(store.roots.has(printRevision), false,
+    'a former print snapshot returns to normal history eviction after printing');
+  await store.dispose();
+}
+
 async function streamingSaveKeepsItsSnapshot() {
   const original = '0123456789'.repeat(40);
   const fixture = byteSession(original, 16);
@@ -271,8 +559,10 @@ async function streamingSaveKeepsItsSnapshot() {
     }
   }, { revision: saveRevision, chunkChars: 19 });
   assert.equal(output, original, 'a save continues from its captured revision while editing continues');
+  assert.equal(store.pinnedRevisions.has(saveRevision), false, 'the save releases its revision lease when finished');
+  await store.replaceRange(store.length, store.length, '!');
   await assert.rejects(store.readTextRange(0, original.length, { revision: saveRevision }), /no longer available/,
-    'old snapshots are evicted after the bounded retention window');
+    'the old snapshot returns to normal eviction after the save');
   await store.dispose();
 }
 
@@ -375,6 +665,72 @@ async function saveRevisionStreamsPinnedBytesWithBackpressure() {
   assert.equal(saveProgress.at(-1).writtenBytes, fixture.bytes.length,
     'save byte progress reaches the exact encoded byte count');
   await store.dispose();
+
+  const saveAsFixture = byteSession('prefix assets/mv-12345678-1234-1234-1234-123456789abc.png suffix', 5);
+  const saveAsStore = OpenDocumentStore.open(saveAsFixture.session, { pageBytes: 13, cacheBytes: 32 });
+  await saveAsStore.ready;
+  const streamedText = [];
+  const saveAsBytes = [];
+  const saveAsCalls = [];
+  let saveAsCommitted = false;
+  const saveAsHost = {
+    async beginSaveAs(request) {
+      saveAsCalls.push(['begin-as', request.documentId, request.labels?.save]);
+      return { status: 'ready', saveId: 'save-as-1' };
+    },
+    async writeSaveChunk(id, sequence, bytes) {
+      assert.equal(id, 'save-as-1');
+      assert.equal(sequence, saveAsBytes.length);
+      saveAsBytes.push(bytes.slice());
+      return true;
+    },
+    async commitSave(id, metadata) {
+      assert.equal(id, 'save-as-1');
+      saveAsCalls.push(['commit', metadata.imageReferences.join(','), metadata.requiredImageReferences.join(',')]);
+      saveAsCommitted = true;
+      return { status: 'saved' };
+    },
+    async cancelSave() { saveAsCalls.push(['cancel']); },
+  };
+  const streamedAs = await saveAsStore.saveRevision(saveAsHost, {
+    documentId: 'doc-as', saveAs: true, chunkChars: 7,
+    beginMetadata: { labels: { save: 'Save (localized)' } },
+    onTextChunk: (text) => streamedText.push(text),
+    commitMetadata: () => ({ imageReferences: ['asset.png'], requiredImageReferences: ['asset.png'] }),
+  });
+  assert.equal(streamedText.join(''), 'prefix assets/mv-12345678-1234-1234-1234-123456789abc.png suffix',
+    'the Save As scanner hook receives bounded text fragments without joining the document');
+  assert.equal(Buffer.concat(saveAsBytes.map((bytes) => Buffer.from(bytes))).toString('utf8'), streamedText.join(''));
+  assert.deepEqual(saveAsCalls[0], ['begin-as', 'doc-as', 'Save (localized)']);
+  assert.match(saveAsCalls[1][1], /asset\.png/);
+  assert.equal(saveAsCommitted, true);
+  assert.equal(streamedAs.result.status, 'saved');
+  await saveAsStore.dispose();
+
+  const cancelledSaveAsStore = OpenDocumentStore.open(byteSession('cancel dialog', 4).session, { pageBytes: 8 });
+  await cancelledSaveAsStore.ready;
+  let cancelledSaveAsWrites = 0;
+  const cancelledDialog = await cancelledSaveAsStore.saveRevision({
+    async beginSaveAs() { return { status: 'canceled' }; },
+    async writeSaveChunk() { cancelledSaveAsWrites += 1; },
+    async commitSave() { assert.fail('a canceled dialog must not commit'); },
+    async cancelSave() { assert.fail('a canceled dialog has no staging session to cancel'); },
+  }, { documentId: 'doc-cancel', saveAs: true });
+  assert.equal(cancelledDialog.result.status, 'canceled');
+  assert.equal(cancelledSaveAsWrites, 0);
+  await cancelledSaveAsStore.dispose();
+
+  const metadataFailureStore = OpenDocumentStore.open(byteSession('metadata failure', 4).session, { pageBytes: 8 });
+  await metadataFailureStore.ready;
+  let metadataFailureCancelled = 0;
+  await assert.rejects(metadataFailureStore.saveRevision({
+    async beginSaveAs() { return { status: 'ready', saveId: 'metadata-failure' }; },
+    async writeSaveChunk() { return true; },
+    async commitSave() { assert.fail('metadata failure must prevent commit'); },
+    async cancelSave(id) { assert.equal(id, 'metadata-failure'); metadataFailureCancelled += 1; },
+  }, { saveAs: true, commitMetadata() { throw new Error('injected metadata failure'); } }), /injected metadata failure/);
+  assert.equal(metadataFailureCancelled, 1, 'metadata failure cancels the staged Save As destination');
+  await metadataFailureStore.dispose();
 
   const cancelledFixture = byteSession('cancel stream '.repeat(12), 8);
   const cancelledStore = OpenDocumentStore.open(cancelledFixture.session, { pageBytes: 16 });
@@ -748,19 +1104,236 @@ async function decoderBoundaryFuzz() {
   }
 }
 
+async function failedInsertionStorageCleanupStillClosesSource() {
+  const fixture = byteSession('source', 4);
+  const inserts = {
+    prepare() {}, read() {}, countNewlines() {}, findNthNewline() {},
+    async dispose() { throw new Error('injected insertion cleanup failure'); },
+  };
+  const store = OpenDocumentStore.open(fixture.session, { insertTextBuffer: inserts });
+  await store.ready;
+  await assert.rejects(store.dispose(), /injected insertion cleanup failure/);
+  assert.equal(fixture.closed, 1, 'source handle closes even if insertion storage cleanup fails');
+  await store.dispose();
+  assert.equal(fixture.closed, 1, 'repeated cleanup does not close the source twice');
+}
+
+async function atomicMultiRangeEditsDoNotMaterializeSelection() {
+  const text = 'start\n' + 'x'.repeat(2 * 1024 * 1024) + '\nend';
+  const fixture = byteSession(text, 4096);
+  const store = OpenDocumentStore.open(fixture.session, { pageBytes: 4096, cacheBytes: 0 });
+  await store.ready;
+  const start = 6;
+  const end = text.length - 4;
+  const readsBefore = fixture.reads;
+  const result = await store.applyEdits([
+    { start, end: start, text: '**' }, { start: end, end, text: '**' },
+  ], { baseRevision: 0 });
+  assert.equal(result.revision, 1);
+  assert.equal(result.length, text.length + 4);
+  assert.ok(fixture.reads - readsBefore < 20, 'wrapping a large range reads bounded boundary pages, not the selection');
+  assert.equal(await store.readTextRange(start, start + 5), '**xxx');
+  assert.equal(await store.readTextRange(end + 2, end + 6), '**\ne');
+  assert.equal(await store.readTextRange(start, start + 3, { revision: 0 }), 'xxx');
+  await assert.rejects(store.applyEdits([{ start: 0, end: 2, text: '' }, { start: 1, end: 3, text: '' }]), /non-overlapping/);
+  await assert.rejects(store.applyEdits([{ start: 0, end: 0, text: 'x' }], { baseRevision: 0 }), /changed/);
+  const prepare = store.addText.prepare.bind(store.addText);
+  let calls = 0;
+  const insertionLength = store.addText.length;
+  store.addText.prepare = (...args) => {
+    if (++calls === 2) throw new Error('injected second insertion failure');
+    return prepare(...args);
+  };
+  await assert.rejects(store.applyEdits([{ start: 0, end: 0, text: 'a' },
+    { start: store.length, end: store.length, text: 'b' }]), /injected second insertion failure/);
+  assert.equal(store.revision, 1, 'a failed multi-edit transaction publishes no revision');
+  assert.equal(store.addText.length, insertionLength, 'failed staged insertions roll back in reverse order');
+  store.addText.prepare = prepare;
+  const controller = new AbortController();
+  controller.abort();
+  await assert.rejects(store.applyEdits([{ start: 0, end: 0, text: 'a' }], { signal: controller.signal }), { name: 'AbortError' });
+  assert.equal(store.revision, 1);
+  const editAbort = new AbortController();
+  const beforeAbortLength = store.addText.length;
+  store.addText.prepare = async (...args) => {
+    const prepared = await prepare(...args);
+    editAbort.abort();
+    return prepared;
+  };
+  await assert.rejects(store.replaceRange(0, 0, 'cancelled', { baseRevision: 1, signal: editAbort.signal }),
+    { name: 'AbortError' });
+  assert.equal(store.revision, 1, 'a cancelled replacement publishes no revision');
+  assert.equal(store.addText.length, beforeAbortLength, 'a cancelled replacement rolls back inserted text');
+  store.addText.prepare = prepare;
+  const mutable = [{ start: 0, end: 0, text: 'B' }];
+  const queued = store.applyEdits(mutable, { baseRevision: 1 });
+  mutable[0].text = 'changed after submission';
+  await queued;
+  assert.equal(await store.readTextRange(0, 2), 'Bs', 'queued transactions capture their submitted edits');
+  const revisionBeforeStreamFailure = store.revision;
+  const beforeStreamFailure = await store.readTextRange(0, 2);
+  const lengthBeforeStreamFailure = store.length;
+  store.addText.prepareStream = async chunks => {
+    let text = '';
+    for await (const chunk of chunks) text += chunk;
+    return store.addText.prepare(text);
+  };
+  async function* shortReplacement() { yield 'x'; }
+  async function* completeReplacement() { yield 'z'; }
+  await assert.rejects(store.applyEditsFromChunks([
+    { start: 0, end: 0, textLength: 2, chunks: shortReplacement() },
+    { start: store.length, end: store.length, textLength: 1, chunks: completeReplacement() },
+  ]), /ended before/);
+  assert.equal(store.revision, revisionBeforeStreamFailure, 'a partially staged transaction publishes no revision');
+  assert.equal(store.length, lengthBeforeStreamFailure);
+  assert.equal(await store.readTextRange(0, 2), beforeStreamFailure, 'a failed streamed transaction leaves the source intact');
+  await store.dispose();
+}
+
+async function revisionSourceIdentity() {
+  const fixture = byteSession('header\n' + 'unchanged tail\n'.repeat(1000), 1024);
+  const store = OpenDocumentStore.open(fixture.session);
+  try {
+    await store.ready;
+    const length = store.length;
+    const originalIndex = new MarkdownContextIndex(store, 0);
+    originalIndex.addPage(0, length, [{ start: 0, end: 6, kind: 'link' }]);
+    originalIndex.markComplete();
+    const inserted = await store.replaceRange(0, 0, 'new ');
+    assert.equal(store.sameSourceRange(0, 0, inserted.revision, 4, length), true);
+    assert.equal(store.sameSourceRange(0, 0, inserted.revision, 0, length), false);
+    const removed = await store.replaceRange(0, 4, '');
+    const reads = fixture.reads;
+    assert.equal(store.sameSourceRange(0, 0, removed.revision, 0, length), true);
+    const reused = await originalIndex.reuseIdenticalSource(removed.revision);
+    assert.equal(reused.query(1).kind, 'link');
+    assert.equal(fixture.reads, reads, 'restoring an identical revision reuses the index without reading source');
+    const replacement = await store.replaceRange(0, 6, 'header');
+    assert.equal(store.sameSourceRange(0, 0, replacement.revision, 0, length), false);
+  } finally { await store.dispose(); }
+}
+
+async function remoteReadsShareBudgetWithInteractiveEdit() {
+  let active = 0;
+  let peak = 0;
+  let pinCount = 0;
+  const pending = [];
+  const remote = new RemoteDocumentStore({
+    async pin() { pinCount++; return { leaseId: 1 }; },
+    async unpin() { pinCount--; },
+    read() {
+      active++;
+      peak = Math.max(peak, active);
+      return new Promise(resolve => pending.push(() => { active--; resolve('x'); }));
+    },
+    async edit() { return { revision: 1, length: 1 }; },
+  }, { revision: 0, length: 1 });
+  const reads = Array.from({ length: 40 }, () => remote.readTextRange(0, 1, { revision: 0 }));
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(peak, 8);
+  assert.equal(pinCount, 1);
+  await remote.replaceRange(0, 1, 'y');
+  assert.equal(remote.revision, 1, 'the edit proceeds while background reads wait');
+  while (pending.length || active) {
+    while (pending.length) pending.shift()();
+    await new Promise(resolve => setImmediate(resolve));
+  }
+  assert.deepEqual(await Promise.all(reads), Array(40).fill('x'));
+  assert.equal(pinCount, 0);
+  assert.equal(peak, 8);
+}
+
+async function remoteStreamedEditValidatesAndCancels() {
+  const chunks = [];
+  let cancelled = 0;
+  const remote = new RemoteDocumentStore({
+    async beginEdit(start, end, length, revision) {
+      assert.deepEqual([start, end, length, revision], [1, 2, 130001, 0]);
+    },
+    async editChunk(chunk) { chunks.push(chunk); },
+    async finishEdit() { return { revision: 1, length: 130002 }; },
+    async cancelEdit() { cancelled++; },
+  }, { revision: 0, length: 2 });
+  async function* fullInput() { yield 'x'.repeat(130000); yield 'y'; }
+  async function* shortInput() { yield 'short'; }
+  await remote.replaceRangeFromChunks(1, 2, fullInput(), 130001);
+  assert.equal(chunks.join(''), 'x'.repeat(130000) + 'y');
+  assert.ok(chunks.every(chunk => chunk.length <= 65536));
+  remote.revision = 0;
+  await assert.rejects(remote.replaceRangeFromChunks(1, 2, shortInput(), 130001), /Incomplete/);
+  assert.equal(cancelled, 1);
+  const controller = new AbortController();
+  async function* cancelledInput() {
+    yield 'first';
+    controller.abort();
+    yield 'later';
+  }
+  await assert.rejects(remote.replaceRangeFromChunks(1, 2, cancelledInput(), 130001,
+    { signal: controller.signal }));
+  assert.equal(cancelled, 2);
+  assert.equal(remote.revision, 0);
+}
+
+async function encodedSaveChunksFitTheNativeWireBudget() {
+  const source = '漢😀\n'.repeat(60_000);
+  const local = OpenDocumentStore.open(byteSession(source, 256 * 1024).session);
+  await local.ready;
+  let pins = 0;
+  const remote = new RemoteDocumentStore({
+    async pin() { return { leaseId: ++pins }; },
+    async unpin() { pins -= 1; },
+    read: (start, end, revision) => local.readTextRange(start, end, { revision }),
+  }, { revision: local.revision, length: local.length, encoding: local.encoding });
+  const expected = Buffer.from('\ufeff' + source.replace(/\n/g, '\r\n'), 'utf8');
+  try {
+    for (const store of [local, remote]) {
+      const chunks = [];
+      const progress = [];
+      let committed;
+      const host = {
+        async beginSave() { return { status: 'ready', saveId: 'bounded-encoding' }; },
+        async writeSaveChunk(_id, sequence, bytes) {
+          assert.equal(sequence, chunks.length);
+          assert.ok(bytes.byteLength <= 256 * 1024, 'one transfer fits the WebView2 receiver');
+          chunks.push(Buffer.from(bytes));
+        },
+        async commitSave(_id, metadata) { committed = metadata; return { status: 'saved' }; },
+        async cancelSave() { assert.fail('the host can accept the complete output'); },
+      };
+      const result = await store.saveRevision(host, { chunkChars: source.length, bom: true, lineEnding: '\r\n',
+        onProgress: current => progress.push(current) });
+      assert.ok(chunks.length > 1, 'encoding expands a single requested source block past the wire limit');
+      assert.deepEqual(Buffer.concat(chunks), expected);
+      assert.equal(committed.writtenBytes, expected.length);
+      assert.equal(result.writtenChars, source.length);
+      assert.equal(progress.at(-1).writtenChars, source.length);
+      assert.equal(progress.at(-1).writtenBytes, expected.length);
+    }
+    assert.equal(pins, 0);
+  } finally { await local.dispose(); }
+}
+
 (async () => {
   const checks = [
-    basicUnicodeAndLineEndings, streamedDocumentContextDetection, boundedDocumentContextProbe,
+    basicUnicodeAndLineEndings, concurrentConsumersShareHostRead, cancelledQueuedReadDoesNotReachHost,
+    indexingHonorsPageConsumerBackpressure,
+    streamedSavedIndexMatchesFreshIndex,
+    saveBuildsIndexFromAcceptedBytes,
+    streamedDocumentContextDetection, boundedDocumentContextProbe,
     rangeAndCacheBounds, revisionedEditsAndLineIndex, revisionCheckoutSupportsUndoRedoAndBranches,
+    printRetainsItsDocumentRevision,
     streamingSaveKeepsItsSnapshot, streamedSaveCanBeCancelled,
     encodedStreamingSavePreservesSafeEncoding, saveRevisionStreamsPinnedBytesWithBackpressure,
+    encodedSaveChunksFitTheNativeWireBudget, remoteStreamedEditValidatesAndCancels,
+    remoteReadsShareBudgetWithInteractiveEdit,
     repeatedTypingCoalescesAndSerializes,
     deletedInsertBuffersAreReleasedWithTheirRevisions,
     disposeCancelsAndReleasesAnActiveInsertion,
     shortReadsAndInvalidUtf8, deterministicEditFuzz, failedOpenClosesOnce,
     failedIndexAllocationClosesOnce,
     concurrentDisposeAwaitsOneClose, failedRangeEditIsAtomic, failedInsertRollsBackItsSlabs,
-    nativeContentHashContract, decoderBoundaryFuzz,
+    nativeContentHashContract, decoderBoundaryFuzz, failedInsertionStorageCleanupStillClosesSource,
+    atomicMultiRangeEditsDoNotMaterializeSelection, revisionSourceIdentity,
   ];
   for (const check of checks) {
     const started = Date.now();

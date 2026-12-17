@@ -46,6 +46,9 @@ const newerVersion = installedVersion.replace(/(\d+)$/, (_, patch) => String(Num
 const copyFiles = [
   'index.html', 'styles.css', 'app.js', 'editor-ui.js', 'code-highlighting.js', 'large-markdown-worker.js', 'markdown-page-stream.js',
   'open-document-store.js',
+  'remote-document-store.js',
+  'markdown-context-index.js',
+  'markdown-page-reconstruction.js',
   'reader-page-virtualizer.js',
   'paged-source-editor.js',
   'markdown-rendering.js',
@@ -61,12 +64,26 @@ const copyFiles = [
   'fonts/arboryx/OFL.txt',
 ];
 const wait = (ms = 40) => new Promise((resolve) => setTimeout(resolve, ms));
+let harnessStage = 'renderer harness setup';
+
+function settleWithin(promise, label, timeoutMs = 20000) {
+  let timer;
+  return Promise.race([
+    Promise.resolve(promise),
+    new Promise((_, reject) => {
+      timer = setTimeout(() => reject(new Error(`${label} timed out after ${timeoutMs} ms`)), timeoutMs);
+    }),
+  ]).finally(() => clearTimeout(timer));
+}
 
 async function evaluate(window, source) {
   try {
-    return await window.webContents.executeJavaScript(source);
+    const timeoutMs = process.env.MV_LOCALE_ONLY === '1' ? 15000 : 120000;
+    return await settleWithin(window.webContents.executeJavaScript(source),
+      `Renderer evaluation during ${harnessStage}`, timeoutMs);
   } catch (error) {
     safeLog('error', `Renderer evaluation failed (${source.length} chars): ${source.slice(0, 260)}`);
+    safeLog('error', error?.stack || String(error));
     throw error;
   }
 }
@@ -81,17 +98,67 @@ async function waitFor(window, expression, label, timeoutMs = 3000) {
 }
 
 async function checkLargeMultilineTableCell(window) {
-  const result = await evaluate(window, `(() => {
+  harnessStage = 'GFM large multiline table cell';
+  const snapshot = async () => {
+    try {
+      const rendererPid = window.webContents.getOSProcessId();
+      const memory = app.getAppMetrics().find((metric) => metric.pid === rendererPid)?.memory;
+      if (!memory) return null;
+      return { privateMiB: memory.privateBytes ? Math.round(memory.privateBytes / 1024) : null,
+        workingSetMiB: memory.workingSetSize ? Math.round(memory.workingSetSize / 1024) : null };
+    } catch (error) {
+      safeLog('error', `Could not sample renderer memory: ${error.message || error}`);
+      return null;
+    }
+  };
+  const before = await snapshot();
+  let peak = before ? { ...before } : null;
+  let samplePending = false;
+  const sample = async () => {
+    if (samplePending) return;
+    samplePending = true;
+    try {
+      const current = await snapshot();
+      if (current) peak = {
+        privateMiB: Math.max(peak?.privateMiB || 0, current.privateMiB),
+        workingSetMiB: Math.max(peak?.workingSetMiB || 0, current.workingSetMiB),
+      };
+    } finally { samplePending = false; }
+  };
+  const sampler = setInterval(() => { void sample(); }, 200);
+  const started = Date.now();
+  let result;
+  try {
+    result = await evaluate(window, `(() => {
+    const stage = (name) => console.log('MV_LARGE_TABLE_STAGE:' + name + ' ' + performance.now().toFixed(1));
     const reader = window.markdownVisionReader, toggle = document.querySelector('#editorToggle');
+    const heartbeat = { count: 0, maxDelayMs: 0, last: performance.now(), timer: null };
+    heartbeat.timer = setInterval(() => {
+      const now = performance.now();
+      heartbeat.maxDelayMs = Math.max(heartbeat.maxDelayMs, now - heartbeat.last - 50);
+      heartbeat.last = now;
+      heartbeat.count += 1;
+    }, 50);
+    window.__largeCellHeartbeat = heartbeat;
+    stage('start');
     if (document.body.classList.contains('is-editing')) toggle.click();
+    stage('source-generation-start');
     const cellLines = Array.from({ length: 5000 }, (_, index) =>
       'cell-' + String(index).padStart(5, '0') + '-wide');
     const markdown = '| Description | Other |\\n| --- | --- |\\n| ' + cellLines.join('<br>') + ' | keep |';
-    reader.showDocument(markdown, 'large-multiline-cell.md'); toggle.click();
+    stage('source-generation-end ' + markdown.length);
+    stage('reader-parse-start');
+    reader.showDocument(markdown, 'large-multiline-cell.md');
+    stage('reader-parse-end');
+    stage('edit-activation-start');
+    toggle.click();
+    stage('edit-activation-end');
     const cell = document.querySelector('#editorPreview td[role=\"textbox\"]');
     if (!cell) throw new Error('The large multiline table cell was not editable');
     window.__originalCellStringSplit = String.prototype.split;
     window.__largeCellSplitCalls = 0;
+    window.__originalCellMatchAll = String.prototype.matchAll;
+    window.__largeCellDenseMatchAllCalls = 0;
     String.prototype.split = function(separator, ...args) {
       const value = String(this);
       if (separator === '\\n' && value.length > 65536 && value.startsWith('cell-00000')) {
@@ -99,40 +166,188 @@ async function checkLargeMultilineTableCell(window) {
       }
       return window.__originalCellStringSplit.call(this, separator, ...args);
     };
+    String.prototype.matchAll = function(pattern, ...args) {
+      const value = String(this);
+      const anyCodeUnit = '[' + String.fromCharCode(92) + 's' + String.fromCharCode(92) + 'S]';
+      if (value.length > 65536 && pattern instanceof RegExp && pattern.source.includes(anyCodeUnit)) {
+        window.__largeCellDenseMatchAllCalls += 1;
+      }
+      return window.__originalCellMatchAll.call(this, pattern, ...args);
+    };
     try {
+      const caretWalker = document.createTreeWalker(cell, NodeFilter.SHOW_TEXT);
+      let caretNode = null;
+      while (caretWalker.nextNode()) {
+        if (caretWalker.currentNode.data === cellLines[4998]) { caretNode = caretWalker.currentNode; break; }
+      }
+      if (!caretNode) throw new Error('Could not find the final editable table-cell line');
+      const caretRange = document.createRange();
+      caretRange.setStart(caretNode, 5); caretRange.collapse(true);
+      const selection = window.getSelection();
+      selection.removeAllRanges(); selection.addRange(caretRange);
+      const expectedCaret = cellLines.slice(0, 4998).reduce((length, line) => length + line.length + 1, 0) + 5;
+      stage('dialog-open-start');
       cell.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', altKey: true, bubbles: true }));
+      stage('dialog-open-end');
       const dialog = document.querySelector('#visualEditDialog');
       const field = dialog.querySelector('textarea[name=\"cell\"]');
       const opened = dialog.open && field.value.startsWith('cell-00000-wide\\ncell-00001-wide')
         && field.value.endsWith('cell-04999-wide');
+      const caretStart = field.selectionStart;
+      const caretPreserved = caretStart === expectedCaret;
       field.value += '\\nlast-added';
+      stage('form-submit-start');
       dialog.querySelector('form').requestSubmit();
+      stage('form-submit-end');
       const source = document.querySelector('#markdownSource');
-      return { opened, closed: !dialog.open,
+      return { opened, caretPreserved, caretStart, expectedCaret, closed: !dialog.open,
         preservedBreaks: source.value.includes('cell-00000-wide<br>cell-00001-wide'),
         addedLine: source.value.includes('cell-04999-wide<br>last-added | keep |'),
-        splitCalls: window.__largeCellSplitCalls };
+        splitCalls: window.__largeCellSplitCalls, denseMatchAllCalls: window.__largeCellDenseMatchAllCalls };
     } finally {
       String.prototype.split = window.__originalCellStringSplit;
+      String.prototype.matchAll = window.__originalCellMatchAll;
       delete window.__originalCellStringSplit;
+      delete window.__originalCellMatchAll;
     }
   })()`);
-  assert.deepEqual(result, { opened: true, closed: true, preservedBreaks: true, addedLine: true, splitCalls: 0 },
-    'editing a 95 KB multiline table cell preserves its line breaks without splitting the cell into arrays');
+  } finally {
+    clearInterval(sampler);
+    await sample();
+    const after = await snapshot();
+    safeLog('log', `Large table renderer memory/time: ${JSON.stringify({
+      elapsedMs: Date.now() - started, before, peak, after })}`);
+  }
+  const heartbeat = await evaluate(window, `(() => {
+    const probe = window.__largeCellHeartbeat;
+    if (probe?.timer) clearInterval(probe.timer);
+    delete window.__largeCellHeartbeat;
+    return probe ? { count: probe.count, maxDelayMs: Math.round(probe.maxDelayMs) } : null;
+  })()`);
+  safeLog('log', `Large table renderer heartbeat: ${JSON.stringify(heartbeat)}`);
+  const { caretPreserved, caretStart, expectedCaret, ...tableResult } = result;
+  assert.equal(caretPreserved, true,
+    `large table-cell caret maps to the exact Markdown offset (${caretStart} vs ${expectedCaret})`);
+  assert.deepEqual(tableResult, { opened: true, closed: true, preservedBreaks: true, addedLine: true,
+    splitCalls: 0, denseMatchAllCalls: 0 },
+    'editing a 95 KB multiline table cell preserves its breaks without per-character arrays or regex matches');
+  const mappedEdits = await evaluate(window, `(() => {
+    const reader = window.markdownVisionReader, toggle = document.querySelector('#editorToggle');
+    if (document.body.classList.contains('is-editing')) toggle.click();
+    const escaped = String.fromCharCode(92);
+    const markdown = '| Escaped | Entity | Break | Astral | Multi-code-point entity |\\n'
+      + '| --- | --- | --- | --- | --- |\\n'
+      + '| left' + escaped + '|right | prefix &amp; suffix | line<br>break | face &#x1F600; done | start &NotEqualTilde; end |';
+    reader.showDocument(markdown, 'table-cell-source-map.md');
+    toggle.click();
+    document.querySelector('[data-view="visual"]').click();
+    const source = document.querySelector('#markdownSource'), preview = document.querySelector('#editorPreview');
+    const cells = [...preview.querySelectorAll('tbody tr:last-child td[data-direct-table-cell]')];
+    if (cells.length !== 5) throw new Error('Expected five directly editable mapped cells, got ' + cells.length);
+    const multiPointVisible = cells[4].innerText;
+    if (!multiPointVisible.includes('≂' + String.fromCharCode(0x338))) {
+      throw new Error('The multi-code-point entity did not render as two code points: ' + JSON.stringify(multiPointVisible));
+    }
+    const edit = (cell, needle, replacement) => {
+      const walker = document.createTreeWalker(cell, NodeFilter.SHOW_TEXT);
+      let node = null, offset = -1;
+      while (walker.nextNode()) {
+        const found = walker.currentNode.data.indexOf(needle);
+        if (found >= 0) { node = walker.currentNode; offset = found; break; }
+      }
+      if (!node) throw new Error('Could not find visible table-cell text ' + JSON.stringify(needle));
+      const selection = window.getSelection(), range = document.createRange();
+      range.setStart(node, offset); range.setEnd(node, offset + needle.length);
+      selection.removeAllRanges(); selection.addRange(range);
+      cell.dispatchEvent(new InputEvent('beforeinput', { inputType: 'insertText', data: replacement,
+        bubbles: true, cancelable: true }));
+      node.data = node.data.slice(0, offset) + replacement + node.data.slice(offset + needle.length);
+      const caret = document.createRange(); caret.setStart(node, offset + replacement.length); caret.collapse(true);
+      selection.removeAllRanges(); selection.addRange(caret);
+      cell.dispatchEvent(new InputEvent('input', { inputType: 'insertText', data: replacement, bubbles: true }));
+      return source.value;
+    };
+    const escapedPipe = edit(cells[0], 'right', 'RIGHT');
+    const decodedEntity = edit(cells[1], 'suffix', 'SUFFIX');
+    const htmlBreak = edit(cells[2], 'break', 'BREAK');
+    const surrogatePair = edit(cells[3], '😀', '😎');
+    const multiCodePointEntity = edit(cells[4], String.fromCharCode(0x338), 'x');
+    toggle.click();
+    return { editable: cells.map((cell) => cell.isContentEditable), escapedPipe, decodedEntity, htmlBreak,
+      surrogatePair, multiPointVisible, multiCodePointEntity };
+  })()`);
+  safeLog('log', `Mapped table-cell edit result: ${JSON.stringify(mappedEdits)}`);
+  assert.deepEqual(mappedEdits.editable, [true, true, true, true, true],
+    'escaped pipe, entity, HTML break, astral entity, and multi-code-point entity cells stay directly editable');
+  assert.match(mappedEdits.escapedPipe, /left\\\|RIGHT \| prefix &amp; suffix/,
+    'editing after an escaped pipe preserves the source escape and offset');
+  assert.match(mappedEdits.decodedEntity, /left\\\|RIGHT \| prefix &amp; SUFFIX/,
+    'editing after a decoded entity preserves its original source spelling and offset');
+  assert.match(mappedEdits.htmlBreak, /line<br>BREAK \| face &#x1F600; done/,
+    'editing after an HTML break preserves the source tag and following cell');
+  assert.match(mappedEdits.surrogatePair, /face 😎 done \|/,
+    'editing an astral entity does not split its UTF-16 surrogate pair');
+  assert.match(mappedEdits.multiCodePointEntity, /start ≂x end \|/,
+    'editing the second code point of a multi-code-point entity preserves the first code point');
   return result;
 }
 
 async function checkSourceListIndentIsScoped(window) {
-  const result = await evaluate(window, `(() => {
+  harnessStage = 'GFM source-list indentation';
+  const snapshot = async () => {
+    try {
+      const rendererPid = window.webContents.getOSProcessId();
+      const memory = app.getAppMetrics().find((metric) => metric.pid === rendererPid)?.memory;
+      if (!memory) return null;
+      return { privateMiB: memory.privateBytes ? Math.round(memory.privateBytes / 1024) : null,
+        workingSetMiB: memory.workingSetSize ? Math.round(memory.workingSetSize / 1024) : null };
+    } catch (error) {
+      safeLog('error', `Could not sample renderer memory: ${error.message || error}`);
+      return null;
+    }
+  };
+  const before = await snapshot();
+  let peak = before ? { ...before } : null;
+  let samplePending = false;
+  const sample = async () => {
+    if (samplePending) return;
+    samplePending = true;
+    try {
+      const current = await snapshot();
+      if (current) peak = {
+        privateMiB: Math.max(peak?.privateMiB || 0, current.privateMiB || 0),
+        workingSetMiB: Math.max(peak?.workingSetMiB || 0, current.workingSetMiB || 0),
+      };
+    } finally { samplePending = false; }
+  };
+  const sampler = setInterval(() => { void sample(); }, 200);
+  const started = Date.now();
+  let result;
+  try {
+    result = await evaluate(window, `(() => {
+    const stage = (name) => console.log('MV_SOURCE_LIST_STAGE:' + name + ' ' + performance.now().toFixed(1));
+    const heartbeat = { count: 0, maxDelayMs: 0, last: performance.now(), timer: null };
+    heartbeat.timer = setInterval(() => {
+      const now = performance.now();
+      heartbeat.maxDelayMs = Math.max(heartbeat.maxDelayMs, now - heartbeat.last - 50);
+      heartbeat.last = now;
+      heartbeat.count += 1;
+    }, 50);
+    window.__sourceListHeartbeat = heartbeat;
+    stage('start');
     const reader = window.markdownVisionReader, toggle = document.querySelector('#editorToggle');
     const originalView = document.querySelector('.editor-views [aria-pressed="true"]')?.dataset.view || 'visual';
     if (document.body.classList.contains('is-editing')) toggle.click();
+    stage('reader-reset-start');
     reader.showDocument('start', 'large-list-indent.md'); toggle.click();
     document.querySelector('.editor-views [data-view="source"]').click();
+    stage('reader-reset-end');
     const source = document.querySelector('#markdownSource');
+    stage('prefix-generation-start');
     const prefix = 'intro ' + 'x'.repeat(2 * 1024 * 1024) + '\\n\\n';
     const list = '- [ ] Parent\\n- [x] Child\\n  - [ ] Grandchild\\n- [ ] Last';
     source.value = prefix + list + '\\n\\nAfter';
+    stage('prefix-assignment-end ' + source.value.length);
     const originalRenderBlocks = reader.renderBlocks;
     const parsedLengths = [];
     reader.renderBlocks = (markdown, ...args) => {
@@ -143,7 +358,9 @@ async function checkSourceListIndentIsScoped(window) {
     try {
       const caret = prefix.length + list.indexOf('Child') + 3;
       source.focus(); source.setSelectionRange(caret, caret);
+      stage('tab-dispatch-start ' + caret);
       handled = !source.dispatchEvent(new KeyboardEvent('keydown', { key: 'Tab', bubbles: true, cancelable: true }));
+      stage('tab-dispatch-end');
     } finally {
       reader.renderBlocks = originalRenderBlocks;
     }
@@ -159,19 +376,711 @@ async function checkSourceListIndentIsScoped(window) {
     reader.showDocument('restored', 'large-list-indent.md');
     document.querySelector('.editor-views [data-view="' + originalView + '"]')?.click();
     toggle.click();
-    return { handled, edited, fencedCodeTab, restored: source.value, maximumParsedLength };
+    if (heartbeat.timer) clearInterval(heartbeat.timer);
+    stage('complete');
+    return { handled, edited, fencedCodeTab, restored: source.value, maximumParsedLength,
+      heartbeat: { count: heartbeat.count, maxDelayMs: Math.round(heartbeat.maxDelayMs) } };
   })()`);
-  assert.equal(result.handled, true, 'Tab is handled for the selected list item');
-  assert.equal(result.edited, '- [ ] Parent\n  - [x] Child\n    - [ ] Grandchild\n- [ ] Last',
+  } finally {
+    clearInterval(sampler);
+    await sample();
+    const after = await snapshot();
+    safeLog('log', `Large source-list renderer memory/time: ${JSON.stringify({
+      elapsedMs: Date.now() - started, before, peak, after })}`);
+  }
+  safeLog('log', `Large source-list renderer heartbeat: ${JSON.stringify(result?.heartbeat || null)}`);
+  const { heartbeat: _heartbeat, ...assertedResult } = result || {};
+  assert.equal(assertedResult.handled, true, 'Tab is handled for the selected list item');
+  assert.equal(assertedResult.edited, '- [ ] Parent\n  - [x] Child\n    - [ ] Grandchild\n- [ ] Last',
     'source-list indentation preserves the nested task subtree and checked state');
-  assert.equal(result.fencedCodeTab, '```md\n- first\n  - second\n```',
+  assert.equal(assertedResult.fencedCodeTab, '```md\n- first\n  - second\n```',
     'Tab inside a fenced code block still inserts spaces instead of changing the list structure');
-  assert.equal(result.restored, 'restored', 'the focused large-source check resets the document');
-  assert.ok(result.maximumParsedLength < 1024, `list indentation parsed ${result.maximumParsedLength} characters outside the local list`);
+  assert.equal(assertedResult.restored, 'restored', 'the focused large-source check resets the document');
+  assert.ok(assertedResult.maximumParsedLength < 1024, `list indentation parsed ${assertedResult.maximumParsedLength} characters outside the local list`);
+  if (result?.heartbeat) assert.ok(result.heartbeat.maxDelayMs < 1000,
+    `source-list interaction blocked the renderer heartbeat for ${result.heartbeat.maxDelayMs} ms`);
+  return result;
+}
+
+async function checkLargeSourceQuoteToggle(window) {
+  const stageMetrics = Object.create(null);
+  const snapshot = async () => {
+    try {
+      const rendererPid = window.webContents.getOSProcessId();
+      const memory = app.getAppMetrics().find((metric) => metric.pid === rendererPid)?.memory;
+      if (!memory) return null;
+      return { privateMiB: memory.privateBytes ? Math.round(memory.privateBytes / 1024) : null,
+        workingSetMiB: memory.workingSetSize ? Math.round(memory.workingSetSize / 1024) : null };
+    } catch (error) {
+      safeLog('error', `Could not sample renderer memory: ${error.message || error}`);
+      return null;
+    }
+  };
+
+  async function runStage(label, script) {
+    harnessStage = `GFM source quote: ${label}`;
+    const before = await snapshot();
+    let peak = before ? { ...before } : null;
+    let samplePending = false;
+    const sample = async () => {
+      if (samplePending) return;
+      samplePending = true;
+      try {
+        const current = await snapshot();
+        if (current) peak = {
+          privateMiB: Math.max(peak?.privateMiB || 0, current.privateMiB || 0),
+          workingSetMiB: Math.max(peak?.workingSetMiB || 0, current.workingSetMiB || 0),
+        };
+      } finally { samplePending = false; }
+    };
+    const sampler = setInterval(() => { void sample(); }, 100);
+    const started = Date.now();
+    safeLog('log', `Starting large source quote stage: ${label}`);
+    let value;
+    try {
+      const stageScript = `(() => {
+        console.log(${JSON.stringify(`MV_SOURCE_QUOTE_STAGE:${label}`)});
+        const probe = window.__largeSourceQuoteProbe;
+        const action = probe ? { label: ${JSON.stringify(label)}, started: performance.now() } : null;
+        if (probe) probe.action = action;
+        let result;
+        try { result = (${script}); }
+        finally {
+          if (action) action.finished = performance.now();
+          if (probe) probe.action = null;
+        }
+        return { value: result, phases: action ? {
+          totalMs: action.finished - action.started,
+          preExecCommandMs: action.execEntry === undefined ? null : action.execEntry - action.started,
+          execCommandMs: action.execEntry === undefined || action.execExit === undefined ? null : action.execExit - action.execEntry,
+          inputHandlerMs: action.inputCapture === undefined || action.inputBubble === undefined ? null : action.inputBubble - action.inputCapture,
+          postExecCommandMs: action.execExit === undefined ? null : action.finished - action.execExit,
+          execCommand: action.execCommand || null, execTextLength: action.execTextLength ?? null,
+          inputCount: action.inputCount || 0, inputType: action.inputType || null, inputEvents: action.inputEvents || [],
+          beforeInputEvents: action.beforeInputEvents || [],
+        } : null };
+      })()`;
+      value = await evaluate(window, stageScript);
+    } finally {
+      clearInterval(sampler);
+      await sample();
+      const after = await snapshot();
+      stageMetrics[label] = { elapsedMs: Date.now() - started, phases: value?.phases || null, before, peak, after };
+      safeLog('log', `Large source quote stage result: ${JSON.stringify({
+        label, elapsedMs: Date.now() - started, renderer: value?.value, phases: value?.phases, before, peak, after })}`);
+    }
+    await wait(70);
+    const heartbeat = await evaluate(window, `(() => {
+      const probe = window.__largeSourceQuoteHeartbeat;
+      if (!probe) return null;
+      const result = { count: probe.count, maxDelayMs: Math.round(probe.maxDelayMs) };
+      probe.count = 0; probe.maxDelayMs = 0; probe.last = performance.now();
+      return result;
+    })()`);
+    if (stageMetrics[label]) stageMetrics[label].heartbeat = heartbeat;
+    safeLog('log', `Large source quote stage heartbeat: ${JSON.stringify({ label, ...heartbeat })}`);
+    return value?.value;
+  }
+
+  function assertBulkStage(label) {
+    const measurement = stageMetrics[label];
+    assert.ok(measurement, `Missing source bulk edit metrics for ${label}`);
+    assert.ok(measurement.elapsedMs < 1000,
+      `${label} took ${measurement.elapsedMs} ms; expected a responsive bounded replacement`);
+    assert.equal(measurement.phases?.inputCount, 1,
+      `${label} must dispatch exactly one source input event; got ${measurement.phases?.inputCount}`);
+    assert.equal(measurement.phases?.execCommand, null,
+      `${label} must not use the per-character native execCommand replacement path`);
+    assert.ok((measurement.heartbeat?.maxDelayMs || 0) < 1000,
+      `${label} blocked the renderer for ${measurement.heartbeat?.maxDelayMs} ms`);
+  }
+
+  await runStage('setup', `(() => {
+    const reader = window.markdownVisionReader, toggle = document.querySelector('#editorToggle');
+    if (document.body.classList.contains('is-editing')) toggle.click();
+    const plain = Array.from({ length: 6000 }, (_, index) => 'row-' + String(index).padStart(5, '0') + '-wide').join('\\n');
+    const preBulk = plain + '\\nPRE-BULK';
+    const quoted = preBulk.split('\\n').map((line) => '> ' + line).join('\\n');
+    const underlined = quoted.split('\\n').map((line) => '<ins>' + line + '</ins>').join('\\n');
+    const bold = plain.split('\\n').map((line) => '**' + line + '**').join('\\n');
+    const codeMarker = String.fromCharCode(96);
+    const code = plain.split('\\n').map((line) => codeMarker + line + codeMarker).join('\\n');
+    reader.showDocument(plain, 'large-source-quote.md'); toggle.click();
+    document.querySelector('.editor-views [data-view="source"]').click();
+    const source = document.querySelector('#markdownSource');
+    window.__largeSourceQuotePlain = plain;
+    window.__largeSourceQuotePreBulk = preBulk;
+    window.__largeSourceQuoteExpected = quoted;
+    window.__largeSourceUnderlineExpected = underlined;
+    window.__largeSourceBoldExpected = bold;
+    window.__largeSourceCodeExpected = code;
+    window.__largeSourceQuoteProbe = { action: null };
+    window.__originalStringSplit = String.prototype.split;
+    window.__fullBlockSplitCalls = 0;
+    window.__fullBlockSplitFirst = null;
+    const bulkFormatStages = new Set(['quote wrap', 'underline wrap', 'bold wrap', 'inline code bulk wrap',
+      'bold unwrap', 'inline code wrap', 'inline code unwrap']);
+    String.prototype.split = function(separator, ...args) {
+      const value = String(this);
+      const stage = window.__largeSourceQuoteProbe?.action?.label || null;
+      if (separator === '\\n' && value.length > 65536 && value.startsWith('row-00000') && bulkFormatStages.has(stage)) {
+        window.__fullBlockSplitCalls += 1;
+        if (!window.__fullBlockSplitFirst) window.__fullBlockSplitFirst = {
+          stage,
+          stack: new Error().stack || ''
+        };
+      }
+      return window.__originalStringSplit.call(this, separator, ...args);
+    };
+    window.__originalDocumentExecCommand = document.execCommand;
+    document.execCommand = function(...args) {
+      const action = window.__largeSourceQuoteProbe?.action;
+      if (action) {
+        action.execEntry = performance.now();
+        action.execCommand = String(args[0] || '');
+        action.execTextLength = String(args[2] || '').length;
+      }
+      try { return window.__originalDocumentExecCommand.apply(this, args); }
+      finally { if (action) action.execExit = performance.now(); }
+    };
+    window.__largeSourceQuoteInputCapture = (event) => {
+      const action = window.__largeSourceQuoteProbe?.action;
+      if (!action) return;
+      action.inputCapture ??= performance.now();
+      action.inputType = event.inputType || event.type;
+      action.inputCount = (action.inputCount || 0) + 1;
+      (action.inputEvents ||= []).push({ type: event.inputType || event.type, data: event.data,
+        length: document.querySelector('#markdownSource')?.value.length,
+        start: document.querySelector('#markdownSource')?.selectionStart,
+        end: document.querySelector('#markdownSource')?.selectionEnd });
+    };
+    window.__largeSourceQuoteBeforeInputCapture = (event) => {
+      const action = window.__largeSourceQuoteProbe?.action;
+      if (!action) return;
+      (action.beforeInputEvents ||= []).push({ type: event.inputType, data: event.data,
+        length: source.value.length, start: source.selectionStart, end: source.selectionEnd });
+    };
+    window.__largeSourceQuoteInputBubble = (event) => {
+      const action = window.__largeSourceQuoteProbe?.action;
+      if (action) action.inputBubble = performance.now();
+    };
+    source.addEventListener('input', window.__largeSourceQuoteInputCapture, true);
+    source.addEventListener('input', window.__largeSourceQuoteInputBubble);
+    source.addEventListener('beforeinput', window.__largeSourceQuoteBeforeInputCapture, true);
+    const heartbeat = { count: 0, maxDelayMs: 0, last: performance.now(), timer: null };
+    heartbeat.timer = setInterval(() => {
+      const now = performance.now();
+      heartbeat.maxDelayMs = Math.max(heartbeat.maxDelayMs, now - heartbeat.last - 50);
+      heartbeat.last = now;
+      heartbeat.count += 1;
+    }, 50);
+    window.__largeSourceQuoteHeartbeat = heartbeat;
+    return { chars: source.value.length };
+  })()`);
+
+  const nativeTypeBeforeBulk = await runStage('insertText transaction before bulk quote', `(() => {
+    const source = document.querySelector('#markdownSource');
+    const start = source.value.length, data = '\\nPRE-BULK';
+    source.focus(); source.setSelectionRange(start, start);
+    source.dispatchEvent(new InputEvent('beforeinput', {
+      inputType: 'insertText', data, bubbles: true, cancelable: true }));
+    source.setRangeText(data, start, start, 'end');
+    source.dispatchEvent(new InputEvent('input', { inputType: 'insertText', data, bubbles: true }));
+    return source.value === window.__largeSourceQuotePreBulk;
+  })()`);
+  assert.equal(nativeTypeBeforeBulk, true, 'native typing creates the pre-bulk state B');
+  const quoteWrapped = await runStage('quote wrap', `(() => {
+    const source = document.querySelector('#markdownSource');
+    source.focus(); source.setSelectionRange(0, source.value.length);
+    document.querySelector('[data-command="quote"]').click();
+    return source.value === window.__largeSourceQuoteExpected;
+  })()`);
+  if (process.env.MV_LARGE_SOURCE_QUOTE_ONLY !== '1') {
+    // The full suite retains its broad formatting checks. Focused mode below
+    // verifies input latency and history without spending minutes on the old
+    // per-character command path.
+  }
+  const cleanupSourceQuote = () => runStage('cleanup', `(() => {
+    const source = document.querySelector('#markdownSource');
+    const splitCalls = window.__fullBlockSplitCalls;
+    const splitFirst = window.__fullBlockSplitFirst;
+    const matchAllCalls = window.__fullInlineMatchAllCalls || 0;
+    String.prototype.split = window.__originalStringSplit;
+    if (window.__originalStringMatchAll) String.prototype.matchAll = window.__originalStringMatchAll;
+    document.execCommand = window.__originalDocumentExecCommand;
+    source.removeEventListener('input', window.__largeSourceQuoteInputCapture, true);
+    source.removeEventListener('input', window.__largeSourceQuoteInputBubble);
+    source.removeEventListener('beforeinput', window.__largeSourceQuoteBeforeInputCapture, true);
+    delete window.__originalStringSplit; delete window.__originalStringMatchAll;
+    delete window.__originalDocumentExecCommand;
+    delete window.__largeSourceQuoteInputCapture; delete window.__largeSourceQuoteInputBubble;
+    delete window.__largeSourceQuoteBeforeInputCapture;
+    delete window.__largeSourceQuotePlain; delete window.__fullBlockSplitCalls;
+    delete window.__largeSourceQuotePreBulk;
+    delete window.__fullBlockSplitFirst; delete window.__fullInlineMatchAllCalls;
+    delete window.__largeSourceQuoteExpected; delete window.__largeSourceUnderlineExpected;
+    delete window.__largeSourceBoldExpected; delete window.__largeSourceCodeExpected;
+    const reader = window.markdownVisionReader, toggle = document.querySelector('#editorToggle');
+    reader.showDocument('restored', 'large-source-quote.md');
+    document.querySelector('.editor-views [data-view="visual"]').click();
+    toggle.click();
+    const heartbeat = window.__largeSourceQuoteHeartbeat;
+    if (heartbeat?.timer) clearInterval(heartbeat.timer);
+    delete window.__largeSourceQuoteHeartbeat; delete window.__largeSourceQuoteProbe;
+    return { splitCalls, splitFirst, matchAllCalls };
+  })()`);
+  const toolbarUndo = await runStage('toolbar undo bulk quote', `(() => {
+    const source = document.querySelector('#markdownSource');
+    document.querySelector('[data-command="undo"]').click();
+    return source.value === window.__largeSourceQuotePreBulk;
+  })()`);
+  const toolbarRedo = await runStage('toolbar redo bulk quote', `(() => {
+    const source = document.querySelector('#markdownSource');
+    document.querySelector('[data-command="redo"]').click();
+    return source.value === window.__largeSourceQuoteExpected;
+  })()`);
+  assertBulkStage('quote wrap');
+  assertBulkStage('toolbar undo bulk quote');
+  assertBulkStage('toolbar redo bulk quote');
+  const typingAfterBulk = await runStage('ordinary typing after bulk quote', `(() => {
+    const source = document.querySelector('#markdownSource');
+    const start = source.value.length, data = ' tail';
+    source.focus(); source.setSelectionRange(start, start);
+    source.dispatchEvent(new InputEvent('beforeinput', {
+      inputType: 'insertText', data, bubbles: true, cancelable: true }));
+    source.setRangeText(data, start, start, 'end');
+    source.dispatchEvent(new InputEvent('input', { inputType: 'insertText', data, bubbles: true }));
+    return { value: source.value === window.__largeSourceQuoteExpected + ' tail' };
+  })()`);
+  const typingUndo = await runStage('custom undo later typing', `(() => {
+    const source = document.querySelector('#markdownSource');
+    const before = new InputEvent('beforeinput', { inputType: 'historyUndo', bubbles: true, cancelable: true });
+    source.dispatchEvent(before);
+    return { prevented: before.defaultPrevented,
+      restoredBulk: source.value === window.__largeSourceQuoteExpected,
+      length: source.value.length, tail: source.value.slice(-40), active: document.activeElement?.id };
+  })()`);
+  const keyboardBulkUndo = await runStage('beforeinput undo bulk quote', `(() => {
+    const source = document.querySelector('#markdownSource');
+    const before = new InputEvent('beforeinput', { inputType: 'historyUndo', bubbles: true, cancelable: true });
+    source.dispatchEvent(before);
+    return { prevented: before.defaultPrevented, restored: source.value === window.__largeSourceQuotePreBulk,
+      length: source.value.length, tail: source.value.slice(-40) };
+  })()`);
+  const nativeUndoBeforeBulk = await runStage('custom undo pre-bulk typing', `(() => {
+    const source = document.querySelector('#markdownSource');
+    const before = new InputEvent('beforeinput', { inputType: 'historyUndo', bubbles: true, cancelable: true });
+    source.dispatchEvent(before);
+    return { prevented: before.defaultPrevented,
+      restoredOriginal: source.value === window.__largeSourceQuotePlain,
+      length: source.value.length, tail: source.value.slice(-40) };
+  })()`);
+  const nativeRedoBeforeBulk = await runStage('custom redo pre-bulk typing', `(() => {
+      const source = document.querySelector('#markdownSource');
+      const before = new InputEvent('beforeinput', { inputType: 'historyRedo', bubbles: true, cancelable: true });
+      source.dispatchEvent(before);
+      return { prevented: before.defaultPrevented,
+        restoredPreBulk: source.value === window.__largeSourceQuotePreBulk };
+    })()`);
+  const keyboardBulkRedo = await runStage('beforeinput redo bulk quote', `(() => {
+    const source = document.querySelector('#markdownSource');
+    const before = new InputEvent('beforeinput', { inputType: 'historyRedo', bubbles: true, cancelable: true });
+    source.dispatchEvent(before);
+    return { prevented: before.defaultPrevented,
+      restored: source.value === window.__largeSourceQuoteExpected };
+  })()`);
+  const typingRedo = await runStage('custom redo later typing', `(() => {
+    const source = document.querySelector('#markdownSource');
+    const before = new InputEvent('beforeinput', { inputType: 'historyRedo', bubbles: true, cancelable: true });
+    source.dispatchEvent(before);
+    return { prevented: before.defaultPrevented,
+      restoredLaterTyping: source.value === window.__largeSourceQuoteExpected + ' tail' };
+  })()`);
+  assert.equal(toolbarUndo, true, 'toolbar Undo restores the text before a bulk quote');
+  assert.equal(toolbarRedo, true, 'toolbar Redo reapplies a bulk quote');
+  assert.equal(typingAfterBulk.value, true, 'ordinary typing after a bulk edit updates the source');
+  assert.equal(typingUndo.prevented, true, 'custom history handles undo of later ordinary typing');
+  assert.equal(typingUndo.restoredBulk, true, 'undo order returns D to the bulk-formatted state C');
+  assert.equal(keyboardBulkUndo.prevented, true, 'custom history handles the bulk undo step');
+  assert.equal(keyboardBulkUndo.restored, true, 'bulk undo returns C to the pre-bulk state B');
+  assert.equal(nativeUndoBeforeBulk.prevented, true, 'custom history handles typing undo before the bulk edit');
+  assert.equal(nativeUndoBeforeBulk.restoredOriginal, true, 'undo order reaches original state A');
+  assert.equal(nativeRedoBeforeBulk.prevented, true, 'custom history handles redo of pre-bulk typing');
+  assert.equal(nativeRedoBeforeBulk.restoredPreBulk, true, 'redo order restores pre-bulk state B');
+  assert.equal(keyboardBulkRedo.prevented, true, 'custom history handles redo of the bulk quote');
+  assert.equal(keyboardBulkRedo.restored, true, 'redo order restores bulk-formatted state C');
+  assert.equal(typingRedo.prevented, true, 'custom history handles redo of later ordinary typing');
+  assert.equal(typingRedo.restoredLaterTyping, true, 'redo order restores final state D exactly');
+  for (const label of ['custom undo later typing', 'beforeinput undo bulk quote', 'custom undo pre-bulk typing',
+    'custom redo pre-bulk typing', 'beforeinput redo bulk quote', 'custom redo later typing']) assertBulkStage(label);
+
+  const execCommandTypingDiagnostic = await runStage('legacy multiline execCommand diagnostic', `(() => {
+    const source = document.querySelector('#markdownSource');
+    source.focus(); source.setSelectionRange(source.value.length, source.value.length);
+    document.execCommand('insertText', false, '\\nDIAGNOSTIC');
+    const action = window.__largeSourceQuoteProbe.action;
+    return { changed: source.value.endsWith('\\nDIAGNOSTIC'), beforeInputEvents: action.beforeInputEvents || [],
+      inputEvents: action.inputEvents || [], inputCount: action.inputCount || 0 };
+  })()`);
+  const resetAfterExecCommandDiagnostic = await runStage('reset source after legacy execCommand diagnostic', `(() => {
+    window.markdownVisionReader.showDocument(window.__largeSourceQuoteExpected, 'large-source-quote.md');
+    document.querySelector('.editor-views [data-view="source"]').click();
+    return document.querySelector('#markdownSource').value === window.__largeSourceQuoteExpected;
+  })()`);
+  assert.equal(execCommandTypingDiagnostic.changed, true);
+  assert.ok(execCommandTypingDiagnostic.inputCount >= 1,
+    'the legacy multiline execCommand diagnostic records its browser-generated input events');
+  assert.equal(resetAfterExecCommandDiagnostic, true,
+    'the legacy execCommand diagnostic is isolated from the remaining formatter tests');
+
+  const underlineFormatted = await runStage('underline wrap', `(() => {
+    const source = document.querySelector('#markdownSource');
+    source.setSelectionRange(0, source.value.length);
+    document.querySelector('[data-command="underline"]').click();
+    return { matches: source.value === window.__largeSourceUnderlineExpected,
+      text: source.value.slice(0, 80), tail: source.value.slice(-80), length: source.value.length };
+  })()`);
+  const underlineUndo = await runStage('toolbar undo bulk underline', `(() => {
+    const source = document.querySelector('#markdownSource');
+    document.querySelector('[data-command="undo"]').click();
+    return { matches: source.value === window.__largeSourceQuoteExpected,
+      text: source.value.slice(0, 80), tail: source.value.slice(-80), length: source.value.length };
+  })()`);
+  const underlineRedo = await runStage('toolbar redo bulk underline', `(() => {
+    const source = document.querySelector('#markdownSource');
+    document.querySelector('[data-command="redo"]').click();
+    return { matches: source.value === window.__largeSourceUnderlineExpected,
+      text: source.value.slice(0, 80), tail: source.value.slice(-80), length: source.value.length };
+  })()`);
+  assertBulkStage('underline wrap');
+  assertBulkStage('toolbar undo bulk underline');
+  assertBulkStage('toolbar redo bulk underline');
+  assert.ok(underlineFormatted.text.startsWith('<ins>'),
+    `bulk underline transforms the full selection: ${JSON.stringify(underlineFormatted)}`);
+  assert.equal(underlineFormatted.matches, true,
+    `bulk underline output exactly matches the full expected source: ${JSON.stringify(underlineFormatted)}`);
+  assert.equal(underlineUndo.matches, true,
+  `toolbar Undo restores the state before bulk underline: ${JSON.stringify(underlineUndo)}`);
+  assert.equal(underlineRedo.matches, true,
+    `toolbar Redo reapplies bulk underline: ${JSON.stringify(underlineRedo)}`);
+
+  const resetForBold = await runStage('reset source for bulk bold', `(() => {
+    const reader = window.markdownVisionReader;
+    reader.showDocument(window.__largeSourceQuotePlain, 'large-source-quote.md');
+    document.querySelector('.editor-views [data-view="source"]').click();
+    return document.querySelector('#markdownSource').value === window.__largeSourceQuotePlain;
+  })()`);
+  assert.equal(resetForBold, true);
+  const boldFormatted = await runStage('bold wrap', `(() => {
+    const source = document.querySelector('#markdownSource');
+    source.setSelectionRange(0, source.value.length);
+    document.querySelector('[data-command="bold"]').click();
+    return source.value === window.__largeSourceBoldExpected;
+  })()`);
+  const boldUndo = await runStage('toolbar undo bulk bold', `(() => {
+    const source = document.querySelector('#markdownSource');
+    document.querySelector('[data-command="undo"]').click();
+    return source.value === window.__largeSourceQuotePlain;
+  })()`);
+  const boldRedo = await runStage('toolbar redo bulk bold', `(() => {
+    const source = document.querySelector('#markdownSource');
+    document.querySelector('[data-command="redo"]').click();
+    return source.value === window.__largeSourceBoldExpected;
+  })()`);
+  for (const label of ['bold wrap', 'toolbar undo bulk bold', 'toolbar redo bulk bold']) assertBulkStage(label);
+  assert.equal(boldFormatted, true, 'bulk bold formatting matches the complete expected source');
+  assert.equal(boldUndo, true, 'toolbar Undo restores the source before bulk bold');
+  assert.equal(boldRedo, true, 'toolbar Redo reapplies bulk bold exactly');
+
+  const resetForCode = await runStage('reset source for bulk code', `(() => {
+    const reader = window.markdownVisionReader;
+    reader.showDocument(window.__largeSourceQuotePlain, 'large-source-quote.md');
+    document.querySelector('.editor-views [data-view="source"]').click();
+    return document.querySelector('#markdownSource').value === window.__largeSourceQuotePlain;
+  })()`);
+  assert.equal(resetForCode, true);
+  const codeBulkFormatted = await runStage('inline code bulk wrap', `(() => {
+    const source = document.querySelector('#markdownSource');
+    source.setSelectionRange(0, source.value.length);
+    document.querySelector('[data-command="code"]').click();
+    return source.value === window.__largeSourceCodeExpected;
+  })()`);
+  const codeBulkUndo = await runStage('toolbar undo bulk code', `(() => {
+    const source = document.querySelector('#markdownSource');
+    document.querySelector('[data-command="undo"]').click();
+    return source.value === window.__largeSourceQuotePlain;
+  })()`);
+  const codeBulkRedo = await runStage('toolbar redo bulk code', `(() => {
+    const source = document.querySelector('#markdownSource');
+    document.querySelector('[data-command="redo"]').click();
+    return source.value === window.__largeSourceCodeExpected;
+  })()`);
+  for (const label of ['inline code bulk wrap', 'toolbar undo bulk code', 'toolbar redo bulk code']) assertBulkStage(label);
+  assert.equal(codeBulkFormatted, true, 'bulk inline code formatting matches the complete expected source');
+  assert.equal(codeBulkUndo, true, 'toolbar Undo restores the source before bulk inline code');
+  assert.equal(codeBulkRedo, true, 'toolbar Redo reapplies bulk inline code exactly');
+
+  const resetForHistoryInput = await runStage('reset source for typing history checks', `(() => {
+    const reader = window.markdownVisionReader;
+    reader.showDocument(window.__largeSourceQuotePlain, 'large-source-quote.md');
+    document.querySelector('.editor-views [data-view="source"]').click();
+    return document.querySelector('#markdownSource').value === window.__largeSourceQuotePlain;
+  })()`);
+  assert.equal(resetForHistoryInput, true);
+  const coalescedTyping = await runStage('coalesced ordinary typing', `(() => {
+    const source = document.querySelector('#markdownSource');
+    source.focus(); source.setSelectionRange(source.value.length, source.value.length);
+    for (const character of ['a', 'b', 'c']) {
+      const start = source.selectionStart;
+      source.dispatchEvent(new InputEvent('beforeinput', {
+        inputType: 'insertText', data: character, bubbles: true, cancelable: true }));
+      source.setRangeText(character, start, start, 'end');
+      source.dispatchEvent(new InputEvent('input', { inputType: 'insertText', data: character, bubbles: true }));
+    }
+    return source.value === window.__largeSourceQuotePlain + 'abc';
+  })()`);
+  const coalescedTypingUndo = await runStage('undo coalesced ordinary typing', `(() => {
+    const source = document.querySelector('#markdownSource');
+    const before = new InputEvent('beforeinput', { inputType: 'historyUndo', bubbles: true, cancelable: true });
+    source.dispatchEvent(before);
+    return { prevented: before.defaultPrevented, restored: source.value === window.__largeSourceQuotePlain };
+  })()`);
+  const coalescedTypingRedo = await runStage('redo coalesced ordinary typing', `(() => {
+    const source = document.querySelector('#markdownSource');
+    const before = new InputEvent('beforeinput', { inputType: 'historyRedo', bubbles: true, cancelable: true });
+    source.dispatchEvent(before);
+    return { prevented: before.defaultPrevented, restored: source.value === window.__largeSourceQuotePlain + 'abc' };
+  })()`);
+  assert.equal(coalescedTyping, true, 'three ordinary character inputs create the expected full source');
+  assert.equal(stageMetrics['coalesced ordinary typing'].phases?.inputCount, 3,
+    'coalescing fixture observes each ordinary input event');
+  assert.deepEqual(coalescedTypingUndo, { prevented: true, restored: true },
+    'one custom undo coalesces adjacent ordinary typing into a single transaction');
+  assert.deepEqual(coalescedTypingRedo, { prevented: true, restored: true },
+    'one custom redo restores the coalesced typing transaction');
+
+  const resetForPaste = await runStage('reset source for paste history checks', `(() => {
+    const reader = window.markdownVisionReader;
+    reader.showDocument(window.__largeSourceQuotePlain, 'large-source-quote.md');
+    document.querySelector('.editor-views [data-view="source"]').click();
+    return document.querySelector('#markdownSource').value === window.__largeSourceQuotePlain;
+  })()`);
+  assert.equal(resetForPaste, true);
+  const pasteEdit = await runStage('paste insertion', `(() => {
+    const source = document.querySelector('#markdownSource'), text = 'PASTED';
+    const start = source.value.length;
+    source.focus(); source.setSelectionRange(start, start);
+    source.dispatchEvent(new InputEvent('beforeinput', {
+      inputType: 'insertFromPaste', data: text, bubbles: true, cancelable: true }));
+    source.setRangeText(text, start, start, 'end');
+    source.dispatchEvent(new InputEvent('input', { inputType: 'insertFromPaste', data: text, bubbles: true }));
+    return source.value === window.__largeSourceQuotePlain + text;
+  })()`);
+  const pasteUndo = await runStage('undo paste insertion', `(() => {
+    const source = document.querySelector('#markdownSource');
+    const before = new InputEvent('beforeinput', { inputType: 'historyUndo', bubbles: true, cancelable: true });
+    source.dispatchEvent(before);
+    return { prevented: before.defaultPrevented, restored: source.value === window.__largeSourceQuotePlain };
+  })()`);
+  const pasteRedo = await runStage('redo paste insertion', `(() => {
+    const source = document.querySelector('#markdownSource');
+    const before = new InputEvent('beforeinput', { inputType: 'historyRedo', bubbles: true, cancelable: true });
+    source.dispatchEvent(before);
+    return { prevented: before.defaultPrevented, restored: source.value === window.__largeSourceQuotePlain + 'PASTED' };
+  })()`);
+  assert.equal(pasteEdit, true, 'paste input is captured as one exact range edit');
+  assert.equal(stageMetrics['paste insertion'].phases?.inputCount, 1);
+  assert.deepEqual(pasteUndo, { prevented: true, restored: true }, 'custom undo restores the exact source before paste');
+  assert.deepEqual(pasteRedo, { prevented: true, restored: true }, 'custom redo restores the pasted text');
+
+  const resetForComposition = await runStage('reset source for composition history checks', `(() => {
+    const reader = window.markdownVisionReader;
+    reader.showDocument(window.__largeSourceQuotePlain, 'large-source-quote.md');
+    document.querySelector('.editor-views [data-view="source"]').click();
+    return document.querySelector('#markdownSource').value === window.__largeSourceQuotePlain;
+  })()`);
+  assert.equal(resetForComposition, true);
+  const compositionEdit = await runStage('composition text updates', `(() => {
+    const source = document.querySelector('#markdownSource'), start = source.value.length;
+    source.focus(); source.setSelectionRange(start, start);
+    source.dispatchEvent(new CompositionEvent('compositionstart', { bubbles: true }));
+    source.dispatchEvent(new InputEvent('beforeinput', {
+      inputType: 'insertCompositionText', data: 'n', bubbles: true, cancelable: true }));
+    source.setRangeText('n', start, start, 'end');
+    source.dispatchEvent(new InputEvent('input', { inputType: 'insertCompositionText', data: 'n', bubbles: true }));
+    source.setSelectionRange(start, start + 1);
+    source.dispatchEvent(new InputEvent('beforeinput', {
+      inputType: 'insertCompositionText', data: 'ñ', bubbles: true, cancelable: true }));
+    source.setRangeText('ñ', start, start + 1, 'end');
+    source.dispatchEvent(new InputEvent('input', { inputType: 'insertCompositionText', data: 'ñ', bubbles: true }));
+    source.dispatchEvent(new CompositionEvent('compositionend', { bubbles: true, data: 'ñ' }));
+    return source.value === window.__largeSourceQuotePlain + 'ñ';
+  })()`);
+  const compositionUndo = await runStage('undo composition update sequence', `(() => {
+    const source = document.querySelector('#markdownSource');
+    const before = new InputEvent('beforeinput', { inputType: 'historyUndo', bubbles: true, cancelable: true });
+    source.dispatchEvent(before);
+    return { prevented: before.defaultPrevented, restored: source.value === window.__largeSourceQuotePlain };
+  })()`);
+  const compositionRedo = await runStage('redo composition update sequence', `(() => {
+    const source = document.querySelector('#markdownSource');
+    const before = new InputEvent('beforeinput', { inputType: 'historyRedo', bubbles: true, cancelable: true });
+    source.dispatchEvent(before);
+    return { prevented: before.defaultPrevented, restored: source.value === window.__largeSourceQuotePlain + 'ñ' };
+  })()`);
+  assert.equal(compositionEdit, true, 'composition updates replace the composing text without losing the final character');
+  assert.equal(stageMetrics['composition text updates'].phases?.inputCount, 2);
+  assert.deepEqual(compositionUndo, { prevented: true, restored: true },
+    'composition updates coalesce into one undo transaction');
+  assert.deepEqual(compositionRedo, { prevented: true, restored: true },
+    'redo restores the completed composition text');
+
+  if (process.env.MV_LARGE_SOURCE_QUOTE_ONLY === '1') {
+    const cleanup = await cleanupSourceQuote();
+    assert.equal(cleanup.splitCalls, 0, 'bulk source formatting does not split the full source into line arrays');
+    const nativeRangeSetup = await runStage('direct setRangeText prepare', `(() => {
+      const original = 'a\\n'.repeat(50000), replacement = 'b\\n'.repeat(50000);
+      const area = document.createElement('textarea');
+      area.style.cssText = 'position:fixed;left:-10000px;top:0;width:200px;height:30px';
+      document.body.append(area); area.value = original; area.focus();
+      area.setSelectionRange(0, original.length);
+      window.__directRangeUndoProbe = { area, original, replacement };
+      return { originalChars: original.length, replacementChars: replacement.length };
+    })()`);
+    const nativeRangeApply = await runStage('direct setRangeText apply/readback', `(() => {
+      const { area, original, replacement } = window.__directRangeUndoProbe;
+      area.setRangeText(replacement, 0, original.length, 'end');
+      area.dispatchEvent(new InputEvent('input', { inputType: 'insertText', data: null, bubbles: true }));
+      return { afterRange: area.value === replacement, chars: area.value.length };
+    })()`);
+    const nativeRangeUndo = await runStage('native undo after setRangeText', `(() => {
+      const { area, original } = window.__directRangeUndoProbe;
+      const undoResult = document.execCommand('undo');
+      return { undoResult, nativeUndoRestoredOriginal: area.value === original };
+    })()`);
+    const nativeRangeRedo = await runStage('native redo after setRangeText', `(() => {
+      const { area, replacement } = window.__directRangeUndoProbe;
+      const redoResult = document.execCommand('redo');
+      return { redoResult, nativeRedoRestoredReplacement: area.value === replacement };
+    })()`);
+    const nativeRangeCleanup = await runStage('cleanup direct range probe', `(() => {
+      window.__directRangeUndoProbe.area.remove();
+      delete window.__directRangeUndoProbe;
+      return true;
+    })()`);
+    const nativeRangeHistory = { ...nativeRangeSetup, ...nativeRangeApply, ...nativeRangeUndo, ...nativeRangeRedo };
+    assert.equal(nativeRangeApply.afterRange, true);
+    assert.equal(nativeRangeUndo.nativeUndoRestoredOriginal, false,
+      'setRangeText does not create a native undo entry; custom bulk history is required');
+    assert.equal(nativeRangeRedo.nativeRedoRestoredReplacement, true,
+      'without a native range undo entry, native redo leaves the direct replacement intact');
+    assert.equal(nativeRangeCleanup, true);
+    return { nativeTypeBeforeBulk, quoteWrapped, toolbarUndo, toolbarRedo, typingAfterBulk, typingUndo,
+      keyboardBulkUndo, nativeUndoBeforeBulk, nativeRedoBeforeBulk, keyboardBulkRedo, typingRedo,
+      underlineFormatted, underlineUndo, underlineRedo,
+      boldFormatted, boldUndo, boldRedo, codeBulkFormatted, codeBulkUndo, codeBulkRedo,
+      coalescedTyping, coalescedTypingUndo, coalescedTypingRedo, pasteEdit, pasteUndo, pasteRedo,
+      compositionEdit, compositionUndo, compositionRedo, nativeRangeHistory };
+  }
+
+  const resetForInline = await runStage('reset source for inline-formatting checks', `(() => {
+    const reader = window.markdownVisionReader;
+    reader.showDocument(window.__largeSourceQuotePlain, 'large-source-quote.md');
+    document.querySelector('.editor-views [data-view="source"]').click();
+    return document.querySelector('#markdownSource').value === window.__largeSourceQuotePlain;
+  })()`);
+  assert.equal(resetForInline, true, 'source inline-formatting checks start from the unformatted fixture');
+
+  await runStage('inline instrumentation setup', `(() => {
+    window.__originalStringMatchAll = String.prototype.matchAll;
+    window.__fullInlineMatchAllCalls = 0;
+    String.prototype.matchAll = function(...args) {
+      const value = String(this);
+      const stack = new Error().stack || '';
+      if (value.length > 65536
+          && (value.startsWith('row-00000') || value.startsWith('**row-00000-wide**')
+            || (value.charCodeAt(0) === 96 && value.startsWith('row-00000', 1)))
+          && stack.split('\\n')[2]?.includes('at sourceInlineToggle ')) {
+        window.__fullInlineMatchAllCalls += 1;
+      }
+      return window.__originalStringMatchAll.apply(this, args);
+    };
+    return true;
+  })()`);
+  const inlineFormatted = await runStage('bold wrap', `(() => {
+    const source = document.querySelector('#markdownSource');
+    source.setSelectionRange(0, source.value.length);
+    document.querySelector('[data-command="bold"]').click();
+    return source.value.startsWith('**row-00000-wide**\\n**row-00001-wide**')
+      && source.value.endsWith('**row-05999-wide**');
+  })()`);
+  const inlineRoundTrip = await runStage('bold unwrap', `(() => {
+    const source = document.querySelector('#markdownSource');
+    source.setSelectionRange(0, source.value.length);
+    document.querySelector('[data-command="bold"]').click();
+    return source.value === window.__largeSourceQuotePlain;
+  })()`);
+  const codeMarker = String.fromCharCode(96);
+  const codeFormatted = await runStage('inline code wrap', `(() => {
+    const source = document.querySelector('#markdownSource'), marker = String.fromCharCode(96);
+    source.setSelectionRange(0, source.value.length);
+    document.querySelector('[data-command="code"]').click();
+    return source.value.startsWith(marker + 'row-00000-wide' + marker + '\\n'
+      + marker + 'row-00001-wide' + marker) && source.value.endsWith(marker + 'row-05999-wide' + marker);
+  })()`);
+  const codeRoundTrip = await runStage('inline code unwrap', `(() => {
+    const source = document.querySelector('#markdownSource');
+    source.setSelectionRange(0, source.value.length);
+    document.querySelector('[data-command="code"]').click();
+    return source.value === window.__largeSourceQuotePlain;
+  })()`);
+  const cleanup = await cleanupSourceQuote();
+
+  const result = { nativeTypeBeforeBulk, quoteWrapped, toolbarUndo, toolbarRedo, typingAfterBulk,
+    keyboardBulkUndo: { prevented: keyboardBulkUndo.prevented, restored: keyboardBulkUndo.restored },
+    typingUndo: { prevented: typingUndo.prevented, restoredBulk: typingUndo.restoredBulk },
+    nativeUndoBeforeBulk: { prevented: nativeUndoBeforeBulk.prevented, restoredOriginal: nativeUndoBeforeBulk.restoredOriginal },
+    nativeRedoBeforeBulk: { prevented: nativeRedoBeforeBulk.prevented, restoredPreBulk: nativeRedoBeforeBulk.restoredPreBulk },
+    keyboardBulkRedo, typingRedo,
+    underlineFormatted: underlineFormatted.matches, underlineUndo: underlineUndo.matches,
+    underlineRedo: underlineRedo.matches,
+    inlineFormatted, inlineRoundTrip, codeFormatted, codeRoundTrip,
+    coalescedTyping, coalescedTypingUndo, coalescedTypingRedo, pasteEdit, pasteUndo, pasteRedo,
+    compositionEdit, compositionUndo, compositionRedo,
+    splitCalls: cleanup.splitCalls, splitFirst: cleanup.splitFirst, matchAllCalls: cleanup.matchAllCalls, formattingError: null };
+  assert.deepEqual(result,
+    { nativeTypeBeforeBulk: true, quoteWrapped: true, toolbarUndo: true, toolbarRedo: true,
+      typingAfterBulk: { value: true },
+      typingUndo: { prevented: true, restoredBulk: true },
+      keyboardBulkUndo: { prevented: true, restored: true },
+      nativeUndoBeforeBulk: { prevented: true, restoredOriginal: true },
+      nativeRedoBeforeBulk: { prevented: true, restoredPreBulk: true },
+      keyboardBulkRedo: { prevented: true, restored: true },
+      typingRedo: { prevented: true, restoredLaterTyping: true },
+      underlineFormatted: true, underlineUndo: true, underlineRedo: true,
+      inlineFormatted: true, inlineRoundTrip: true, codeFormatted: true, codeRoundTrip: true,
+      coalescedTyping: true, coalescedTypingUndo: { prevented: true, restored: true },
+      coalescedTypingRedo: { prevented: true, restored: true },
+      pasteEdit: true, pasteUndo: { prevented: true, restored: true }, pasteRedo: { prevented: true, restored: true },
+      compositionEdit: true, compositionUndo: { prevented: true, restored: true },
+      compositionRedo: { prevented: true, restored: true },
+      splitCalls: 0, splitFirst: null, matchAllCalls: 0, formattingError: null },
+    'source quote, HTML, bold, and inline code toggles handle many lines without line or match arrays');
   return result;
 }
 
 async function checkLocalizedInterface(window, indexFile) {
+  const originalLoadFile = window.loadFile;
+  window.loadFile = (...args) => {
+    const locale = args[1]?.query?.previewLocale || args[1]?.query?.testSystemLanguage || 'default';
+    harnessStage = `localized interface load ${locale}`;
+    safeLog('log', `Loading localized interface: ${locale}`);
+    return settleWithin(originalLoadFile.apply(window, args), harnessStage, 20000).then((value) => {
+      safeLog('log', `Loaded localized interface: ${locale}`);
+      return value;
+    });
+  };
+  harnessStage = 'localized interface initial English page';
   await window.loadFile(indexFile, { query: { previewLocale: 'en' } });
   const tableFormats = await evaluate(window, `(async () => {
     let stage = 'start';
@@ -2542,6 +3451,7 @@ async function checkLocalizedInterface(window, indexFile) {
     await window.loadFile(indexFile, { query: { previewLocale: locale } });
     window.webContents.setZoomFactor(2);
     await waitFor(window, 'Math.abs(innerWidth - 160) < 3', `${locale}: very narrow zoomed viewport`);
+    harnessStage = `localized interface narrow toolbar ${locale}`;
     const narrowToolbar = await evaluate(window, `(async () => {
       window.markdownVisionReader.showDocument('test', 'narrow.md');
       const readBar = document.querySelector('.topbar').getBoundingClientRect();
@@ -2589,11 +3499,12 @@ async function checkLocalizedInterface(window, indexFile) {
       const toolbar = document.querySelector('.toolbar');
       const header = document.querySelector('.editor-header');
       const saveActions = document.querySelector('#editorSaveActions');
-      const saveButtons = [...saveActions.querySelectorAll('button')].map(button => {
+      const visibleSaveButtons = [...saveActions.querySelectorAll('button')].filter(button => !button.hidden);
+      const saveButtons = visibleSaveButtons.map(button => {
         const rect = button.getBoundingClientRect();
         return { left: rect.left, right: rect.right, top: rect.top, bottom: rect.bottom };
       });
-      const reachableSaveButtons = [...saveActions.querySelectorAll('button')].map(button => {
+      const reachableSaveButtons = visibleSaveButtons.map(button => {
         button.scrollIntoView({ block: 'nearest', inline: 'nearest' });
         const rect = button.getBoundingClientRect();
         return { top: rect.top, bottom: rect.bottom };
@@ -2713,6 +3624,7 @@ async function checkLocalizedInterface(window, indexFile) {
     assert.equal(restartFailure.detailLanguage, '', `${locale}: system restart detail language`);
     assert.equal(restartFailure.disabled, false, `${locale}: restart can be retried`);
   }
+  window.loadFile = originalLoadFile;
 }
 
 async function run() {
@@ -2803,6 +3715,9 @@ async function run() {
   });
   window.webContents.on('console-message', (event) => {
     if (event.level >= 2) safeLog('error', `Renderer console (${event.sourceId}:${event.lineNumber}): ${event.message}`);
+    else if (event.message.startsWith('MV_LARGE_TABLE_STAGE:')
+      || event.message.startsWith('MV_SOURCE_LIST_STAGE:')
+      || event.message.startsWith('MV_SOURCE_QUOTE_STAGE:')) safeLog('log', event.message);
   });
   window.webContents.on('render-process-gone', (_event, details) => {
     safeLog('error', `Renderer process exited: ${JSON.stringify(details)}`);
@@ -2810,6 +3725,427 @@ async function run() {
   try {
     await window.loadFile(indexFile);
     await waitFor(window, 'window.markdownVisionReader && window.__desktopFixture.calls.some(([name]) => name === "getInitialDocument")', 'renderer initialization');
+    if (process.env.MV_BEFOREPRINT_FALLBACK_ONLY === '1') {
+      const result = await evaluate(window, `(() => {
+        const reader = window.markdownVisionReader;
+        reader.showDocument('# Direct print fallback marker\\n\\nSmall unprepared document body.', 'beforeprint-fallback.md');
+        const target = document.querySelector('#printDocument');
+        target.replaceChildren();
+        window.dispatchEvent(new Event('beforeprint'));
+        return { text: target.textContent, heading: target.querySelector('h1')?.textContent || '',
+          preparing: document.querySelector('#printProgress')?.hidden === false };
+      })()`);
+      assert.match(result.text, /Direct print fallback marker/,
+        'an unprepared small content document still renders through the beforeprint fallback');
+      assert.equal(result.heading, 'Direct print fallback marker');
+      safeLog('log', 'Unprepared small-document beforeprint fallback passed.');
+      return;
+    }
+    if (process.env.MV_READER_GFM_VIRTUALIZER_ONLY === '1') {
+      const source = [
+        '# Virtualized GFM state',
+        '',
+        '- [x] Completed task',
+        '',
+        '| Name | Value |',
+        '| --- | --- |',
+        '| Long cell | ' + 'wide-table-cell-'.repeat(24) + ' |',
+        '',
+        '```javascript',
+        'const scrollableCodeLine = "' + 'wide-code-line-'.repeat(24) + '";',
+        '```',
+        '',
+        '<details>',
+        '<summary>Outer disclosure</summary>',
+        'Outer disclosure content.',
+        '<details open>',
+        '<summary>Nested disclosure</summary>',
+        'Nested disclosure content.',
+        '</details>',
+        '</details>',
+        '',
+        '<span class="markdown-spoiler">Spoiler secret</span>',
+      ].join('\n');
+      const gfmState = await evaluate(window, `new Promise((resolve, reject) => {
+        const reader = window.markdownVisionReader;
+        const source = ${JSON.stringify(source)};
+        const store = { length: source.length, revision: 0, canEdit: true, needsDocumentContext: false,
+          ready: Promise.resolve(), async readTextRange(start, end) { return source.slice(start, end); },
+          async replaceRange() { throw new Error('The GFM state fixture is read-only'); }, async dispose() {} };
+        const timeout = setTimeout(() => reject(new Error('GFM virtualizer state test timed out')), 20000);
+        document.addEventListener('markdownvision:largedocumentrenderfailed', (event) => {
+          clearTimeout(timeout); reject(new Error(event.detail?.message || 'GFM state fixture failed to render'));
+        }, { once: true });
+        document.addEventListener('markdownvision:largedocumentrendered', async () => {
+          try {
+            const virtualizer = readerPageVirtualizer;
+            if (!virtualizer) throw new Error('Store-backed GFM page has no Reader virtualizer');
+            const record = virtualizer.records.find(({ section }) => section.querySelector('input[type="checkbox"]')
+              && section.querySelector('.markdown-table-scroll')
+              && section.querySelector('pre .code-language-select'));
+            if (!record) throw new Error('A single page did not contain task, table, and code controls');
+            const section = record.section;
+            const checkbox = section.querySelector('input[type="checkbox"]');
+            const checkboxState = { checked: checkbox.checked, disabled: checkbox.disabled };
+            if (!checkboxState.disabled) throw new Error('Sanitized task checkbox is unexpectedly enabled');
+            const details = [...section.querySelectorAll('details')];
+            if (details.length !== 2) throw new Error('The rendered fixture did not retain both nested disclosures');
+            details[0].open = true;
+            details[1].open = false;
+            const detailsOpenBefore = details.map((disclosure) => disclosure.open);
+            const spoiler = section.querySelector('.markdown-spoiler');
+            if (!spoiler || spoiler.getAttribute('role') !== 'button' || spoiler.getAttribute('aria-expanded') !== 'false') {
+              throw new Error('The sanitized spoiler did not become an accessible control');
+            }
+            spoiler.click();
+            const spoilerBefore = { revealed: spoiler.classList.contains('revealed'),
+              expanded: spoiler.getAttribute('aria-expanded') };
+            if (!spoilerBefore.revealed || spoilerBefore.expanded !== 'true') {
+              throw new Error('The rendered spoiler did not reveal before virtualization');
+            }
+            const select = section.querySelector('select.code-language-select');
+            const pre = select.closest('pre');
+            if (![...select.options].some((option) => option.value === 'plaintext')) {
+              throw new Error('Code language selector lacks its plain-text option');
+            }
+            select.value = 'plaintext';
+            select.dispatchEvent(new Event('change', { bubbles: true }));
+            const codeInfoBefore = pre.dataset.codeInfo;
+            if (codeInfoBefore !== 'plaintext') throw new Error('The code language change was not applied before eviction');
+
+            const tableScroller = section.querySelector('.markdown-table-scroll');
+            const table = tableScroller.querySelector('table');
+            tableScroller.style.width = '120px';
+            tableScroller.style.overflowX = 'auto';
+            table.style.width = '760px';
+            table.style.minWidth = '760px';
+            pre.style.width = '120px';
+            pre.style.overflowX = 'auto';
+            pre.style.whiteSpace = 'pre';
+            void tableScroller.offsetWidth;
+            tableScroller.scrollLeft = 37;
+            pre.scrollLeft = 29;
+            const before = { tableScroll: tableScroller.scrollLeft, codeScroll: pre.scrollLeft,
+              codeInfo: pre.dataset.codeInfo, checked: checkbox.checked, detailsOpen: detailsOpenBefore };
+            if (before.tableScroll <= 0 || before.codeScroll <= 0) {
+              throw new Error('The GFM fixture did not create horizontal scroll state: ' + JSON.stringify(before));
+            }
+
+            virtualizer.observer?.disconnect();
+            virtualizer.setHoldAll(false);
+            record.inRange = false;
+            record.pinned = false;
+            if (!await virtualizer._virtualize(record)) throw new Error('GFM page was not evicted');
+            if (!record.virtual || section.querySelector('input,select,button,table,pre')) {
+              throw new Error('Eviction retained rich interactive GFM content');
+            }
+            await virtualizer._restore(record);
+            const restoredCheckbox = section.querySelector('input[type="checkbox"]');
+            const restoredSelect = section.querySelector('select.code-language-select');
+            const restoredPre = restoredSelect.closest('pre');
+            const restoredTableScroller = section.querySelector('.markdown-table-scroll');
+            const restoredDetails = [...section.querySelectorAll('details')].map((disclosure) => disclosure.open);
+            const restoredSpoiler = section.querySelector('.markdown-spoiler');
+            const restored = { checked: restoredCheckbox.checked, disabled: restoredCheckbox.disabled,
+              codeInfo: restoredPre.dataset.codeInfo, selectedLanguage: restoredSelect.value,
+              tableScroll: restoredTableScroller.scrollLeft, codeScroll: restoredPre.scrollLeft,
+              copyButton: Boolean(restoredPre.querySelector('.code-copy-button')), detailsOpen: restoredDetails,
+              spoilerRevealed: restoredSpoiler.classList.contains('revealed'),
+              spoilerExpanded: restoredSpoiler.getAttribute('aria-expanded') };
+            if (restored.checked !== before.checked || restored.disabled !== checkboxState.disabled
+                || restored.codeInfo !== before.codeInfo || restored.selectedLanguage !== before.codeInfo
+                || restored.tableScroll !== before.tableScroll || restored.codeScroll !== before.codeScroll
+                || !restored.copyButton || JSON.stringify(restored.detailsOpen) !== JSON.stringify(before.detailsOpen)
+                || !restored.spoilerRevealed || restored.spoilerExpanded !== 'true') {
+              throw new Error('GFM state changed across virtualize/restore: ' + JSON.stringify({ before, restored }));
+            }
+            const keyboardToggle = new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true });
+            restoredSpoiler.dispatchEvent(keyboardToggle);
+            if (!keyboardToggle.defaultPrevented || restoredSpoiler.classList.contains('revealed')
+                || restoredSpoiler.getAttribute('aria-expanded') !== 'false') {
+              throw new Error('The restored spoiler did not respond to Enter');
+            }
+            restoredSpoiler.click();
+            if (!restoredSpoiler.classList.contains('revealed')
+                || restoredSpoiler.getAttribute('aria-expanded') !== 'true') {
+              throw new Error('The restored spoiler did not respond to click');
+            }
+            restoredSelect.value = 'javascript';
+            restoredSelect.dispatchEvent(new Event('change', { bubbles: true }));
+            if (restoredPre.dataset.codeInfo !== 'javascript') {
+              throw new Error('The restored code language selector lost its change listener');
+            }
+
+            const CompressionStreamConstructor = window.CompressionStream;
+            window.CompressionStream = class FailedCompressionStream {
+              constructor() { throw new Error('Injected GFM compression failure'); }
+            };
+            let fallbackVirtualized = false;
+            try { fallbackVirtualized = await virtualizer._virtualize(record); }
+            finally { window.CompressionStream = CompressionStreamConstructor; }
+            if (!fallbackVirtualized || !record.compressionFailed || !record.sourceFallback || !record.virtual) {
+              throw new Error('A safe task/code/table page did not degrade to its bounded source shell');
+            }
+            await virtualizer._restore(record);
+            const sourceFallbackText = section.querySelector('pre.reader-page-source-fallback')?.textContent || '';
+            const expectedSource = source.slice(record.sourceStart, record.sourceEnd);
+            if (!record.sourceFallbackVisible || sourceFallbackText !== expectedSource) {
+              throw new Error('The GFM low-memory fallback did not show the exact source range: ' + JSON.stringify({
+                visible: record.sourceFallbackVisible, actualLength: sourceFallbackText.length,
+                expectedLength: expectedSource.length, sourceStart: record.sourceStart, sourceEnd: record.sourceEnd,
+                sourceLength: record.sourceLength, actualHead: sourceFallbackText.slice(0, 80),
+                expectedHead: expectedSource.slice(0, 80),
+              }));
+            }
+            record.inRange = false;
+            if (!await virtualizer._virtualize(record) || !record.virtual || record.sourceFallbackVisible) {
+              throw new Error('Scrolling out did not release the plain source fallback to its shell');
+            }
+            if (await virtualizer._virtualize(record)) {
+              throw new Error('A compression-failed GFM page retried compression while shell-virtualized');
+            }
+            if (!await virtualizer.restorePageIndex(record.index)) {
+              throw new Error('The GFM source fallback did not restore after scrolling back');
+            }
+            if (section.querySelector('pre.reader-page-source-fallback')?.textContent !== expectedSource) {
+              throw new Error('The restored GFM fallback changed its exact Markdown source');
+            }
+
+            for (const [tag, sourceStart] of [['button', 100], ['summary', 200], ['video', 300]]) {
+              const unsupported = document.createElement('section');
+              unsupported.className = 'large-markdown-section';
+              unsupported.dataset.sourceStart = String(sourceStart);
+              unsupported.dataset.sourceEnd = String(sourceStart + 10);
+              unsupported.dataset.sourceLength = '10';
+              unsupported.append(document.createElement(tag));
+              elements.markdownOutput.append(unsupported);
+              if (virtualizer.register(unsupported)) {
+                throw new Error('An unsupported ' + tag + ' page became eligible');
+              }
+              unsupported.remove();
+            }
+            const stats = virtualizer.getStats();
+            virtualizer.dispose();
+            readerPageVirtualizer = null;
+            await store.dispose();
+            clearTimeout(timeout);
+            resolve({ before, restored, fallbackVirtualized, compressionFailed: record.compressionFailed,
+              sourceFallbackChars: sourceFallbackText.length, stats });
+          } catch (error) { clearTimeout(timeout); reject(error); }
+        }, { once: true });
+        reader.showDocument('', 'reader-gfm-virtualizer.md', 'reader-gfm-virtualizer-id', '', false,
+          { documentStore: store, sourceReadComplete: true, documentNeedsContext: false });
+      })`);
+      assert.ok(gfmState.stats.pages > 0 && gfmState.fallbackVirtualized,
+        'the GFM state fixture was compressed into a virtual page and exercised the source fallback');
+      safeLog('log', `Focused GFM virtualizer state round-trip passed: ${JSON.stringify(gfmState)}`);
+      app.quit();
+      return;
+    }
+    if (process.env.MV_READER_WINDOW_ONLY === '1') {
+      const windowResult = await evaluate(window, `new Promise(async (resolve, reject) => {
+        const { ReaderPageVirtualizer } = window.MarkdownVisionReaderPageVirtualizer;
+        const shell = document.createElement('div');
+        shell.style.cssText = 'position:fixed;left:-10000px;top:0;width:640px;height:300px;overflow:auto';
+        const root = document.createElement('article');
+        root.className = 'markdown-body';
+        shell.append(root);
+        document.body.append(shell);
+        const pages = [];
+        for (let index = 0; index < 12; index += 1) {
+          const section = document.createElement('section');
+          section.className = 'large-markdown-section';
+          section.dataset.sourceLength = '1200';
+          section.dataset.sourceStart = String(index * 1200);
+          section.dataset.sourceEnd = String((index + 1) * 1200);
+          const heading = document.createElement('h2');
+          heading.id = 'window-page-' + index;
+          heading.textContent = 'Window page ' + index;
+          const paragraph = document.createElement('p');
+          paragraph.textContent = 'window test content '.repeat(60);
+          section.append(heading, paragraph);
+          root.append(section);
+          pages.push(section);
+        }
+        const virtualizer = new ReaderPageVirtualizer(root, {
+          scrollRoot: shell, maxResidentPages: 100, maxResidentEstimatedBytes: 16 * 1024 * 1024,
+          windowActivationHeight: 500, windowMaxHeight: 4000,
+          windowSpacerHeight: 500, windowMaxSections: 4,
+        });
+        try {
+          pages.forEach((section) => virtualizer.register(section));
+          virtualizer.markComplete();
+          const waitFor = async (condition, label) => {
+            const deadline = Date.now() + 5000;
+            while (!condition() && Date.now() < deadline) await new Promise(requestAnimationFrame);
+            if (!condition()) throw new Error('Timed out waiting for ' + label);
+          };
+          await waitFor(() => virtualizer.windowed && !virtualizer.windowTransitioning
+            && !pages[0].hasAttribute('data-reader-outside-window'),
+            'the initial Reader page to remain mounted');
+          const initialVisible = pages[0].getBoundingClientRect().bottom > shell.getBoundingClientRect().top;
+          if (!initialVisible) throw new Error('Window activation hid the opening page');
+
+          const firstPageIndex = Array.prototype.indexOf.call(root.childNodes, pages[0]);
+          const lastPageIndex = Array.prototype.indexOf.call(root.childNodes, pages.at(-1));
+          let forwardRebases = 0;
+          while (virtualizer.windowEndSection < pages.length && forwardRebases < 12) {
+            const previousEnd = virtualizer.windowEndSection;
+            shell.scrollTop = shell.scrollHeight;
+            shell.dispatchEvent(new Event('scroll'));
+            await waitFor(() => virtualizer.windowEndSection > previousEnd, 'forward scroll-window rebase');
+            await waitFor(() => !virtualizer.windowTransitioning, 'forward rebase completion');
+            forwardRebases += 1;
+          }
+          if (virtualizer.windowEndSection < pages.length) throw new Error('Forward scrolling did not reach the final page');
+          let backwardRebases = 0;
+          while (virtualizer.windowStartSection > 0 && backwardRebases < 12) {
+            const previousStart = virtualizer.windowStartSection;
+            shell.scrollTop = 0;
+            shell.dispatchEvent(new Event('scroll'));
+            await waitFor(() => virtualizer.windowStartSection < previousStart, 'backward scroll-window rebase');
+            await waitFor(() => !virtualizer.windowTransitioning, 'backward rebase completion');
+            backwardRebases += 1;
+          }
+          if (virtualizer.windowStartSection > 0) throw new Error('Backward scrolling did not return to the opening page');
+          if (!await virtualizer.mountPageRange(lastPageIndex, lastPageIndex, { alignPage: lastPageIndex })) {
+            throw new Error('Could not mount the final Reader page');
+          }
+          const shellRect = shell.getBoundingClientRect();
+          const lastRect = pages.at(-1).getBoundingClientRect();
+          if (pages.at(-1).hasAttribute('data-reader-outside-window')
+              || lastRect.bottom <= shellRect.top || lastRect.top >= shellRect.bottom) {
+            throw new Error('Mounting the final page did not make it visible');
+          }
+
+          const midPageIndex = Array.prototype.indexOf.call(root.childNodes, pages[6]);
+          const oldWindow = virtualizer._applyWindow.bind(virtualizer);
+          const midVisitsBefore = virtualizer.windowSectionVisits;
+          const midTransition = oldWindow(midPageIndex, midPageIndex, midPageIndex, { alignPage: midPageIndex });
+          await midTransition;
+          const midVisits = virtualizer.windowSectionVisits - midVisitsBefore;
+          const finalVisitsBefore = virtualizer.windowSectionVisits;
+          const finalTransition = oldWindow(lastPageIndex, lastPageIndex, lastPageIndex, { alignPage: lastPageIndex });
+          await finalTransition;
+          const finalVisits = virtualizer.windowSectionVisits - finalVisitsBefore;
+          if (midVisits > virtualizer.windowMaxSections * 2 || finalVisits > virtualizer.windowMaxSections * 2) {
+            throw new Error('A window rebase visited sections outside the old/new windows: ' + JSON.stringify({
+              midVisits, finalVisits, windowMaxSections: virtualizer.windowMaxSections,
+            }));
+          }
+          const concurrentMid = oldWindow(midPageIndex, midPageIndex, midPageIndex, { alignPage: midPageIndex });
+          const concurrentFinal = oldWindow(lastPageIndex, lastPageIndex, lastPageIndex, { alignPage: lastPageIndex });
+          await Promise.all([concurrentMid, concurrentFinal]);
+          const finalVisible = pages.at(-1).getBoundingClientRect();
+          const finalShell = shell.getBoundingClientRect();
+          if (virtualizer.windowStart > lastPageIndex || virtualizer.windowEnd < lastPageIndex
+              || finalVisible.bottom <= finalShell.top || finalVisible.top >= finalShell.bottom) {
+            throw new Error('A stale window transition overrode the latest target');
+          }
+
+          const outsidePage = pages[0];
+          if (!await virtualizer.revealAnchor('window-page-0')) throw new Error('An off-window heading did not remount');
+          if (outsidePage.hasAttribute('data-reader-outside-window')) throw new Error('The linked heading remained hidden');
+
+          const removedHandlers = [];
+          const originalRemoveEventListener = shell.removeEventListener.bind(shell);
+          shell.removeEventListener = (type, listener, options) => {
+            if (type === 'scroll' && listener === virtualizer.scrollHandler) removedHandlers.push(listener);
+            return originalRemoveEventListener(type, listener, options);
+          };
+          virtualizer.dispose();
+          shell.removeEventListener = originalRemoveEventListener;
+          if (removedHandlers.length !== 1 || root.classList.contains('reader-windowed')
+              || root.style.getPropertyValue('--reader-window-top-spacer')
+              || root.style.getPropertyValue('--reader-window-bottom-spacer')
+              || pages.some((section) => section.hasAttribute('data-reader-outside-window'))) {
+            throw new Error('Dispose left Reader window state or listeners behind');
+          }
+          const scaleRoot = document.createElement('article');
+          shell.append(scaleRoot);
+          const scalePageCount = 30000;
+          const scaleResidentCount = 25;
+          const scaleVirtualizer = new ReaderPageVirtualizer(scaleRoot, {
+            maxResidentPages: 24, maxResidentEstimatedBytes: Number.MAX_SAFE_INTEGER,
+            edgePages: 0, tailPages: 0,
+          });
+          scaleVirtualizer.complete = true;
+          const scaleFragment = document.createDocumentFragment();
+          const scaleRecords = [];
+          for (let index = 0; index < scalePageCount; index += 1) {
+            const section = document.createElement('section');
+            section.className = 'large-markdown-section';
+            if (index >= scalePageCount - 2) {
+              const paragraph = document.createElement('p');
+              paragraph.textContent = 'Pin target ' + index;
+              section.append(paragraph);
+            }
+            scaleFragment.append(section);
+            const virtual = index < scalePageCount - scaleResidentCount;
+            const record = {
+              section, index, pageIndex: index, sourceStart: index * 16, sourceEnd: (index + 1) * 16,
+              sourceLength: 16, sourceBacked: false, estimatedResidentBytes: 64, estimatedHeight: 32,
+              payload: virtual ? new Uint8Array([1]) : null, inRange: false, wasSeen: false,
+              lastSeen: index + 1, pinned: false, virtual, pending: null, restore: null,
+              anchors: [], accessibility: { headingTag: '', headingId: '', label: '' },
+            };
+            scaleRecords.push(record);
+            if (!virtual) {
+              scaleVirtualizer.residentRecords.add(record);
+              scaleVirtualizer.residentEstimatedBytes += record.estimatedResidentBytes;
+            }
+            scaleVirtualizer.byNode.set(section, record);
+            scaleVirtualizer.records.push(record);
+          }
+          scaleRoot.append(scaleFragment);
+          scaleVirtualizer._trim();
+          const trimDeadline = Date.now() + 5000;
+          while (scaleVirtualizer.trimTask && Date.now() < trimDeadline) await new Promise(resolve => setTimeout(resolve, 0));
+          const trimScans = scaleVirtualizer.trimRecordsVisited;
+          if (scaleVirtualizer.residentRecords.size !== 24 || trimScans !== scaleResidentCount
+              || scaleRecords[scalePageCount - scaleResidentCount].virtual !== true) {
+            throw new Error('Reader trim work grew with virtual page count instead of resident pages: ' + JSON.stringify({
+              pageCount: scalePageCount, residentPages: scaleVirtualizer.residentRecords.size,
+              trimScans, firstEvicted: scaleRecords[scalePageCount - scaleResidentCount].virtual,
+            }));
+          }
+          scaleVirtualizer.setHoldAll(true);
+          const pinFirst = scaleRecords.at(-2);
+          const pinLast = scaleRecords.at(-1);
+          scaleVirtualizer.pinNodes(pinFirst.section.querySelector('p').firstChild, pinLast.section.querySelector('p').firstChild);
+          const pinProtected = scaleVirtualizer.searchPinnedRecords.size === 2
+            && scaleVirtualizer._isPinned(pinFirst) && scaleVirtualizer._isPinned(pinLast);
+          scaleVirtualizer.releasePins();
+          if (!pinProtected || scaleVirtualizer.searchPinnedRecords.size !== 0) {
+            throw new Error('Search pinning did not remain limited to the match endpoint pages');
+          }
+          scaleVirtualizer.dispose();
+          scaleRoot.remove();
+          resolve({ sections: pages.length, initialVisible, finalVisible: true, latestTransitionWon: true,
+            anchorRemounted: true, disposedCleanly: true, forwardRebases, backwardRebases,
+            windowVisits: { mid: midVisits, final: finalVisits },
+            trimScale: { pageCount: scalePageCount, residentCount: scaleResidentCount, recordsVisited: trimScans },
+            searchPins: 2, firstPageIndex });
+        } catch (error) {
+          virtualizer.dispose();
+          reject(error);
+        } finally {
+          shell.remove();
+        }
+      })`);
+      assert.equal(windowResult.initialVisible, true);
+      assert.equal(windowResult.finalVisible, true);
+      assert.equal(windowResult.latestTransitionWon, true);
+      assert.equal(windowResult.anchorRemounted, true);
+      assert.equal(windowResult.disposedCleanly, true);
+      assert.ok(windowResult.forwardRebases > 0);
+      assert.ok(windowResult.backwardRebases > 0);
+      assert.ok(windowResult.trimScale.recordsVisited <= windowResult.trimScale.residentCount);
+      assert.ok(windowResult.windowVisits.mid <= 8 && windowResult.windowVisits.final <= 8);
+      safeLog('log', `Focused Reader scroll-window check passed (${windowResult.sections} pages).`);
+      app.quit();
+      return;
+    }
     if (process.env.MV_READER_PAGE_VIRTUALIZER_ONLY === '1') {
       const virtualizedReader = await evaluate(window, `new Promise((resolve, reject) => {
         const reader = window.markdownVisionReader;
@@ -2834,10 +4170,40 @@ async function run() {
         document.addEventListener('markdownvision:largedocumentrendered', async () => {
           try {
             const initial = readerPageVirtualizer.getStats();
-            if (initial.pages < 30) throw new Error('The fixture did not produce enough reader pages: ' + JSON.stringify(initial));
+            if (initial.peakResidentPages < initial.residentPages
+                || initial.peakResidentEstimatedBytes < initial.residentEstimatedBytes) {
+              throw new Error('Reader residency high-water marks do not cover the current resident set');
+            }
+            const footerRoot = document.createElement('article');
+            document.body.append(footerRoot);
+            const FooterVirtualizer = window.MarkdownVisionReaderPageVirtualizer.ReaderPageVirtualizer;
+            const footerVirtualizer = new FooterVirtualizer(footerRoot, { windowMaxHeight: 1000000 });
+            for (let index = 0; index < 3; index++) {
+              const section = document.createElement('section');
+              section.className = 'large-markdown-section';
+              section.dataset.sourceLength = '10';
+              section.textContent = 'Page ' + index;
+              footerRoot.append(section);
+              footerVirtualizer.register(section);
+            }
+            const footer = document.createElement('section');
+            footer.className = 'footnotes';
+            footer.textContent = 'Footnote text';
+            footerRoot.append(footer);
+            await footerVirtualizer._applyWindow(0);
+            if (!await footerVirtualizer.mountPageRange(2, 3)) {
+              throw new Error('A Find checkpoint crossing the final page and resident footnote footer could not mount');
+            }
+            footerVirtualizer.dispose();
+            footerRoot.remove();
+            if (initial.pages < 20) throw new Error('The fixture did not produce enough reader pages: ' + JSON.stringify(initial));
             if (initial.virtualPages !== 0 || !readerPageVirtualizer.holdAll) {
               throw new Error('The early-Find check did not begin before the first page eviction: ' + JSON.stringify(initial));
             }
+            // The 256 KiB stream setting can yield fewer than the default
+            // 24-page cache limit for this fixture. Tighten the test cache so
+            // eviction remains exercised without coupling it to page count.
+            readerPageVirtualizer.maxResidentPages = Math.min(readerPageVirtualizer.maxResidentPages, 8);
             const search = document.querySelector('#searchInput');
             search.value = 'PAGE-MARKER-51';
             search.dispatchEvent(new Event('input', { bubbles: true }));
@@ -2848,8 +4214,13 @@ async function run() {
             }
             if (searchMatchCount !== 1) throw new Error('Early Find did not count the exact virtualized-page result');
             if (readerPageVirtualizer.holdAll) throw new Error('Early Find left page eviction permanently held');
-            const evicted = readerPageVirtualizer.getStats();
-            if (!evicted.virtualPages || evicted.compressedBytes <= 0) throw new Error('Find did not keep the reader page cache bounded');
+            let evicted = readerPageVirtualizer.getStats();
+            const evictionDeadline = Date.now() + 5000;
+            while ((!evicted.virtualPages || evicted.compressedBytes <= 0) && Date.now() < evictionDeadline) {
+              await new Promise((resolve) => setTimeout(resolve, 30));
+              evicted = readerPageVirtualizer.getStats();
+            }
+            if (!evicted.virtualPages || evicted.compressedBytes <= 0) throw new Error('Find did not keep the reader page cache bounded: ' + JSON.stringify(evicted));
             const accessibleRecord = readerPageVirtualizer.records.find((record) => record.virtual);
             if (!accessibleRecord?.section.getAttribute('aria-label')
                 || accessibleRecord.section.getAttribute('role') !== 'group') {
@@ -2915,7 +4286,8 @@ async function run() {
             readerPageVirtualizer.revealAnchor = (id) => { revealAnchorCalls += 1; return originalRevealAnchor(id); };
             fragmentLink.click();
             const anchorWait = Date.now() + 5000;
-            while (!document.querySelector('#markdownOutput #virtual-page-51') && Date.now() < anchorWait) {
+            while ((targetRecord.virtual || !document.querySelector('#markdownOutput #virtual-page-51')?.textContent)
+                && Date.now() < anchorWait) {
               await new Promise((resolve) => setTimeout(resolve, 20));
             }
             const clickRevealCalls = revealAnchorCalls;
@@ -2926,7 +4298,7 @@ async function run() {
                 link: fragmentLink.getAttribute('href'), revealAnchorCalls: clickRevealCalls,
                 stats: readerPageVirtualizer.getStats(), targetText: target?.textContent }));
             }
-            const restoreFailureRecord = readerPageVirtualizer.records[30];
+            const restoreFailureRecord = readerPageVirtualizer.records[Math.floor(readerPageVirtualizer.records.length * 0.58)];
             if (!restoreFailureRecord) throw new Error('The fixture lacks a page for restore-failure recovery');
             const expectedRestoreSource = source.slice(restoreFailureRecord.sourceStart, restoreFailureRecord.sourceEnd);
             restoreFailureRecord.inRange = false;
@@ -2966,7 +4338,328 @@ async function run() {
             readerPageVirtualizer._observe([{ target: restoreFailureRecord.section, isIntersecting: true }]);
             if (restoreFailureCalls !== 1) throw new Error('An intersecting fallback page retried decompression automatically');
             restoreFailureRecord.inRange = false;
-            const focusRecord = readerPageVirtualizer.records[22];
+            const observerRestoreRecord = readerPageVirtualizer.records[Math.floor(readerPageVirtualizer.records.length * 0.72)];
+            if (!observerRestoreRecord) throw new Error('The fixture lacks a page for observer restore handling');
+            observerRestoreRecord.inRange = false;
+            observerRestoreRecord.pinned = false;
+            if (!observerRestoreRecord.virtual && !await readerPageVirtualizer._virtualize(observerRestoreRecord)) {
+              throw new Error('Could not prepare a virtual page for the observer restore check');
+            }
+            const observerExpectedSource = source.slice(observerRestoreRecord.sourceStart, observerRestoreRecord.sourceEnd);
+            let unhandledRestoreRejections = 0;
+            const captureUnhandledRestore = (event) => {
+              unhandledRestoreRejections += 1;
+              event.preventDefault();
+            };
+            window.addEventListener('unhandledrejection', captureUnhandledRestore);
+            Object.defineProperty(window, 'DecompressionStream', { configurable: true, writable: true,
+              value: class InjectedObserverDecompressionFailure { constructor() { throw new Error('Injected observer decompression failure'); } } });
+            try {
+              readerPageVirtualizer._observe([{ target: observerRestoreRecord.section, isIntersecting: true }]);
+              const observerRestoreDeadline = Date.now() + 5000;
+              while (!observerRestoreRecord.restoreFailed && Date.now() < observerRestoreDeadline) {
+                await new Promise((resolve) => setTimeout(resolve, 10));
+              }
+              await new Promise((resolve) => setTimeout(resolve, 0));
+            } finally {
+              window.removeEventListener('unhandledrejection', captureUnhandledRestore);
+              if (originalDecompressionDescriptor) Object.defineProperty(window, 'DecompressionStream', originalDecompressionDescriptor);
+              else delete window.DecompressionStream;
+            }
+            if (!observerRestoreRecord.restoreFailed || observerRestoreRecord.virtual
+                || observerRestoreRecord.section.dataset.readerRestoreFailed !== 'true'
+                || observerRestoreRecord.section.querySelector('pre.reader-page-source-fallback')?.textContent !== observerExpectedSource
+                || unhandledRestoreRejections !== 0) {
+              throw new Error('An observer-triggered restore failure was not recovered without an unhandled rejection: '
+                + JSON.stringify({ restoreFailed: observerRestoreRecord.restoreFailed, virtual: observerRestoreRecord.virtual,
+                  unhandledRestoreRejections, fallback: observerRestoreRecord.section.textContent.slice(0, 100) }));
+            }
+            const compressionFailureRecord = readerPageVirtualizer.records.find((record) => !record.virtual
+              && !record.pending && !record.restoreFailed && !record.sourceBacked && record.sourceStart === 0);
+            if (!compressionFailureRecord) throw new Error('The fixture lacks its resident first page for compression-failure handling');
+            compressionFailureRecord.inRange = false;
+            compressionFailureRecord.pinned = false;
+            const compressionFallbackSource = source.slice(compressionFailureRecord.sourceStart,
+              compressionFailureRecord.sourceEnd);
+            const residentBeforeCompressionFailure = readerPageVirtualizer.getStats().residentEstimatedBytes;
+            const richPageWeight = compressionFailureRecord.residentWeightBytes;
+            const originalCompressionDescriptor = Object.getOwnPropertyDescriptor(window, 'CompressionStream');
+            const originalVirtualizerErrorForCompression = readerPageVirtualizer.onError;
+            let compressionAttempts = 0;
+            readerPageVirtualizer.onError = () => {};
+            Object.defineProperty(window, 'CompressionStream', { configurable: true, writable: true,
+              value: class InjectedCompressionFailure { constructor() {
+                compressionAttempts += 1;
+                throw new Error('Injected page compression failure');
+              } } });
+            try {
+              if (!await readerPageVirtualizer._virtualize(compressionFailureRecord)) {
+                throw new Error('An exact bounded source page did not fall back after compression failed');
+              }
+              const fallbackShell = compressionFailureRecord.section;
+              if (!compressionFailureRecord.compressionFailed || !compressionFailureRecord.sourceFallback
+                  || !compressionFailureRecord.virtual || fallbackShell.dataset.readerSourceFallback !== 'true'
+                  || !fallbackShell.getAttribute('aria-label')?.includes('Markdown source')) {
+                throw new Error('The low-memory source shell is missing its state or accessible label');
+              }
+              const headingId = compressionFailureRecord.accessibility.headingId;
+              if (headingId && !fallbackShell.querySelector('#' + CSS.escape(headingId))) {
+                throw new Error('The low-memory shell did not preserve its heading fragment anchor');
+              }
+              const afterShell = readerPageVirtualizer.getStats();
+              if (afterShell.residentEstimatedBytes > residentBeforeCompressionFailure - richPageWeight + 64) {
+                throw new Error('The source shell did not release the failed rich DOM resident weight: '
+                  + JSON.stringify({ residentBeforeCompressionFailure, richPageWeight, afterShell }));
+              }
+              const detachedSearchPage = await readerPageVirtualizer.getSearchPageContent(compressionFailureRecord.pageIndex);
+              if (detachedSearchPage.querySelector('pre.reader-page-source-fallback')?.textContent !== compressionFallbackSource) {
+                throw new Error('Find could not read the exact source from a virtual low-memory page');
+              }
+              await readerPageVirtualizer._restore(compressionFailureRecord);
+              const visibleFallback = fallbackShell.querySelector('.reader-page-memory-fallback');
+              const sourceView = visibleFallback?.querySelector('pre.reader-page-source-fallback');
+              if (!compressionFailureRecord.sourceFallbackVisible || sourceView?.textContent !== compressionFallbackSource
+                  || !visibleFallback.getAttribute('aria-label')?.includes('Markdown source')
+                  || visibleFallback.querySelector('.reader-virtual-heading')) {
+                throw new Error('The visible low-memory page did not preserve exact raw Markdown without duplicating its heading');
+              }
+              const visibleWeight = compressionFailureRecord.residentWeightBytes;
+              if (visibleWeight >= richPageWeight || readerPageVirtualizer.getStats().residentEstimatedBytes
+                  > residentBeforeCompressionFailure - richPageWeight + visibleWeight + 64) {
+                throw new Error('The plain-source fallback retained the original rich-DOM resident weight');
+              }
+              if (headingId && !visibleFallback.querySelector('#' + CSS.escape(headingId))) {
+                throw new Error('The visible raw-source fallback lost its heading fragment anchor');
+              }
+              if (!await readerPageVirtualizer._virtualize(compressionFailureRecord)) {
+                throw new Error('The visible source fallback could not return to its bounded shell');
+              }
+              if (compressionFailureRecord.sourceFallbackVisible || !compressionFailureRecord.virtual
+                  || compressionAttempts !== 1) {
+                throw new Error('Scrolling the fallback out did not restore its shell without retrying compression');
+              }
+              if (await readerPageVirtualizer._virtualize(compressionFailureRecord) || compressionAttempts !== 1) {
+                throw new Error('A quarantined source fallback retried rich-page compression');
+              }
+              await readerPageVirtualizer.revealAnchor(headingId);
+              if (!compressionFailureRecord.sourceFallbackVisible
+                  || compressionFailureRecord.section.querySelector('pre.reader-page-source-fallback')?.textContent
+                    !== compressionFallbackSource) {
+                throw new Error('Fragment navigation did not restore the source-backed fallback page');
+              }
+              const fallbackFindNeedle = compressionFallbackSource.match(/Virtual page \\d+/)?.[0]
+                || compressionFallbackSource.match(/PAGE-MARKER-\\d+/)?.[0];
+              if (!fallbackFindNeedle) throw new Error('The fallback source fixture has no unique Find marker');
+              const fallbackSearch = document.querySelector('#searchInput');
+              fallbackSearch.value = fallbackFindNeedle;
+              fallbackSearch.dispatchEvent(new Event('input', { bubbles: true }));
+              const fallbackFindDeadline = Date.now() + 10000;
+              while ((searchMatchCount !== 1 || document.querySelector('#searchCount')?.getAttribute('aria-busy') === 'true')
+                  && Date.now() < fallbackFindDeadline) {
+                await new Promise((resolve) => setTimeout(resolve, 20));
+              }
+              if (searchMatchCount !== 1) throw new Error('Find did not count the marker in the raw-Markdown fallback');
+              setActiveSearchMatch(0, { scroll: false });
+              const fallbackActiveHighlightText = () => [...(window.CSS?.highlights?.get('markdown-search-active') || [])][0]?.toString();
+              const fallbackNavigationDeadline = Date.now() + 5000;
+              while (fallbackActiveHighlightText() !== fallbackFindNeedle
+                  && Date.now() < fallbackNavigationDeadline) {
+                await new Promise((resolve) => setTimeout(resolve, 20));
+              }
+              if (fallbackActiveHighlightText() !== fallbackFindNeedle) {
+                throw new Error('Find navigation did not restore and highlight the exact fallback source marker: '
+                  + JSON.stringify({ fallbackFindNeedle, searchMatchCount, activeSearchMatchIndex,
+                    activeText: fallbackActiveHighlightText(),
+                    fallbackVisible: compressionFailureRecord.sourceFallbackVisible,
+                    sourceText: compressionFailureRecord.section.querySelector('pre.reader-page-source-fallback')?.textContent.slice(0, 80),
+                    searchCountText: document.querySelector('#searchCount')?.textContent }));
+              }
+              compressionFailureRecord.pinned = false;
+              clearTimeout(compressionFailureRecord.pinTimer);
+              compressionFailureRecord.pinTimer = null;
+            } finally {
+              if (originalCompressionDescriptor) Object.defineProperty(window, 'CompressionStream', originalCompressionDescriptor);
+              else delete window.CompressionStream;
+              readerPageVirtualizer.onError = originalVirtualizerErrorForCompression;
+            }
+            if (!compressionFailureRecord.compressionFailed || compressionAttempts !== 1) {
+              throw new Error('The source-backed fallback did not quarantine its failed rich-page compression');
+            }
+            const runPinnedCompressionFailure = async (record, pinPage, unpinPage, label) => {
+              record.inRange = false;
+              record.pinned = false;
+              const beforeHtml = record.section.innerHTML;
+              const priorCompression = Object.getOwnPropertyDescriptor(window, 'CompressionStream');
+              const priorValidation = readerPageVirtualizer.validateSourceFallback;
+              const priorError = readerPageVirtualizer.onError;
+              let attempts = 0;
+              let validationStarted;
+              const started = new Promise((resolve) => { validationStarted = resolve; });
+              let resumeValidation;
+              readerPageVirtualizer.validateSourceFallback = async () => {
+                validationStarted();
+                await new Promise((resolve) => { resumeValidation = resolve; });
+                return true;
+              };
+              readerPageVirtualizer.onError = () => {};
+              Object.defineProperty(window, 'CompressionStream', { configurable: true, writable: true,
+                value: class InjectedPinnedCompressionFailure { constructor() {
+                  attempts += 1;
+                  throw new Error('Injected compression failure during ' + label);
+                } } });
+              try {
+                const task = readerPageVirtualizer._virtualize(record);
+                await started;
+                pinPage(record);
+                resumeValidation();
+                const virtualized = await task;
+                unpinPage(record);
+                if (virtualized || record.virtual || record.sourceFallback || record.section.innerHTML !== beforeHtml
+                    || attempts !== 1) {
+                  throw new Error('The compression-failed ' + label + ' page was replaced: '
+                    + JSON.stringify({ virtualized, virtual: record.virtual, sourceFallback: record.sourceFallback,
+                      attempts, htmlPreserved: record.section.innerHTML === beforeHtml }));
+                }
+              } finally {
+                unpinPage(record);
+                readerPageVirtualizer.validateSourceFallback = priorValidation;
+                readerPageVirtualizer.onError = priorError;
+                if (priorCompression) Object.defineProperty(window, 'CompressionStream', priorCompression);
+                else delete window.CompressionStream;
+              }
+            };
+            readerPageVirtualizer.releasePins();
+            const pinCandidates = readerPageVirtualizer.records.filter((record) => record !== compressionFailureRecord
+              && !record.virtual && !record.pending && !record.restoreFailed && !record.sourceBacked && !record.compressionFailed);
+            if (pinCandidates.length < 2) throw new Error('The fixture lacks resident pages for async pin checks');
+            const focusedFailureRecord = pinCandidates[0];
+            await runPinnedCompressionFailure(focusedFailureRecord, (record) => {
+              const focusTarget = record.section.querySelector('p');
+              if (!focusTarget) throw new Error('The focus-race page has no paragraph');
+              focusTarget.tabIndex = 0;
+              focusTarget.focus();
+            }, (record) => {
+              const focusTarget = record.section.querySelector('p');
+              focusTarget?.blur();
+              focusTarget?.removeAttribute('tabindex');
+              document.dispatchEvent(new FocusEvent('focusout', { bubbles: true }));
+            }, 'focus-pinned');
+            const selectedFailureRecord = pinCandidates[1];
+            await runPinnedCompressionFailure(selectedFailureRecord, (record) => {
+              const text = record.section.querySelector('p')?.firstChild;
+              if (!text || text.nodeType !== Node.TEXT_NODE) throw new Error('The selection-race page has no source text');
+              const range = document.createRange();
+              range.setStart(text, 0);
+              range.setEnd(text, Math.min(8, text.length));
+              const selection = window.getSelection();
+              selection.removeAllRanges();
+              selection.addRange(range);
+              document.dispatchEvent(new Event('selectionchange'));
+            }, () => {
+              window.getSelection()?.removeAllRanges();
+              document.dispatchEvent(new Event('selectionchange'));
+            }, 'selection-pinned');
+            const staleRecord = readerPageVirtualizer.records.find((record) => !record.virtual
+              && !record.pending && !record.restoreFailed && !record.sourceBacked && !record.compressionFailed
+              && record !== focusedFailureRecord && record !== selectedFailureRecord);
+            if (!staleRecord) throw new Error('The fixture lacks a page for stale source-range recovery');
+            staleRecord.inRange = false;
+            staleRecord.pinned = false;
+            const staleBeforeHtml = staleRecord.section.innerHTML;
+            const originalRangeReader = store.readTextRange.bind(store);
+            const staleCompressionDescriptor = Object.getOwnPropertyDescriptor(window, 'CompressionStream');
+            const staleVirtualizerError = readerPageVirtualizer.onError;
+            const originalRevision = store.revision;
+            let rangeReadStarted;
+            const rangeStarted = new Promise((resolve) => { rangeReadStarted = resolve; });
+            let finishStaleRange;
+            store.readTextRange = async (start, end) => {
+              rangeReadStarted();
+              await new Promise((resolve) => { finishStaleRange = resolve; });
+              return source.slice(start, end);
+            };
+            readerPageVirtualizer.onError = () => {};
+            Object.defineProperty(window, 'CompressionStream', { configurable: true, writable: true,
+              value: class InjectedStaleRangeCompressionFailure { constructor() {
+                throw new Error('Injected compression failure before stale source read');
+              } } });
+            try {
+              const staleTask = readerPageVirtualizer._virtualize(staleRecord);
+              await rangeStarted;
+              store.revision = originalRevision + 1;
+              finishStaleRange();
+              const staleFallbackApplied = await staleTask;
+              if (staleFallbackApplied || staleRecord.virtual || staleRecord.sourceFallback
+                  || staleRecord.section.innerHTML !== staleBeforeHtml) {
+                throw new Error('A stale source-range read replaced the rich page: '
+                  + JSON.stringify({ staleFallbackApplied, virtual: staleRecord.virtual,
+                    sourceFallback: staleRecord.sourceFallback, htmlPreserved: staleRecord.section.innerHTML === staleBeforeHtml }));
+              }
+            } finally {
+              store.revision = originalRevision;
+              store.readTextRange = originalRangeReader;
+              readerPageVirtualizer.onError = staleVirtualizerError;
+              if (staleCompressionDescriptor) Object.defineProperty(window, 'CompressionStream', staleCompressionDescriptor);
+              else delete window.CompressionStream;
+            }
+            const assertFallbackRefused = async (record, prepare, cleanup, label) => {
+              record.inRange = false;
+              record.pinned = false;
+              const beforeHtml = record.section.innerHTML;
+              const previousCompression = Object.getOwnPropertyDescriptor(window, 'CompressionStream');
+              const previousError = readerPageVirtualizer.onError;
+              let attempts = 0;
+              readerPageVirtualizer.onError = () => {};
+              prepare();
+              Object.defineProperty(window, 'CompressionStream', { configurable: true, writable: true,
+                value: class InjectedIneligibleCompressionFailure { constructor() {
+                  attempts += 1;
+                  throw new Error('Injected compression failure for ' + label);
+                } } });
+              try {
+                const replaced = await readerPageVirtualizer._virtualize(record);
+                if (replaced || record.virtual || record.sourceFallback || attempts !== 1) {
+                  throw new Error('An ' + label + ' page was incorrectly replaced after compression failed: '
+                    + JSON.stringify({ replaced, virtual: record.virtual, sourceFallback: record.sourceFallback,
+                      attempts, sourceLength: record.sourceLength, maxPageChars: readerPageVirtualizer.maxPageChars,
+                      rangeLength: record.sourceEnd - record.sourceStart,
+                      interactive: Boolean(record.section.querySelector('button,input,select,textarea')),
+                      inRange: record.inRange, pinned: record.pinned, isPinned: readerPageVirtualizer._isPinned(record),
+                      held: readerPageVirtualizer.holdAll, paused: readerPageVirtualizer._isPaused(),
+                      connected: readerPageVirtualizer.root.contains(record.section) }));
+                }
+              } finally {
+                cleanup();
+                readerPageVirtualizer.onError = previousError;
+                if (previousCompression) Object.defineProperty(window, 'CompressionStream', previousCompression);
+                else delete window.CompressionStream;
+              }
+              if (record.section.innerHTML !== beforeHtml) throw new Error('The ' + label + ' page DOM changed');
+            };
+            const unboundedRecord = readerPageVirtualizer.records.find((record) => !record.virtual
+              && !record.pending && !record.restoreFailed && !record.sourceBacked && !record.compressionFailed
+              && record !== staleRecord && record !== focusedFailureRecord && record !== selectedFailureRecord);
+            if (!unboundedRecord) throw new Error('The fixture lacks a page for an unbounded-range failure check');
+            const unboundedBounds = [unboundedRecord.sourceEnd, unboundedRecord.sourceLength];
+            await assertFallbackRefused(unboundedRecord, () => {
+              unboundedRecord.sourceEnd = unboundedRecord.sourceStart + readerPageVirtualizer.maxPageChars + 1;
+              unboundedRecord.sourceLength = readerPageVirtualizer.maxPageChars + 1;
+            }, () => {
+              [unboundedRecord.sourceEnd, unboundedRecord.sourceLength] = unboundedBounds;
+            }, 'unbounded');
+            const interactiveRecord = readerPageVirtualizer.records.find((record) => !record.virtual
+              && !record.pending && !record.restoreFailed && !record.sourceBacked && !record.compressionFailed
+              && record !== staleRecord && record !== focusedFailureRecord && record !== selectedFailureRecord
+              && record !== unboundedRecord);
+            if (!interactiveRecord) throw new Error('The fixture lacks a page for an interactive-content failure check');
+            let injectedInteractive = null;
+            await assertFallbackRefused(interactiveRecord, () => {
+              injectedInteractive = document.createElement('button');
+              injectedInteractive.type = 'button';
+              injectedInteractive.textContent = 'interactive sentinel';
+              interactiveRecord.section.append(injectedInteractive);
+            }, () => injectedInteractive?.remove(), 'interactive');
+            const focusRecord = readerPageVirtualizer.records[Math.floor(readerPageVirtualizer.records.length * 0.9)];
             if (!focusRecord) throw new Error('The fixture lacks a page for the keyboard-focus check');
             focusRecord.inRange = false;
             if (!focusRecord.virtual) await readerPageVirtualizer._virtualize(focusRecord);
@@ -2985,6 +4678,7 @@ async function run() {
             }
             const oldLimits = {
               maxResidentPages: readerPageVirtualizer.maxResidentPages,
+              maxResidentEstimatedBytes: readerPageVirtualizer.maxResidentEstimatedBytes,
               edgePages: readerPageVirtualizer.edgePages,
               tailPages: readerPageVirtualizer.tailPages,
             };
@@ -3033,27 +4727,374 @@ async function run() {
             }
             if (!selectionRecords.some((record) => record.virtual)) throw new Error('Pages stayed pinned after the selection was collapsed');
             readerPageVirtualizer.maxResidentPages = oldLimits.maxResidentPages;
+            readerPageVirtualizer.maxResidentEstimatedBytes = oldLimits.maxResidentEstimatedBytes;
             readerPageVirtualizer.edgePages = oldLimits.edgePages;
             readerPageVirtualizer.tailPages = oldLimits.tailPages;
             const restored = readerPageVirtualizer.getStats();
+            readerPageVirtualizer.maxResidentPages = 1000;
+            const ineligibleEstimatedBytes = [...readerPageVirtualizer.residentRecords]
+              .filter((record) => record.restoreFailed || record.compressionFailed)
+              .reduce((total, record) => total + record.estimatedResidentBytes, 0);
+            readerPageVirtualizer.maxResidentEstimatedBytes = Math.max(400000, ineligibleEstimatedBytes + 1);
+            readerPageVirtualizer.edgePages = 0;
+            readerPageVirtualizer.tailPages = 0;
+            readerPageVirtualizer.releasePins();
+            // Keep the weighted-budget check deterministic: pages actually in
+            // the viewport remain protected and may exceed an artificial test
+            // budget. The focus/selection tests above already cover that rule.
+            readerPageVirtualizer.observer?.disconnect();
+            for (const record of readerPageVirtualizer.records) record.inRange = false;
+            readerPageVirtualizer._scheduleTrim();
+            const weightedWait = Date.now() + 15000;
+            let weighted = readerPageVirtualizer.getStats();
+            while (weighted.residentEstimatedBytes > readerPageVirtualizer.maxResidentEstimatedBytes
+                && Date.now() < weightedWait) {
+              await new Promise((resolve) => setTimeout(resolve, 25));
+              weighted = readerPageVirtualizer.getStats();
+            }
+            if (weighted.residentEstimatedBytes > readerPageVirtualizer.maxResidentEstimatedBytes) {
+              const residentBlockers = [...readerPageVirtualizer.residentRecords].map((record) => ({
+                index: record.index, bytes: record.estimatedResidentBytes, inRange: record.inRange,
+                pinned: readerPageVirtualizer._isPinned(record), restoreFailed: record.restoreFailed,
+                pending: record.pending, edge: record.index < readerPageVirtualizer.edgePages,
+                tail: record.index >= readerPageVirtualizer.records.length - readerPageVirtualizer.tailPages,
+              }));
+              throw new Error('The byte-weighted budget did not trim eligible pages: ' + JSON.stringify({ weighted,
+                residentBlockers, complete: readerPageVirtualizer.complete, held: readerPageVirtualizer.holdAll,
+                paused: readerPageVirtualizer.paused }));
+            }
+            if (weighted.residentPages >= readerPageVirtualizer.maxResidentPages) {
+              throw new Error('The byte-weighted test unexpectedly reached its page-count limit: ' + JSON.stringify(weighted));
+            }
+            readerPageVirtualizer.setHoldAll(true);
+            const sourceSection = document.createElement('section');
+            sourceSection.className = 'large-markdown-section large-source-block-page';
+            sourceSection.dataset.sourceStart = '2000000';
+            sourceSection.dataset.sourceEnd = '2000030';
+            sourceSection.dataset.sourceLength = '30';
+            const sourcePre = document.createElement('pre');
+            sourcePre.className = 'reader-page-source-fallback large-source-block-fragment';
+            sourcePre.textContent = 'unformatted large source block';
+            sourceSection.append(sourcePre);
+            elements.markdownOutput.append(sourceSection);
+            if (!readerPageVirtualizer.register(sourceSection)) {
+              throw new Error('A streamed source block was ineligible for Reader virtualization');
+            }
+            const sourceRecord = readerPageVirtualizer.byNode.get(sourceSection);
+            sourceRecord.inRange = false;
+            sourceRecord.pinned = false;
+            readerPageVirtualizer.setHoldAll(false);
+            if (!await readerPageVirtualizer._virtualize(sourceRecord)) {
+              throw new Error('A streamed source block did not compress');
+            }
+            readerPageVirtualizer.setHoldAll(true);
+            if (!await readerPageVirtualizer.restorePageIndex(sourceRecord.index)) {
+              throw new Error('A streamed source block did not restore');
+            }
+            const sourceFallbackRestored = sourceRecord.section
+              .querySelector('pre.reader-page-source-fallback')?.textContent || '';
+            if (sourceFallbackRestored !== 'unformatted large source block') {
+              throw new Error('The restored source fallback changed its text');
+            }
+            readerPageVirtualizer.maxResidentPages = oldLimits.maxResidentPages;
+            readerPageVirtualizer.maxResidentEstimatedBytes = oldLimits.maxResidentEstimatedBytes;
+            readerPageVirtualizer.edgePages = oldLimits.edgePages;
+            readerPageVirtualizer.tailPages = oldLimits.tailPages;
             clearTimeout(timeout);
             readerPageVirtualizer.dispose();
             readerPageVirtualizer = null;
             resolve({ initial, evicted, restored, revealAnchorCalls: clickRevealCalls, denseTargets: activeTargets,
               selectedTextLength: selectedTextBeforeTrim.length, selectedPagesEvicted,
+              weighted,
+              sourceFallbackVirtualized: true,
               restoreFallbackSourceChars: restoreFailureRecord.section.querySelector('pre.reader-page-source-fallback')?.textContent.length || 0 });
           } catch (error) { clearTimeout(timeout); reject(error); }
         }, { once: true });
         reader.showDocument('', 'reader-page-virtualizer.md', 'reader-page-virtualizer-id', '', false,
           { documentStore: store });
       })`);
-      assert.ok(virtualizedReader.initial.pages >= 30);
+      assert.ok(virtualizedReader.initial.pages >= 20);
       assert.ok(virtualizedReader.evicted.virtualPages > 0);
       assert.ok(virtualizedReader.evicted.compressedBytes > 0);
       assert.equal(virtualizedReader.restored.virtualPages > 0, true,
         'restoring a fragment page leaves the rest of the document evicted');
       assert.equal(virtualizedReader.revealAnchorCalls, 1, 'a reader fragment link restores its evicted destination');
+      assert.equal(virtualizedReader.sourceFallbackVirtualized, true,
+        'oversized source fallback pages compress and restore through the Reader virtualizer');
+      assert.ok(virtualizedReader.weighted.residentEstimatedBytes
+        <= virtualizedReader.weighted.maxResidentEstimatedBytes,
+      'Reader residency stays within the estimated byte budget when the page-count limit is nonbinding');
       safeLog('log', `Focused reader page virtualization check passed (${virtualizedReader.evicted.virtualPages} pages compressed).`);
+      const oversizedPlainSearch = await evaluate(window, `new Promise((resolve, reject) => {
+        const reader = window.markdownVisionReader;
+        const boundary = 32 * 1024;
+        const needle = 'CROSSPAGEBOUNDARYTOKEN';
+        const split = 7;
+        const source = 'x'.repeat(boundary - split) + needle + 'z'.repeat(boundary * 40);
+        const timeout = setTimeout(() => reject(new Error('Oversized prose Find check timed out')), 45000);
+        document.addEventListener('markdownvision:largedocumentrenderfailed', (event) => {
+          clearTimeout(timeout); reject(new Error(event.detail?.message || 'Oversized prose rendering failed'));
+        }, { once: true });
+        document.addEventListener('markdownvision:largedocumentrendered', async () => {
+          try {
+            const virtualizer = readerPageVirtualizer;
+            if (!virtualizer || virtualizer.records.length < 8) throw new Error('The long prose was not split into virtualized reader pages');
+            const first = virtualizer.records[0].section.querySelector('.large-paragraph-fragment')?.textContent || '';
+            const second = virtualizer.records[1].section.querySelector('.large-paragraph-fragment')?.textContent || '';
+            if (!first.endsWith(needle.slice(0, split)) || !second.startsWith(needle.slice(split))) {
+              throw new Error('The fixture did not place the Find token across the page edge: ' + JSON.stringify({ firstTail: first.slice(-20), secondHead: second.slice(0, 20) }));
+            }
+            virtualizer.observer?.disconnect();
+            virtualizer.setHoldAll(false);
+            for (const record of virtualizer.records.slice(0, 2)) {
+              record.inRange = false;
+              record.pinned = false;
+              if (!await virtualizer._virtualize(record)) throw new Error('Could not virtualize the cross-page Find fragments');
+            }
+            if (!virtualizer.records[0].virtual || !virtualizer.records[1].virtual) {
+              throw new Error('The Find fixture did not begin with both boundary pages evicted');
+            }
+            const originalRestorePageIndex = virtualizer.restorePageIndex.bind(virtualizer);
+            let explicitRestoresDuringFind = 0;
+            virtualizer.restorePageIndex = async (index) => {
+              explicitRestoresDuringFind += 1;
+              return originalRestorePageIndex(index);
+            };
+            const search = document.querySelector('#searchInput');
+            search.value = needle;
+            search.dispatchEvent(new Event('input', { bubbles: true }));
+            const searchWait = Date.now() + 15000;
+            while ((searchMatchCount !== 1 || document.querySelector('#searchCount')?.getAttribute('aria-busy') === 'true')
+                && Date.now() < searchWait) await new Promise((resolve) => setTimeout(resolve, 25));
+            if (searchMatchCount !== 1) throw new Error('Find did not match text across virtualized paragraph fragments: ' + searchMatchCount);
+            const range = [...CSS.highlights.get('markdown-search-active')][0];
+            if (range?.toString() !== needle) throw new Error('The cross-page match did not restore and highlight its exact text');
+            const firstSection = range.startContainer.parentElement.closest('.large-markdown-section');
+            const lastSection = range.endContainer.parentElement.closest('.large-markdown-section');
+            if (firstSection === lastSection) throw new Error('The test match did not span two Reader pages');
+            virtualizer.restorePageIndex = originalRestorePageIndex;
+            if (explicitRestoresDuringFind > 2) {
+              throw new Error('Find mounted unrelated pages instead of searching compressed page snapshots: ' + explicitRestoresDuringFind);
+            }
+            clearTimeout(timeout);
+            resolve({ pages: virtualizer.records.length, matchCount: searchMatchCount,
+              firstAndSecondWereVirtual: true, restoredAcrossPages: firstSection !== lastSection,
+              explicitRestoresDuringFind });
+          } catch (error) { clearTimeout(timeout); reject(error); }
+        }, { once: true });
+        reader.showDocument(source, 'oversized-plain-paragraph.md');
+      })`);
+      assert.equal(oversizedPlainSearch.matchCount, 1,
+        'Reader Find counts a match that spans two virtualized prose chunks');
+      assert.equal(oversizedPlainSearch.restoredAcrossPages, true,
+        'Reader Find restores and highlights the match across page shells');
+      safeLog('log', `Direct large-source virtualization and cross-page Find passed (${oversizedPlainSearch.pages} pages).`);
+      const oversizedCodeSearch = await evaluate(window, `new Promise((resolve, reject) => {
+        const reader = window.markdownVisionReader;
+        const pageChars = 256 * 1024;
+        const opener = '~~~text\\n';
+        const needle = 'CROSSCODEPAGEBOUNDARYTOKEN';
+        const split = 7;
+        // codeSections[1] and [2] are the second and third bounded code
+        // pages, so place the marker at their shared source boundary.
+        const body = 'x'.repeat(pageChars * 2 - split) + needle + 'z'.repeat(pageChars * 16);
+        const source = opener + body + '\\n~~~\\n';
+        const timeout = setTimeout(() => reject(new Error('Oversized code Find check timed out')), 45000);
+        document.addEventListener('markdownvision:largedocumentrenderfailed', (event) => {
+          clearTimeout(timeout); reject(new Error(event.detail?.message || 'Oversized code rendering failed'));
+        }, { once: true });
+        document.addEventListener('markdownvision:largedocumentrendered', async () => {
+          try {
+            const virtualizer = readerPageVirtualizer;
+            if (!virtualizer || virtualizer.records.length < 8) throw new Error('The large code fence was not split into bounded reader pages');
+            const codeSections = [...document.querySelectorAll('#markdownOutput > .large-markdown-section')]
+              .filter((section) => section.querySelector('.large-code-fragment .large-code-segment'));
+            const firstCodeSection = codeSections[1], secondCodeSection = codeSections[2];
+            const firstRecord = virtualizer.byNode.get(firstCodeSection);
+            const secondRecord = virtualizer.byNode.get(secondCodeSection);
+            if (!firstRecord || !secondRecord) throw new Error('The fixture did not select two virtualizable code pages');
+            const first = firstCodeSection.querySelector('.large-code-fragment .large-code-segment')?.textContent || '';
+            const second = secondCodeSection.querySelector('.large-code-fragment .large-code-segment')?.textContent || '';
+            if (!first.endsWith(needle.slice(0, split)) || !second.startsWith(needle.slice(split))) {
+              throw new Error('The code fixture did not place Find text across its page edge: ' + JSON.stringify({
+                firstLength: first.length, firstTail: first.slice(-40), secondHead: second.slice(0, 40),
+                needle: needle.slice(0, split) + '|' + needle.slice(split),
+                firstSource: [firstRecord.sourceStart, firstRecord.sourceEnd],
+                secondSource: [secondRecord.sourceStart, secondRecord.sourceEnd],
+              }));
+            }
+            if (!firstRecord.sourceBacked || !secondRecord.sourceBacked) {
+              throw new Error('Large code pages are not marked for source-backed restoration');
+            }
+            virtualizer.observer?.disconnect();
+            virtualizer.setHoldAll(false);
+            for (const record of [firstRecord, secondRecord]) {
+              record.inRange = false;
+              record.pinned = false;
+              if (!await virtualizer._virtualize(record)) throw new Error('Could not evict source-backed code pages');
+            }
+            if (virtualizer.getStats().compressedBytes !== 0) {
+              throw new Error('Source-backed code virtualization retained compressed page copies');
+            }
+            const sourceBackedPages = virtualizer.getStats().sourceBackedVirtualPages;
+            const search = document.querySelector('#searchInput');
+            search.value = needle;
+            search.dispatchEvent(new Event('input', { bubbles: true }));
+            const searchWait = Date.now() + 15000;
+            while ((searchMatchCount !== 1 || document.querySelector('#searchCount')?.getAttribute('aria-busy') === 'true')
+                && Date.now() < searchWait) await new Promise((resolve) => setTimeout(resolve, 25));
+            if (searchMatchCount !== 1) throw new Error('Find did not match across evicted code pages: ' + searchMatchCount);
+            const range = [...CSS.highlights.get('markdown-search-active')][0];
+            if (range?.toString() !== needle) throw new Error('The source-backed code pages did not restore an exact Find match');
+            const firstSection = range.startContainer.parentElement.closest('.large-markdown-section');
+            const lastSection = range.endContainer.parentElement.closest('.large-markdown-section');
+            if (firstSection === lastSection) throw new Error('The code search match did not span two Reader pages');
+            clearTimeout(timeout);
+            resolve({ pages: virtualizer.records.length, matchCount: searchMatchCount,
+              sourceBackedPages,
+              restoredAcrossPages: true });
+          } catch (error) {
+            console.error('Oversized code Find diagnostic:', error?.stack || String(error));
+            clearTimeout(timeout);
+            resolve({ debugError: error?.stack || String(error) });
+          }
+        }, { once: true });
+        try { reader.showDocument(source, 'oversized-code-fence.md'); }
+        catch (error) { clearTimeout(timeout); resolve({ debugError: 'setup: ' + (error?.stack || String(error)) }); }
+      })`);
+      if (oversizedCodeSearch.debugError) throw new Error('Oversized code Find regression: ' + oversizedCodeSearch.debugError);
+      assert.equal(oversizedCodeSearch.matchCount, 1,
+        'Reader Find counts a match that spans two virtualized source-backed code pages');
+      assert.equal(oversizedCodeSearch.restoredAcrossPages, true,
+        'Reader Find restores and highlights streamed code across page shells');
+      assert.ok(oversizedCodeSearch.sourceBackedPages > 0,
+        'virtualized streamed code pages recover from source without compressed copies');
+      safeLog('log', `Source-backed code virtualization and cross-page Find passed (${oversizedCodeSearch.pages} pages).`);
+      const oversizedStoreRecovery = await evaluate(window, `new Promise((resolve, reject) => {
+        const reader = window.markdownVisionReader;
+        const source = ('plain safe prose remains available while loading. ').repeat(30000)
+          + ' **unsupported inline formatting**\\n\\n# After oversized source block\\n';
+        const store = { length: source.length, revision: 0, canEdit: true, needsDocumentContext: false,
+          ready: Promise.resolve(), disposed: 0, async readTextRange(start, end) { return source.slice(start, end); },
+          async replaceRange() { throw new Error('The recovery fixture does not edit source'); },
+          async dispose() { this.disposed += 1; } };
+        const OriginalWorker = window.Worker;
+        let legacyStarts = 0;
+        window.Worker = class extends OriginalWorker {
+          postMessage(message, ...args) {
+            if (message?.type === 'start') legacyStarts += 1;
+            return super.postMessage(message, ...args);
+          }
+        };
+        const timeout = setTimeout(() => { window.Worker = OriginalWorker; reject(new Error('Oversized source block render timed out')); }, 45000);
+        document.addEventListener('markdownvision:largedocumentrenderfailed', (event) => {
+          clearTimeout(timeout); window.Worker = OriginalWorker;
+          reject(new Error(event.detail?.message || 'An oversized structured block stopped the whole reader'));
+        }, { once: true });
+        document.addEventListener('markdownvision:largedocumentrendered', async () => {
+          try {
+            const sections = [...document.querySelectorAll('#markdownOutput > .large-source-block-page')];
+            const visibleText = [...document.querySelectorAll('#markdownOutput .large-paragraph-fragment, #markdownOutput .large-source-block-page pre')]
+              .map((node) => node.textContent || '').join('');
+            if (!sections.length || visibleText !== source.slice(0, source.indexOf('# After oversized source block'))) {
+              const expected = source.slice(0, source.indexOf('# After oversized source block'));
+              throw new Error('The oversized paragraph was not preserved exactly (' + visibleText.length + '/' + expected.length
+                + '; tail ' + JSON.stringify(visibleText.slice(-100))
+                + '; expected ' + JSON.stringify(expected.slice(-100))
+                + '; sections ' + sections.length + '; virtualizer ' + JSON.stringify(readerPageVirtualizer?.getStats?.()) + ')');
+            }
+            if (sections.some((section, index) => index > 0
+                && Number(section.dataset.sourceStart) !== Number(sections[index - 1].dataset.sourceEnd))) {
+              throw new Error('Oversized source fallback page offsets are discontinuous');
+            }
+            if (![...document.querySelectorAll('#markdownOutput h1')].some((heading) => heading.textContent === 'After oversized source block')) {
+              throw new Error('Markdown following the oversized source block was not rendered');
+            }
+            if (reader.getDocument()?.documentStore !== store || store.disposed !== 0) throw new Error('The source store was discarded after fallback rendering');
+            if (reader.getDocument()?.partial === true || reader.getDocument()?.loading !== false) throw new Error('The document did not finish loading after fallback rendering');
+            if (legacyStarts !== 0) throw new Error('The store-backed source was sent to the whole-document legacy parser');
+            const search = document.querySelector('#searchInput');
+            search.value = 'unsupported inline formatting';
+            search.dispatchEvent(new Event('input', { bubbles: true }));
+            const searchDeadline = Date.now() + 5000;
+            while (searchMatchCount !== 1 && Date.now() < searchDeadline) {
+              await new Promise((resolve) => setTimeout(resolve, 10));
+            }
+            const activeRange = [...(CSS.highlights.get('markdown-search-active') || [])][0];
+            if (searchMatchCount !== 1 || activeRange?.toString() !== 'unsupported inline formatting') {
+              throw new Error('Find did not navigate into the source-rendered oversized block');
+            }
+            clearTimeout(timeout);
+            window.Worker = OriginalWorker;
+            resolve({ visibleChars: visibleText.length,
+              expectedFallbackChars: source.indexOf('# After oversized source block'), sourceChars: source.length,
+              followingHeading: true, storeRetained: true, fallbackFind: true, legacyStarts });
+          } catch (error) { clearTimeout(timeout); window.Worker = OriginalWorker; reject(error); }
+        }, { once: true });
+        document.addEventListener('markdownvision:largefirstbatch', () => {
+          if (!readerPageVirtualizer) return;
+          readerPageVirtualizer.enabled = false;
+          readerPageVirtualizer.observer?.disconnect();
+          readerPageVirtualizer.windowActivationHeight = Number.MAX_SAFE_INTEGER;
+        }, { once: true });
+        reader.showDocument('', 'oversized-store-recovery.md', 'oversized-store-recovery-id', '', false,
+          { documentStore: store, loading: true });
+      })`);
+      assert.equal(oversizedStoreRecovery.storeRetained, true,
+        'an unsupported oversized block leaves the source store available for recovery');
+      assert.equal(oversizedStoreRecovery.visibleChars, oversizedStoreRecovery.expectedFallbackChars,
+        'the oversized structured block remains completely visible across bounded pages');
+      assert.equal(oversizedStoreRecovery.followingHeading, true,
+        'normal Markdown after the oversized block continues to render');
+      assert.equal(oversizedStoreRecovery.fallbackFind, true,
+        'Reader Find can navigate to text in the source-rendered oversized block');
+      assert.equal(oversizedStoreRecovery.legacyStarts, 0,
+        'the store-backed recovery path never starts the unbounded parser');
+      const oversizedDirectRecovery = await evaluate(window, `new Promise((resolve, reject) => {
+        const reader = window.markdownVisionReader;
+        const threshold = 16 * 1024 * 1024;
+        const source = 'x'.repeat(threshold + 32) + ' **unsupported inline formatting**\\n\\n# After direct oversized source\\n';
+        const OriginalWorker = window.Worker;
+        let legacyStarts = 0;
+        window.Worker = class extends OriginalWorker {
+          postMessage(message, ...args) {
+            if (message?.type === 'start') legacyStarts += 1;
+            return super.postMessage(message, ...args);
+          }
+        };
+        const timeout = setTimeout(() => { window.Worker = OriginalWorker; reject(new Error('Direct oversized source render timed out')); }, 60000);
+        document.addEventListener('markdownvision:largedocumentrenderfailed', (event) => {
+          clearTimeout(timeout); window.Worker = OriginalWorker;
+          reject(new Error(event.detail?.message || 'The direct oversized source stopped rendering'));
+        }, { once: true });
+        document.addEventListener('markdownvision:largedocumentrendered', () => {
+          try {
+            const fallback = [...document.querySelectorAll('#markdownOutput .large-paragraph-fragment, #markdownOutput .large-source-block-page pre')]
+              .map((node) => node.textContent || '').join('');
+            if (fallback !== source.slice(0, source.indexOf('# After direct oversized source'))
+                || ![...document.querySelectorAll('#markdownOutput h1')].some((heading) => heading.textContent === 'After direct oversized source')) {
+              throw new Error('The direct source fallback or following Markdown was missing');
+            }
+            if (reader.getDocument()?.renderFailed || reader.getDocument()?.loading) throw new Error('The direct source remained in a failed state');
+            if (legacyStarts !== 0) throw new Error('A large direct string was sent to the whole-document legacy parser');
+            clearTimeout(timeout);
+            window.Worker = OriginalWorker;
+            resolve({ visibleChars: fallback.length, sourceChars: source.length, legacyStarts });
+          } catch (error) { clearTimeout(timeout); window.Worker = OriginalWorker; reject(error); }
+        }, { once: true });
+        document.addEventListener('markdownvision:largefirstbatch', () => {
+          if (!readerPageVirtualizer) return;
+          readerPageVirtualizer.enabled = false;
+          readerPageVirtualizer.observer?.disconnect();
+          readerPageVirtualizer.windowActivationHeight = Number.MAX_SAFE_INTEGER;
+        }, { once: true });
+        reader.showDocument(source, 'oversized-direct-recovery.md');
+      })`);
+      assert.equal(oversizedDirectRecovery.legacyStarts, 0,
+        'direct inputs above the fallback bound do not enter the legacy full-source parser');
+      assert.ok(oversizedDirectRecovery.visibleChars > 16 * 1024 * 1024,
+        'the direct-string oversized source remains completely visible across bounded pages');
+      safeLog('log', `Oversized-block continuation passed (store ${oversizedStoreRecovery.visibleChars} chars; direct ${oversizedDirectRecovery.visibleChars} chars).`);
       return;
     }
     if (process.env.MV_LARGE_TABLE_CELL_ONLY === '1') {
@@ -3064,6 +5105,178 @@ async function run() {
     if (process.env.MV_LARGE_SOURCE_LIST_ONLY === '1') {
       await checkSourceListIndentIsScoped(window);
       safeLog('log', 'Focused large-source list-indentation check passed.');
+      return;
+    }
+    if (process.env.MV_LARGE_SOURCE_QUOTE_ONLY === '1') {
+      await checkLargeSourceQuoteToggle(window);
+      safeLog('log', 'Focused large-source quote and formatting check passed.');
+      return;
+    }
+    if (process.env.MV_EMPTY_ALERT_ONLY === '1') {
+      const emptyAlert = await evaluate(window, `(() => {
+        const reader = window.markdownVisionReader, toggle = document.querySelector('#editorToggle');
+        const preview = document.querySelector('#editorPreview'), source = document.querySelector('#markdownSource');
+        if (!document.body.classList.contains('is-editing')) toggle.click();
+        document.querySelector('.editor-views [data-view="visual"]').click();
+        toggle.click();
+        reader.showDocument('', 'empty-alert.md'); toggle.click();
+        document.querySelector('.editor-views [data-view="visual"]').click(); preview.focus();
+        const range = document.createRange(), selection = window.getSelection();
+        range.selectNodeContents(preview); range.collapse(true); selection.removeAllRanges(); selection.addRange(range);
+        document.querySelector('[data-command="alert"]').click();
+        const dialog = document.querySelector('#visualEditDialog'), opened = dialog.open;
+        dialog.querySelector('form').requestSubmit();
+        const focused = document.activeElement.matches('.markdown-alert [data-editable-list-link]');
+        const activeBeforeType = { id: document.activeElement?.id, className: document.activeElement?.className,
+          tagName: document.activeElement?.tagName };
+        document.execCommand('insertText', false, 'hello');
+        return { opened, focused, activeBeforeType, source: source.value,
+          alertHtml: preview.querySelector('.markdown-alert')?.outerHTML };
+      })()`);
+      safeLog('log', `Focused empty-alert state: ${JSON.stringify(emptyAlert)}`);
+      assert.deepEqual({ opened: emptyAlert.opened, focused: emptyAlert.focused, source: emptyAlert.source },
+        { opened: true, focused: true, source: '> [!NOTE]\n> hello' },
+        'a new alert in an empty document can be typed into in Visual mode');
+      return;
+    }
+    if (process.env.MV_MIXED_SURFACE_HISTORY_ONLY === '1') {
+      const result = await evaluate(window, `(() => {
+        let stage = 'setup';
+        try {
+        const reader = window.markdownVisionReader, toggle = document.querySelector('#editorToggle');
+        const source = document.querySelector('#markdownSource'), preview = document.querySelector('#editorPreview');
+        if (document.body.classList.contains('is-editing')) toggle.click();
+        stage = 'open-document';
+        reader.showDocument('alpha\\n\\nbeta\\n\\ngamma', 'mixed-surface-history.md');
+        toggle.click();
+        document.querySelector('[data-view="source"]').click();
+
+        stage = 'source-edit';
+        const sourceStart = source.value.indexOf('alpha'), sourceReplacement = 'ALPHA';
+        source.focus(); source.setSelectionRange(sourceStart, sourceStart + sourceReplacement.length);
+        source.dispatchEvent(new InputEvent('beforeinput', { inputType: 'insertText', data: sourceReplacement,
+          bubbles: true, cancelable: true }));
+        source.setRangeText(sourceReplacement, sourceStart, sourceStart + sourceReplacement.length, 'end');
+        source.dispatchEvent(new InputEvent('input', { inputType: 'insertText', data: sourceReplacement, bubbles: true }));
+        const afterSourceEdit = source.value;
+
+        stage = 'switch-visual';
+        document.querySelector('[data-view="visual"]').click();
+        stage = 'locate-visual-range';
+        const textNode = [...preview.querySelectorAll('p')].map((p) => p.firstChild)
+          .find((node) => node?.textContent === 'beta');
+        if (!textNode) throw new Error('Could not locate the second Visual paragraph');
+        const selection = window.getSelection(), range = document.createRange();
+        range.setStart(textNode, 0); range.setEnd(textNode, textNode.length);
+        selection.removeAllRanges(); selection.addRange(range);
+        try { textNode.parentElement.focus(); } catch {}
+        stage = 'visual-edit';
+        preview.dispatchEvent(new InputEvent('beforeinput', { inputType: 'insertText', data: 'BETA',
+          bubbles: true, cancelable: true }));
+        range.deleteContents();
+        const newText = document.createTextNode('BETA'); range.insertNode(newText);
+        const caret = document.createRange(); caret.setStartAfter(newText); caret.collapse(true);
+        selection.removeAllRanges(); selection.addRange(caret);
+        newText.parentElement.dispatchEvent(new InputEvent('input', { inputType: 'insertText', data: 'BETA', bubbles: true }));
+        const afterVisualEdit = source.value;
+
+        stage = 'switch-source';
+        document.querySelector('[data-view="source"]').click();
+        stage = 'undo';
+        const undoEvent = new InputEvent('beforeinput', { inputType: 'historyUndo', bubbles: true, cancelable: true });
+        source.dispatchEvent(undoEvent);
+        const afterVisualUndo = source.value;
+        const sourceSurfaceAfterVisualUndo = { active: document.activeElement === source,
+          view: document.querySelector('#editorPanes').dataset.view };
+        stage = 'undo-source';
+        document.querySelector('[data-command="undo"]').click();
+        const afterSourceUndo = source.value;
+        stage = 'redo-source';
+        document.querySelector('[data-command="redo"]').click();
+        const afterSourceRedo = source.value;
+        stage = 'redo-visual';
+        const redoEvent = new InputEvent('beforeinput', { inputType: 'historyRedo', bubbles: true, cancelable: true });
+        source.dispatchEvent(redoEvent);
+        const afterVisualRedo = source.value;
+        const original = 'alpha\\n\\nbeta\\n\\ngamma';
+        const afterSource = 'ALPHA\\n\\nbeta\\n\\ngamma';
+        const afterVisual = 'ALPHA\\n\\nBETA\\n\\ngamma';
+        stage = 'branch-undo-visual';
+        document.querySelector('[data-view="visual"]').click();
+        preview.dispatchEvent(new InputEvent('beforeinput', { inputType: 'historyUndo', bubbles: true, cancelable: true }));
+        const beforeBranchSource = source.value;
+        stage = 'branch-select-visual';
+        const gammaNode = [...preview.querySelectorAll('p')].map((p) => p.firstChild)
+          .find((node) => node?.textContent === 'gamma');
+        if (!gammaNode) throw new Error('Could not locate gamma for Source Undo selection preservation');
+        const gammaSelection = document.createRange(), visualSelection = window.getSelection();
+        gammaSelection.setStart(gammaNode, 0); gammaSelection.setEnd(gammaNode, gammaNode.length);
+        visualSelection.removeAllRanges(); visualSelection.addRange(gammaSelection);
+        stage = 'branch-undo-source';
+        preview.dispatchEvent(new InputEvent('beforeinput', { inputType: 'historyUndo', bubbles: true, cancelable: true }));
+        const beforeBranch = source.value;
+        const selectedAfterSourceUndo = window.getSelection().toString();
+        stage = 'branch-source-edit';
+        document.querySelector('[data-view="source"]').click();
+        const gammaStart = source.value.indexOf('gamma');
+        source.focus(); source.setSelectionRange(gammaStart, gammaStart + 5);
+        source.dispatchEvent(new InputEvent('beforeinput', { inputType: 'insertText', data: 'GAMMA',
+          bubbles: true, cancelable: true }));
+        source.setRangeText('GAMMA', gammaStart, gammaStart + 5, 'end');
+        source.dispatchEvent(new InputEvent('input', { inputType: 'insertText', data: 'GAMMA', bubbles: true }));
+        const afterBranchEdit = source.value;
+        stage = 'branch-redo';
+        const branchRedo = new InputEvent('beforeinput', { inputType: 'historyRedo', bubbles: true, cancelable: true });
+        source.dispatchEvent(branchRedo);
+        const afterBranchRedo = source.value;
+        const output = { afterSourceEdit, afterVisualEdit, afterVisualUndo, afterSourceUndo, afterSourceRedo,
+          afterVisualRedo, beforeBranchSource, beforeBranch, afterBranchEdit, afterBranchRedo,
+          selectedAfterSourceUndo,
+          sourceSurfaceAfterVisualUndo,
+          undoPrevented: undoEvent.defaultPrevented, redoPrevented: redoEvent.defaultPrevented,
+          branchRedoPrevented: branchRedo.defaultPrevented,
+          chronologicalUndo: afterVisualUndo === afterSource && afterSourceUndo === original,
+          sourceRedoRestoresFirst: afterSourceRedo === afterSource,
+          visualRedoRestoresLast: afterVisualRedo === afterVisual,
+          visualEditUpdatesDraft: afterVisualEdit === afterVisual,
+          redoRestoresBoth: afterVisualRedo === afterVisual,
+          branchClearsBothRedos: afterBranchRedo === afterBranchEdit,
+          originalLength: original.length };
+        reader.showDocument('restored', 'mixed-surface-history.md');
+        toggle.click();
+        return output;
+        } catch (error) {
+          return { error: String(error?.stack || error), stage,
+            editing: document.body.classList.contains('is-editing'), view: document.querySelector('#editorPanes')?.dataset.view,
+            source: document.querySelector('#markdownSource')?.value,
+            paragraphs: [...document.querySelectorAll('#editorPreview p')].map((p) => p.textContent) };
+        }
+      })()`);
+      safeLog('log', `Mixed-surface source history result: ${JSON.stringify(result)}`);
+      if (result.error) throw new Error(`Mixed-surface history fixture failed at ${result.stage}: ${result.error}`);
+      assert.equal(result.afterSourceEdit, 'ALPHA\n\nbeta\n\ngamma');
+      assert.equal(result.afterVisualEdit, 'ALPHA\n\nBETA\n\ngamma');
+      assert.equal(result.visualEditUpdatesDraft, true);
+      assert.equal(result.undoPrevented, true);
+      assert.equal(result.redoPrevented, true);
+      assert.deepEqual(result.sourceSurfaceAfterVisualUndo, { active: true, view: 'source' },
+        'Undoing Visual history from Source view should preserve the active surface');
+      assert.equal(result.chronologicalUndo, true,
+        `Undo must reverse the Visual edit before the older Source edit; got ${JSON.stringify(result)}`);
+      assert.equal(result.sourceRedoRestoresFirst, true,
+        `Source redo did not restore its place in the shared timeline: ${JSON.stringify(result)}`);
+      assert.equal(result.visualRedoRestoresLast, true,
+        `Visual redo did not restore its place in the shared timeline: ${JSON.stringify(result)}`);
+      assert.equal(result.redoRestoresBoth, true,
+        `Redo did not restore the two accepted edits: ${JSON.stringify(result)}`);
+      assert.equal(result.beforeBranchSource, 'ALPHA\n\nbeta\n\ngamma');
+      assert.equal(result.beforeBranch, 'alpha\n\nbeta\n\ngamma');
+      assert.equal(result.selectedAfterSourceUndo, 'gamma',
+        'Source history Undo from Visual mode refreshes the document and preserves the Visual selection');
+      assert.equal(result.afterBranchEdit, 'alpha\n\nbeta\n\nGAMMA');
+      assert.equal(result.branchRedoPrevented, true);
+      assert.equal(result.branchClearsBothRedos, true,
+        `A new Source edit after cross-surface undo must discard redo on both surfaces: ${JSON.stringify(result)}`);
       return;
     }
     if (process.env.MV_LOCALE_ONLY === '1') {
@@ -3160,6 +5373,88 @@ async function run() {
     assert.deepEqual(remountedFindResult, { count: 100000, index: 65000, offset: 105000, text: 'marker', replacement: true },
       'a dense Find checkpoint can navigate into a replacement page without a second full scan');
     if (process.env.MV_READER_FIND_PAGES_ONLY === '1') {
+      await evaluate(window, `(() => {
+        const root = document.querySelector('#markdownOutput');
+        const state = window.__readerFindProgress = { original: readerPageVirtualizer, held: false };
+        readerPageVirtualizer = {
+          async getSearchPageContent(pageIndex, { signal } = {}) {
+            if (pageIndex === 1) {
+              state.held = true;
+              state.signal = signal;
+              await new Promise((resolve) => { state.release = resolve; });
+            }
+            return root.childNodes[pageIndex];
+          },
+          pinPageIndex() { return null; }, releasePagePin() {}, releasePins() {}, pinNodes() {},
+          async mountPageRange() { return true; },
+        };
+        document.querySelector('#searchInput').value = 'marker';
+        clearSearchHighlights();
+        void searchVirtualizedReader('marker', { scroll: false }, largeSearchGeneration);
+      })()`);
+      await waitFor(window, `window.__readerFindProgress.held && readerSearchPending && searchMatchCount > 0
+        && readerSearchProgressPercent > 0 && readerSearchProgressPercent < 100
+        && CSS.highlights.get('markdown-search-active')?.size === 1`,
+      'virtualized Reader exposes an early result while the scan is held', 30000);
+      await evaluate(window, 'setActiveSearchMatch(1, { scroll: false })');
+      await waitFor(window, `activeSearchMatchIndex === 1
+        && [...CSS.highlights.get('markdown-search-active')][0]?.startOffset === 7`,
+      'virtualized Reader navigates known matches before the scan finishes', 30000);
+      await evaluate(window, 'window.__readerFindProgress.release()');
+      await waitFor(window, `!readerSearchPending && searchMatchCount === 100000`,
+        'virtualized Reader completes the held scan', 30000);
+      assert.equal(await evaluate(window, 'activeSearchMatchIndex'), 1,
+        'finishing the scan preserves the result selected while it was running');
+      await evaluate(window, `(() => {
+        clearSearchHighlights();
+        window.__readerFindProgress.held = false;
+        void searchVirtualizedReader('marker', { scroll: false }, largeSearchGeneration);
+      })()`);
+      await waitFor(window, 'window.__readerFindProgress.held', 'second virtualized Reader scan reaches the held page');
+      await evaluate(window, 'clearSearchHighlights()');
+      assert.equal(await evaluate(window, 'window.__readerFindProgress.signal?.aborted'), true,
+        'canceling Reader Find aborts the current page request');
+      await evaluate(window, 'window.__readerFindProgress.release()');
+      await evaluate(window, `(() => { clearSearchHighlights();
+        readerPageVirtualizer = window.__readerFindProgress.original;
+        delete window.__readerFindProgress;
+      })()`);
+      const canceledPage = await evaluate(window, `(async () => {
+        const root = document.createElement('article');
+        document.body.append(root);
+        const section = document.createElement('section');
+        section.className = 'large-markdown-section';
+        section.dataset.sourceLength = '100';
+        root.append(section);
+        let started;
+        const ready = new Promise((resolve) => { started = resolve; });
+        let errors = 0;
+        let fallbackRestores = 0;
+        const Virtualizer = window.MarkdownVisionReaderPageVirtualizer.ReaderPageVirtualizer;
+        const instance = new Virtualizer(root, { onError() { errors += 1; },
+          readSourceBackedPage(record, { signal }) {
+            started();
+            return new Promise((resolve, reject) => signal.addEventListener('abort', () =>
+              reject(new DOMException('Canceled', 'AbortError')), { once: true }));
+          },
+        });
+        instance.register(section);
+        const record = instance.byPageIndex.get(0);
+        record.virtual = true;
+        record.sourceBacked = true;
+        instance._restore = async () => { fallbackRestores += 1; };
+        const controller = new AbortController();
+        const pending = instance.getSearchPageContent(0, { signal: controller.signal })
+          .then(() => 'resolved', (error) => error.name);
+        await ready;
+        controller.abort();
+        const error = await pending;
+        instance.dispose();
+        root.remove();
+        return { error, errors, fallbackRestores };
+      })()`);
+      assert.deepEqual(canceledPage, { error: 'AbortError', errors: 0, fallbackRestores: 0 },
+        'canceling a source-backed page does not trigger an error or start an obsolete fallback read');
       safeLog('log', 'Reader Find checkpoint replay after page replacement passed.');
       return;
     }
@@ -3181,8 +5476,7 @@ async function run() {
           clearTimeout(timer); reject(new Error(event.detail?.message || 'Streamed code rendering failed'));
         }, { once: true });
         document.addEventListener('markdownvision:largedocumentrendered', () => {
-          const code = document.querySelector('#markdownOutput pre > code.large-code-streamed');
-          const segments = [...(code?.children || [])];
+          const segments = [...document.querySelectorAll('#markdownOutput .large-code-fragment .large-code-segment')];
           const bodyStart = source.indexOf(fence + 'js\\n') + (fence + 'js\\n').length;
           const expectedEnd = source.indexOf(fence + '\\n\\n# After code\\n');
           let sourceCursor = bodyStart, visibleCursor = 0;
@@ -3215,7 +5509,7 @@ async function run() {
             }
             clearTimeout(timer);
             const result = { rangesValid, bodyStart, bodyEnd: sourceCursor, expectedEnd,
-              visibleLength: visibleCursor, textLength: code?.textContent.length,
+              visibleLength: visibleCursor, textLength: segments.map((item) => item.textContent).join('').length,
               after: [...document.querySelectorAll('#markdownOutput h1')].at(-1)?.textContent,
               selectedText: field.value.slice(field.selectionStart, field.selectionEnd),
               selectedStart: calls[0]?.anchor, selectedEnd: calls[0]?.focus };
@@ -3235,7 +5529,92 @@ async function run() {
         'streamed code reader selection maps to its exact document-wide source start');
       assert.equal(streamedCode.selectedEnd, streamedCode.bodyStart + 104,
         'streamed code reader selection maps to its exact document-wide source end');
-      safeLog('log', 'Focused streamed-code source-map check passed.');
+      const storeFence = await evaluate(window, `new Promise((resolve, reject) => {
+        const reader = window.markdownVisionReader;
+        const startedInEdit = document.body.classList.contains('is-editing');
+        if (startedInEdit) document.querySelector('#editorToggle').click();
+        const pausedAfterReaderHandoff = largeMarkdownPaused;
+        const fence = String.fromCharCode(96).repeat(3);
+        const source = '# Before code\\n\\n' + fence + 'js\\n' + String.fromCodePoint(0x1f600).repeat(525_000)
+          + '\\n' + fence + '\\n\\n# After code\\n';
+        const reads = [];
+        const store = { length: source.length, needsDocumentContext: false,
+          async readTextRange(start, end) { reads.push([start, end]); return source.slice(start, end); },
+          async dispose() { this._disposed = true; } };
+        const timer = setTimeout(() => {
+          const doc = reader.getDocument();
+          reject(new Error('Isolated store-backed fence timed out: ' + JSON.stringify({
+            reads: reads.length, lastRead: reads.at(-1), rendering: reader.isLargeDocumentRendering(),
+            loading: doc?.loading, partial: doc?.partial, sections: document.querySelectorAll('#markdownOutput .large-markdown-section').length,
+            workerPresent: Boolean(largeMarkdownWorker), progress: document.querySelector('#documentOpenProgress')?.value,
+            status: document.querySelector('#documentOpenLabel')?.textContent,
+            startedInEdit, editing: document.body.classList.contains('is-editing'),
+            pausedAfterReaderHandoff, paused: largeMarkdownPaused,
+          })));
+        }, 30000);
+        document.addEventListener('markdownvision:largedocumentrenderfailed', (event) => {
+          clearTimeout(timer); reject(new Error(event.detail?.message || 'Store-backed fence render failed'));
+        }, { once: true });
+        document.addEventListener('markdownvision:largedocumentrendered', () => {
+          clearTimeout(timer);
+          const codePages = [...document.querySelectorAll('#markdownOutput pre.large-code-fragment')];
+          resolve({ startedInEdit, pausedAfterReaderHandoff, reads: reads.length,
+            maxRead: Math.max(...reads.map(([start, end]) => end - start)),
+            codeLength: codePages.reduce((length, page) =>
+              length + (page.querySelector(':scope > code')?.textContent.length || 0), 0),
+            after: [...document.querySelectorAll('#markdownOutput h1')].at(-1)?.textContent,
+            loading: reader.getDocument()?.loading === true, disposed: store._disposed === true });
+        }, { once: true });
+        reader.showDocument('', 'isolated-store-fence.md', 'isolated-store-fence-id', '', false, { documentStore: store });
+      })`);
+      assert.ok(storeFence.reads > 5 && storeFence.maxRead <= 128 * 1024,
+        'the isolated store-backed fence renderer uses bounded range reads');
+      assert.equal(storeFence.codeLength, 1_050_001);
+      assert.equal(storeFence.after, 'After code');
+      assert.equal(storeFence.loading, false);
+      assert.equal(storeFence.disposed, false);
+      assert.equal(storeFence.startedInEdit, true);
+      assert.equal(storeFence.pausedAfterReaderHandoff, false,
+        'the focused Reader-only fence render starts only after the real Edit-to-Reader transition resumes it');
+      await evaluate(window, `Object.defineProperty(navigator, 'clipboard', { configurable: true,
+        value: { writeText: async text => { window.__streamedCodeCopied = text; } } });`);
+      await evaluate(window, `document.querySelector('#markdownOutput .large-code-page-first .code-copy-button').click()`);
+      await waitFor(window, 'window.__streamedCodeCopied?.length === 1_050_000',
+        'copying a complete streamed code block through bounded source reads', 20000);
+      const streamedCopyStatus = await evaluate(window, 'window.markdownVisionReader.interfaceText("Code copied")');
+      assert.deepEqual(await evaluate(window, `({ length: window.__streamedCodeCopied.length,
+        first: window.__streamedCodeCopied.codePointAt(0), last: window.__streamedCodeCopied.codePointAt(window.__streamedCodeCopied.length - 2),
+        status: document.querySelector('#codeCopyStatus')?.textContent })`),
+      { length: 1_050_000, first: 0x1f600, last: 0x1f600, status: streamedCopyStatus },
+      'the paged Copy code action copies the complete body and strips its terminal newline');
+      const exactPageFence = await evaluate(window, `new Promise((resolve, reject) => {
+        const reader = window.markdownVisionReader;
+        const fence = String.fromCharCode(96).repeat(3);
+        const body = 'x'.repeat(128 * 1024 - 1) + '\\n';
+        const source = fence + 'js\\n' + body + fence + '\\n';
+        const store = { length: source.length, revision: 1, needsDocumentContext: false,
+          async readTextRange(start, end) { return source.slice(start, end); }, async dispose() {} };
+        const timer = setTimeout(() => reject(new Error('Exact-page streamed fence timed out')), 20000);
+        document.addEventListener('markdownvision:largedocumentrenderfailed', (event) => {
+          clearTimeout(timer); reject(new Error(event.detail?.message || 'Exact-page fence render failed'));
+        }, { once: true });
+        document.addEventListener('markdownvision:largedocumentrendered', () => {
+          clearTimeout(timer);
+          const section = document.querySelector('#markdownOutput .large-code-page-first');
+          const pre = section?.querySelector('pre.large-code-fragment');
+          const copy = pre?.querySelector('.code-copy-button');
+          resolve({ pageCount: document.querySelectorAll('#markdownOutput .large-code-page').length,
+            bodyLength: pre?.querySelector('code')?.textContent.length,
+            pageLast: section?.classList.contains('large-code-page-last'),
+            terminalNewline: pre?.dataset.codeTerminalNewline,
+            complete: section?.dataset.codeBlockComplete, copyEnabled: copy?.disabled === false });
+        }, { once: true });
+        reader.showDocument('', 'exact-page-fence.md', 'exact-page-fence-id', '', false, { documentStore: store });
+      })`);
+      assert.deepEqual(exactPageFence, { pageCount: 1, bodyLength: 128 * 1024,
+        pageLast: true, terminalNewline: 'true', complete: 'true', copyEnabled: true },
+      'an empty final worker chunk marks the last visible code page and enables full-block copy');
+      safeLog('log', 'Focused streamed-code source-map and store-fence checks passed.');
       return;
     }
     if (process.env.MV_STREAM_FOOTNOTE_ONLY === '1') {
@@ -3253,44 +5632,95 @@ async function run() {
           + '    ' + fence + '\\n'
           + '    | left | right |\\n    | --- | --- |\\n    | one | two |\\n'
           + '    \\n    Final sentence after the table.\\n';
+        const sourceReads = [];
+        const sourceRequests = { reader: [], print: [] };
+        let sourceRequestPhase = 'reader';
+        let footerAckHeld = false;
         const store = { length: source.length, revision: 0, needsDocumentContext: true, canEdit: false,
-          ready: Promise.resolve(), async readTextRange(start, end) { return source.slice(start, end); },
+          ready: Promise.resolve(), async readTextRange(start, end, options = {}) {
+            sourceReads.push({ start, end, revision: options.revision ?? null, maxChars: options.maxChars ?? null });
+            return source.slice(start, end);
+          },
+          lengthAtRevision(revision) { if (revision !== 0) throw new Error('Unexpected footnote fixture revision'); return this.length; },
+          retainRevision(revision) { if (revision !== 0) throw new Error('Unexpected footnote fixture revision'); return () => true; },
           async dispose() {} };
-        const timer = setTimeout(() => reject(new Error('Streamed footnote UI check timed out')), 20000);
+        const OriginalWorker = window.Worker;
+        const originalPrintMarkdown = window.desktop.printMarkdown;
+        const originalIsolatedPrint = window.desktop.printInIsolatedWindow;
+        const restoreFootnoteHooks = () => {
+          window.Worker = OriginalWorker;
+          window.desktop.printMarkdown = originalPrintMarkdown;
+          if (originalIsolatedPrint === undefined) delete window.desktop.printInIsolatedWindow;
+          else window.desktop.printInIsolatedWindow = originalIsolatedPrint;
+        };
+        window.Worker = new Proxy(OriginalWorker, {
+          construct(target, args, newTarget) {
+            const worker = Reflect.construct(target, args, newTarget);
+            const nativeAddEventListener = worker.addEventListener.bind(worker);
+            let assignedMessageHandler = null;
+            Object.defineProperty(worker, 'onmessage', {
+              configurable: true,
+              get() { return assignedMessageHandler; },
+              set(handler) {
+                assignedMessageHandler = handler;
+                nativeAddEventListener('message', (event) => {
+                  if (event.data?.type === 'stream-footnote-backlinks') backlinkBatchSeen = true;
+                  if (event.data?.type === 'stream-footnote-source-request') {
+                    const requestKey = sourceRequestPhase.startsWith('print') ? 'print' : 'reader';
+                    sourceRequests[requestKey].push({ ranges: event.data.ranges?.map((range) => ({ ...range })) || [],
+                      totalChars: event.data.totalChars });
+                  }
+                  handler.call(worker, event);
+                });
+              },
+            });
+            const postMessage = worker.postMessage.bind(worker);
+            let backlinkBatchSeen = false;
+            worker.postMessage = (message, ...rest) => {
+              if (message.type === 'stream-footer-next' && backlinkBatchSeen && sourceRequestPhase === 'print-cancel') {
+                backlinkBatchSeen = false;
+                footerAckHeld = true;
+                document.querySelector('#cancelPrint').click();
+                return;
+              }
+              return postMessage(message, ...rest);
+            };
+            return worker;
+          },
+        });
+        const timer = setTimeout(() => { restoreFootnoteHooks(); reject(new Error('Streamed footnote UI check timed out')); }, 20000);
         document.addEventListener('markdownvision:largedocumentrenderfailed', (event) => {
-          clearTimeout(timer); reject(new Error(event.detail?.message || 'Streamed footnote rendering failed'));
+          clearTimeout(timer); restoreFootnoteHooks();
+          reject(new Error(event.detail?.message || 'Streamed footnote rendering failed'));
         }, { once: true });
-        document.addEventListener('markdownvision:largedocumentrendered', () => {
+        document.addEventListener('markdownvision:largedocumentrendered', async () => {
           clearTimeout(timer);
           const output = document.querySelector('#markdownOutput');
           const note = output.querySelector('.footnotes .footnote-item');
-          const OriginalWorker = window.Worker;
-          let backlinkBatchSeen = false;
-          let footerAckHeld = false;
-          window.Worker = new Proxy(OriginalWorker, {
-            construct(target, args, newTarget) {
-              const worker = Reflect.construct(target, args, newTarget);
-              const postMessage = worker.postMessage.bind(worker);
-              worker.addEventListener('message', ({ data }) => {
-                if (data.type === 'stream-footnote-backlinks') backlinkBatchSeen = true;
-              });
-              worker.postMessage = (message, ...rest) => {
-                if (message.type === 'stream-footer-next' && backlinkBatchSeen) {
-                  backlinkBatchSeen = false;
-                  footerAckHeld = true;
-                  document.querySelector('#cancelPrint').click();
-                  return;
-                }
-                return postMessage(message, ...rest);
-              };
-              return worker;
-            },
-          });
+          sourceRequestPhase = 'print-cancel';
+          window.desktop.printInIsolatedWindow = undefined;
+          const draft = reader.getPrintDraft?.();
+          const printPrecondition = {
+            editing: document.body.classList.contains('is-editing'),
+            hasStore: reader.getDocument()?.documentStore === store,
+            draftHasStore: draft?.documentStore === store,
+            draftContentLength: draft?.content?.length ?? null,
+            printBusy: reader.isPrintBusy?.() ?? null,
+            printButtonDisabled: document.querySelector('#printButton').disabled,
+            isolatedPrintType: typeof originalIsolatedPrint,
+            documentLoading: reader.getDocument()?.loading ?? null,
+            pendingEditsReady: await reader.waitForPendingEdits?.(),
+          };
           const printCallsBeforeCancel = window.__desktopFixture.calls.filter(([name]) => name === 'printMarkdown').length;
-          const cancelTimer = setTimeout(() => reject(new Error('Footer-batch print cancellation timed out')), 20000);
+          const cancelTimer = setTimeout(() => { restoreFootnoteHooks(); reject(new Error('Footer-batch print cancellation timed out: '
+            + JSON.stringify({ footerAckHeld, printRequests: sourceRequests.print.length,
+              printStatus: document.querySelector('#printStatusLabel')?.textContent,
+              printBusy: reader.isPrintBusy?.() ?? null }))); }, 8000);
           void reader.printDocument().then(() => {
             clearTimeout(cancelTimer);
-            window.Worker = OriginalWorker;
+            const readerRequests = sourceRequests.reader.slice();
+            const printCancelRequests = sourceRequests.print.slice();
+            sourceRequestPhase = 'print-complete';
             const footerCancellation = {
               heldAck: footerAckHeld,
               platformCalls: window.__desktopFixture.calls.filter(([name]) => name === 'printMarkdown').length
@@ -3298,7 +5728,7 @@ async function run() {
               readerBacklinks: note?.querySelectorAll('.footnote-backref').length || 0,
             };
             window.__footnotePrint = null;
-            window.__footnotePrintOriginal = window.desktop.printMarkdown;
+            window.__footnotePrintOriginal = originalPrintMarkdown;
             window.desktop.printMarkdown = async function(...args) {
               const printed = document.querySelector('#printDocument .footnote-item');
               window.__footnotePrint = {
@@ -3314,10 +5744,10 @@ async function run() {
             let progressValue = progress.value;
             Object.defineProperty(progress, 'value', { configurable: true,
               get() { return progressValue; }, set(next) { progressValue = next; progressValues.push(next); } });
-            const printTimer = setTimeout(() => reject(new Error('Streamed footnote Print check timed out')), 20000);
+            const printTimer = setTimeout(() => { restoreFootnoteHooks(); reject(new Error('Streamed footnote Print check timed out')); }, 20000);
             void reader.printDocument().then(() => {
               clearTimeout(printTimer);
-              window.desktop.printMarkdown = window.__footnotePrintOriginal;
+              restoreFootnoteHooks();
               resolve({
                 noteText: note?.textContent || '',
                 backlinks: note?.querySelectorAll('.footnote-backref').length || 0,
@@ -3328,15 +5758,20 @@ async function run() {
                 footerCancellation,
                 print: window.__footnotePrint,
                 printProgress: progressValues,
+                printStatus: document.querySelector('#printStatusLabel')?.textContent || '',
+                printChildren: document.querySelector('#printDocument')?.childElementCount || 0,
+                printPrecondition,
+                sourceRequests: { reader: readerRequests, printCancel: printCancelRequests,
+                  printComplete: sourceRequests.print.slice(), sourceReads: sourceReads.slice() },
               });
             }, (error) => {
               clearTimeout(printTimer);
-              window.desktop.printMarkdown = window.__footnotePrintOriginal;
+              restoreFootnoteHooks();
               reject(error);
             });
           }, (error) => {
             clearTimeout(cancelTimer);
-            window.Worker = OriginalWorker;
+            restoreFootnoteHooks();
             reject(error);
           });
         }, { once: true });
@@ -3354,6 +5789,29 @@ async function run() {
         'cancelled footer preparation does not open the system print dialog');
       assert.equal(streamedFootnote.footerCancellation.readerBacklinks, 300,
         'cancelling Print leaves the Reader footer intact');
+      assert.equal(streamedFootnote.printPrecondition.hasStore, true,
+        'the Reader footer is backed by the revision-pinned store');
+      assert.equal(streamedFootnote.printPrecondition.pendingEditsReady, true,
+        'Print starts after store-backed editor input settles');
+      assert.equal(streamedFootnote.printPrecondition.isolatedPrintType, 'undefined',
+        'this fixture explicitly exercises the in-renderer store-backed Print worker');
+      assert.equal(streamedFootnote.printStatus, '', 'successful Print preparation clears its status');
+      assert.ok(streamedFootnote.sourceRequests.reader.length > 0,
+        'store-backed Reader resolves a streamed definition through its bounded source responder');
+      assert.ok(streamedFootnote.sourceRequests.printCancel.length > 0,
+        'store-backed Print requests source-backed definitions through its own bounded responder');
+      for (const batch of [...streamedFootnote.sourceRequests.reader, ...streamedFootnote.sourceRequests.printCancel,
+        ...streamedFootnote.sourceRequests.printComplete]) {
+        assert.ok(batch.ranges.length > 0 && batch.ranges.length <= 16
+          && batch.totalChars === batch.ranges.reduce((sum, range) => sum + range.sourceEnd - range.sourceStart, 0)
+          && batch.totalChars <= 256 * 1024, 'footnote source batches stay inside count and byte limits');
+        for (const range of batch.ranges) {
+          const length = range.sourceEnd - range.sourceStart;
+          assert.ok(streamedFootnote.sourceRequests.sourceReads.some((read) => read.start === range.sourceStart
+            && read.end === range.sourceEnd && read.revision === 0 && read.maxChars === length),
+          'Reader/Print source responses use the pinned revision and exact maximum range');
+        }
+      }
       assert.equal(streamedFootnote.print.backlinks, 300, 'store-backed Print attaches every backlink batch');
       assert.equal(streamedFootnote.print.backlinkParent, 'P', 'Print keeps backlinks inside the final note paragraph');
       assert.equal(streamedFootnote.print.table, true, 'Print keeps a table inside the streamed note');
@@ -3373,6 +5831,1920 @@ async function run() {
     const key = async (value, modifiers = {}) => evaluate(window,
       `document.dispatchEvent(new KeyboardEvent('keydown', { key: ${JSON.stringify(value)}, bubbles: true, cancelable: true, ctrlKey: ${Boolean(modifiers.ctrlKey)}, metaKey: ${Boolean(modifiers.metaKey)}, shiftKey: ${Boolean(modifiers.shiftKey)} }))`);
     const editSource = async (text) => evaluate(window, `(() => { const source = document.querySelector('#markdownSource'); source.value = ${JSON.stringify(text)}; source.dispatchEvent(new Event('input', { bubbles: true })); })()`);
+    const runVisualPasteHistory = async () => evaluate(window, `(() => {
+      const reader = window.markdownVisionReader;
+      const toggle = document.querySelector('#editorToggle');
+      const preview = document.querySelector('#editorPreview');
+      const source = document.querySelector('#markdownSource');
+      if (toggle.getAttribute('aria-pressed') === 'true') toggle.click();
+      reader.showDocument('Unsaved Linux test', 'visual-paste-history.md');
+      toggle.click();
+      document.querySelector('[data-view="visual"]').click();
+      const textNode = preview.querySelector('p')?.firstChild;
+      preview.focus();
+      const selection = window.getSelection();
+      selection.setBaseAndExtent(textNode, textNode.length, textNode, textNode.length);
+      const originalExecCommand = document.execCommand;
+      document.execCommand = (command, showUI, value) => {
+        if (command !== 'insertText') return originalExecCommand.call(document, command, showUI, value);
+        preview.dispatchEvent(new InputEvent('beforeinput', {
+          inputType: 'insertFromPaste', data: value, bubbles: true, cancelable: true,
+        }));
+        const range = selection.getRangeAt(0);
+        range.deleteContents();
+        const inserted = document.createTextNode(value);
+        range.insertNode(inserted);
+        range.setStartAfter(inserted);
+        range.collapse(true);
+        selection.removeAllRanges();
+        selection.addRange(range);
+        return true;
+      };
+      try {
+        const clipboardData = new DataTransfer();
+        clipboardData.setData('text/plain', 'Unsaved Linux test');
+        preview.dispatchEvent(new ClipboardEvent('paste', { clipboardData, bubbles: true, cancelable: true }));
+      } finally {
+        document.execCommand = originalExecCommand;
+      }
+      const pasted = source.value;
+      // Some Chromium/platform combinations deliver the corresponding input
+      // event after execCommand returns. It must not create a second history
+      // entry after the no-input fallback has already committed the paste.
+      preview.dispatchEvent(new InputEvent('input', { bubbles: true, inputType: 'insertFromPaste' }));
+      preview.dispatchEvent(new KeyboardEvent('keydown', { key: 'z', ctrlKey: true, bubbles: true, cancelable: true }));
+      const undone = source.value;
+      preview.dispatchEvent(new KeyboardEvent('keydown', { key: 'z', ctrlKey: true, bubbles: true, cancelable: true }));
+      const secondUndo = source.value;
+      preview.dispatchEvent(new KeyboardEvent('keydown', { key: 'z', ctrlKey: true, shiftKey: true,
+        bubbles: true, cancelable: true }));
+      return { pasted, undone, secondUndo, redone: source.value };
+    })()`);
+    const assertVisualPasteHistory = (result) => assert.deepEqual(result, {
+      pasted: 'Unsaved Linux testUnsaved Linux test',
+      undone: 'Unsaved Linux test',
+      secondUndo: 'Unsaved Linux test',
+      redone: 'Unsaved Linux testUnsaved Linux test',
+    }, 'custom Visual paste creates exactly one undo/redo step across missing and delayed platform input events');
+    const runStoreOpenWhileEditing = async (useOsOpen = false, dirtyPicker = false) => evaluate(window, `new Promise(async (resolve, reject) => {
+      const useOsOpen = ${JSON.stringify(useOsOpen)};
+      const dirtyPicker = ${JSON.stringify(dirtyPicker)};
+      const reader = window.markdownVisionReader;
+      const toggle = document.querySelector('#editorToggle');
+      const sourceField = document.querySelector('#markdownSource');
+      const searchField = document.querySelector('#searchInput');
+      const searchButton = document.querySelector('#searchButton');
+      const searchPanel = document.querySelector('#searchPanel');
+      const nextSearchMatch = document.querySelector('#nextSearchMatch');
+      const Store = window.MarkdownVisionOpenDocumentStore.OpenDocumentStore;
+      const originalOpen = window.desktop.openMarkdownFile;
+      const originalRead = window.desktop.readDocumentRange;
+      const originalClose = window.desktop.closeDocumentReadSession;
+      const originalConfirm = window.desktop.confirmDiscard;
+      const saveMethodNames = ['beginSave', 'writeSaveChunk', 'commitSave', 'cancelSave'];
+      const originalSaveMethods = Object.fromEntries(saveMethodNames.map((name) => [name, window.desktop[name]]));
+      const source = '# Opened while editing\\n\\n'
+        + ('Editable marker and paged reader text.\\n\\n').repeat(3000);
+      const bytes = new TextEncoder().encode(source);
+      const shortChunkBytes = 32 * 1024;
+      const sessionId = 'open-while-editing-session';
+      const documentId = 'opened-while-editing-id';
+      const state = { closeCalls: [], discardConfirmCalls: [], startedInEdit: false, preview: null,
+        previewSearchCount: 0, firstBatchWhileLoading: null, openComplete: null, openEvents: [] };
+      const restore = () => {
+        window.desktop.openMarkdownFile = originalOpen;
+        window.desktop.readDocumentRange = originalRead;
+        window.desktop.closeDocumentReadSession = originalClose;
+        window.desktop.confirmDiscard = originalConfirm;
+        for (const name of saveMethodNames) {
+          if (originalSaveMethods[name] === undefined) delete window.desktop[name];
+          else window.desktop[name] = originalSaveMethods[name];
+        }
+      };
+      if (reader.isOpeningDocument()) await new Promise((done) => {
+        const check = () => reader.isOpeningDocument() ? setTimeout(check, 10) : done();
+        check();
+      });
+      if (document.body.classList.contains('is-editing')) reader.returnToReader();
+      reader.showDocument('Existing clean document.', 'before-store-open.md');
+      toggle.click();
+      state.startedInEdit = document.body.classList.contains('is-editing');
+      window.desktop.openMarkdownFile = async () => ({ name: 'opened-while-editing.md', documentId,
+        fileSession: { id: sessionId, byteLength: bytes.length, chunkBytes: shortChunkBytes } });
+      window.desktop.readDocumentRange = async (id, offset) => {
+        if (id !== sessionId) throw new Error('Unexpected document read session');
+        await new Promise((done) => setTimeout(done, 65));
+        return bytes.subarray(offset, Math.min(bytes.length, offset + shortChunkBytes));
+      };
+      window.desktop.closeDocumentReadSession = async (id) => { state.closeCalls.push(id); };
+      window.desktop.beginSave = async () => ({ status: 'ready', saveId: 'open-while-editing-save' });
+      window.desktop.writeSaveChunk = async () => true;
+      window.desktop.commitSave = async () => ({ status: 'saved' });
+      window.desktop.cancelSave = async () => true;
+      if (dirtyPicker) {
+        window.desktop.confirmDiscard = async (action) => { state.discardConfirmCalls.push(action); return true; };
+        sourceField.value = '# Dirty picker draft to discard\\n';
+        sourceField.dispatchEvent(new Event('input', { bubbles: true }));
+        if (!reader.hasUnsavedChanges()) { restore(); reject(new Error('Dirty picker fixture did not become dirty')); return; }
+      }
+      const onDocumentChange = (event) => {
+        if (event.detail.documentId === documentId && event.detail.preview) {
+          state.preview = { editing: document.body.classList.contains('is-editing'),
+            readerVisible: !document.querySelector('#readerShell').hidden,
+            statusVisible: !document.querySelector('#documentOpenStatus').hidden,
+            searchEnabled: !searchField.disabled,
+            loading: reader.getDocument()?.loading === true,
+            paused: largeMarkdownPaused };
+          if (searchPanel.hidden) searchButton.click();
+          searchField.value = 'Opened while editing';
+          searchField.dispatchEvent(new Event('input', { bubbles: true }));
+          state.preview.searchPanelVisible = !searchPanel.hidden;
+          state.preview.searchButtonEnabled = !searchButton.disabled;
+          state.previewSearchCount = searchMatchCount;
+          state.preview.nextSearchEnabled = !nextSearchMatch.disabled;
+          if (!nextSearchMatch.disabled) nextSearchMatch.click();
+        }
+      };
+      const onFirstBatch = () => {
+        const doc = reader.getDocument();
+        if (doc?.documentId === documentId && doc.loading) {
+          state.firstBatchWhileLoading = { editing: document.body.classList.contains('is-editing'),
+            readerVisible: !document.querySelector('#readerShell').hidden,
+            statusVisible: !document.querySelector('#documentOpenStatus').hidden,
+            searchEnabled: !searchField.disabled, loading: doc.loading,
+            paused: largeMarkdownPaused,
+            sections: document.querySelectorAll('#markdownOutput .large-markdown-section').length };
+          setTimeout(() => {
+            if (state.firstBatchWhileLoading) state.firstBatchWhileLoading.sections
+              = document.querySelectorAll('#markdownOutput .large-markdown-section').length;
+          }, 0);
+        }
+      };
+      document.addEventListener('markdownvision:documentchanged', onDocumentChange);
+      document.addEventListener('markdownvision:largefirstbatch', onFirstBatch);
+      const timer = setTimeout(() => {
+        const doc = reader.getDocument();
+        const diagnostics = JSON.stringify({
+          startedInEdit: state.startedInEdit,
+          openingDocument, activeDocumentOpen: Boolean(activeDocumentOpen), workspaceInert: document.querySelector('#editorWorkspace').inert,
+          editorToolsInert: document.querySelector('#editorTools').inert, loading: doc?.loading, partial: doc?.partial,
+          toggleDisabled: toggle.disabled, sourceLength: sourceField.value.length,
+          sourceStart: window.__pagedStoreEditor?.start, sourceEnd: window.__pagedStoreEditor?.end,
+          rendering: reader.isLargeDocumentRendering(), phase: document.querySelector('#documentOpenStatus').dataset.phase,
+          progress: document.querySelector('#documentOpenProgress').value, preview: state.preview,
+          firstBatchWhileLoading: state.firstBatchWhileLoading, openComplete: state.openComplete,
+          openEvents: state.openEvents, currentDocumentId: doc?.documentId,
+          toggleAttribute: toggle.getAttribute('disabled'), closeCalls: state.closeCalls });
+        const cancel = activeDocumentOpen?.cancel;
+        if (typeof cancel === 'function') {
+          try { cancel(); } catch {}
+        } else if (!document.querySelector('#cancelDocumentRead').hidden) {
+          document.querySelector('#cancelDocumentRead').click();
+        }
+        document.removeEventListener('markdownvision:largedocumentrenderfailed', fail);
+        document.removeEventListener('markdownvision:documentchanged', onDocumentChange);
+        document.removeEventListener('markdownvision:largefirstbatch', onFirstBatch);
+        document.removeEventListener('markdownvision:documentopencomplete', onOpenComplete);
+        const settleDeadline = Date.now() + 5000;
+        const finishTimeout = () => {
+          if ((reader.isOpeningDocument() || activeDocumentOpen) && Date.now() < settleDeadline) {
+            setTimeout(finishTimeout, 10);
+            return;
+          }
+          restore();
+          reject(new Error('Production open-while-editing lifecycle timed out: ' + diagnostics));
+        };
+        finishTimeout();
+      }, 30000);
+      const fail = (event) => {
+        clearTimeout(timer); restore();
+        reject(new Error(event.detail?.message || 'Store-backed Reader render failed'));
+      };
+      document.addEventListener('markdownvision:largedocumentrenderfailed', fail, { once: true });
+      const onOpenComplete = (event) => {
+        state.openEvents.push(event.detail);
+        if (event.detail.documentId !== documentId) return;
+        state.openComplete = { loading: event.detail.loading,
+          toggleEnabled: !toggle.disabled,
+          readerVisible: !document.querySelector('#readerShell').hidden,
+          storePresent: Boolean(reader.getDocument()?.documentStore) };
+        document.removeEventListener('markdownvision:documentopencomplete', onOpenComplete);
+        const finish = () => {
+          const doc = reader.getDocument();
+          if (doc?.loading || toggle.disabled || !state.firstBatchWhileLoading) {
+            setTimeout(finish, 10);
+            return;
+          }
+          clearTimeout(timer);
+          document.removeEventListener('markdownvision:largedocumentrenderfailed', fail);
+          document.removeEventListener('markdownvision:documentchanged', onDocumentChange);
+          document.removeEventListener('markdownvision:largefirstbatch', onFirstBatch);
+          const opened = { name: doc.name, documentId: doc.documentId, store: doc.documentStore,
+            bodyEditing: document.body.classList.contains('is-editing'),
+            readerVisible: !document.querySelector('#readerShell').hidden,
+            loading: doc.loading, partial: doc.partial,
+            sessionByteLength: bytes.length, storeLength: doc.documentStore?.length,
+            sections: document.querySelectorAll('#markdownOutput .large-markdown-section').length };
+          if (toggle.disabled || opened.bodyEditing || !opened.store) {
+            restore(); reject(new Error('The selected store did not settle into interactive Reader mode'));
+            return;
+          }
+          toggle.click();
+          const waitEditor = () => {
+            if (!document.body.classList.contains('is-editing') || toggle.disabled
+                || !sourceField.value.includes('Editable marker')) { setTimeout(waitEditor, 10); return; }
+            const storeEditable = reader.getDocument()?.documentStore === opened.store
+              && !sourceField.readOnly && !sourceField.disabled;
+            document.querySelector('[data-view="source"]').click();
+            const start = sourceField.value.indexOf('Editable marker');
+            sourceField.setRangeText('Edited marker', start, start + 'Editable marker'.length, 'select');
+            sourceField.dispatchEvent(new Event('input', { bubbles: true }));
+            const waitEdit = () => {
+              if (!reader.hasUnsavedChanges() || opened.store.revision === 0) { setTimeout(waitEdit, 10); return; }
+              const edited = sourceField.value.includes('Edited marker');
+              document.querySelector('#editorTools [data-command="undo"]').click();
+              const waitUndo = () => {
+                if (reader.hasUnsavedChanges()) { setTimeout(waitUndo, 10); return; }
+                toggle.click();
+                const waitReader = () => {
+                  if (document.body.classList.contains('is-editing') || reader.isLargeDocumentRendering()) {
+                    setTimeout(waitReader, 10); return;
+                  }
+                  const result = { viaOsOpen: useOsOpen, dirtyPicker,
+                    discardConfirmCalls: [...state.discardConfirmCalls], startedInEdit: state.startedInEdit,
+                    preview: state.preview, previewSearchCount: state.previewSearchCount,
+                    firstBatchWhileLoading: state.firstBatchWhileLoading, openComplete: state.openComplete,
+                    opened: { ...opened, store: undefined, retainedStore: Boolean(opened.store) },
+                    storeEditable, edited, undoClean: !reader.hasUnsavedChanges(),
+                    returnedToReader: !document.body.classList.contains('is-editing'),
+                    readerText: document.querySelector('#markdownOutput').textContent.includes('Editable marker'),
+                    searchCount: searchMatchCount, closeCalls: [...state.closeCalls] };
+                  reader.showDocument('# Open-while-editing test complete\\n', 'open-while-editing-complete.md');
+                  const waitForClose = () => {
+                    if (!state.closeCalls.includes(sessionId)) { setTimeout(waitForClose, 10); return; }
+                    result.closeCalls = [...state.closeCalls];
+                    restore();
+                    resolve(result);
+                  };
+                  waitForClose();
+                };
+                waitReader();
+              };
+              waitUndo();
+            };
+            waitEdit();
+          };
+          waitEditor();
+        };
+        finish();
+      };
+      document.addEventListener('markdownvision:documentopencomplete', onOpenComplete);
+      if (useOsOpen) {
+        window.__desktopFixture.emitOpen({ name: 'opened-while-editing.md', documentId,
+          fileSession: { id: sessionId, byteLength: bytes.length, chunkBytes: shortChunkBytes } });
+      } else {
+        document.querySelector('#openButton').click();
+      }
+    })`);
+    const assertStoreOpenWhileEditing = (result) => {
+      assert.equal(typeof result.viaOsOpen, 'boolean');
+      assert.equal(typeof result.dirtyPicker, 'boolean');
+      assert.deepEqual(result.discardConfirmCalls, result.dirtyPicker ? ['open'] : [],
+        'accepted picker replacement asks about a dirty draft exactly once');
+      assert.equal(result.startedInEdit, true, 'the real Open action starts from Edit mode');
+      assert.ok(result.preview, 'the native session publishes progressive content before completion');
+      assert.equal(result.preview.editing, false, 'selecting a file returns the user to Reader mode');
+      assert.equal(result.preview.readerVisible, true);
+      assert.equal(result.preview.loading, true);
+      assert.equal(result.preview.paused, false, 'selecting the file resumes the Reader renderer from Edit pause');
+      assert.equal(result.preview.searchEnabled, true, 'the progressive Reader preview enables Find');
+      assert.equal(result.preview.searchPanelVisible, true);
+      assert.equal(result.preview.searchButtonEnabled, true);
+      assert.ok(result.previewSearchCount > 0, 'Find returns a match from the progressive content before completion');
+      assert.equal(result.preview.nextSearchEnabled, true, 'the Reader can navigate a match before the load completes');
+      assert.ok(result.firstBatchWhileLoading?.sections > 0,
+        'the selected document begins rendering while its load operation is still active');
+      assert.equal(result.firstBatchWhileLoading.readerVisible, true);
+      assert.equal(result.firstBatchWhileLoading.statusVisible, true, 'render progress stays visible before open completion');
+      assert.equal(result.firstBatchWhileLoading.searchEnabled, true);
+      assert.equal(result.firstBatchWhileLoading.paused, false);
+      assert.deepEqual(result.openComplete, { loading: false, toggleEnabled: true,
+        readerVisible: true, storePresent: true }, 'the completed open settles with the new store selected and editable');
+      assert.equal(result.opened.loading, false, 'the open event fires after the initial paged render completes');
+      assert.equal(result.opened.partial, false);
+      assert.equal(result.opened.bodyEditing, false);
+      assert.equal(result.opened.readerVisible, true);
+      assert.equal(result.opened.retainedStore, true);
+      assert.equal(result.opened.storeLength, result.opened.sessionByteLength,
+        'the indexed store covers exactly the bytes advertised by the native session');
+      assert.ok(result.opened.sections > 0);
+      assert.equal(result.storeEditable, true, 'the selected store is editable after documentopencomplete');
+      assert.equal(result.edited, true, 'the newly selected store accepts a source edit');
+      assert.equal(result.undoClean, true, 'the store edit can be undone cleanly');
+      assert.equal(result.returnedToReader, true);
+      assert.equal(result.readerText, true, 'returning to Reader shows the selected document');
+      assert.deepEqual(result.closeCalls, ['open-while-editing-session'], 'the selected read session closes once');
+    };
+    const runOsOpenKeepsDirtyDraft = async () => evaluate(window, `new Promise(async (resolve, reject) => {
+      const reader = window.markdownVisionReader;
+      const toggle = document.querySelector('#editorToggle');
+      const source = document.querySelector('#markdownSource');
+      const originalConfirm = window.desktop.confirmDiscard;
+      const originalClose = window.desktop.closeDocumentReadSession;
+      const originalRead = window.desktop.readDocumentRange;
+      const calls = { confirms: [], closed: [], reads: 0 };
+      const documentId = 'dirty-os-open-original';
+      const sessionId = 'dirty-os-open-rejected-session';
+      const draft = '# Local unsaved OS-open draft\\n';
+      if (reader.isOpeningDocument()) await new Promise((done) => {
+        const check = () => reader.isOpeningDocument() ? setTimeout(check, 10) : done();
+        check();
+      });
+      if (document.body.classList.contains('is-editing')) reader.returnToReader();
+      reader.showDocument('# Original document\\n', 'dirty-os-original.md', documentId);
+      toggle.click();
+      source.value = draft;
+      source.dispatchEvent(new Event('input', { bubbles: true }));
+      if (!reader.hasUnsavedChanges()) throw new Error('Dirty draft fixture did not become dirty');
+      window.desktop.confirmDiscard = async (action) => { calls.confirms.push(action); return false; };
+      window.desktop.closeDocumentReadSession = async (id) => { calls.closed.push(id); };
+      window.desktop.readDocumentRange = async () => { calls.reads += 1; throw new Error('Rejected OS open must not read'); };
+      const restore = () => {
+        window.desktop.confirmDiscard = originalConfirm;
+        window.desktop.closeDocumentReadSession = originalClose;
+        window.desktop.readDocumentRange = originalRead;
+      };
+      const timer = setTimeout(() => { restore(); reject(new Error('Dirty OS-open discard guard timed out')); }, 10000);
+      try {
+        await window.__desktopFixture.emitOpen({ name: 'rejected-os-open.md', documentId: 'dirty-os-open-replacement',
+          fileSession: { id: sessionId, byteLength: 12, chunkBytes: 8 } });
+        const result = { confirms: calls.confirms, closed: calls.closed, reads: calls.reads,
+          sameDocument: reader.getDocument()?.documentId === documentId,
+          editing: document.body.classList.contains('is-editing'),
+          draft: source.value, dirty: reader.hasUnsavedChanges(),
+          sourceDocument: reader.getDocument()?.name };
+        clearTimeout(timer);
+        reader.showDocument('# Dirty OS-open guard check complete\\n', 'dirty-os-open-check.md');
+        restore();
+        resolve(result);
+      } catch (error) { clearTimeout(timer); restore(); reject(error); }
+    })`);
+    const assertOsOpenKeepsDirtyDraft = (result) => {
+      assert.deepEqual(result.confirms, ['open']);
+      assert.deepEqual(result.closed, ['dirty-os-open-rejected-session'],
+        'declining an OS-open replacement closes its unaccepted native session once');
+      assert.equal(result.reads, 0);
+      assert.equal(result.sameDocument, true);
+      assert.equal(result.editing, true, 'declining the OS-open prompt leaves Edit active');
+      assert.equal(result.draft, '# Local unsaved OS-open draft\n');
+      assert.equal(result.dirty, true, 'declining the OS-open prompt preserves the dirty draft');
+    };
+    const runOpenTransitionFailureClosesSession = async () => evaluate(window, `new Promise((resolve, reject) => {
+      const reader = window.markdownVisionReader;
+      const toggle = document.querySelector('#editorToggle');
+      const originalReturn = reader.returnToReader;
+      const originalClose = window.desktop.closeDocumentReadSession;
+      const originalRead = window.desktop.readDocumentRange;
+      const documentId = 'return-transition-failure-original';
+      const sessionId = 'return-transition-failure-session';
+      const closed = [];
+      let reads = 0;
+      const restore = () => {
+        reader.returnToReader = originalReturn;
+        window.desktop.closeDocumentReadSession = originalClose;
+        window.desktop.readDocumentRange = originalRead;
+      };
+      if (document.body.classList.contains('is-editing')) reader.returnToReader();
+      reader.showDocument('# Existing document\\n', 'return-transition-original.md', documentId);
+      toggle.click();
+      reader.returnToReader = () => { throw new Error('Injected Reader transition failure'); };
+      window.desktop.closeDocumentReadSession = async (id) => { closed.push(id); };
+      window.desktop.readDocumentRange = async () => { reads += 1; return new Uint8Array(); };
+      const timer = setTimeout(() => { restore(); reject(new Error('Reader-transition failure cleanup timed out')); }, 10000);
+      void window.__desktopFixture.emitOpen({ name: 'return-transition-failure.md', documentId: 'unused-replacement',
+        fileSession: { id: sessionId, byteLength: 12, chunkBytes: 8 } }).then(() => {
+        clearTimeout(timer);
+        const result = { closed, reads, sameDocument: reader.getDocument()?.documentId === documentId,
+          editing: document.body.classList.contains('is-editing'),
+          reported: window.__desktopFixture.calls.some(([name, value]) => name === 'reportOpenError'
+            && String(value).includes('Injected Reader transition failure')) };
+        reader.returnToReader = originalReturn;
+        reader.showDocument('# Open transition cleanup check complete\\n', 'open-transition-check.md');
+        restore();
+        resolve(result);
+      }, (error) => { clearTimeout(timer); restore(); reject(error); });
+    })`);
+    const assertOpenTransitionFailureCleanup = (result) => {
+      assert.deepEqual(result.closed, ['return-transition-failure-session'],
+        'an accepted session is closed if returning to Reader fails');
+      assert.equal(result.reads, 0);
+      assert.equal(result.sameDocument, true);
+      assert.equal(result.editing, true, 'a failed Reader transition leaves the existing editor mode intact');
+      assert.equal(result.reported, true);
+    };
+    if (process.env.MV_EMPTY_ALERT_CHAIN_ONLY === '1') {
+      const precedingAlertState = await evaluate(window, `(() => {
+        const reader = window.markdownVisionReader, toggle = document.querySelector('#editorToggle');
+        const preview = document.querySelector('#editorPreview'), source = document.querySelector('#markdownSource');
+        if (toggle.getAttribute('aria-pressed') === 'true') toggle.click();
+        reader.showDocument('alpha\\n\\nbeta', 'alerts.md'); toggle.click();
+        const text = preview.querySelector('p').firstChild;
+        preview.focus(); window.getSelection().setBaseAndExtent(text, 0, text, 5);
+        document.querySelector('[data-command="alert"]').click();
+        const dialog = document.querySelector('#visualEditDialog');
+        dialog.querySelector('[name="operation"]').value = 'WARNING'; dialog.querySelector('form').requestSubmit();
+        const visual = source.value, title = preview.querySelector('.markdown-alert-title')?.textContent;
+        preview.dispatchEvent(new KeyboardEvent('keydown', { key: 'z', ctrlKey: true, bubbles: true, cancelable: true }));
+        const undo = source.value;
+        toggle.click(); reader.showDocument('one\\ntwo\\nthree', 'alerts.md'); toggle.click();
+        document.querySelector('[data-view="source"]').click(); source.focus(); source.setSelectionRange(4, 7);
+        document.querySelector('[data-command="alert"]').click();
+        dialog.querySelector('[name="operation"]').value = 'TIP'; dialog.querySelector('form').requestSubmit();
+        const sourceResult = source.value;
+        source.value = '\\ntext'; source.dispatchEvent(new Event('input', { bubbles: true }));
+        source.focus(); source.setSelectionRange(0, 0); document.querySelector('[data-command="alert"]').click();
+        dialog.querySelector('form').requestSubmit();
+        return { opened: true, visual, title, undo, source: sourceResult, leadingBlank: source.value,
+          view: document.querySelector('#editorPanes').dataset.view };
+      })()`);
+      assert.equal(precedingAlertState.leadingBlank, '> [!NOTE]\n> \n\ntext');
+      assertVisualPasteHistory(await runVisualPasteHistory());
+      assertStoreOpenWhileEditing(await runStoreOpenWhileEditing());
+      assertStoreOpenWhileEditing(await runStoreOpenWhileEditing(true));
+      assertStoreOpenWhileEditing(await runStoreOpenWhileEditing(false, true));
+      const chainedEmptyAlert = await evaluate(window, `(() => {
+        const reader = window.markdownVisionReader, toggle = document.querySelector('#editorToggle');
+        const preview = document.querySelector('#editorPreview'), source = document.querySelector('#markdownSource');
+        if (document.body.classList.contains('is-editing')) toggle.click();
+        reader.showDocument('', 'empty-alert.md'); toggle.click();
+        if (!document.body.classList.contains('is-editing')) throw new Error('The empty-alert chain did not enter Edit mode');
+        document.querySelector('[data-view="visual"]').click(); preview.focus();
+        const range = document.createRange(), selection = window.getSelection();
+        range.selectNodeContents(preview); range.collapse(true); selection.removeAllRanges(); selection.addRange(range);
+        document.querySelector('[data-command="alert"]').click();
+        const dialog = document.querySelector('#visualEditDialog'), opened = dialog.open;
+        dialog.querySelector('form').requestSubmit();
+        const focused = document.activeElement.matches('.markdown-alert [data-editable-list-link]');
+        const active = { tag: document.activeElement?.tagName, id: document.activeElement?.id,
+          className: document.activeElement?.className };
+        document.execCommand('insertText', false, 'hello');
+        return { opened, focused, active, source: source.value,
+          editing: document.body.classList.contains('is-editing'), dialogOpen: dialog.open,
+          view: document.querySelector('#editorPanes').dataset.view,
+          html: preview.querySelector('.markdown-alert')?.outerHTML };
+      })()`);
+      safeLog('log', `Empty-alert preceding-suite chain: ${JSON.stringify({ precedingAlertState, chainedEmptyAlert })}`);
+      assert.deepEqual({ opened: chainedEmptyAlert.opened, focused: chainedEmptyAlert.focused, source: chainedEmptyAlert.source },
+        { opened: true, focused: true, source: '> [!NOTE]\n> hello' },
+        `empty alert after the prior alert/paste/store-open cases; state=${JSON.stringify(chainedEmptyAlert)}`);
+      return;
+    }
+    if (process.env.MV_VISUAL_PASTE_HISTORY_ONLY === '1') {
+      assertVisualPasteHistory(await runVisualPasteHistory());
+      safeLog('log', 'Focused Visual custom-paste undo/redo check passed.');
+      return;
+    }
+    if (process.env.MV_BROWSER_FILE_1GB_RANGE_ONLY === '1') {
+      const syntheticByteLength = Number(process.env.MV_BROWSER_FILE_SYNTHETIC_BYTES || '1000000001');
+      assert.ok(Number.isSafeInteger(syntheticByteLength) && syntheticByteLength > 1024 * 1024,
+        'the synthetic browser File fixture must be a safely representable large byte length');
+      await evaluate(window, `(() => {
+        const byteLength = ${JSON.stringify(syntheticByteLength)};
+        const chunkBytes = 256 * 1024;
+        const encoder = new TextEncoder();
+        const header = encoder.encode('# Browser range-backed synthetic file\\n\\n');
+        const tail = encoder.encode('\\n\\n## BROWSER_SYNTHETIC_TAIL\\n\\n');
+        const pattern = encoder.encode(('A bounded browser File range is generated lazily. '.repeat(2560)) + '\\n\\n');
+        const fixture = { byteLength, chunkBytes, ranges: [], textCalls: 0, closeCalls: 0, closed: false,
+          previewAt: null, previewReads: null, previewText: '', progress: [], completed: null,
+          startedAt: performance.now(), session: null };
+        const tailStart = byteLength - tail.byteLength;
+        const makeBytes = (start, end) => {
+          const output = new Uint8Array(end - start);
+          let position = start;
+          while (position < end) {
+            const targetOffset = position - start;
+            if (position < header.byteLength) {
+              const count = Math.min(end - position, header.byteLength - position);
+              output.set(header.subarray(position, position + count), targetOffset);
+              position += count;
+            } else if (position >= tailStart) {
+              const tailOffset = position - tailStart;
+              const count = Math.min(end - position, tail.byteLength - tailOffset);
+              output.set(tail.subarray(tailOffset, tailOffset + count), targetOffset);
+              position += count;
+            } else {
+              const patternOffset = (position - header.byteLength) % pattern.byteLength;
+              const count = Math.min(end - position, pattern.byteLength - patternOffset, tailStart - position);
+              output.set(pattern.subarray(patternOffset, patternOffset + count), targetOffset);
+              position += count;
+            }
+          }
+          return output.buffer;
+        };
+        const file = {
+          name: 'browser-synthetic-1000000001.md',
+          size: byteLength,
+          slice(start, end) {
+            if (fixture.closed) throw new Error('A range was read after the synthetic File session closed');
+            if (!Number.isSafeInteger(start) || !Number.isSafeInteger(end) || start < 0 || end < start || end > byteLength) {
+              throw new RangeError('Invalid synthetic File slice');
+            }
+            fixture.ranges.push([start, end]);
+            const length = end - start;
+            if (length > chunkBytes) throw new Error('The browser File adapter requested an oversized range');
+            return { async arrayBuffer() { return makeBytes(start, end); } };
+          },
+          async text() { fixture.textCalls += 1; throw new Error('The browser File route must not call File.text()'); },
+        };
+        const progress = document.querySelector('#documentOpenProgress');
+        const progressDescriptor = Object.getOwnPropertyDescriptor(HTMLProgressElement.prototype, 'value');
+        Object.defineProperty(progress, 'value', {
+          configurable: true,
+          get() { return progressDescriptor.get.call(progress); },
+          set(value) {
+            fixture.progress.push({ value: Number(value), phase: document.querySelector('#documentOpenStatus')?.dataset.phase || '' });
+            progressDescriptor.set.call(progress, value);
+          },
+        });
+        document.addEventListener('markdownvision:documentchanged', (event) => {
+          if (event.detail?.preview && fixture.previewAt === null) {
+            fixture.previewAt = performance.now();
+            fixture.previewReads = fixture.ranges.length;
+            fixture.previewText = event.detail.content || '';
+          }
+        });
+        document.addEventListener('markdownvision:documentopencomplete', (event) => {
+          fixture.completed = { at: performance.now(), ...event.detail };
+        }, { once: true });
+        const originalCreateSession = window.createBrowserFileSession;
+        if (typeof originalCreateSession !== 'function') throw new Error('Browser File session factory is unavailable');
+        window.createBrowserFileSession = (selectedFile, documentId, saveHost) => {
+          const session = originalCreateSession(selectedFile, documentId, saveHost);
+          const close = session.close;
+          session.close = async () => {
+            fixture.closeCalls += 1;
+            fixture.closed = true;
+            return close.call(session);
+          };
+          fixture.session = session;
+          return session;
+        };
+        const input = document.querySelector('#fileInput');
+        Object.defineProperty(input, 'files', {
+          configurable: true,
+          get() { return { 0: file, length: 1, item(index) { return index === 0 ? file : null; } }; },
+        });
+        window.__browserSyntheticFileFixture = fixture;
+        input.dispatchEvent(new Event('change', { bubbles: true }));
+      })()`);
+      await waitFor(window, `window.__browserSyntheticFileFixture.completed
+        && window.markdownVisionReader.getDocument()?.loading !== true
+        && window.markdownVisionReader.getDocument()?.documentStore?.length === window.__browserSyntheticFileFixture.byteLength`,
+      'synthetic browser File completes through the real input and range-backed store route', 180000);
+      const browserSyntheticResult = await evaluate(window, `new Promise(async (resolve, reject) => {
+        try {
+          const fixture = window.__browserSyntheticFileFixture;
+          const reader = window.markdownVisionReader;
+          const store = reader.getDocument()?.documentStore;
+          if (!store || store.length !== fixture.byteLength) throw new Error('The browser File did not retain an exact-length store');
+          const input = document.querySelector('#searchInput');
+          document.querySelector('#searchButton').click();
+          input.value = 'BROWSER_SYNTHETIC_TAIL';
+          input.dispatchEvent(new InputEvent('input', { inputType: 'insertText', data: input.value, bubbles: true }));
+          const searchDeadline = Date.now() + 120000;
+          const getActiveMatch = () => window.CSS?.highlights?.get('markdown-search-active');
+          while ((searchMatchCount !== 1 || !getActiveMatch()?.size) && Date.now() < searchDeadline) {
+            await new Promise((done) => setTimeout(done, 25));
+          }
+          if (searchMatchCount !== 1 || !getActiveMatch()?.size) {
+            throw new Error('Tail Find did not render one selected synthetic marker: count=' + searchMatchCount);
+          }
+          const match = getActiveMatch();
+          const matchText = match?.size ? [...match][0].toString() : '';
+          if (matchText !== 'BROWSER_SYNTHETIC_TAIL') throw new Error('Tail Find selected unexpected text: ' + JSON.stringify(matchText));
+          const beforeClose = { closeCalls: fixture.closeCalls, textCalls: fixture.textCalls };
+          await store.dispose();
+          const completedRanges = fixture.ranges.length;
+          const maxRangeBytes = Math.max(...fixture.ranges.map(([start, end]) => end - start));
+          const sorted = [...fixture.progress].map(({ value }) => value);
+          const monotonicProgress = sorted.every((value, index) => index === 0 || value + 1e-9 >= sorted[index - 1]);
+          resolve({ byteLength: fixture.byteLength, chunkBytes: fixture.chunkBytes, ranges: completedRanges,
+            maxRangeBytes, firstRange: fixture.ranges[0], lastRange: fixture.ranges.at(-1), textCalls: fixture.textCalls,
+            previewAtMs: fixture.previewAt === null ? null : fixture.previewAt - fixture.startedAt,
+            previewReads: fixture.previewReads, previewText: fixture.previewText, completed: fixture.completed,
+            progressCount: sorted.length, monotonicProgress, finalProgress: sorted.at(-1), progress: fixture.progress,
+            findCount: searchMatchCount, matchText, visibleTail: document.querySelector('#markdownOutput').textContent.includes('BROWSER_SYNTHETIC_TAIL'),
+            beforeClose, closeCalls: fixture.closeCalls, closed: fixture.closed,
+            rangeBoundsValid: fixture.ranges.every(([start, end]) => start >= 0 && end >= start && end <= fixture.byteLength && end - start <= fixture.chunkBytes) });
+        } catch (error) { reject(error); }
+      })`);
+      assert.equal(browserSyntheticResult.byteLength, syntheticByteLength);
+      assert.ok(browserSyntheticResult.ranges > Math.ceil(syntheticByteLength / (256 * 1024)),
+        `the File-like adapter generated many bounded ranges (${browserSyntheticResult.ranges})`);
+      assert.ok(browserSyntheticResult.rangeBoundsValid, 'every synthetic File slice stays within the advertised file and chunk bounds');
+      assert.ok(browserSyntheticResult.maxRangeBytes <= 256 * 1024, 'no requested File slice exceeds 256 KiB');
+      assert.equal(browserSyntheticResult.textCalls, 0, 'the browser route never materializes File.text()');
+      assert.ok(browserSyntheticResult.previewAtMs !== null && browserSyntheticResult.previewReads < browserSyntheticResult.ranges,
+        'Reader preview appears before all file ranges are read');
+      assert.ok(browserSyntheticResult.previewReads <= 4, 'first Reader content is available after only a few bounded ranges');
+      assert.ok(browserSyntheticResult.previewText.includes('Browser range-backed synthetic file'), 'the early preview contains the generated header');
+      assert.ok(browserSyntheticResult.completed && browserSyntheticResult.completed.loading === false);
+      assert.ok(browserSyntheticResult.progressCount > 0, 'large browser-file loading exposes progress');
+      assert.ok(browserSyntheticResult.monotonicProgress, `browser-file progress is monotonic: ${JSON.stringify(browserSyntheticResult.progress)}`);
+      assert.equal(browserSyntheticResult.finalProgress, 1, 'browser-file progress reaches completion');
+      assert.equal(browserSyntheticResult.findCount, 1, 'tail Find locates the generated marker exactly once');
+      assert.equal(browserSyntheticResult.matchText, 'BROWSER_SYNTHETIC_TAIL');
+      assert.equal(browserSyntheticResult.visibleTail, true, 'the tail marker renders through the shared store');
+      assert.equal(browserSyntheticResult.beforeClose.closeCalls, 0);
+      assert.equal(browserSyntheticResult.beforeClose.textCalls, 0);
+      assert.equal(browserSyntheticResult.closeCalls, 1, 'disposing the browser-file store closes its local session exactly once');
+      assert.equal(browserSyntheticResult.closed, true);
+      safeLog('log', `Synthetic browser File range adapter passed (${browserSyntheticResult.byteLength} bytes, ${browserSyntheticResult.ranges} reads, max ${browserSyntheticResult.maxRangeBytes} bytes/read, preview ${browserSyntheticResult.previewAtMs.toFixed(0)} ms after ${browserSyntheticResult.previewReads} reads, progress ${browserSyntheticResult.progressCount} updates (${browserSyntheticResult.monotonicProgress ? 'monotonic' : 'nonmonotonic'} to ${browserSyntheticResult.finalProgress}), tail Find=${browserSyntheticResult.findCount}, close=${browserSyntheticResult.closeCalls}). This validates the adapter, not a supported browser picker.`);
+      return;
+    }
+    if (process.env.MV_CONTEXT_COLLECTION_FAILURE_ONLY === '1') {
+      await evaluate(window, `(() => {
+        const OriginalWorker = window.Worker;
+        window.__contextFailureFixture = { injected: 0, originalWorker: OriginalWorker };
+        window.Worker = class extends OriginalWorker {
+          postMessage(message, ...args) {
+            if (message?.type === 'stream-start' && message.sourceLengthUpperBound) {
+              window.__contextFailureFixture.injected++;
+              setTimeout(() => this.dispatchEvent(new MessageEvent('message', {
+                data: { type: 'error', message: 'injected context failure' },
+              })), 0);
+              return;
+            }
+            return super.postMessage(message, ...args);
+          }
+        };
+        const text = '[Forward][later]\\r\\n\\r\\n' + 'unicode 🐝 text\\r\\n\\r\\n'.repeat(30000)
+          + '[later]: https://example.test/fallback\\r\\n';
+        const transfer = new DataTransfer();
+        transfer.items.add(new File([text], 'context-fallback.md', { type: 'text/markdown' }));
+        const input = document.querySelector('#fileInput');
+        input.files = transfer.files;
+        input.dispatchEvent(new Event('change', { bubbles: true }));
+      })()`);
+      await waitFor(window, `document.title === 'context-fallback.md'
+        && window.markdownVisionReader.getDocument()?.loading !== true
+        && !!document.querySelector('#markdownOutput a[href="https://example.test/fallback"]')`,
+      'fallback renders a forward reference after the indexing collector fails', 30000);
+      const failureResult = await evaluate(window, `(() => {
+        const result = { injected: window.__contextFailureFixture.injected,
+          href: document.querySelector('#markdownOutput a')?.getAttribute('href') };
+        window.Worker = window.__contextFailureFixture.originalWorker;
+        return result;
+      })()`);
+      assert.equal(failureResult.injected, 1);
+      assert.equal(failureResult.href, 'https://example.test/fallback');
+      safeLog('log', 'Failed indexing context collection falls back to the full reference pass.');
+      app.quit();
+      return;
+    }
+    if (process.env.MV_BROWSER_FILE_STORE_ONLY === '1') {
+      await evaluate(window, `(() => {
+        const browserSaveState = { pickerCalls: 0, writes: [], closed: false, aborted: false, file: null };
+        window.__browserSaveState = browserSaveState;
+        window.showSaveFilePicker = async ({ suggestedName }) => {
+          browserSaveState.pickerCalls += 1;
+          const name = 'browser-saved.md';
+          return {
+            name,
+            async createWritable() {
+              return {
+                async write(bytes) { browserSaveState.writes.push(bytes.slice()); },
+                async close() {
+                  browserSaveState.closed = true;
+                  browserSaveState.file = new File(browserSaveState.writes, name, { type: 'text/markdown' });
+                },
+                async abort() { browserSaveState.aborted = true; },
+              };
+            },
+            async getFile() { return browserSaveState.file; },
+          };
+        };
+        const source = '[Browser reference][later] 🐝 and [Multiline][long label]\\n\\n'
+          + ('Browser-selected paragraph remains range-backed.\\n\\n'.repeat(9000))
+          + '[later]: https://example.test/browser-reference\\n\\n'
+          + '[long\\nlabel]: https://example.test/multiline-reference\\n\\nBROWSER_FILE_TAIL';
+        const file = new File([source], 'browser-picked.md', { type: 'text/markdown' });
+        const nativeText = file.text.bind(file);
+        let textCalls = 0;
+        const ranges = [];
+        Object.defineProperty(file, 'text', { value: () => { textCalls += 1; return nativeText(); } });
+        const nativeSlice = file.slice.bind(file);
+        Object.defineProperty(file, 'slice', { value: (start, end, type) => {
+          ranges.push([start, end]);
+          return nativeSlice(start, end, type);
+        }});
+        const transfer = new DataTransfer();
+        transfer.items.add(file);
+        const input = document.querySelector('#fileInput');
+        input.files = transfer.files;
+        window.__browserFileFixture = { file, source, ranges, get textCalls() { return textCalls; } };
+        input.dispatchEvent(new Event('change', { bubbles: true }));
+      })()`);
+      await waitFor(window, `document.title === 'browser-picked.md'
+        && window.markdownVisionReader.getDocument()?.loading !== true
+        && window.markdownVisionReader.getDocument()?.documentStore?.length === window.__browserFileFixture.source.length`,
+      'browser-picked file completes through the shared range-backed store', 30000);
+      const browserFileResult = await evaluate(window, `({ textCalls: window.__browserFileFixture.textCalls,
+        ranges: window.__browserFileFixture.ranges,
+        storeLength: window.markdownVisionReader.getDocument()?.documentStore?.length,
+        title: document.title, loading: window.markdownVisionReader.getDocument()?.loading,
+        referenceResolved: Boolean(document.querySelector('#markdownOutput a[href="https://example.test/browser-reference"]')),
+        multilineReferenceResolved: Boolean(document.querySelector('#markdownOutput a[href="https://example.test/multiline-reference"]')),
+        tailVisible: document.querySelector('#markdownOutput').textContent.includes('BROWSER_FILE_TAIL'),
+        cancelHidden: document.querySelector('#cancelDocumentRead').hidden })`);
+      assert.equal(browserFileResult.textCalls, 0, 'browser file import never materializes the full File.text() string');
+      assert.ok(browserFileResult.ranges.length >= 2, 'browser file import reads bounded Blob slices');
+      assert.equal(browserFileResult.storeLength, await evaluate(window, 'window.__browserFileFixture.source.length'));
+      assert.equal(browserFileResult.title, 'browser-picked.md');
+      assert.equal(browserFileResult.loading, false);
+      assert.equal(browserFileResult.tailVisible, true, 'the last part of the range-backed browser file renders');
+      assert.equal(browserFileResult.referenceResolved, true, 'the indexed pass retains a forward reference in Unicode source');
+      assert.equal(browserFileResult.multilineReferenceResolved, true,
+        'the shared store detects and resolves a multiline forward reference definition');
+      assert.equal(browserFileResult.cancelHidden, true, 'the loading cancel control is cleared after completion');
+      safeLog('log', `Browser file import uses ${browserFileResult.ranges.length} bounded Blob reads and remains store-backed.`);
+      const browserFileSave = await evaluate(window, `new Promise(async (resolve, reject) => {
+        try {
+          const reader = window.markdownVisionReader;
+          const toggle = document.querySelector('#editorToggle');
+          const saveAs = document.querySelector('#editorSaveAs');
+          if (toggle.disabled || saveAs.disabled) throw new Error('A browser file with streaming Save As support remained read-only');
+          toggle.click();
+          const activationDeadline = Date.now() + 10000;
+          while (!document.body.classList.contains('is-editing') && Date.now() < activationDeadline) {
+            await new Promise((done) => setTimeout(done, 20));
+          }
+          const source = document.querySelector('#markdownSource');
+          if (!document.body.classList.contains('is-editing') || source.readOnly) throw new Error('The browser paged editor did not activate');
+          const edit = '\\nBROWSER_FILE_EDITED';
+          source.setRangeText(edit, source.value.length, source.value.length, 'end');
+          source.dispatchEvent(new InputEvent('input', { inputType: 'insertText', data: edit, bubbles: true }));
+          const editDeadline = Date.now() + 10000;
+          while (reader.isEditingDocumentBusy() && Date.now() < editDeadline) await new Promise((done) => setTimeout(done, 20));
+          const storeBeforeSave = reader.getDocument().documentStore;
+          const currentSourceText = await storeBeforeSave.readTextRange(0, storeBeforeSave.length);
+          const expectedText = currentSourceText;
+          const preSaveTail = await storeBeforeSave.readTextRange(Math.max(0, storeBeforeSave.length - 80), storeBeforeSave.length);
+          if (!reader.hasUnsavedChanges()) throw new Error('The browser paged edit did not become dirty');
+          saveAs.click();
+          const saveDeadline = Date.now() + 30000;
+          while ((reader.hasUnsavedChanges() || !window.__browserSaveState.closed) && Date.now() < saveDeadline) {
+            await new Promise((done) => setTimeout(done, 25));
+          }
+          if (reader.hasUnsavedChanges() || !window.__browserSaveState.closed) {
+            throw new Error('Browser streaming Save As did not finish: ' + document.querySelector('#editorSaveError').textContent);
+          }
+          const saved = window.__browserSaveState.file;
+          const savedText = await saved.text();
+          resolve({ pickerCalls: window.__browserSaveState.pickerCalls, writtenBytes: window.__browserSaveState.writes
+            .reduce((total, bytes) => total + bytes.byteLength, 0), savedLength: saved.size,
+            savedTextMatches: savedText === expectedText, savedTail: savedText.slice(-80), expectedTail: expectedText.slice(-80),
+            preSaveTail, currentSourceTail: source.value.slice(-80), storeMarkerIndex: currentSourceText.indexOf('BROWSER_FILE_EDITED'),
+            storeMarkerTail: currentSourceText.indexOf('BROWSER_FILE_EDITED') >= 0
+              ? currentSourceText.slice(currentSourceText.indexOf('BROWSER_FILE_EDITED') - 20,
+                currentSourceText.indexOf('BROWSER_FILE_EDITED') + 40) : '',
+            savedTextLength: savedText.length, expectedLength: expectedText.length,
+            reopenedStoreLength: reader.getDocument()?.documentStore?.length,
+            title: document.title, fallbackAborted: window.__browserSaveState.aborted });
+        } catch (error) { reject(error); }
+      })`);
+      assert.equal(browserFileSave.pickerCalls, 1, 'browser Save As opens one file picker');
+      assert.equal(browserFileSave.savedTextMatches, true,
+        'browser Save As writes the paged edit and original tail exactly: ' + JSON.stringify(browserFileSave));
+      assert.ok(browserFileSave.storeMarkerIndex >= 0, 'the range-backed browser editor applies the source edit to its store');
+      assert.equal(browserFileSave.savedLength, browserFileSave.writtenBytes,
+        'browser Save As writes exactly the streamed byte count');
+      assert.equal(browserFileSave.reopenedStoreLength, browserFileSave.savedTextLength,
+        'the reopened store reports UTF-16 text length after bounded UTF-8 reads');
+      assert.equal(browserFileSave.title, 'browser-saved.md');
+      assert.equal(browserFileSave.fallbackAborted, false);
+      await evaluate(window, `(() => {
+        const source = '{"literal":"*still code*","truth":true}\\n';
+        const file = new File([source], 'browser-picked.json', { type: 'application/json' });
+        Object.defineProperty(file, 'text', { value: () => { throw new Error('JSON import called File.text()'); } });
+        const transfer = new DataTransfer();
+        transfer.items.add(file);
+        const input = document.querySelector('#fileInput');
+        input.files = transfer.files;
+        window.__browserJsonFixture = { source };
+        input.dispatchEvent(new Event('change', { bubbles: true }));
+      })()`);
+      await waitFor(window, `document.title === 'browser-picked.json'
+        && window.markdownVisionReader.getDocument()?.loading !== true
+        && window.markdownVisionReader.getDocument()?.documentStore?.length === window.__browserJsonFixture.source.length`,
+      'browser-picked JSON uses the store-backed Reader path', 30000);
+      const browserJsonResult = await evaluate(window, `(() => {
+        const pre = document.querySelector('#markdownOutput pre.large-code-fragment');
+        return { codeText: pre?.querySelector('code')?.textContent || '',
+          storeLength: window.markdownVisionReader.getDocument()?.documentStore?.length,
+          documentText: document.querySelector('#markdownOutput').textContent };
+      })()`);
+      assert.equal(browserJsonResult.storeLength, await evaluate(window, 'window.__browserJsonFixture.source.length'));
+      assert.equal(browserJsonResult.codeText, await evaluate(window, 'window.__browserJsonFixture.source'),
+        'JSON punctuation stays literal inside the streamed code view');
+      assert.ok(!browserJsonResult.documentText.includes('still code</em>'),
+        'Markdown emphasis syntax is not applied to standalone JSON');
+      const printedJson = await evaluate(window, `new Promise((resolve, reject) => {
+        const original = window.desktop.printMarkdown;
+        const timeout = setTimeout(() => { window.desktop.printMarkdown = original;
+          reject(new Error('Store-backed JSON Print check timed out')); }, 20000);
+        window.desktop.printMarkdown = async () => {
+          const code = document.querySelector('#printDocument pre.large-code-fragment code');
+          window.__printedBrowserJson = code?.textContent || '';
+          return true;
+        };
+        window.markdownVisionReader.printDocument().then(() => {
+          clearTimeout(timeout);
+          window.desktop.printMarkdown = original;
+          resolve(window.__printedBrowserJson);
+        }, (error) => {
+          clearTimeout(timeout);
+          window.desktop.printMarkdown = original;
+          reject(error);
+        });
+      })`);
+      assert.equal(printedJson, await evaluate(window, 'window.__browserJsonFixture.source'),
+        'store-backed JSON Print preserves literal code content');
+      return;
+    }
+    if (process.env.MV_STORE_OPEN_WHILE_EDITING_ONLY === '1') {
+      assertStoreOpenWhileEditing(await runStoreOpenWhileEditing());
+      const osOpenResult = await runStoreOpenWhileEditing(true);
+      assertStoreOpenWhileEditing(osOpenResult);
+      assertStoreOpenWhileEditing(await runStoreOpenWhileEditing(false, true));
+      assertOsOpenKeepsDirtyDraft(await runOsOpenKeepsDirtyDraft());
+      assertOpenTransitionFailureCleanup(await runOpenTransitionFailureClosesSession());
+      safeLog('log', 'Focused picker, OS-open, dirty-draft guard, progressive Reader, and post-load store-edit checks passed.');
+      return;
+    }
+    if (process.env.MV_PAGED_MARKDOWN_CONTEXT_ONLY === '1') {
+      await waitFor(window, '!window.markdownVisionReader.isOpeningDocument()', 'initial empty document-open completion', 10000);
+      const contextResult = await evaluate(window, `(async () => {
+        try {
+        const reader = window.markdownVisionReader;
+        const toggle = document.querySelector('#editorToggle');
+        const source = document.querySelector('#markdownSource');
+        const viewSource = document.querySelector('.editor-views [data-view="source"]');
+        let sequence = 0;
+        let currentStore = null;
+        const openStore = async (text, name) => {
+          if (document.body.classList.contains('is-editing')) toggle.click();
+          const bytes = new TextEncoder().encode(text);
+          const id = 'markdown-context-' + (++sequence);
+          let reads = 0;
+          const session = { byteLength: bytes.length, chunkBytes: 256 * 1024,
+            async readRange(offset) { reads += 1; return bytes.slice(offset, offset + 256 * 1024); },
+            async closeSession() {} };
+          const saveHost = { async beginSave() { return { status: 'started', saveId: 'context-save' }; },
+            async beginSaveAs() { return { status: 'started', saveId: 'context-save-as' }; },
+            async writeSaveChunk() { return true; }, async commitSave() { return { status: 'saved' }; },
+            async cancelSave() { return true; } };
+          const rendered = new Promise((resolve, reject) => {
+            const timeout = setTimeout(() => reject(new Error('Markdown context render timed out: ' + name)), 30000);
+            const complete = () => {
+              const opened = reader.getDocument();
+              if (opened?.documentId !== id || opened.loading === true) return;
+              clearTimeout(timeout);
+              document.removeEventListener('markdownvision:documentopencomplete', complete);
+              resolve();
+            };
+            document.addEventListener('markdownvision:documentopencomplete', complete);
+          });
+          await window.__desktopFixture.emitOpen({ name, documentId: id,
+            fileSession: { ...session, id, saveHost } });
+          await rendered;
+          const store = reader.getDocument()?.documentStore;
+          if (!store) throw new Error('The accepted file open did not install a shared store for ' + name);
+          currentStore = store;
+          toggle.click();
+          await new Promise((resolve, reject) => {
+            const deadline = Date.now() + 10000;
+            const poll = () => {
+              if (document.body.classList.contains('is-editing') && !toggle.disabled) return resolve();
+              if (Date.now() >= deadline) return reject(new Error('Editor did not finish hydrating for ' + name + ': '
+                + JSON.stringify({ documentId: reader.getDocument()?.documentId, loading: reader.getDocument()?.loading,
+                  opening: reader.isOpeningDocument(), rendering: reader.isLargeDocumentRendering(),
+                  toggleDisabled: toggle.disabled, statusHidden: document.querySelector('#documentOpenStatus').hidden,
+                  editing: document.body.classList.contains('is-editing') })));
+              setTimeout(poll, 10);
+            };
+            poll();
+          });
+          viewSource.click();
+          return { store, reads };
+        };
+        const selectSource = (target) => {
+          const at = source.value.indexOf(target);
+          if (at < 0) throw new Error('Source window does not contain ' + target + ' (length ' + source.value.length + ')');
+          source.focus();
+          source.setSelectionRange(at, at + target.length);
+          source.dispatchEvent(new Event('select', { bubbles: true }));
+          return at;
+        };
+        const attempt = async (text, name, target, command) => {
+          const { store } = await openStore(text, name);
+          const at = selectSource(target);
+          await new Promise((resolve) => setTimeout(resolve, 30));
+          const button = document.querySelector('#editorTools [data-command="' + command + '"]');
+          const revision = store.revision;
+          const before = source.value;
+          const context = reader.getMarkdownSourceContext(at + (reader.getDocument().documentStore === store
+            ? Number(source.dataset.sourceStart || 0) : 0), at + target.length, store, store.revision);
+          const disabled = button.disabled;
+          button.click();
+          if (command === 'link' && !disabled) {
+            await new Promise((resolve, reject) => {
+              const deadline = Date.now() + 5000;
+              const poll = () => {
+                if (document.querySelector('#visualEditDialog').open) return resolve();
+                if (Date.now() >= deadline) return reject(new Error('Link dialog did not open for ' + name));
+                setTimeout(poll, 10);
+              };
+              poll();
+            });
+            const dialog = document.querySelector('#visualEditDialog');
+            if (name === 'table-link.md') {
+              dialog.querySelector('[name="label"]').value = 'TABLE|LINK|TARGET';
+              dialog.querySelector('[name="url"]').value = 'https://example.test/generated|path';
+            } else if (name === 'existing-table-link.md') {
+              dialog.querySelector('[name="label"]').value = 'EDITED|TABLE|LABEL';
+              dialog.querySelector('[name="url"]').value = 'https://example.test/existing|path';
+            } else if (name === 'existing-table-url-only.md') {
+              dialog.querySelector('[name="url"]').value = 'https://example.test/url-only|path';
+            } else if (name === 'existing-link.md') {
+              dialog.querySelector('[name="url"]').value = 'https://example.test/edited';
+            } else dialog.querySelector('[name="url"]').value = 'https://example.test/generated';
+            dialog.querySelector('form').requestSubmit();
+          }
+          await new Promise((resolve) => setTimeout(resolve, 30));
+          const afterTarget = name === 'table-link.md' ? 'TABLE\\|LINK\\|TARGET'
+            : name === 'existing-table-link.md' ? 'EDITED\\|TABLE\\|LABEL' : target;
+          const afterLocal = source.value.indexOf(afterTarget);
+          const afterStart = Number(source.dataset.sourceStart || 0) + Math.max(0, afterLocal);
+          const afterContext = reader.getMarkdownSourceContext(afterStart, afterStart + afterTarget.length,
+            store, store.revision);
+          const paragraphFormattingBlockedAfter = document.querySelector('#editorTools [data-command="bold"]').disabled;
+          return { disabled, disabledAfter: button.disabled, title: button.title, description: button.getAttribute('aria-description'),
+            unchanged: source.value === before && store.revision === revision, value: source.value, context, afterContext,
+            paragraphFormattingBlockedAfter };
+        };
+        const retoggleHtmlMark = async (command, target, open, close) => {
+          const store = reader.getDocument()?.documentStore;
+          const button = document.querySelector('#editorTools [data-command="' + command + '"]');
+          const wrapped = open + target + close;
+          const wrappedAt = source.value.indexOf(wrapped);
+          if (wrappedAt < 0) throw new Error('Expected wrapped selection for ' + command);
+          source.focus();
+          source.setSelectionRange(wrappedAt, wrappedAt + wrapped.length);
+          source.dispatchEvent(new Event('select', { bubbles: true }));
+          await new Promise((resolve) => setTimeout(resolve, 0));
+          const enabled = !button.disabled;
+          if (!enabled || !store) return { enabled, unwrapped: false, value: source.value };
+          const revision = store.revision;
+          button.click();
+          const deadline = Date.now() + 5000;
+          while (store.revision <= revision) {
+            if (Date.now() >= deadline) throw new Error('Retoggling ' + command + ' did not commit');
+            await new Promise((resolve) => setTimeout(resolve, 10));
+          }
+          return { enabled, unwrapped: true, value: source.value };
+        };
+        const checkHtmlMarkBodyBlocked = async (command, target) => {
+          const button = document.querySelector('#editorTools [data-command="' + command + '"]');
+          const targetAt = source.value.indexOf(target);
+          if (targetAt < 0) throw new Error('Expected marked body for ' + command);
+          const before = source.value;
+          source.focus();
+          source.setSelectionRange(targetAt, targetAt + target.length);
+          source.dispatchEvent(new Event('select', { bubbles: true }));
+          await new Promise((resolve) => setTimeout(resolve, 0));
+          const disabled = button.disabled;
+          button.click();
+          await new Promise((resolve) => setTimeout(resolve, 30));
+          return { disabled, unchanged: source.value === before, value: source.value };
+        };
+        const progressiveSource = '# Heading\\n\\nEARLY_EDIT_TARGET\\n\\n'
+          + 'Ordinary content stays in its own paragraph.\\n\\n'.repeat(18000)
+          + 'PROGRESSIVE_TAIL_TARGET\\n\\n[future]: https://example.test/future\\n';
+        const progressiveDocument = await openStore(progressiveSource, 'progressive-context.md');
+        const originalProgressiveRead = progressiveDocument.store.readTextRange.bind(progressiveDocument.store);
+        let collectReads = 0;
+        let progressReads = 0;
+        let releaseCollectRead;
+        let notifyCollectRead;
+        const collectReadHeld = new Promise((resolve) => { notifyCollectRead = resolve; });
+        const collectReadGate = new Promise((resolve) => { releaseCollectRead = resolve; });
+        let releaseProgressRead;
+        let notifyProgressRead;
+        const progressReadHeld = new Promise((resolve) => { notifyProgressRead = resolve; });
+        const progressReadGate = new Promise((resolve) => { releaseProgressRead = resolve; });
+        progressiveDocument.store.readTextRange = async (start, end, options) => {
+          if (options?.signal && markdownContextRebuild?.mode === 'collect' && ++collectReads === 3) {
+            notifyCollectRead();
+            await collectReadGate;
+          } else if (options?.signal && markdownContextRebuild?.mode === 'render' && ++progressReads === 3) {
+            notifyProgressRead();
+            await progressReadGate;
+          }
+          return originalProgressiveRead(start, end, options);
+        };
+        source.setRangeText('\\n', 1, 1, 'end');
+        source.dispatchEvent(new InputEvent('input', { inputType: 'insertLineBreak', bubbles: true }));
+        const progressiveCommitDeadline = Date.now() + 5000;
+        while (progressiveDocument.store.revision === 0 && Date.now() < progressiveCommitDeadline) {
+          await new Promise((resolve) => setTimeout(resolve, 10));
+        }
+        const progressiveRevision = progressiveDocument.store.revision;
+        const earlyOffset = progressiveSource.indexOf('EARLY_EDIT_TARGET') + 1;
+        await Promise.race([collectReadHeld, new Promise((_, reject) => setTimeout(
+          () => reject(new Error('The global context collection did not reach the held read')), 10000))]);
+        const beforeGlobalCollection = reader.getMarkdownSourceContext(earlyOffset, earlyOffset + 5,
+          progressiveDocument.store, progressiveRevision);
+        releaseCollectRead();
+        await Promise.race([progressReadHeld, new Promise((_, reject) => setTimeout(
+          () => reject(new Error('The progressive context scan did not reach the held read')), 10000))]);
+        const progressiveDeadline = Date.now() + 5000;
+        let progressiveEarly;
+        do {
+          progressiveEarly = reader.getMarkdownSourceContext(earlyOffset, earlyOffset + 5,
+            progressiveDocument.store, progressiveRevision);
+          if (progressiveEarly.safe) break;
+          await new Promise((resolve) => setTimeout(resolve, 20));
+        } while (Date.now() < progressiveDeadline);
+        const progressiveTailOffset = progressiveSource.indexOf('PROGRESSIVE_TAIL_TARGET') + 1;
+        const progressiveTail = reader.getMarkdownSourceContext(progressiveTailOffset, progressiveTailOffset + 5,
+          progressiveDocument.store, progressiveRevision);
+        const progressiveLocal = source.value.indexOf('EARLY_EDIT_TARGET');
+        source.focus();
+        source.setSelectionRange(progressiveLocal, progressiveLocal + 'EARLY_EDIT_TARGET'.length);
+        source.dispatchEvent(new Event('select', { bubbles: true }));
+        await new Promise((resolve) => setTimeout(resolve, 150));
+        const progressiveBold = document.querySelector('#editorTools [data-command="bold"]');
+        const progressiveButtonEnabled = !progressiveBold.disabled;
+        progressiveBold.click();
+        const progressiveFormatDeadline = Date.now() + 5000;
+        while (progressiveDocument.store.revision === progressiveRevision && Date.now() < progressiveFormatDeadline) {
+          await new Promise((resolve) => setTimeout(resolve, 10));
+        }
+        const progressiveContext = { beforeGlobalCollection, early: progressiveEarly, tail: progressiveTail,
+          buttonEnabled: progressiveButtonEnabled, formatted: source.value.includes('**EARLY_EDIT_TARGET**'),
+          promotedRevision: readerMarkdownContextIndex?.baseRevision,
+          promotedComplete: readerMarkdownContextIndex?.complete,
+          afterFormat: reader.getMarkdownSourceContext(earlyOffset, earlyOffset + 5,
+            progressiveDocument.store, progressiveDocument.store.revision) };
+        releaseProgressRead();
+        progressiveDocument.store.readTextRange = originalProgressiveRead;
+        document.querySelector('#editorTools [data-command="undo"]').click();
+        const progressiveUndoDeadline = Date.now() + 5000;
+        while (progressiveDocument.store.revision !== progressiveRevision && Date.now() < progressiveUndoDeadline) {
+          await new Promise((resolve) => setTimeout(resolve, 10));
+        }
+        document.querySelector('#editorTools [data-command="undo"]').click();
+        const progressiveUndoAllDeadline = Date.now() + 5000;
+        while (progressiveDocument.store.revision !== 0 && Date.now() < progressiveUndoAllDeadline) {
+          await new Promise((resolve) => setTimeout(resolve, 10));
+        }
+        const denseSource = (String.fromCharCode(96) + 'code' + String.fromCharCode(96) + '\\n\\n').repeat(40000)
+          + 'Ordinary prose remains editable after a dense section.\\n\\n'.repeat(10000)
+          + 'DENSE_TAIL_TARGET';
+        const denseDocument = await openStore(denseSource, 'dense-context.md');
+        const denseTailOffset = denseSource.indexOf('DENSE_TAIL_TARGET');
+        const denseContexts = {
+          first: reader.getMarkdownSourceContext(1, 3, denseDocument.store, denseDocument.store.revision),
+          tail: reader.getMarkdownSourceContext(denseTailOffset, denseTailOffset + 5,
+            denseDocument.store, denseDocument.store.revision),
+        };
+        document.querySelector('#searchButton').click();
+        const denseSearch = document.querySelector('#searchInput');
+        denseSearch.value = 'DENSE_TAIL_TARGET';
+        denseSearch.dispatchEvent(new Event('input', { bubbles: true }));
+        const denseFindDeadline = Date.now() + 20000;
+        while (source.value.slice(source.selectionStart, source.selectionEnd) !== 'DENSE_TAIL_TARGET'
+            && Date.now() < denseFindDeadline) await new Promise((resolve) => setTimeout(resolve, 20));
+        if (source.value.slice(source.selectionStart, source.selectionEnd) !== 'DENSE_TAIL_TARGET') {
+          throw new Error('Find did not select the dense fixture tail');
+        }
+        source.focus();
+        source.dispatchEvent(new Event('select', { bubbles: true }));
+        await new Promise((resolve) => setTimeout(resolve, 50));
+        const denseBold = document.querySelector('#editorTools [data-command="bold"]');
+        denseContexts.boldEnabled = !denseBold.disabled;
+        denseBold.click();
+        const denseFormatDeadline = Date.now() + 5000;
+        while (denseDocument.store.revision === 0 && Date.now() < denseFormatDeadline) {
+          await new Promise((resolve) => setTimeout(resolve, 10));
+        }
+        denseContexts.formatted = source.value.includes('**DENSE_TAIL_TARGET**');
+        document.querySelector('#editorTools [data-command="undo"]').click();
+        const denseUndoDeadline = Date.now() + 5000;
+        while (denseDocument.store.revision !== 0 && Date.now() < denseUndoDeadline) {
+          await new Promise((resolve) => setTimeout(resolve, 10));
+        }
+        document.querySelector('#closeSearch').click();
+        const createdSource = '[Before][long label]\\n\\nx[long\\nlabel]: https://example.test/created\\n';
+        const createdDocument = await openStore(createdSource, 'created-multiline-reference.md');
+        const createdDefinition = { initialNeedsContext: createdDocument.store.needsDocumentContext };
+        const prefixPosition = source.value.indexOf('x[long');
+        if (prefixPosition < 0) throw new Error('The multiline definition fixture was not loaded');
+        source.setRangeText('', prefixPosition, prefixPosition + 1, 'end');
+        source.dispatchEvent(new InputEvent('input', { inputType: 'deleteContentForward', bubbles: true }));
+        const createdDeadline = Date.now() + 5000;
+        while (createdDocument.store.revision === 0 && Date.now() < createdDeadline) {
+          await new Promise((resolve) => setTimeout(resolve, 10));
+        }
+        createdDefinition.needsContext = createdDocument.store.needsDocumentContext;
+        createdDefinition.pending = reader.getMarkdownSourceContext(1, 5, createdDocument.store, createdDocument.store.revision);
+        const createdRebuildDeadline = Date.now() + 20000;
+        do {
+          createdDefinition.rebuilt = reader.getMarkdownSourceContext(1, 5, createdDocument.store, createdDocument.store.revision);
+          if (createdDefinition.rebuilt.kind === 'link') break;
+          await new Promise((resolve) => setTimeout(resolve, 25));
+        } while (Date.now() < createdRebuildDeadline);
+        document.querySelector('#editorTools [data-command="undo"]').click();
+        const createdUndoDeadline = Date.now() + 5000;
+        while (createdDocument.store.revision !== 0 && Date.now() < createdUndoDeadline) {
+          await new Promise((resolve) => setTimeout(resolve, 10));
+        }
+        const existingSource = '[existing]: /existing\\n\\n' + createdSource;
+        const existingDocument = await openStore(existingSource, 'additional-multiline-reference.md');
+        const additionalDefinition = { initialNeedsContext: existingDocument.store.needsDocumentContext };
+        const existingPrefixPosition = source.value.indexOf('x[long');
+        source.setRangeText('', existingPrefixPosition, existingPrefixPosition + 1, 'end');
+        source.dispatchEvent(new InputEvent('input', { inputType: 'deleteContentForward', bubbles: true }));
+        const additionalCommitDeadline = Date.now() + 5000;
+        while (existingDocument.store.revision === 0 && Date.now() < additionalCommitDeadline) {
+          await new Promise((resolve) => setTimeout(resolve, 10));
+        }
+        const earlierReference = existingSource.indexOf('[Before]') + 1;
+        additionalDefinition.pending = reader.getMarkdownSourceContext(earlierReference, earlierReference + 4,
+          existingDocument.store, existingDocument.store.revision);
+        const additionalRebuildDeadline = Date.now() + 20000;
+        do {
+          additionalDefinition.rebuilt = reader.getMarkdownSourceContext(earlierReference, earlierReference + 4,
+            existingDocument.store, existingDocument.store.revision);
+          if (additionalDefinition.rebuilt.kind === 'link') break;
+          await new Promise((resolve) => setTimeout(resolve, 25));
+        } while (Date.now() < additionalRebuildDeadline);
+        document.querySelector('#editorTools [data-command="undo"]').click();
+        const additionalUndoDeadline = Date.now() + 5000;
+        while (existingDocument.store.revision !== 0 && Date.now() < additionalUndoDeadline) {
+          await new Promise((resolve) => setTimeout(resolve, 10));
+        }
+        const htmlDependencySource = '[Earlier][target]\\n\\n<script>\\nbody\\n</script>\\n\\n[target]: /destination\\n';
+        const htmlDependencyDocument = await openStore(htmlDependencySource, 'html-definition-dependency.md');
+        const htmlDependency = { initial: reader.getMarkdownSourceContext(1, 5,
+          htmlDependencyDocument.store, htmlDependencyDocument.store.revision) };
+        const closingOffset = source.value.indexOf('</script>') + 5;
+        source.setRangeText('x', closingOffset, closingOffset + 1, 'end');
+        source.dispatchEvent(new InputEvent('input', { inputType: 'insertText', data: 'x', bubbles: true }));
+        const htmlCommitDeadline = Date.now() + 5000;
+        while (htmlDependencyDocument.store.revision === 0 && Date.now() < htmlCommitDeadline) {
+          await new Promise((resolve) => setTimeout(resolve, 10));
+        }
+        htmlDependency.pending = reader.getMarkdownSourceContext(1, 5,
+          htmlDependencyDocument.store, htmlDependencyDocument.store.revision);
+        const htmlRebuildDeadline = Date.now() + 20000;
+        do {
+          htmlDependency.rebuilt = reader.getMarkdownSourceContext(1, 5,
+            htmlDependencyDocument.store, htmlDependencyDocument.store.revision);
+          if (htmlDependency.rebuilt.safe) break;
+          await new Promise((resolve) => setTimeout(resolve, 25));
+        } while (Date.now() < htmlRebuildDeadline);
+        document.querySelector('#editorTools [data-command="undo"]').click();
+        const htmlUndoDeadline = Date.now() + 5000;
+        while (htmlDependencyDocument.store.revision !== 0 && Date.now() < htmlUndoDeadline) {
+          await new Promise((resolve) => setTimeout(resolve, 10));
+        }
+        const quote = await attempt('> QUOTE_CONTEXT_TARGET', 'quote-context.md', 'QUOTE_CONTEXT_TARGET', 'list');
+        const quoteInline = await attempt('> QUOTE_INLINE_TARGET', 'quote-inline.md', 'QUOTE_INLINE_TARGET', 'bold');
+        const quoteCode = await attempt('> QUOTE_CODE_TARGET', 'quote-code.md', 'QUOTE_CODE_TARGET', 'code');
+        const quoteLink = await attempt('> QUOTE_LINK_TARGET', 'quote-link.md', 'QUOTE_LINK_TARGET', 'link');
+        const quotePrefix = await attempt('> QUOTE_PREFIX_TARGET', 'quote-prefix.md', '> QUOTE_PREFIX_TARGET', 'bold');
+        const nestedQuotePrefix = await attempt('> > NESTED_QUOTE_PREFIX_TARGET', 'nested-quote-prefix.md',
+          '> > NESTED_QUOTE_PREFIX_TARGET', 'bold');
+        const listInline = await attempt('- LIST_INLINE_TARGET', 'list-inline.md', 'LIST_INLINE_TARGET', 'italic');
+        const listUnderline = await attempt('- LIST_UNDERLINE_TARGET', 'list-underline.md', 'LIST_UNDERLINE_TARGET', 'underline');
+        const listPrefix = await attempt('- LIST_PREFIX_TARGET', 'list-prefix.md', '- LIST_PREFIX_TARGET', 'bold');
+        const table = await attempt('| A | B |\\n| --- | --- |\\n| TABLE_CONTEXT_TARGET | cell |',
+          'table-context.md', 'TABLE_CONTEXT_TARGET', 'heading');
+        const tableInline = await attempt('| A | B |\\n| --- | --- |\\n| TABLE_INLINE_TARGET | cell |',
+          'table-inline.md', 'TABLE_INLINE_TARGET', 'bold');
+        const tableCode = await attempt('| A | B |\\n| --- | --- |\\n| TABLE_CODE_TARGET | cell |',
+          'table-code.md', 'TABLE_CODE_TARGET', 'code');
+        const tableUnderline = await attempt('| A | B |\\n| --- | --- |\\n| TABLE_UNDERLINE_TARGET | cell |',
+          'table-underline.md', 'TABLE_UNDERLINE_TARGET', 'underline');
+        const tableHighlight = await attempt('| A | B |\\n| --- | --- |\\n| TABLE_HIGHLIGHT_TARGET | cell |',
+          'table-highlight.md', 'TABLE_HIGHLIGHT_TARGET', 'highlight');
+        const tableSpoiler = await attempt('| A | B |\\n| --- | --- |\\n| TABLE_SPOILER_TARGET | cell |',
+          'table-spoiler.md', 'TABLE_SPOILER_TARGET', 'spoiler');
+        const tableLink = await attempt('| A | B | C |\\n| --- | --- | --- |\\n| TABLE_LINK_TARGET | cell | third |',
+          'table-link.md', 'TABLE_LINK_TARGET', 'link');
+        const tableLinkFragment = document.createElement('div');
+        tableLinkFragment.innerHTML = reader.render(tableLink.value);
+        const tableLinkBodyRows = tableLinkFragment.querySelectorAll('tbody tr').length;
+        const tableLinkCellCount = tableLinkFragment.querySelectorAll('tbody tr:first-child td').length;
+        const tableLinkHref = tableLinkFragment.querySelector('tbody tr:first-child a')?.getAttribute('href');
+        const existingTableLink = await attempt('| A | B | C |\\n| --- | --- | --- |\\n| [TABLE_EXISTING_TARGET](https://example.test/original) | cell | third |',
+          'existing-table-link.md', '[TABLE_EXISTING_TARGET](https://example.test/original)', 'link');
+        const existingTableLinkFragment = document.createElement('div');
+        existingTableLinkFragment.innerHTML = reader.render(existingTableLink.value);
+        const existingTableLinkBodyRows = existingTableLinkFragment.querySelectorAll('tbody tr').length;
+        const existingTableLinkCellCount = existingTableLinkFragment.querySelectorAll('tbody tr:first-child td').length;
+        const existingTableLinkHref = existingTableLinkFragment.querySelector('tbody tr:first-child a')?.getAttribute('href');
+        const existingEscapedLabel = 'KEEP' + String.fromCharCode(92) + '|PIPE';
+        const originalEscapedTableLink = '[' + existingEscapedLabel + '](https://example.test/old)';
+        const existingTableUrlOnly = await attempt('| A | B | C |\\n| --- | --- | --- |\\n| '
+          + originalEscapedTableLink + ' | cell | third |', 'existing-table-url-only.md',
+          originalEscapedTableLink, 'link');
+        const existingTableUrlOnlyFragment = document.createElement('div');
+        existingTableUrlOnlyFragment.innerHTML = reader.render(existingTableUrlOnly.value);
+        const existingTableUrlOnlyBodyRows = existingTableUrlOnlyFragment.querySelectorAll('tbody tr').length;
+        const existingTableUrlOnlyCellCount = existingTableUrlOnlyFragment.querySelectorAll('tbody tr:first-child td').length;
+        const existingTableUrlOnlyHref = existingTableUrlOnlyFragment.querySelector('tbody tr:first-child a')?.getAttribute('href');
+        const tableRow = await attempt('| A | B |\\n| --- | --- |\\n| TABLE_ROW_TARGET | cell |',
+          'table-row.md', '| TABLE_ROW_TARGET | cell |', 'bold');
+        const tablePipe = await attempt('| A | B |\\n| :--- | ---: |\\n| TABLE_PIPE_TARGET | cell |',
+          'table-pipe.md', '|', 'bold');
+        const tableDelimiter = await attempt('| A | B |\\n| :--- | ---: |\\n| TABLE_DELIMITER_TARGET | cell |',
+          'table-delimiter.md', '| :--- | ---: |', 'bold');
+        const html = await attempt('<div>\\nHTML_CONTEXT_TARGET\\n</div>', 'html-context.md', 'HTML_CONTEXT_TARGET', 'bold');
+        const tick = String.fromCharCode(96);
+        const inlineCode = await attempt('plain ' + tick + 'INLINE_CODE_CONTEXT_TARGET' + tick + ' prose',
+          'inline-code-context.md', 'INLINE_CODE_CONTEXT_TARGET', 'bold');
+        const inlineCodeUnwrap = await attempt('plain ' + tick + 'CODE_UNWRAP_TARGET' + tick + ' prose',
+          'inline-code-unwrap.md', 'CODE_UNWRAP_TARGET', 'code');
+        const inlineCodeWholeSpan = await attempt('plain ' + tick + 'WHOLE_CODE_SPAN' + tick + ' prose',
+          'inline-code-whole-span.md', tick + 'WHOLE_CODE_SPAN' + tick, 'code');
+        const inlineCodePartialDelimiter = await attempt('plain ' + tick + 'PARTIAL_CODE_SPAN' + tick + ' prose',
+          'inline-code-partial.md', tick, 'code');
+        const inlineCodeOutside = await attempt('plain CODE_OUTSIDE_TARGET and ' + tick + 'OTHER_CODE' + tick + ' prose',
+          'inline-code-outside.md', 'CODE_OUTSIDE_TARGET', 'code');
+        const unsupportedMultiCode = await attempt('plain ' + tick + tick + 'MULTI' + tick + 'TICK' + tick + tick + ' prose',
+          'inline-code-multi.md', 'MULTI' + tick + 'TICK', 'code');
+        const caretCodeDoc = await openStore('plain ' + tick + 'CARET_CODE_TARGET' + tick + ' prose', 'caret-code.md');
+        const caretCodeStart = source.value.indexOf('CARET_CODE_TARGET');
+        source.focus();
+        source.setSelectionRange(caretCodeStart + 3, caretCodeStart + 3);
+        source.dispatchEvent(new Event('select', { bubbles: true }));
+        const caretCodeButton = document.querySelector('#editorTools [data-command="code"]');
+        const caretCodeEnabled = !caretCodeButton.disabled;
+        const caretCodeRevision = caretCodeDoc.store.revision;
+        caretCodeButton.click();
+        await new Promise((resolve) => setTimeout(resolve, 30));
+        const caretCodeSpan = tick + 'CARET_CODE_TARGET' + tick;
+        const caretCodeMovedAfterSpan = source.selectionStart === source.value.indexOf(caretCodeSpan) + caretCodeSpan.length;
+        const caretCodeUnchanged = caretCodeDoc.store.revision === caretCodeRevision;
+        const linkTarget = await attempt('Text [LINK_LABEL](https://example.test/path) after.',
+          'link-context.md', 'https://example.test/path', 'bold');
+        const linkOtherText = await attempt('Text [LINK_LABEL](https://example.test/path) after.',
+          'link-other-text.md', 'after', 'link');
+        const existingLink = await attempt('Text [LINK_EDIT_TARGET](https://example.test/path) after.',
+          'existing-link.md', '[LINK_EDIT_TARGET](https://example.test/path)', 'link');
+        const inlineCodeCreated = await attempt('ordinary INLINE_CODE_CREATED prose',
+          'inline-code-created.md', 'INLINE_CODE_CREATED', 'code');
+        const createdCodeStore = reader.getDocument().documentStore;
+        const createdCodeStart = source.value.indexOf('INLINE_CODE_CREATED');
+        source.setSelectionRange(createdCodeStart, createdCodeStart + 'INLINE_CODE_CREATED'.length);
+        source.dispatchEvent(new Event('select', { bubbles: true }));
+        const createdCodeButton = document.querySelector('#editorTools [data-command="code"]');
+        const createdCodeUnwrapEnabled = !createdCodeButton.disabled;
+        const createdCodeRevision = createdCodeStore.revision;
+        createdCodeButton.click();
+        await new Promise((resolve, reject) => {
+          const deadline = Date.now() + 5000;
+          const poll = () => {
+            if (createdCodeStore.revision > createdCodeRevision) return resolve();
+            if (Date.now() >= deadline) return reject(new Error('Locally uncertain inline Code could not be toggled off'));
+            setTimeout(poll, 10);
+          };
+          poll();
+        });
+        const createdCodeUnwrapped = source.value.includes('ordinary INLINE_CODE_CREATED prose')
+          && !source.value.includes(tick + 'INLINE_CODE_CREATED' + tick);
+        const underlineCreated = await attempt('ordinary UNDERLINE_CREATED prose',
+          'underline-created.md', 'UNDERLINE_CREATED', 'underline');
+        const underlineBodySelection = await checkHtmlMarkBodyBlocked('underline', 'UNDERLINE_CREATED');
+        const underlineRetoggled = await retoggleHtmlMark('underline', 'UNDERLINE_CREATED', '<ins>', '</ins>');
+        const highlightCreated = await attempt('ordinary HIGHLIGHT_CREATED prose',
+          'highlight-created.md', 'HIGHLIGHT_CREATED', 'highlight');
+        const highlightBodySelection = await checkHtmlMarkBodyBlocked('highlight', 'HIGHLIGHT_CREATED');
+        const highlightRetoggled = await retoggleHtmlMark('highlight', 'HIGHLIGHT_CREATED', '<mark>', '</mark>');
+        const spoilerCreated = await attempt('ordinary SPOILER_CREATED prose',
+          'spoiler-created.md', 'SPOILER_CREATED', 'spoiler');
+        const spoilerBodySelection = await checkHtmlMarkBodyBlocked('spoiler', 'SPOILER_CREATED');
+        const spoilerRetoggled = await retoggleHtmlMark('spoiler', 'SPOILER_CREATED',
+          '<span class="markdown-spoiler">', '</span>');
+        const superscriptCreated = await attempt('ordinary SUPERSCRIPT_CREATED prose',
+          'superscript-created.md', 'SUPERSCRIPT_CREATED', 'superscript');
+        const superscriptBodySelection = await checkHtmlMarkBodyBlocked('superscript', 'SUPERSCRIPT_CREATED');
+        const superscriptRetoggled = await retoggleHtmlMark('superscript', 'SUPERSCRIPT_CREATED', '<sup>', '</sup>');
+        const subscriptCreated = await attempt('ordinary SUBSCRIPT_CREATED prose',
+          'subscript-created.md', 'SUBSCRIPT_CREATED', 'subscript');
+        const subscriptBodySelection = await checkHtmlMarkBodyBlocked('subscript', 'SUBSCRIPT_CREATED');
+        const subscriptRetoggled = await retoggleHtmlMark('subscript', 'SUBSCRIPT_CREATED', '<sub>', '</sub>');
+        const footnoteBody = await attempt('[^note]: FOOTNOTE_BODY_CONTEXT_TARGET',
+          'footnote-body.md', 'FOOTNOTE_BODY_CONTEXT_TARGET', 'bold');
+        const footnotePrefix = await attempt('[^note]: FOOTNOTE_PREFIX_TARGET',
+          'footnote-prefix.md', '[^note]:', 'bold');
+        const footnoteReference = await attempt('Text with [^note] reference.\\n\\n[^note]: Note body.',
+          'footnote-reference.md', '[^note]', 'bold');
+        const completeFence = await attempt('Before prose\\n\\n~~~js\\nCOMPLETE_FENCE_TARGET\\n~~~\\n\\nAfter prose',
+          'complete-fence.md', 'COMPLETE_FENCE_TARGET', 'codeblock');
+        const incompleteFence = await attempt('Before prose\\n\\n~~~js\\nINCOMPLETE_FENCE_TARGET',
+          'incomplete-fence.md', 'INCOMPLETE_FENCE_TARGET', 'codeblock');
+        const linkCreatedDoc = await openStore('ordinary LINK_CREATED prose', 'link-created.md');
+        const linkTextAt = selectSource('LINK_CREATED');
+        const linkRevision = linkCreatedDoc.store.revision;
+        document.querySelector('#editorTools [data-command="link"]').click();
+        await new Promise((resolve, reject) => {
+          const deadline = Date.now() + 5000;
+          const poll = () => {
+            if (document.querySelector('#visualEditDialog').open) return resolve();
+            if (Date.now() >= deadline) return reject(new Error('Link edit dialog did not open from safe prose'));
+            setTimeout(poll, 10);
+          };
+          poll();
+        });
+        const linkDialog = document.querySelector('#visualEditDialog');
+        linkDialog.querySelector('[name="url"]').value = 'https://example.test/new';
+        linkDialog.querySelector('form').requestSubmit();
+        await new Promise((resolve, reject) => {
+          const deadline = Date.now() + 5000;
+          const poll = () => {
+            if (linkCreatedDoc.store.revision > linkRevision) return resolve();
+            if (Date.now() >= deadline) return reject(new Error('Link syntax edit did not commit'));
+            setTimeout(poll, 10);
+          };
+          poll();
+        });
+        const linkCreatedSource = source.value;
+        const linkCreatedStart = Number(source.dataset.sourceStart || 0) + linkCreatedSource.indexOf('LINK_CREATED');
+        const linkCreatedContext = reader.getMarkdownSourceContext(linkCreatedStart, linkCreatedStart + 4,
+          linkCreatedDoc.store, linkCreatedDoc.store.revision);
+        const createdLinkMarkdown = '[LINK_CREATED](https://example.test/new)';
+        const createdLinkStart = source.value.indexOf(createdLinkMarkdown);
+        source.setSelectionRange(createdLinkStart, createdLinkStart + createdLinkMarkdown.length);
+        source.dispatchEvent(new Event('select', { bubbles: true }));
+        const createdLinkButton = document.querySelector('#editorTools [data-command="link"]');
+        const createdLinkReeditEnabled = !createdLinkButton.disabled;
+        createdLinkButton.click();
+        await new Promise((resolve, reject) => {
+          const deadline = Date.now() + 5000;
+          const poll = () => {
+            if (document.querySelector('#visualEditDialog').open) return resolve();
+            if (Date.now() >= deadline) return reject(new Error('Locally uncertain inline Link could not be reopened'));
+            setTimeout(poll, 10);
+          };
+          poll();
+        });
+        const createdLinkRevision = linkCreatedDoc.store.revision;
+        const createdLinkDialog = document.querySelector('#visualEditDialog');
+        createdLinkDialog.querySelector('[name="url"]').value = 'https://example.test/revised';
+        createdLinkDialog.querySelector('form').requestSubmit();
+        await new Promise((resolve, reject) => {
+          const deadline = Date.now() + 5000;
+          const poll = () => {
+            if (linkCreatedDoc.store.revision > createdLinkRevision) return resolve();
+            if (Date.now() >= deadline) return reject(new Error('Inline Link re-edit did not commit'));
+            setTimeout(poll, 10);
+          };
+          poll();
+        });
+        const createdLinkReedited = source.value.includes('[LINK_CREATED](https://example.test/revised)');
+
+        const plain = await openStore('ordinary wellbeing prose\\nLater paragraph', 'plain-context.md');
+        let at = source.value.indexOf('wellbeing') + 'well'.length;
+        source.setRangeText('-', at, at, 'end');
+        source.dispatchEvent(new InputEvent('input', { bubbles: true, inputType: 'insertText', data: '-' }));
+        await new Promise((resolve) => {
+          const deadline = Date.now() + 5000;
+          const poll = () => {
+            if (!window.markdownVisionReader.isEditingDocumentBusy?.()
+                && plain.store.revision > 0) return resolve();
+            if (Date.now() > deadline) throw new Error('Punctuation edit did not commit');
+            setTimeout(poll, 10);
+          };
+          poll();
+        });
+        at = source.value.indexOf('ordinary');
+        source.setSelectionRange(at, at + 'ordinary'.length);
+        const bold = document.querySelector('#editorTools [data-command="bold"]');
+        const punctuationStayedSafe = !bold.disabled;
+        const waitRevisionChange = async (previous, message) => {
+          const deadline = Date.now() + 5000;
+          while (plain.store.revision <= previous) {
+            if (Date.now() >= deadline) throw new Error(message);
+            await new Promise((resolve) => setTimeout(resolve, 10));
+          }
+        };
+        const beforeBoldRevision = plain.store.revision;
+        const plainBefore = source.value;
+        bold.click();
+        await waitRevisionChange(beforeBoldRevision, 'Toolbar emphasis did not commit');
+        const plainFormattingStayedSafe = source.value.includes('**ordinary**') && source.value !== plainBefore;
+        const getPlainContext = () => {
+          const local = source.value.indexOf('ordinary');
+          const global = Number(source.dataset.sourceStart || 0) + local;
+          return reader.getMarkdownSourceContext(global, global + 'ordinary'.length,
+            plain.store, plain.store.revision);
+        };
+        const formattedContextSafe = getPlainContext().safe;
+        const formattedSource = source.value;
+        const undoButton = document.querySelector('#editorTools [data-command="undo"]');
+        undoButton.click();
+        await new Promise((resolve, reject) => {
+          const deadline = Date.now() + 5000;
+          const poll = () => {
+            if (source.value === plainBefore) return resolve();
+            if (Date.now() >= deadline) return reject(new Error('Paged Undo did not restore the formatter source'));
+            setTimeout(poll, 10);
+          };
+          poll();
+        });
+        const undoContextSafe = getPlainContext().safe;
+        document.querySelector('#editorTools [data-command="redo"]').click();
+        await new Promise((resolve, reject) => {
+          const deadline = Date.now() + 5000;
+          const poll = () => {
+            if (source.value === formattedSource) return resolve();
+            if (Date.now() >= deadline) return reject(new Error('Paged Redo did not restore the formatted source'));
+            setTimeout(poll, 10);
+          };
+          poll();
+        });
+        const redoContextSafe = getPlainContext().safe;
+
+        const delimiterInsert = await openStore('first prose\\nselected prose\\nafter prose', 'insert-fence-context.md');
+        source.setRangeText('~~~\\n', 0, 0, 'preserve');
+        source.dispatchEvent(new InputEvent('input', { bubbles: true, inputType: 'insertText', data: '~~~\\n' }));
+        await new Promise((resolve) => setTimeout(resolve, 50));
+        const insertAt = source.value.indexOf('selected prose');
+        const insertedFenceContext = reader.getMarkdownSourceContext(insertAt, insertAt + 8,
+          delimiterInsert.store, delimiterInsert.store.revision);
+        const insertionBlocked = document.querySelector('#editorTools [data-command="bold"]').disabled;
+
+        const delimiterDelete = await openStore('~~~js\\ninside code\\n~~~\\nafter code', 'delete-fence-context.md');
+        source.setRangeText('', 0, 6, 'preserve');
+        source.dispatchEvent(new InputEvent('input', { bubbles: true, inputType: 'deleteContentBackward' }));
+        await new Promise((resolve) => setTimeout(resolve, 50));
+        const deletionAt = source.value.indexOf('after code');
+        const deletedFenceContext = reader.getMarkdownSourceContext(deletionAt, deletionAt + 5,
+          delimiterDelete.store, delimiterDelete.store.revision);
+        const deletionBlocked = document.querySelector('#editorTools [data-command="bold"]').disabled;
+
+        const marker = 'FENCE_CONTEXT_TARGET';
+        const fenceBody = Array.from({ length: 48000 }, (_, index) => index === 24000
+          ? 'const ' + marker + ' = true;'
+          : 'const value' + index + ' = ' + index + ';').join('\\n');
+        const fenced = await openStore('Before prose\\n\\n~~~js\\n' + fenceBody + '\\n~~~\\n\\nAfter prose',
+          'oversized-fence-context.md');
+        toggle.click();
+        await new Promise((resolve, reject) => {
+          const deadline = Date.now() + 10000;
+          const poll = () => {
+            if (!document.body.classList.contains('is-editing') && !toggle.disabled) return resolve();
+            if (Date.now() >= deadline) return reject(new Error('Could not return to Reader before Find'));
+            setTimeout(poll, 10);
+          };
+          poll();
+        });
+        const search = document.querySelector('#searchInput');
+        search.value = marker;
+        search.dispatchEvent(new Event('input', { bubbles: true }));
+        document.querySelector('#searchButton').click();
+        await new Promise((resolve, reject) => {
+          const deadline = Date.now() + 20000;
+          const poll = () => {
+            if (!document.querySelector('#nextSearchMatch').disabled) return resolve();
+            if (Date.now() > deadline) return reject(new Error('Find did not reveal the oversized fence target'));
+            setTimeout(poll, 20);
+          };
+          poll();
+        });
+        document.querySelector('#nextSearchMatch').click();
+        await new Promise((resolve) => setTimeout(resolve, 40));
+        const walker = document.createTreeWalker(document.querySelector('#markdownOutput'), NodeFilter.SHOW_TEXT);
+        let matchNode = null;
+        for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+          if (node.data.includes(marker)) { matchNode = node; break; }
+        }
+        if (!matchNode) throw new Error('Find did not mount the oversized fence target for Reader selection');
+        const matchOffset = matchNode.data.indexOf(marker);
+        const readerSelection = document.createRange();
+        readerSelection.setStart(matchNode, matchOffset);
+        readerSelection.setEnd(matchNode, matchOffset + marker.length);
+        window.getSelection().removeAllRanges();
+        window.getSelection().addRange(readerSelection);
+        document.dispatchEvent(new Event('selectionchange'));
+        await new Promise((resolve) => setTimeout(resolve, 50));
+        toggle.click();
+        await new Promise((resolve, reject) => {
+          const deadline = Date.now() + 10000;
+          const poll = () => {
+            if (document.body.classList.contains('is-editing') && !toggle.disabled) return resolve();
+            if (Date.now() >= deadline) return reject(new Error('Editor did not hydrate the Reader fence selection'));
+            setTimeout(poll, 10);
+          };
+          poll();
+        });
+        viewSource.click();
+        const fenceAt = source.value.indexOf(marker);
+        if (fenceAt < 0) throw new Error('The paged source window did not hydrate at the interior fence match');
+        source.focus();
+        source.setSelectionRange(fenceAt, fenceAt + marker.length);
+        await new Promise((resolve) => setTimeout(resolve, 30));
+        const fenceFormat = document.querySelector('#editorTools [data-command="list"]');
+        const fenceCodeBlock = document.querySelector('#editorTools [data-command="codeblock"]');
+        const globalFenceAt = 'Before prose\\n\\n~~~js\\n'.length + fenceBody.indexOf(marker);
+        const sourceWindowStart = globalFenceAt - fenceAt;
+        const fenceContext = reader.getMarkdownSourceContext(sourceWindowStart + fenceAt,
+          sourceWindowStart + fenceAt + marker.length, fenced.store, fenced.store.revision);
+        const fenceBefore = source.value;
+        const fenceRevision = fenced.store.revision;
+        fenceFormat.click(); fenceCodeBlock.click();
+        await new Promise((resolve) => setTimeout(resolve, 50));
+        const fencedResult = { windowStartsAfterOpener: sourceWindowStart > 16, targetVisible: fenceAt >= 0,
+          context: fenceContext, listDisabled: fenceFormat.disabled, codeBlockDisabled: fenceCodeBlock.disabled,
+          unchanged: source.value === fenceBefore && fenced.store.revision === fenceRevision };
+        const finalFenceIndex = reader.getMarkdownSourceContext(0, 1, fenced.store, fenced.store.revision);
+        const rebuildSource = '# Front heading\\n\\n[FORWARD_LABEL][future]\\n\\n'
+          + 'Ordinary paragraph stays editable.\\n\\n'.repeat(2200)
+          + 'TAIL_PROSE_TARGET\\n\\n' + tick + 'TAIL_CODE_TARGET' + tick
+          + '.\\n\\n[future]: https://example.test/later\\n';
+        const rebuilding = await openStore(rebuildSource, 'context-rebuild.md');
+        const beforeRebuildRevision = rebuilding.store.revision;
+        source.focus();
+        source.setRangeText('\\n', 2, 2, 'end');
+        source.dispatchEvent(new InputEvent('input', { inputType: 'insertLineBreak', data: null, bubbles: true }));
+        const revisionDeadline = Date.now() + 5000;
+        while (rebuilding.store.revision === beforeRebuildRevision && Date.now() < revisionDeadline) {
+          await new Promise((resolve) => setTimeout(resolve, 10));
+        }
+        if (rebuilding.store.revision === beforeRebuildRevision) throw new Error('The structural edit did not commit');
+        const tailOffset = rebuildSource.indexOf('TAIL_PROSE_TARGET') + 1;
+        const codeOffset = rebuildSource.indexOf('TAIL_CODE_TARGET') + 1;
+        const tailLocal = source.value.indexOf('TAIL_PROSE_TARGET');
+        if (tailLocal < 0) throw new Error('The rebuild fixture tail is outside the editing window');
+        source.focus();
+        source.setSelectionRange(tailLocal, tailLocal + 'TAIL_PROSE_TARGET'.length);
+        source.dispatchEvent(new Event('select', { bubbles: true }));
+        const tailBold = document.querySelector('#editorTools [data-command="bold"]');
+        const disabledWhilePending = tailBold.disabled;
+        const pendingContext = reader.getMarkdownSourceContext(tailOffset, tailOffset + 5,
+          rebuilding.store, rebuilding.store.revision);
+        const pendingEarlierContext = reader.getMarkdownSourceContext(0, 1,
+          rebuilding.store, rebuilding.store.revision);
+        const rebuildDeadline = Date.now() + 20000;
+        let rebuiltContext;
+        do {
+          rebuiltContext = reader.getMarkdownSourceContext(tailOffset, tailOffset + 5,
+            rebuilding.store, rebuilding.store.revision);
+          if (rebuiltContext.safe) break;
+          await new Promise((resolve) => setTimeout(resolve, 25));
+        } while (Date.now() < rebuildDeadline);
+        const protectedCode = reader.getMarkdownSourceContext(codeOffset, codeOffset + 5,
+          rebuilding.store, rebuilding.store.revision);
+        const linkOffset = rebuildSource.indexOf('FORWARD_LABEL') + 1;
+        const protectedLink = reader.getMarkdownSourceContext(linkOffset, linkOffset + 5,
+          rebuilding.store, rebuilding.store.revision);
+        const enabledAfterRebuild = !tailBold.disabled;
+        const rebuiltRevision = rebuilding.store.revision;
+        document.querySelector('#editorTools [data-command="undo"]').click();
+        const undoDeadline = Date.now() + 5000;
+        while ((rebuilding.store.revision === rebuiltRevision
+            || document.querySelector('#editorTools [data-command="redo"]').disabled) && Date.now() < undoDeadline) {
+          await new Promise((resolve) => setTimeout(resolve, 10));
+        }
+        const undoReusedContext = rebuilding.store.revision === beforeRebuildRevision
+          && readerMarkdownContextIndex?.baseRevision === beforeRebuildRevision
+          && !markdownContextRebuild && !markdownContextRebuildTimer;
+        document.querySelector('#editorTools [data-command="redo"]').click();
+        const redoDeadline = Date.now() + 5000;
+        while ((rebuilding.store.revision !== rebuiltRevision
+            || document.querySelector('#editorTools [data-command="undo"]').disabled) && Date.now() < redoDeadline) {
+          await new Promise((resolve) => setTimeout(resolve, 10));
+        }
+        const redoReusedContext = rebuilding.store.revision === rebuiltRevision
+          && readerMarkdownContextIndex?.baseRevision === rebuiltRevision
+          && !markdownContextRebuild && !markdownContextRebuildTimer;
+        const restoredTailLocal = source.value.indexOf('TAIL_PROSE_TARGET');
+        source.focus();
+        source.setSelectionRange(restoredTailLocal, restoredTailLocal + 'TAIL_PROSE_TARGET'.length);
+        source.dispatchEvent(new Event('select', { bubbles: true }));
+        const beforeTailFormat = rebuilding.store.revision;
+        tailBold.click();
+        const formatDeadline = Date.now() + 5000;
+        while (rebuilding.store.revision === beforeTailFormat && Date.now() < formatDeadline) {
+          await new Promise((resolve) => setTimeout(resolve, 10));
+        }
+        const formattedTail = source.value.includes('**TAIL_PROSE_TARGET**');
+        let releaseHeldRead;
+        let notifyHeldRead;
+        const heldReadStarted = new Promise((resolve) => { notifyHeldRead = resolve; });
+        const heldRead = new Promise((resolve) => { releaseHeldRead = resolve; });
+        const realRangeRead = rebuilding.store.readTextRange.bind(rebuilding.store);
+        let holdOneRead = true;
+        rebuilding.store.readTextRange = async (start, end, options) => {
+          if (holdOneRead && options?.signal) {
+            holdOneRead = false;
+            notifyHeldRead();
+            await heldRead;
+          }
+          return realRangeRead(start, end, options);
+        };
+        const insertStructuralBreak = async (position) => {
+          const previous = rebuilding.store.revision;
+          source.setRangeText('\\n', position, position, 'end');
+          source.dispatchEvent(new InputEvent('input', { inputType: 'insertLineBreak', data: null, bubbles: true }));
+          const deadline = Date.now() + 5000;
+          while (rebuilding.store.revision === previous && Date.now() < deadline) {
+            await new Promise((resolve) => setTimeout(resolve, 10));
+          }
+          if (rebuilding.store.revision === previous) throw new Error('The next structural edit did not commit');
+        };
+        await insertStructuralBreak(1);
+        await Promise.race([heldReadStarted, new Promise((_, reject) => setTimeout(
+          () => reject(new Error('The background context read did not start')), 5000))]);
+        await insertStructuralBreak(1);
+        const latestRevision = rebuilding.store.revision;
+        releaseHeldRead();
+        const latestTarget = tailOffset + 2;
+        const latestDeadline = Date.now() + 20000;
+        let latestContext;
+        do {
+          latestContext = reader.getMarkdownSourceContext(latestTarget, latestTarget + 5,
+            rebuilding.store, latestRevision);
+          if (latestContext.safe) break;
+          await new Promise((resolve) => setTimeout(resolve, 25));
+        } while (Date.now() < latestDeadline);
+        const latestIndexRevision = readerMarkdownContextIndex?.baseRevision;
+        rebuilding.store.readTextRange = realRangeRead;
+        return { progressiveContext, progressiveRevision, denseContexts, createdDefinition, additionalDefinition, htmlDependency, quote, quoteInline, quoteCode, quoteLink, quotePrefix, nestedQuotePrefix,
+          listInline, listUnderline, listPrefix,
+          table, tableInline, tableCode, tableUnderline, tableHighlight, tableSpoiler,
+          tableLink: { ...tableLink, bodyRows: tableLinkBodyRows, cellCount: tableLinkCellCount, href: tableLinkHref },
+          existingTableLink: { ...existingTableLink, bodyRows: existingTableLinkBodyRows,
+            cellCount: existingTableLinkCellCount, href: existingTableLinkHref },
+          existingTableUrlOnly: { ...existingTableUrlOnly, bodyRows: existingTableUrlOnlyBodyRows,
+            cellCount: existingTableUrlOnlyCellCount, href: existingTableUrlOnlyHref, escapedLabel: existingEscapedLabel }, tableRow,
+          tablePipe, tableDelimiter, html, inlineCode, inlineCodeUnwrap, inlineCodeWholeSpan,
+          inlineCodePartialDelimiter, inlineCodeOutside, unsupportedMultiCode,
+          caretCode: { enabled: caretCodeEnabled, movedAfterSpan: caretCodeMovedAfterSpan, unchanged: caretCodeUnchanged },
+          linkTarget, linkOtherText, existingLink,
+          inlineCodeCreated: { ...inlineCodeCreated, unwrapEnabled: createdCodeUnwrapEnabled, unwrapped: createdCodeUnwrapped },
+          underlineCreated, underlineBodySelection, underlineRetoggled,
+          highlightCreated, highlightBodySelection, highlightRetoggled,
+          spoilerCreated, spoilerBodySelection, spoilerRetoggled,
+          superscriptCreated, superscriptBodySelection, superscriptRetoggled,
+          subscriptCreated, subscriptBodySelection, subscriptRetoggled,
+          footnoteBody, footnotePrefix, footnoteReference, completeFence, incompleteFence,
+          linkCreated: { source: linkCreatedSource, context: linkCreatedContext, selection: linkTextAt,
+            reeditEnabled: createdLinkReeditEnabled, reedited: createdLinkReedited },
+          punctuationStayedSafe, plainFormattingStayedSafe, formattedContextSafe, undoContextSafe, redoContextSafe,
+          insertedFenceContext, insertionBlocked, deletedFenceContext, deletionBlocked,
+          fenced: fencedResult,
+          contextIndex: finalFenceIndex,
+          rebuild: { pendingContext, pendingEarlierContext, rebuiltContext, protectedCode, protectedLink, disabledWhilePending, enabledAfterRebuild, formattedTail,
+            undoReusedContext, redoReusedContext,
+            latestContext, latestRevision, latestIndexRevision,
+            remainedEditing: document.body.classList.contains('is-editing') } };
+        } catch (error) {
+          return { __error: error?.stack || String(error) };
+        }
+      })()`);
+      assert.equal(contextResult.__error, undefined, contextResult.__error || 'Markdown context renderer test failed');
+      assert.equal(contextResult.progressiveContext.beforeGlobalCollection.safe, false,
+        'no prefix is published before document-wide reference collection finishes');
+      assert.equal(contextResult.progressiveContext.early.safe, true, 'the verified prefix is available before the scan finishes');
+      assert.equal(contextResult.progressiveContext.tail.safe, false, 'the unscanned suffix remains conservative');
+      assert.equal(contextResult.progressiveContext.buttonEnabled && contextResult.progressiveContext.formatted, true,
+        'the user can format verified early text while later source is still loading');
+      assert.equal(contextResult.progressiveContext.promotedRevision, contextResult.progressiveRevision,
+        'an edit promotes the partial index for the revision it actually describes');
+      assert.equal(contextResult.progressiveContext.promotedComplete, false);
+      assert.equal(contextResult.progressiveContext.afterFormat.safe, true,
+        'the verified prefix remains usable after an edit cancels the older scan');
+      assert.equal(contextResult.denseContexts.first.reason, 'range-limit',
+        'a dense page with incomplete parser metadata remains conservative');
+      assert.equal(contextResult.denseContexts.tail.safe, true,
+        'an independently indexed plain page remains editable after a dense page');
+      assert.equal(contextResult.denseContexts.boldEnabled && contextResult.denseContexts.formatted, true,
+        'the editor can format the known plain tail after a dense section: ' + JSON.stringify(contextResult.denseContexts));
+      assert.equal(contextResult.createdDefinition.initialNeedsContext, false);
+      assert.equal(contextResult.createdDefinition.needsContext, true);
+      assert.equal(contextResult.createdDefinition.pending.reason, 'global-syntax-edit',
+        'creating a multiline definition invalidates earlier reference context');
+      assert.equal(contextResult.createdDefinition.rebuilt.kind, 'link',
+        'rebuilding resolves the earlier reference after the definition is created');
+      assert.equal(contextResult.additionalDefinition.initialNeedsContext, true);
+      assert.equal(contextResult.additionalDefinition.pending.reason, 'global-syntax-edit',
+        'creating another multiline definition invalidates earlier references even when context was already enabled');
+      assert.equal(contextResult.additionalDefinition.rebuilt.kind, 'link',
+        'the rebuilt index resolves the additional forward reference');
+      assert.equal(contextResult.htmlDependency.initial.kind, 'link');
+      assert.equal(contextResult.htmlDependency.pending.reason, 'global-syntax-edit',
+        'changing an HTML terminator invalidates earlier reference context');
+      assert.equal(contextResult.htmlDependency.rebuilt.safe, true,
+        'a swallowed definition no longer makes the earlier text a link after rebuilding');
+      for (const [kind, result] of Object.entries({ quote: contextResult.quote, table: contextResult.table,
+        tableRow: contextResult.tableRow, html: contextResult.html, inlineCode: contextResult.inlineCode,
+        linkTarget: contextResult.linkTarget, linkOtherText: contextResult.linkOtherText, quotePrefix: contextResult.quotePrefix,
+        listPrefix: contextResult.listPrefix, tablePipe: contextResult.tablePipe,
+        tableDelimiter: contextResult.tableDelimiter, footnotePrefix: contextResult.footnotePrefix,
+        footnoteReference: contextResult.footnoteReference, incompleteFence: contextResult.incompleteFence,
+        nestedQuotePrefix: contextResult.nestedQuotePrefix })) {
+        assert.equal(result.disabled, true, `${kind} context disables unsafe source formatting`);
+        assert.equal(result.unchanged, true, `${kind} context ignores a direct toolbar click`);
+        assert.ok(result.description && result.title.includes('Markdown structure is uncertain'),
+          `${kind} context explains the restriction accessibly`);
+        assert.equal(result.context.safe, false, `${kind} context is represented by parser metadata`);
+      }
+      assert.equal(contextResult.linkTarget.context.kind, 'link');
+      assert.equal(contextResult.existingLink.context.kind, 'link');
+      assert.equal(contextResult.existingLink.disabled, false,
+        'the Link command remains available when the selection exactly matches one parsed inline link');
+      assert.ok(contextResult.existingLink.value.includes('[LINK_EDIT_TARGET](https://example.test/edited)'),
+        'the parser-backed Link editor can update an existing inline link');
+      assert.ok(['link', 'table'].includes(contextResult.existingTableLink.context.kind),
+        'the selected table-cell link is identified by the page parser');
+      assert.equal(contextResult.existingTableLink.disabled, false,
+        'Link edits remain available when the selected table-cell link outranks table context');
+      assert.ok(contextResult.existingTableLink.value.includes(
+        '[EDITED\\|TABLE\\|LABEL](https://example.test/existing%7Cpath)'),
+      'editing an existing table link escapes its label pipe and encodes its destination pipe');
+      assert.equal(contextResult.existingTableLink.bodyRows, 1);
+      assert.equal(contextResult.existingTableLink.cellCount, 3);
+      assert.equal(contextResult.existingTableLink.href, 'https://example.test/existing%7Cpath');
+      assert.equal(contextResult.existingTableUrlOnly.disabled, false,
+        'Link can edit only the URL of an existing escaped-pipe table link');
+      assert.ok(contextResult.existingTableUrlOnly.value.includes(
+        '[KEEP\\|PIPE](https://example.test/url-only%7Cpath)'),
+      'editing the URL preserves exactly one escape before the existing label pipe');
+      assert.equal(contextResult.existingTableUrlOnly.bodyRows, 1);
+      assert.equal(contextResult.existingTableUrlOnly.cellCount, 3);
+      assert.equal(contextResult.existingTableUrlOnly.href, 'https://example.test/url-only%7Cpath');
+      assert.equal(contextResult.inlineCodeUnwrap.disabled, false,
+        'Code remains available when the selection is wholly inside one supported single-backtick span');
+      assert.ok(contextResult.inlineCodeUnwrap.value.includes('plain CODE_UNWRAP_TARGET prose'),
+        'the Code command unwraps the selected complete inline-code body');
+      assert.equal(contextResult.inlineCodeUnwrap.afterContext.reason, 'local-syntax-edit');
+      assert.equal(contextResult.inlineCodeWholeSpan.disabled, false,
+        'Code remains available when the selection exactly covers a supported inline-code span');
+      assert.ok(contextResult.inlineCodeWholeSpan.value.includes('plain WHOLE_CODE_SPAN prose'));
+      assert.equal(contextResult.inlineCodePartialDelimiter.disabled, true,
+        'Code remains blocked for a partial delimiter selection');
+      assert.equal(contextResult.inlineCodeOutside.disabled, false,
+        'Code can wrap text disjoint from an existing supported inline-code span in the same paragraph');
+      assert.ok(contextResult.inlineCodeOutside.value.includes('`CODE_OUTSIDE_TARGET`'));
+      assert.equal(contextResult.unsupportedMultiCode.disabled, true,
+        'Code fails closed for unsupported multi-backtick syntax');
+      assert.deepEqual(contextResult.caretCode,
+        { enabled: true, movedAfterSpan: true, unchanged: true },
+        'Code on a caret inside a supported span moves the caret after it without editing source');
+      assert.ok(contextResult.linkCreated.source.includes('[LINK_CREATED](https://example.test/new)'),
+        'the normal Link command remains available in known prose');
+      assert.equal(contextResult.linkCreated.context.reason, 'local-syntax-edit',
+        'link creation marks the affected paragraph uncertain until parser metadata is rebuilt');
+      assert.equal(contextResult.linkCreated.reeditEnabled, true,
+        'an exact parser-backed link remains editable while its paragraph has local syntax uncertainty');
+      assert.equal(contextResult.linkCreated.reedited, true,
+        'the Link command can update a link created moments earlier in paged source mode');
+      assert.ok(contextResult.inlineCodeCreated.value.includes('`INLINE_CODE_CREATED`'),
+        'the normal Inline Code command remains available in known prose');
+      assert.equal(contextResult.inlineCodeCreated.afterContext.reason, 'local-syntax-edit',
+        'Inline Code creation marks its paragraph uncertain');
+      assert.equal(contextResult.inlineCodeCreated.unwrapEnabled, true,
+        'Code can target a supported span while the paragraph carries local syntax uncertainty');
+      assert.equal(contextResult.inlineCodeCreated.unwrapped, true,
+        'Code can toggle off the inline span it just created');
+      for (const [command, target, created, bodySelection, retoggled, wrapper] of [
+        ['underline', 'UNDERLINE_CREATED', contextResult.underlineCreated, contextResult.underlineBodySelection,
+          contextResult.underlineRetoggled, '<ins>'],
+        ['highlight', 'HIGHLIGHT_CREATED', contextResult.highlightCreated, contextResult.highlightBodySelection,
+          contextResult.highlightRetoggled, '<mark>'],
+        ['spoiler', 'SPOILER_CREATED', contextResult.spoilerCreated, contextResult.spoilerBodySelection,
+          contextResult.spoilerRetoggled, '<span class="markdown-spoiler">'],
+        ['superscript', 'SUPERSCRIPT_CREATED', contextResult.superscriptCreated, contextResult.superscriptBodySelection,
+          contextResult.superscriptRetoggled, '<sup>'],
+        ['subscript', 'SUBSCRIPT_CREATED', contextResult.subscriptCreated, contextResult.subscriptBodySelection,
+          contextResult.subscriptRetoggled, '<sub>'],
+      ]) {
+        assert.ok(created.value.includes(wrapper + target), `${command} creates its expected source wrapper`);
+        assert.equal(bodySelection.disabled, true, `${command} stays blocked for a body-only selection that would nest markup`);
+        assert.equal(bodySelection.unchanged, true, `${command} body-only click leaves source unchanged`);
+        assert.equal(retoggled.enabled, true, `${command} can remove its exact selected wrapper while context is locally uncertain`);
+        assert.equal(retoggled.unwrapped, true, `${command} source removal commits in the same Edit session`);
+        assert.ok(retoggled.value.includes('ordinary ' + target + ' prose'),
+          `${command} removal preserves its visible source text`);
+      }
+      assert.ok(contextResult.underlineCreated.value.includes('<ins>UNDERLINE_CREATED</ins>'),
+        'the normal underline command remains available in known prose');
+      assert.equal(contextResult.underlineCreated.afterContext.reason, 'local-syntax-edit',
+        'HTML-based inline marks mark their paragraph uncertain');
+      for (const [kind, result, wrapped] of [
+        ['quote', contextResult.quoteInline, '**QUOTE_INLINE_TARGET**'],
+        ['quote', contextResult.quoteCode, '`QUOTE_CODE_TARGET`'],
+        ['list', contextResult.listInline, '*LIST_INLINE_TARGET*'],
+        ['list', contextResult.listUnderline, '<ins>LIST_UNDERLINE_TARGET</ins>'],
+        ['table cell', contextResult.tableInline, '**TABLE_INLINE_TARGET**'],
+        ['table cell', contextResult.tableCode, '`TABLE_CODE_TARGET`'],
+        ['table cell', contextResult.tableUnderline, '<ins>TABLE_UNDERLINE_TARGET</ins>'],
+        ['table cell', contextResult.tableHighlight, '<mark>TABLE_HIGHLIGHT_TARGET</mark>'],
+        ['table cell', contextResult.tableSpoiler, '<span class="markdown-spoiler">TABLE_SPOILER_TARGET</span>'],
+      ]) {
+        assert.equal(result.disabled, false, `${kind} allows safe inline formatting: ${JSON.stringify(result)}`);
+        assert.ok(result.value.includes(wrapped), `${kind} inline formatting preserves its container syntax`);
+        assert.equal(result.context.kind, kind === 'table cell' ? 'table' : kind);
+      }
+      for (const [kind, result, markdown] of [
+        ['quote', contextResult.quoteLink, '[QUOTE_LINK_TARGET](https://example.test/generated)'],
+        ['table cell', contextResult.tableLink, '[TABLE\\|LINK\\|TARGET](https://example.test/generated%7Cpath)'],
+      ]) {
+        assert.equal(result.disabled, false, `${kind} permits a single-line Link edit away from its prefix/delimiters`);
+        assert.ok(result.value.includes(markdown), `${kind} Link preserves the surrounding container syntax`);
+        assert.equal(result.afterContext.reason, 'local-syntax-edit', `${kind} Link then fails closed for its paragraph`);
+        assert.equal(result.paragraphFormattingBlockedAfter, true,
+          `${kind} Link leaves unrelated formatting disabled while permitting parser-backed Link edits`);
+      }
+      const tableLinkRow = contextResult.tableLink.value.split('\n').find((line) => line.includes('TABLE\\|LINK'));
+      assert.ok(tableLinkRow, 'table Link output remains on the original row');
+      assert.equal(tableLinkRow.replace(/\\\|/g, '').match(/\|/g)?.length, 4,
+        'escaped label pipes and encoded URL pipes do not add table cell delimiters');
+      assert.equal(contextResult.tableLink.bodyRows, 1, 'the table Link stays in one rendered body row');
+      assert.equal(contextResult.tableLink.cellCount, 3, 'the table Link preserves all three rendered cells');
+      assert.equal(contextResult.tableLink.href, 'https://example.test/generated%7Cpath',
+        'the table Link URL remains usable after encoding its pipe');
+      assert.equal(contextResult.quoteCode.afterContext.safe, false,
+        `Inline Code in a quote remains fail-closed for unrelated commands: ${JSON.stringify(contextResult.quoteCode.afterContext)}`);
+      assert.equal(contextResult.quoteCode.paragraphFormattingBlockedAfter, true,
+        'Inline Code in a quote blocks unrelated paragraph formatting');
+      assert.equal(contextResult.quoteCode.disabledAfter, false,
+        'Code remains available to unwrap the exact inline span it just created');
+      for (const result of [contextResult.listUnderline, contextResult.tableUnderline,
+        contextResult.tableHighlight, contextResult.tableSpoiler]) {
+        assert.equal(result.afterContext.reason, 'local-syntax-edit', `${JSON.stringify(result)}`);
+        assert.equal(result.paragraphFormattingBlockedAfter, true,
+          'HTML-based inline formatting in a container blocks unrelated paragraph formatting');
+        assert.equal(result.disabledAfter, false,
+          'the exact selected HTML wrapper remains available to toggle off');
+      }
+      assert.equal(contextResult.footnotePrefix.disabled, true, 'footnote definition prefixes remain uneditable');
+      assert.equal(contextResult.footnotePrefix.context.kind, 'footnote-prefix');
+      assert.equal(contextResult.footnoteReference.context.kind, 'link',
+        'footnote references are treated as links in source context');
+      assert.equal(contextResult.completeFence.context.kind, 'code');
+      assert.equal(contextResult.completeFence.disabled, false,
+        'Code Block can toggle a complete parsed fence when both delimiter lines are in the source window');
+      assert.ok(contextResult.completeFence.value.includes('COMPLETE_FENCE_TARGET'));
+      assert.doesNotMatch(contextResult.completeFence.value, /^~~~js$/m);
+      assert.equal(contextResult.incompleteFence.context.kind, 'code');
+      assert.equal(contextResult.incompleteFence.disabled, true,
+        'Code Block stays disabled when an in-window fence has no parsed closer');
+      assert.equal(contextResult.footnoteBody.disabled, false,
+        'the footnote body permits inline formatting after its parsed prefix');
+      assert.ok(contextResult.footnoteBody.value.includes('**FOOTNOTE_BODY_CONTEXT_TARGET**'));
+      assert.equal(contextResult.punctuationStayedSafe, true, 'ordinary hyphen punctuation does not invalidate known prose');
+      assert.equal(contextResult.plainFormattingStayedSafe, true, 'known prose remains formatable after a neutral edit');
+      assert.equal(contextResult.formattedContextSafe, true,
+        'validated toolbar bold formatting retains a safe source context');
+      assert.equal(contextResult.undoContextSafe, true, 'Undo restores safe prose context');
+      assert.equal(contextResult.redoContextSafe, true, 'Redo retains safe-inline formatter intent');
+      assert.equal(contextResult.insertionBlocked, true, 'adding a fence opener fails closed for its affected suffix');
+      assert.equal(contextResult.insertedFenceContext.reason, 'global-syntax-edit');
+      assert.equal(contextResult.deletionBlocked, true, 'deleting a fence delimiter cannot reuse stale prose context');
+      assert.equal(contextResult.deletedFenceContext.reason, 'global-syntax-edit');
+      assert.equal(contextResult.fenced.windowStartsAfterOpener, true,
+        'the source editing window is wholly inside an oversized fence');
+      assert.equal(contextResult.fenced.context.kind, 'code');
+      assert.equal(contextResult.fenced.listDisabled, true);
+      assert.equal(contextResult.fenced.codeBlockDisabled, true,
+        'code block formatting is disabled when the fence opener is outside the loaded source window');
+      assert.equal(contextResult.fenced.unchanged, true, 'disabled fence format buttons cannot mutate code');
+      assert.equal(contextResult.rebuild.pendingContext.safe, false, 'the structurally changed suffix starts conservatively');
+      assert.equal(contextResult.rebuild.pendingEarlierContext.reason, 'global-syntax-edit',
+        'a structural edit also invalidates earlier globally dependent context until rebuilding completes');
+      assert.equal(contextResult.rebuild.disabledWhilePending, true, 'formatting is disabled while the source context is uncertain');
+      assert.equal(contextResult.rebuild.rebuiltContext.safe, true,
+        'background indexing restores distant prose context: ' + JSON.stringify(contextResult.rebuild));
+      assert.equal(contextResult.rebuild.protectedCode.kind, 'inline-code', 'rebuilt context still protects inline code');
+      assert.equal(contextResult.rebuild.protectedLink.kind, 'link', 'rebuilt context resolves forward references');
+      assert.equal(contextResult.rebuild.enabledAfterRebuild, true, 'distant formatting becomes available in the same edit session');
+      assert.equal(contextResult.rebuild.formattedTail, true, 'the user can format the distant prose after rebuilding');
+      assert.equal(contextResult.rebuild.undoReusedContext, true, 'Undo reuses the prior revision context without rescanning');
+      assert.equal(contextResult.rebuild.redoReusedContext, true, 'Redo reuses the rebuilt revision context without rescanning');
+      assert.equal(contextResult.rebuild.latestContext.safe, true, 'a newer edit is indexed after a cancelled rebuild');
+      assert.equal(contextResult.rebuild.latestIndexRevision, contextResult.rebuild.latestRevision,
+        'a late result from the older revision cannot replace the latest context');
+      assert.equal(contextResult.rebuild.remainedEditing, true);
+      safeLog('log', 'Focused paged Markdown-context checks passed: fence, table, quote, HTML, inline code, safe prose edits and delimiter invalidation.');
+      return;
+    }
     const pagedEditOnly = process.env.MV_PAGED_EDIT_ONLY === '1';
     if (!pagedEditOnly) {
 
@@ -3597,9 +7969,30 @@ async function run() {
     assert.equal(await evaluate(window, 'document.querySelector("#documentOpenProgress").value'),
       0.1 * 8 / Buffer.byteLength('Start 😀 and finish'), 'read progress reflects received bytes within its phase');
     await evaluate(window, 'window.__rangeFixture.release()');
-    await waitFor(window, 'document.title === "ranged.md"', 'range-backed Open');
+    const rangedRenderDeadline = Date.now() + 15000;
+    let rangedRenderState = null;
+    while (Date.now() < rangedRenderDeadline) {
+      rangedRenderState = await evaluate(window, `(() => ({ title: document.title,
+        text: document.querySelector('#markdownOutput').textContent.trim(),
+        loading: window.markdownVisionReader.getDocument()?.loading,
+        partial: window.markdownVisionReader.getDocument()?.partial,
+        storeLength: window.markdownVisionReader.getDocument()?.documentStore?.length,
+        rendering: window.markdownVisionReader.isLargeDocumentRendering(),
+        phase: document.querySelector('#documentOpenStatus').dataset.phase,
+        statusHidden: document.querySelector('#documentOpenStatus').hidden,
+        sections: document.querySelector('#markdownOutput').childElementCount }))()`);
+      if (rangedRenderState.title === 'ranged.md' && rangedRenderState.text === 'Start 😀 and finish') break;
+      await wait(25);
+    }
+    assert.deepEqual({ title: rangedRenderState?.title, text: rangedRenderState?.text },
+      { title: 'ranged.md', text: 'Start 😀 and finish' },
+      `range-backed streaming render did not finish: ${JSON.stringify(rangedRenderState)}`);
     assert.equal(await evaluate(window, 'document.querySelector("#markdownOutput").textContent.trim()'), 'Start 😀 and finish');
-    assert.deepEqual(await evaluate(window, 'window.__rangeFixture.closed'), ['test-session']);
+    assert.deepEqual(await evaluate(window, 'window.__rangeFixture.closed'), [],
+      'the source session remains open while the store-backed document can still read ranges');
+    await evaluate(window, 'window.markdownVisionReader.getDocument().documentStore.dispose()');
+    assert.deepEqual(await evaluate(window, 'window.__rangeFixture.closed'), ['test-session'],
+      'disposing the shared document store closes the native range session exactly once');
     await evaluate(window, `(() => {
       const original = { open: window.desktop.openMarkdownFile,
         read: window.desktop.readDocumentRange, close: window.desktop.closeDocumentReadSession };
@@ -3718,7 +8111,7 @@ async function run() {
     assert.deepEqual(cancelAvailability, { hidden: false, disabled: false }, 'Cancel remains available while paged rendering is active');
     await click('#cancelDocumentRead');
     try {
-      await waitFor(window, 'window.__largeStoreFixture.closed.length === 1 && document.querySelector("#documentOpenStatus").dataset.phase === "partial"',
+      await waitFor(window, 'window.__largeStoreFixture.closed.includes("large-store-session") && document.querySelector("#documentOpenStatus").dataset.phase === "partial"',
         'cancelling the large render releases its file session', 10000);
     } catch (error) {
       const state = await evaluate(window, `({ closed: window.__largeStoreFixture.closed,
@@ -3748,7 +8141,10 @@ async function run() {
     assert.equal(largeStoreOpen.reads, 257, 'the 256 MiB index and first streamed page use bounded 1 MiB reads');
     assert.equal(largeStoreOpen.firstOffset, 0);
     assert.equal(largeStoreOpen.lastOffset, 0, 'rendering restarts at the first indexed page after cache eviction');
-    assert.deepEqual(largeStoreOpen.closed, ['large-store-session']);
+    assert.equal(largeStoreOpen.closed.filter((id) => id === 'large-store-session').length, 1,
+      'cancelling the current store-backed document closes its native session exactly once');
+    assert.equal(largeStoreOpen.closed.filter((id) => id === 'ranged-context-session').length, 1,
+      'replacing the prior range-backed document also closes its native session exactly once');
     assert.equal(largeStoreOpen.firstBatch, true);
     assert.ok(Number.isFinite(largeStoreOpen.firstPreviewMs), 'a bounded preview appears while the store indexes');
     assert.ok(Number.isFinite(largeStoreOpen.firstRenderedMs));
@@ -3893,8 +8289,8 @@ async function run() {
     await checkTitle('opened.md', 'fallback open error keeps the current document');
     await evaluate(window, `(() => {
       document.querySelector('#openErrorDialog').close();
-      window.__savedFileText = File.prototype.text;
-      File.prototype.text = async () => { throw new Error('Fixture file read failure'); };
+      window.__savedFileSlice = File.prototype.slice;
+      File.prototype.slice = () => { throw new Error('Fixture file read failure'); };
       const input = document.querySelector('#fileInput');
       const files = new DataTransfer();
       files.items.add(new File(['content'], 'failed.md', { type: 'text/markdown' }));
@@ -3908,7 +8304,7 @@ async function run() {
     await evaluate(window, `(() => {
       window.desktop.reportOpenError = window.__savedOpenReporter;
       document.querySelector('#openErrorDialog').close();
-      File.prototype.text = window.__savedFileText;
+      File.prototype.slice = window.__savedFileSlice;
     })()`);
 
     await evaluate(window, 'window.__desktopFixture.setScenario("default")');
@@ -4085,15 +8481,100 @@ async function run() {
     await waitFor(window, `window.__desktopFixture.calls.filter(([name]) => name === "printMarkdown").length === ${printBefore + 2}`, 'Ctrl+P');
 
     await evaluate(window, `(() => {
+      const source = document.querySelector('#markdownSource');
+      if (!document.body.classList.contains('is-editing')) document.querySelector('#editorToggle').click();
+      source.value = '# Unsaved parent remains open\\n';
+      source.dispatchEvent(new Event('input', { bubbles: true }));
+      window.__isolatedPrintCalls = 0;
+      window.__isolatedPrintResolve = null;
+      window.__isolatedPrintDone = false;
+      window.desktop.isIsolatedPrintWindow = false;
+      window.desktop.onIsolatedPrintProgress = () => () => {};
+      window.desktop.cancelIsolatedPrint = async () => true;
+      window.desktop.printInIsolatedWindow = () => {
+        window.__isolatedPrintCalls += 1;
+        return new Promise((resolve) => { window.__isolatedPrintResolve = resolve; });
+      };
+      window.__isolatedPrintTask = window.markdownVisionReader.printDocument().then(() => {
+        window.__isolatedPrintDone = true;
+      });
+      return true;
+    })()`);
+    await waitFor(window, '!document.querySelector("#printStatus").hidden && Boolean(window.__isolatedPrintResolve)',
+      'isolated Print route starts while preserving the editing window');
+    const isolatedBusy = await evaluate(window, `(() => {
+      const reader = window.markdownVisionReader;
+      const switched = reader.showDocument('Replacement must wait.', 'replacement.md', 'print-route-replacement');
+      void reader.printDocument();
+      return { switched, calls: window.__isolatedPrintCalls,
+        title: document.title, source: document.querySelector('#markdownSource').value,
+        openDisabled: document.querySelector('#openButton').disabled,
+        newDisabled: document.querySelector('#newFileButton').disabled,
+        saveDisabled: document.querySelector('#editorSave').disabled };
+    })()`);
+    assert.equal(isolatedBusy.switched, false, 'the isolated Print keeps the current source document selected');
+    assert.equal(isolatedBusy.calls, 1, 'simultaneous Print requests start one isolated renderer');
+    assert.equal(isolatedBusy.title, 'saved-as.md');
+    assert.equal(isolatedBusy.source, '# Unsaved parent remains open\n');
+    assert.equal(isolatedBusy.openDisabled, true);
+    assert.equal(isolatedBusy.newDisabled, true);
+    assert.equal(isolatedBusy.saveDisabled, true, 'Save remains disabled while the source revision is pinned');
+    await evaluate(window, `window.__isolatedPrintResolve({ status: 'printed' })`);
+    await waitFor(window, 'window.__isolatedPrintDone === true', 'isolated Print completion unlocks the parent editor');
+    assert.equal(await evaluate(window, 'document.querySelector("#markdownSource").value'),
+      '# Unsaved parent remains open\n', 'Print completion preserves unsaved source text');
+    assert.equal(await evaluate(window, 'document.querySelector("#editorDirty").textContent'), 'Unsaved',
+      'Print completion preserves the unsaved state');
+    await evaluate(window, `(() => {
+      delete window.desktop.isIsolatedPrintWindow;
+      delete window.desktop.onIsolatedPrintProgress;
+      delete window.desktop.cancelIsolatedPrint;
+      delete window.desktop.printInIsolatedWindow;
+      return true;
+    })()`);
+
+    await evaluate(window, `(() => {
       if (document.body.classList.contains('is-editing')) document.querySelector('#editorToggle').click();
+      const largeTable = '| Name | Value |\\n| --- | --- |\\n' + '| Entry | preserved table content |\\n'.repeat(12000);
       const source = '<details><summary>Printable disclosure</summary>Disclosure body.</details>\\n\\n'
+        + largeTable + '\\n\\n'
         + '[jump][later]\\n\\n' + ('Printable paragraph remains available while preparing output.\\n\\n').repeat(5000)
+        + 'MV-PRINT-OVERSIZED-FIRST' + 'x'.repeat(1_100_000) + 'MV-PRINT-OVERSIZED-LAST\\n\\n'
         + '[later]: https://example.test/print-target\\n\\n~~~text\\n'
-        + 'x'.repeat(160_000) + 'MV-PRINT-CODE-END\\n~~~\\n\\n# After oversized code\\n';
+        + 'x'.repeat(400_000) + 'MV-PRINT-CODE-END\\n~~~\\n\\n# After oversized code\\n';
+      const snapshots = new Map([[0, source]]);
       const store = { length: source.length, revision: 0, needsDocumentContext: true, disposed: false,
-        delayNextRead: false, reads: [],
-        async readTextRange(start, end, { signal } = {}) {
-          this.reads.push([start, end]);
+        delayNextRead: false, reads: [], pins: new Map(),
+        lengthAtRevision(revision) {
+          const snapshot = snapshots.get(revision);
+          if (snapshot === undefined) throw new Error('missing print revision');
+          return snapshot.length;
+        },
+        retainRevision(revision) {
+          if (!snapshots.has(revision)) throw new Error('missing print revision');
+          this.pins.set(revision, (this.pins.get(revision) || 0) + 1);
+          let released = false;
+          return () => {
+            if (released) return false;
+            released = true;
+            const count = this.pins.get(revision) || 0;
+            if (count <= 1) this.pins.delete(revision);
+            else this.pins.set(revision, count - 1);
+            return true;
+          };
+        },
+        replaceRange(start, end, text) {
+          const previous = snapshots.get(this.revision);
+          const next = previous.slice(0, start) + text + previous.slice(end);
+          this.revision += 1;
+          this.length = next.length;
+          snapshots.set(this.revision, next);
+          return { revision: this.revision, length: this.length };
+        },
+        async readTextRange(start, end, { signal, revision = this.revision } = {}) {
+          const sourceAtRevision = snapshots.get(revision);
+          if (sourceAtRevision === undefined) throw new Error('missing print revision');
+          this.reads.push([start, end, revision]);
           if (this.delayNextRead) {
             this.delayNextRead = false;
             await new Promise((resolve, reject) => {
@@ -4105,39 +8586,100 @@ async function run() {
             });
           }
           if (signal?.aborted) throw new DOMException('cancelled', 'AbortError');
-          return source.slice(start, end);
+          return sourceAtRevision.slice(start, end);
         },
         async dispose() { this.disposed = true; }
       };
-      window.__storePrintFixture = { source, store, outcomes: [], progressValues: [] };
+      window.__storePrintFixture = { source, largeTable, store, outcomes: [], progressValues: [] };
+      document.addEventListener('markdownvision:largefirstbatch', () => {
+        if (!readerPageVirtualizer) return;
+        readerPageVirtualizer.enabled = false;
+        readerPageVirtualizer.observer?.disconnect();
+        readerPageVirtualizer.windowActivationHeight = Number.MAX_SAFE_INTEGER;
+      }, { once: true });
       window.markdownVisionReader.showDocument('', 'store-print.md', 'store-print-id', '', false, { documentStore: store });
     })()`);
     await waitFor(window, `document.querySelector("#markdownOutput").textContent.includes("Printable paragraph remains available")
       && document.querySelector("#markdownOutput").textContent.includes("jump")`, 'store-backed print document rendered', 15000);
     await waitFor(window, `[...document.querySelectorAll("#markdownOutput h1")].at(-1)?.textContent === "After oversized code"`,
       'store-backed reader renders past the oversized code fence', 15000);
+    const readerOversizedTable = await evaluate(window, `(() => ({
+      rows: [...document.querySelectorAll('#markdownOutput table tbody tr')].map(row => [...row.cells].map(cell => cell.textContent.trim()).join('|')),
+      afterCodeHeading: [...document.querySelectorAll('#markdownOutput h1')].at(-1)?.textContent || ''
+    }))()`);
+    assert.equal(readerOversizedTable.rows.length, 12000, 'reader renders every oversized table row');
+    assert.ok(readerOversizedTable.rows.every(row => row === 'Entry|preserved table content'));
+    assert.equal(readerOversizedTable.afterCodeHeading, 'After oversized code',
+      'reader continues to render after the oversized table and code fence');
     const storeReaderCode = await evaluate(window, `(() => {
-      const code = document.querySelector('#markdownOutput pre > code.large-code-streamed');
-      return { segmentCount: code?.childElementCount || 0,
-        tail: code?.lastElementChild?.textContent.slice(-32) || '',
+      const pages = [...document.querySelectorAll('#markdownOutput pre.large-code-fragment > code.large-code-streamed')];
+      const tail = pages.at(-1)?.lastElementChild;
+      return { segmentCount: pages.length,
+        tail: tail?.textContent.slice(-32) || '',
         afterHeading: [...document.querySelectorAll('#markdownOutput h1')].at(-1)?.textContent || '' };
     })()`);
     assert.ok(storeReaderCode.segmentCount > 1, 'store-backed reader keeps an oversized fence in bounded segments');
     assert.ok(storeReaderCode.tail.endsWith('MV-PRINT-CODE-END\n'), 'store-backed reader retains the oversized fence tail');
     assert.equal(storeReaderCode.afterHeading, 'After oversized code', 'reader renders Markdown after a streamed fence');
+    const isolatedSnapshotCheck = await evaluate(window, `(async () => {
+      const reader = window.markdownVisionReader;
+      const snapshot = await reader.createIsolatedPrintSnapshot();
+      const prefixLength = Math.min(96, snapshot.length);
+      return reader.readIsolatedPrintRange(snapshot.token, 0, prefixLength, snapshot.revision).then((prefix) => {
+        const released = reader.releaseIsolatedPrintSnapshot(snapshot.token);
+        return { kind: snapshot.kind, name: snapshot.name, revision: snapshot.revision,
+          length: snapshot.length, needsContext: snapshot.needsDocumentContext,
+          prefix, released, pins: window.__storePrintFixture.store.pins.size };
+      });
+    })()`);
+    assert.equal(isolatedSnapshotCheck.kind, 'store');
+    assert.equal(isolatedSnapshotCheck.name, 'store-print.md');
+    assert.equal(isolatedSnapshotCheck.revision, 0);
+    assert.equal(isolatedSnapshotCheck.length, await evaluate(window, 'window.__storePrintFixture.source.length'));
+    assert.equal(isolatedSnapshotCheck.needsContext, true);
+    assert.equal(isolatedSnapshotCheck.prefix, await evaluate(window, 'window.__storePrintFixture.source.slice(0, 96)'));
+    assert.equal(isolatedSnapshotCheck.released, true);
+    assert.equal(isolatedSnapshotCheck.pins, 0, 'the app snapshot API releases its source revision lease');
+    const inlineSnapshotCheck = await evaluate(window, `(async () => {
+      const reader = window.markdownVisionReader;
+      const originalDraft = reader.getPrintDraft;
+      const content = 'Z'.repeat(16 * 1024 * 1024 + 17);
+      reader.getPrintDraft = () => ({ content, name: 'inline-large.md' });
+      const snapshot = await reader.createIsolatedPrintSnapshot();
+      return Promise.all([
+        reader.readIsolatedPrintRange(snapshot.token, 0, 8, snapshot.revision),
+        reader.readIsolatedPrintRange(snapshot.token, snapshot.length - 8, snapshot.length, snapshot.revision),
+      ]).then(([first, last]) => {
+        const released = reader.releaseIsolatedPrintSnapshot(snapshot.token);
+        reader.getPrintDraft = originalDraft;
+        return { kind: snapshot.kind, length: snapshot.length, needsContext: snapshot.needsDocumentContext,
+          first, last, released };
+      });
+    })()`);
+    assert.equal(inlineSnapshotCheck.kind, 'store', 'large inline source snapshots use the bounded range bridge');
+    assert.equal(inlineSnapshotCheck.length, 16 * 1024 * 1024 + 17,
+      'inline Print no longer rejects content beyond the former 16 MiB transfer cap');
+    assert.equal(inlineSnapshotCheck.needsContext, true);
+    assert.equal(inlineSnapshotCheck.first, 'Z'.repeat(8));
+    assert.equal(inlineSnapshotCheck.last, 'Z'.repeat(8));
+    assert.equal(inlineSnapshotCheck.released, true);
     const printBeforeStore = await calls('printMarkdown');
     await evaluate(window, `(() => {
       const fixture = window.__storePrintFixture;
       window.__originalStorePrint = window.desktop.printMarkdown;
       window.desktop.printMarkdown = async function(...args) {
         const output = document.querySelector('#printDocument');
-        const code = output.querySelector('pre > code.large-code-streamed');
+        const pages = [...output.querySelectorAll('pre.large-code-fragment > code.large-code-streamed')];
+        const tail = pages.at(-1)?.lastElementChild;
         window.__storePrintObserved = {
           paragraph: output.querySelectorAll('p')[1]?.textContent || '',
           href: output.querySelector('a')?.getAttribute('href'),
-          codeSegments: code?.childElementCount || 0,
-          codeTail: code?.lastElementChild?.textContent.slice(-32) || '',
-          codeTerminalNewline: code?.closest('pre')?.dataset.codeTerminalNewline === 'true',
+          codeSegments: pages.length,
+          codeTail: tail?.textContent.slice(-32) || '',
+          codeTerminalNewline: pages.at(-1)?.closest('pre')?.dataset.codeTerminalNewline === 'true',
+          streamedParagraphText: [...output.querySelectorAll('.large-paragraph-fragment')]
+            .map((paragraph) => paragraph.textContent).join(''),
+          oversizedTableRows: [...output.querySelectorAll('table tbody tr')].map(row => [...row.cells].map(cell => cell.textContent.trim()).join('|')),
           afterCodeHeading: [...output.querySelectorAll('h1')].at(-1)?.textContent || '',
         };
         return window.__originalStorePrint.apply(this, args);
@@ -4169,15 +8711,36 @@ async function run() {
       let value = progress.value;
       Object.defineProperty(progress, 'value', { configurable: true,
         get() { return value; }, set(next) { value = next; fixture.progressValues.push(next); } });
+      fixture.store.delayNextRead = true;
       window.__storePrintResult = null;
       void window.markdownVisionReader.printDocument().then(
         () => { window.__storePrintResult = 'resolved'; },
         (error) => { window.__storePrintResult = error.name; },
       );
     })()`);
-    await waitFor(window, `window.__storePrintResult === 'resolved'
-      && window.__desktopFixture.calls.filter(([name]) => name === 'printMarkdown').length === ${printBeforeStore + 1}`,
-    'store-backed print is prepared and sent to the platform', 15000);
+    await waitFor(window, '!document.querySelector("#cancelPrint").hidden',
+      'store print exposes cancellation while its revision snapshot is pinned');
+    const editedDuringPrint = await evaluate(window, `(() => {
+      const fixture = window.__storePrintFixture;
+      const start = fixture.source.lastIndexOf('After oversized code');
+      return fixture.store.replaceRange(start, start + 'After oversized code'.length, 'After print revision');
+    })()`);
+    assert.equal(editedDuringPrint.revision, 1, 'a new store revision can be committed while Print reads its snapshot');
+    await waitFor(window, `window.__storePrintResult !== null
+      || document.querySelector('#printStatusLabel').textContent === 'Could not open the print dialog.'`,
+    'store-backed print preparation completes or reports its error', 15000);
+    const storePrintResult = await evaluate(window, `({
+      result: window.__storePrintResult,
+      platformCalls: window.__desktopFixture.calls.filter(([name]) => name === 'printMarkdown').length,
+      status: document.querySelector('#printStatusLabel').textContent,
+    })`);
+    assert.equal(storePrintResult.result, 'resolved',
+      `store-backed print preparation failed before dispatch: ${storePrintResult.status}`);
+    assert.equal(storePrintResult.platformCalls, printBeforeStore + 1,
+      'store-backed print is prepared and sent to the platform. Result state was '
+        + JSON.stringify({ status: storePrintResult.status,
+          reads: await evaluate(window, 'window.__storePrintFixture.store.reads.length'),
+          progress: await evaluate(window, 'window.__storePrintFixture.progressValues') }));
     const storedPrint = await evaluate(window, `(() => ({
       reads: window.__storePrintFixture.store.reads.length,
       printSectionsAfterRestore: document.querySelector('#printDocument')?.childElementCount || 0,
@@ -4187,6 +8750,8 @@ async function run() {
       codeSegments: window.__storePrintObserved?.codeSegments || 0,
       codeTail: window.__storePrintObserved?.codeTail || '',
       codeTerminalNewline: window.__storePrintObserved?.codeTerminalNewline || false,
+      streamedParagraphText: window.__storePrintObserved?.streamedParagraphText || '',
+      oversizedTableRows: window.__storePrintObserved?.oversizedTableRows || [],
       afterCodeHeading: window.__storePrintObserved?.afterCodeHeading || '',
       statusHidden: document.querySelector('#printStatus').hidden,
       storeKept: !window.__storePrintFixture.store.disposed,
@@ -4199,11 +8764,23 @@ async function run() {
     assert.ok(storedPrint.reads > await evaluate(window, 'window.__storePrintFixture.readsBeforePrint'),
       'print preparation streams bounded ranges from the store');
     assert.match(storedPrint.paragraph, /Printable paragraph remains available/);
+    assert.ok(storedPrint.streamedParagraphText.length >= 1_100_000
+      && storedPrint.streamedParagraphText.includes('MV-PRINT-OVERSIZED-FIRST')
+      && storedPrint.streamedParagraphText.includes('MV-PRINT-OVERSIZED-LAST'),
+    'store-backed Print includes every chunk of a streamed oversized prose paragraph');
+    assert.equal(storedPrint.oversizedTableRows.length, 12000, 'Print retains every oversized table row');
+    assert.ok(storedPrint.oversizedTableRows.every(row => row === 'Entry|preserved table content'));
     assert.equal(storedPrint.href, 'https://example.test/print-target', 'print preserves cross-page references');
     assert.ok(storedPrint.codeSegments > 1, 'store print retains an oversized fence in bounded segments');
     assert.ok(storedPrint.codeTail.endsWith('MV-PRINT-CODE-END\n'), 'store print retains the oversized fence tail');
     assert.equal(storedPrint.codeTerminalNewline, true, 'store print retains the code fence final newline');
     assert.equal(storedPrint.afterCodeHeading, 'After oversized code', 'store print retains Markdown after a streamed fence');
+    assert.ok(await evaluate(window,
+      'window.__storePrintFixture.store.readTextRange(window.__storePrintFixture.store.length - 32, window.__storePrintFixture.store.length)')
+      .then((tail) => tail.includes('After print revision')),
+    'the live store keeps the newer edit while Print uses its earlier pinned revision');
+    assert.equal(await evaluate(window, 'window.__storePrintFixture.store.pins.size'), 0,
+      'Print releases its revision lease after the dialog opens');
     assert.equal(storedPrint.statusHidden, true, 'print preparation status clears after the dialog opens');
     assert.equal(storedPrint.storeKept, true);
     await evaluate(window, `(() => { window.desktop.printMarkdown = window.__originalStorePrint; return true; })()`);
@@ -4258,8 +8835,10 @@ async function run() {
 
     await evaluate(window, `(() => {
       const source = '# Editor store print\\n\\n' + ('editor print body\\n\\n').repeat(300)
-        + '\\n\\n~~~text\\n' + 'z'.repeat(160_000) + 'MV-EDITOR-PRINT-END\\n~~~\\n';
+        + '\\n\\n~~~text\\n' + 'z'.repeat(400_000) + 'MV-EDITOR-PRINT-END\\n~~~\\n';
       const store = { length: source.length, revision: 0, needsDocumentContext: false,
+        lengthAtRevision(revision) { if (revision !== this.revision) throw new Error('missing print revision'); return this.length; },
+        retainRevision(revision) { if (revision !== this.revision) throw new Error('missing print revision'); return () => true; },
         async readTextRange(start, end) { return source.slice(start, end); }, async dispose() {} };
       window.__editorStorePrintFixture = { store, source, progress: [], workers: 0, platformPrints: 0 };
       window.markdownVisionReader.showDocument('', 'editor-store-print.md', 'editor-store-print-id', '', false,
@@ -4286,20 +8865,40 @@ async function run() {
       Object.defineProperty(progress, 'value', { configurable: true,
         get() { return value; }, set(next) { value = next; fixture.progress.push(next); } });
       document.body.classList.add('is-editing');
+      const originalWait = window.markdownVisionReader.waitForPendingEdits;
+      let releasePending;
+      fixture.waitStarted = false;
+      fixture.waitCalls = 0;
+      window.markdownVisionReader.waitForPendingEdits = () => new Promise((resolve) => {
+        fixture.waitCalls += 1;
+        fixture.waitStarted = true;
+        releasePending = () => { window.markdownVisionReader.waitForPendingEdits = originalWait; resolve(true); };
+      });
       window.__editorStorePrintResult = null;
-      void window.markdownVisionReader.printDocument().then(
-        () => { window.__editorStorePrintResult = 'resolved'; },
-        (error) => { window.__editorStorePrintResult = error.name; },
-      );
+      document.dispatchEvent(new KeyboardEvent('keydown', { key: 'p', ctrlKey: true, bubbles: true, cancelable: true }));
+      void window.markdownVisionReader.printDocument();
+      fixture.releasePending = () => releasePending?.();
     })()`);
-    await waitFor(window, 'window.__editorStorePrintResult === "resolved"',
+    await waitFor(window, 'window.__editorStorePrintFixture.waitStarted === true',
+      'Print waits for pending store edits');
+    assert.equal(await evaluate(window, 'window.__editorStorePrintFixture.waitCalls'), 1,
+      'keyboard and native-facing Print requests share one pending-edit drain');
+    assert.equal(await evaluate(window, 'document.querySelector("#printButton").disabled'), true,
+      'the Print toolbar stays disabled while the pending-edit drain is in progress');
+    assert.equal(await evaluate(window, 'window.__editorStorePrintFixture.workers'), 0,
+      'Print does not capture or render a stale revision while edits are pending');
+    await evaluate(window, 'window.__editorStorePrintFixture.releasePending()');
+    await waitFor(window, 'window.__editorStorePrintFixture.platformPrints === 1',
+      'keyboard Print completes after pending edits are applied', 15000);
+    await waitFor(window, 'document.querySelector("#cancelPrint").hidden && document.querySelector("#printProgress").hidden',
       'editor-mode store print completes', 15000);
     const editorStorePrint = await evaluate(window, `(() => {
       const fixture = window.__editorStorePrintFixture;
-      const code = document.querySelector('#printDocument pre > code.large-code-streamed');
+      const codePages = [...document.querySelectorAll('#printDocument pre.large-code-fragment > code.large-code-streamed')];
+      const codeTail = codePages.at(-1)?.lastElementChild;
       const result = { workers: fixture.workers, platformPrints: fixture.platformPrints,
-        progress: fixture.progress, codeSegments: code?.childElementCount || 0,
-        codeTail: code?.lastElementChild?.textContent.slice(-32) || '' };
+        progress: fixture.progress, codeSegments: codePages.length,
+        codeTail: codeTail?.textContent.slice(-32) || '' };
       window.Worker = window.__editorStorePrintOriginalWorker;
       window.desktop.printMarkdown = window.__editorStorePrintOriginalPlatform;
       document.body.classList.remove('is-editing');
@@ -4742,88 +9341,7 @@ async function run() {
     })()`);
     assert.deepEqual(largeSourceFenceToggle, { wrapped: true, unwrapped: true, splitCalls: 0 },
       'source fence wrap and unwrap preserve a long line without splitting the selection into arrays');
-    const largeSourceQuoteToggle = await evaluate(window, `(() => {
-      const reader = window.markdownVisionReader, toggle = document.querySelector('#editorToggle');
-      if (document.body.classList.contains('is-editing')) toggle.click();
-      const plain = Array.from({ length: 6000 }, (_, index) => 'row-' + String(index).padStart(5, '0') + '-wide').join('\\n');
-      reader.showDocument(plain, 'large-source-quote.md'); toggle.click();
-      document.querySelector('.editor-views [data-view="source"]').click();
-      const source = document.querySelector('#markdownSource');
-      window.__originalStringSplit = String.prototype.split;
-      window.__fullBlockSplitCalls = 0;
-      String.prototype.split = function(separator, ...args) {
-        const value = String(this);
-        if (separator === '\\n' && value.length > 65536 && value.startsWith('row-00000')) {
-          window.__fullBlockSplitCalls += 1;
-        }
-        return window.__originalStringSplit.call(this, separator, ...args);
-      };
-      source.focus(); source.setSelectionRange(0, source.value.length);
-      const button = document.querySelector('[data-command="quote"]');
-      button.click();
-      const wrapped = source.value.startsWith('> row-00000-wide\\n> row-00001-wide')
-        && source.value.endsWith('> row-05999-wide');
-      source.setSelectionRange(0, source.value.length);
-      button.click();
-      const unwrapped = source.value === plain;
-      let formatted = false, formattingRoundTrip = false, formattingError = null;
-      let inlineFormatted = false, inlineRoundTrip = false, matchAllCalls = 0;
-      let codeFormatted = false, codeRoundTrip = false;
-      try {
-        source.setSelectionRange(0, source.value.length);
-        document.querySelector('[data-command="underline"]').click();
-        formatted = source.value.startsWith('<ins>row-00000-wide</ins>\\n<ins>row-00001-wide</ins>')
-          && source.value.endsWith('<ins>row-05999-wide</ins>');
-        source.setSelectionRange(0, source.value.length);
-        document.querySelector('[data-command="underline"]').click();
-        formattingRoundTrip = source.value === plain;
-        window.__originalStringMatchAll = String.prototype.matchAll;
-        window.__fullInlineMatchAllCalls = 0;
-        String.prototype.matchAll = function(...args) {
-          const value = String(this);
-          const stack = new Error().stack || '';
-          if (value.length > 65536
-              && (value.startsWith('row-00000') || value.startsWith('**row-00000-wide**')
-                || (value.charCodeAt(0) === 96 && value.startsWith('row-00000', 1)))
-              && stack.split('\\n')[2]?.includes('at sourceInlineToggle ')) {
-            window.__fullInlineMatchAllCalls += 1;
-          }
-          return window.__originalStringMatchAll.apply(this, args);
-        };
-        source.setSelectionRange(0, source.value.length);
-        document.querySelector('[data-command="bold"]').click();
-        inlineFormatted = source.value.startsWith('**row-00000-wide**\\n**row-00001-wide**')
-          && source.value.endsWith('**row-05999-wide**');
-        source.setSelectionRange(0, source.value.length);
-        document.querySelector('[data-command="bold"]').click();
-        inlineRoundTrip = source.value === plain;
-        const codeMarker = String.fromCharCode(96);
-        source.setSelectionRange(0, source.value.length);
-        document.querySelector('[data-command="code"]').click();
-        codeFormatted = source.value.startsWith(codeMarker + 'row-00000-wide' + codeMarker + '\\n'
-          + codeMarker + 'row-00001-wide' + codeMarker) && source.value.endsWith(codeMarker + 'row-05999-wide' + codeMarker);
-        source.setSelectionRange(0, source.value.length);
-        document.querySelector('[data-command="code"]').click();
-        codeRoundTrip = source.value === plain;
-        matchAllCalls = window.__fullInlineMatchAllCalls;
-      } catch (error) { formattingError = error?.stack || String(error); }
-      if (window.__originalStringMatchAll) {
-        String.prototype.matchAll = window.__originalStringMatchAll;
-        delete window.__originalStringMatchAll;
-      }
-      const splitCalls = window.__fullBlockSplitCalls;
-      String.prototype.split = window.__originalStringSplit;
-      delete window.__originalStringSplit;
-      document.querySelector('.editor-views [data-view="visual"]').click();
-      toggle.click();
-      return { wrapped, unwrapped, formatted, formattingRoundTrip, inlineFormatted, inlineRoundTrip,
-        codeFormatted, codeRoundTrip, splitCalls, matchAllCalls, formattingError };
-    })()`);
-    assert.deepEqual(largeSourceQuoteToggle,
-      { wrapped: true, unwrapped: true, formatted: true, formattingRoundTrip: true, inlineFormatted: true,
-        inlineRoundTrip: true, codeFormatted: true, codeRoundTrip: true, splitCalls: 0, matchAllCalls: 0,
-        formattingError: null },
-      'source quote, HTML, bold, and inline code toggle many lines without line or match arrays');
+    await checkLargeSourceQuoteToggle(window);
     const inlineFormatting = await evaluate(window, `(() => {
       const reader = window.markdownVisionReader, toggle = document.querySelector('#editorToggle');
       const preview = document.querySelector('#editorPreview');
@@ -5033,22 +9551,35 @@ async function run() {
     assert.deepEqual(insertAlerts, { opened: true, visual: '> [!WARNING]\n> alpha\n\nbeta', title: 'Warning',
       undo: 'alpha\n\nbeta', source: 'one\n\n> [!TIP]\n> two\n\nthree', leadingBlank: '> [!NOTE]\n> \n\ntext' },
     'alert command preserves selected text, boundaries, and Visual undo');
+    assertVisualPasteHistory(await runVisualPasteHistory());
+    assertStoreOpenWhileEditing(await runStoreOpenWhileEditing());
+    assertStoreOpenWhileEditing(await runStoreOpenWhileEditing(true));
+    assertStoreOpenWhileEditing(await runStoreOpenWhileEditing(false, true));
     const emptyAlert = await evaluate(window, `(() => {
       const reader = window.markdownVisionReader, toggle = document.querySelector('#editorToggle');
       const preview = document.querySelector('#editorPreview'), source = document.querySelector('#markdownSource');
-      toggle.click(); reader.showDocument('', 'empty-alert.md'); toggle.click();
-      document.querySelector('[data-view="visual"]').click(); preview.focus();
+      if (document.body.classList.contains('is-editing')) toggle.click();
+      reader.showDocument('', 'empty-alert.md'); toggle.click();
+      if (!document.body.classList.contains('is-editing')) throw new Error('Empty alert test did not enter Edit mode');
+      document.querySelector('[data-view="visual"]').click();
+      if (document.querySelector('#editorPanes').dataset.view !== 'visual') throw new Error('Empty alert test did not activate Visual mode');
+      preview.focus();
       const range = document.createRange(), selection = window.getSelection();
       range.selectNodeContents(preview); range.collapse(true); selection.removeAllRanges(); selection.addRange(range);
       document.querySelector('[data-command="alert"]').click();
       const dialog = document.querySelector('#visualEditDialog'), opened = dialog.open;
       dialog.querySelector('form').requestSubmit();
       const focused = document.activeElement.matches('.markdown-alert [data-editable-list-link]');
+      const activeBeforeType = { tagName: document.activeElement?.tagName, id: document.activeElement?.id,
+        className: document.activeElement?.className, text: document.activeElement?.textContent?.slice(0, 80) };
       document.execCommand('insertText', false, 'hello');
-      return { opened, focused, source: source.value };
+      return { opened, focused, activeBeforeType, source: source.value,
+        view: document.querySelector('#editorPanes').dataset.view,
+        alertHtml: preview.querySelector('.markdown-alert')?.outerHTML };
     })()`);
-    assert.deepEqual(emptyAlert, { opened: true, focused: true, source: '> [!NOTE]\n> hello' },
-      'a new alert in an empty document can be typed into in Visual mode');
+    assert.deepEqual({ opened: emptyAlert.opened, focused: emptyAlert.focused, source: emptyAlert.source },
+      { opened: true, focused: true, source: '> [!NOTE]\n> hello' },
+      `a new alert in an empty document can be typed into in Visual mode; state=${JSON.stringify(emptyAlert)}`);
     const alertTask = await evaluate(window, `(() => {
       const reader = window.markdownVisionReader, toggle = document.querySelector('#editorToggle');
       toggle.click(); reader.showDocument('> [!TIP]\\n> - [ ] task', 'alert-task.md'); toggle.click();
@@ -5286,6 +9817,15 @@ async function run() {
       const originalDesktop = {};
       const editorPrototype = window.MarkdownVisionPagedSourceEditor.PagedSourceEditor.prototype;
       const originalRebind = editorPrototype.rebind;
+      const originalDrain = editorPrototype.drain;
+      editorPrototype.drain = async function(...args) {
+        const harness = window.__pagedEditorHarness;
+        if (harness?.advanceRevisionOnDrain) {
+          harness.advanceRevisionOnDrain = false;
+          await this.store.replaceRange(this.store.length, this.store.length, '\\nPending Save As draft');
+        }
+        return originalDrain.apply(this, args);
+      };
       editorPrototype.rebind = async function(store) {
         try { return await originalRebind.call(this, store); }
         catch (error) {
@@ -5295,13 +9835,15 @@ async function run() {
           throw error;
         }
       };
-      for (const name of ['readDocumentRange', 'closeDocumentReadSession', 'beginSave', 'writeSaveChunk', 'commitSave', 'cancelSave']) {
+      for (const name of ['readDocumentRange', 'closeDocumentReadSession', 'beginSave', 'beginSaveAs', 'writeSaveChunk', 'commitSave', 'cancelSave']) {
         originalDesktop[name] = window.desktop[name];
       }
       originalDesktop.saveMarkdownFile = window.desktop.saveMarkdownFile;
-      let sourceText = 'a'.repeat(65533) + 'NeedleBoundary\\n\\n'
+      const mediaName = 'mv-01234567-89ab-cdef-0123-456789abcdef.png';
+      const boundaryMediaLink = '[long image](<assets%2F' + mediaName + '?query=' + 'u'.repeat(9000) + '>)';
+      let sourceText = 'a'.repeat(65536 - boundaryMediaLink.indexOf('assets%2F') - 2) + boundaryMediaLink + '\\nNeedleBoundary\\n\\n'
         + Array.from({length: 100}, (_, index) => 'Paragraph ' + index + ' ' + 'x'.repeat(3000)).join('\\n\\n')
-        + '\\n\\n<!-- managed media: assets/mv-01234567-89ab-cdef-0123-456789abcdef.png -->'
+        + '\\n\\n<!-- managed media: assets/' + mediaName + ' -->'
         + '\\n\\nNeedle at end';
       for (const [offset, text] of [[2 * 65536 - 2, 'QQQQQ'], [3 * 65536 - 2, 'SSZ']]) {
         sourceText = sourceText.slice(0, offset) + text + sourceText.slice(offset + text.length);
@@ -5310,34 +9852,61 @@ async function run() {
       bytesBySession.set('paged-initial', initialBytes);
       let saveChunks = [];
       let saveNumber = 0;
+      let activeSaveAs = false;
       window.desktop.readDocumentRange = async (id, offset) => bytesBySession.get(id)?.slice(offset, offset + 65536) || null;
       window.desktop.closeDocumentReadSession = async () => true;
       window.desktop.beginSave = async () => { saveChunks = []; return { status: 'ready', saveId: 'paged-ui-save' }; };
+      window.desktop.beginSaveAs = async (request) => {
+        saveChunks = [];
+        activeSaveAs = true;
+        window.__pagedEditorHarness.saveAsBegin = { documentId: request.documentId, labels: request.labels };
+        return { status: 'ready', saveId: 'paged-ui-save-as' };
+      };
       window.desktop.writeSaveChunk = async (saveId, sequence, bytes) => {
-        if (saveId !== 'paged-ui-save' || sequence !== saveChunks.length) return false;
+        if (!['paged-ui-save', 'paged-ui-save-as'].includes(saveId) || sequence !== saveChunks.length) return false;
+        if (saveId === 'paged-ui-save-as' && window.__pagedEditorHarness.pauseSaveAs) {
+          window.__pagedEditorHarness.pauseSaveAs = false;
+          window.__pagedEditorHarness.saveAsChunkStarted = true;
+          await new Promise((resolve) => setTimeout(resolve, 150));
+        }
         saveChunks.push(bytes.slice()); return true;
       };
-      window.desktop.commitSave = async () => {
+      window.desktop.commitSave = async (saveId, metadata) => {
         const length = saveChunks.reduce((total, chunk) => total + chunk.length, 0);
         const bytes = new Uint8Array(length); let offset = 0;
         for (const chunk of saveChunks) { bytes.set(chunk, offset); offset += chunk.length; }
         const sessionId = 'paged-saved-' + (++saveNumber);
         bytesBySession.set(sessionId, bytes);
         window.__pagedEditorHarness.lastSavedSession = sessionId;
+        if (saveId === 'paged-ui-save-as' && activeSaveAs) {
+          const text = new TextDecoder().decode(bytes);
+          window.__pagedEditorHarness.saveAs = { documentId: 'paged-ui-document', saveAs: true,
+            byteLength: bytes.length, text, imageReferences: metadata?.imageReferences,
+            requiredImageReferences: metadata?.requiredImageReferences, chunkCount: metadata?.chunkCount };
+          activeSaveAs = false;
+          if (window.__pagedEditorHarness.failNextSaveAsRebind) {
+            window.__pagedEditorHarness.failNextSaveAsRebind = false;
+            window.__pagedEditorHarness.committedSaveWithoutSession = true;
+            return { status: 'saved', documentId: 'paged-ui-document', name: 'committed-without-session.md',
+              imageBase: 'https://saved-images.invalid/committed/', fileSession: null, rebindRequired: true };
+          }
+          return { status: 'saved', documentId: 'paged-ui-document', name: 'paged-copy.md', imageBase: '',
+            fileSession: { id: sessionId, documentId: 'paged-ui-document', byteLength: bytes.length, chunkBytes: 65536 } };
+        }
         return { status: 'saved', documentId: 'paged-ui-document', fileSession: {
-          id: sessionId, byteLength: bytes.length, chunkBytes: 65536
+          id: sessionId, documentId: 'paged-ui-document', byteLength: bytes.length, chunkBytes: 65536
         } };
       };
-      window.desktop.cancelSave = async () => true;
-      window.desktop.saveMarkdownFile = async (documentId, markdown, saveAs, imageReferences) => {
-        window.__pagedEditorHarness.saveAs = { documentId, markdown, saveAs, imageReferences };
-        return { status: 'saved', name: 'paged-copy.md', documentId: 'paged-copy-document', imageBase: '' };
+      window.desktop.cancelSave = async (saveId) => {
+        if (saveId === 'paged-ui-save-as') window.__pagedEditorHarness.saveAsCanceled = true;
+        return true;
       };
+      window.desktop.saveMarkdownFile = async () => { throw new Error('Paged Save As must stream through the store host API.'); };
       const store = window.MarkdownVisionOpenDocumentStore.OpenDocumentStore.open({
         byteLength: initialBytes.length, chunkBytes: 65536,
         readRange: (offset) => initialBytes.slice(offset, offset + 65536)
       }, { pageBytes: 65536, cacheBytes: 1024 * 1024 });
-      window.__pagedEditorHarness = { originalDesktop, originalRebind, editorPrototype, store, sourceText, bytesBySession };
+      window.__pagedEditorHarness = { originalDesktop, originalRebind, originalDrain, editorPrototype, store, sourceText, bytesBySession };
       return store.ready.then(() => window.markdownVisionReader.showDocument('', 'paged-edit.md', 'paged-ui-document', '', false,
         { documentStore: store }));
     })()`);
@@ -5405,6 +9974,67 @@ async function run() {
     await click('#editorTools [data-command="undo"]');
     await waitFor(window, `!window.markdownVisionReader.hasUnsavedChanges()`, 'Visual format undo leaves the source baseline intact');
     await click('.editor-views [data-view="source"]');
+    const pagedBulkSetup = await evaluate(window, `(() => {
+      const source = document.querySelector('#markdownSource');
+      const store = window.markdownVisionReader.getDocument().documentStore;
+      const originalReplaceRange = store.replaceRange.bind(store);
+      const state = window.__pagedBulkHistory = { inputs: 0, replacements: 0, baselineRevision: store.revision,
+        baselineDirty: window.markdownVisionReader.hasUnsavedChanges(), originalReplaceRange };
+      state.listener = () => { state.inputs += 1; };
+      source.addEventListener('input', state.listener, true);
+      store.replaceRange = (...args) => { state.replacements += 1; return originalReplaceRange(...args); };
+      const start = source.value.indexOf('Needle at end');
+      if (start < 0) throw new Error('The selected paged source window does not contain the formatter fixture');
+      const selectedBefore = source.value.slice(start, start + 'Needle at end'.length);
+      source.focus(); source.setSelectionRange(start, start + 'Needle at end'.length);
+      document.querySelector('#editorTools [data-command="bold"]').click();
+      return { start, selectedBefore, formatted: source.value.slice(start, start + '**Needle at end**'.length) };
+    })()`);
+    assert.equal(pagedBulkSetup.selectedBefore, 'Needle at end');
+    assert.equal(pagedBulkSetup.formatted, '**Needle at end**');
+    await waitFor(window, `window.markdownVisionReader.getDocument().documentStore.revision > 0
+      && window.markdownVisionReader.hasUnsavedChanges()
+      && window.__pagedBulkHistory.inputs === 1 && window.__pagedBulkHistory.replacements === 1`,
+      'one paged source bulk format writes one input range');
+    const pagedBulkEdited = await evaluate(window, `(async () => {
+      const state = window.__pagedBulkHistory;
+      const store = window.markdownVisionReader.getDocument().documentStore;
+      return { tail: await store.readTextRange(store.length - 32, store.length, { maxChars: 32 }),
+        inputs: state.inputs, replacements: state.replacements, dirty: window.markdownVisionReader.hasUnsavedChanges() };
+    })()`);
+    assert.ok(pagedBulkEdited.tail.includes('**Needle at end**'),
+      'paged source bulk formatting updates the shared store with exact source markers');
+    assert.equal(pagedBulkEdited.inputs, 1, 'paged bulk format dispatches exactly one source input event');
+    assert.equal(pagedBulkEdited.replacements, 1, 'paged bulk format commits exactly one store range replacement');
+    await click('#editorTools [data-command="undo"]');
+    await waitFor(window, `!window.markdownVisionReader.hasUnsavedChanges()
+      && window.__pagedBulkHistory.inputs === 1`, 'paged source bulk undo');
+    const pagedBulkUndone = await evaluate(window, `(async () => {
+      const store = window.markdownVisionReader.getDocument().documentStore;
+      return { tail: await store.readTextRange(store.length - 24, store.length, { maxChars: 24 }),
+        inputs: window.__pagedBulkHistory.inputs };
+    })()`);
+    assert.ok(pagedBulkUndone.tail.endsWith('Needle at end'), 'paged source undo restores exact source text');
+    assert.equal(pagedBulkUndone.inputs, 1, 'paged history undo does not synthesize a second source input');
+    await click('#editorTools [data-command="redo"]');
+    await waitFor(window, `window.markdownVisionReader.hasUnsavedChanges()
+      && window.__pagedBulkHistory.inputs === 1`, 'paged source bulk redo');
+    const pagedBulkRedone = await evaluate(window, `(async () => {
+      const store = window.markdownVisionReader.getDocument().documentStore;
+      const state = window.__pagedBulkHistory;
+      const tail = await store.readTextRange(store.length - 32, store.length, { maxChars: 32 });
+      document.querySelector('#markdownSource').removeEventListener('input', state.listener, true);
+      store.replaceRange = state.originalReplaceRange;
+      delete window.__pagedBulkHistory;
+      return { tail, inputs: state.inputs, replacements: state.replacements };
+    })()`);
+    assert.ok(pagedBulkRedone.tail.includes('**Needle at end**'), 'paged source redo reapplies exact formatting');
+    assert.equal(pagedBulkRedone.inputs, 1, 'paged history redo does not synthesize another source input');
+    assert.equal(pagedBulkRedone.replacements, 1,
+      'paged undo and redo use the PagedSourceEditor revision history after the single bulk range edit');
+    await click('#editorTools [data-command="undo"]');
+    await waitFor(window, `!window.markdownVisionReader.hasUnsavedChanges()`,
+      'restore the paged source fixture baseline after bulk history validation');
     await evaluate(window, `(() => {
       const source = document.querySelector('#markdownSource');
       const prototype = window.MarkdownVisionPagedSourceEditor.PagedSourceEditor.prototype;
@@ -5424,6 +10054,37 @@ async function run() {
       return true;
     })()`);
     await click('#searchButton');
+    await evaluate(window, `(() => {
+      const store = window.__pagedEditorHarness.store;
+      const original = store.iterateTextRanges;
+      const state = window.__pagedFindProgress = { held: false };
+      store.iterateTextRanges = async function* (options) {
+        store.iterateTextRanges = original;
+        for await (const chunk of original.call(this, options)) {
+          yield chunk;
+          if (!state.held) {
+            state.held = true;
+            await new Promise((resolve) => { state.release = resolve; });
+          }
+        }
+      };
+      const input = document.querySelector('#searchInput');
+      input.value = 'a'.repeat(100);
+      input.dispatchEvent(new Event('input', { bubbles: true }));
+    })()`);
+    await waitFor(window, `window.__pagedFindProgress.held && searchMatchCount > 0
+      && document.querySelector('#searchCount').getAttribute('aria-busy') === 'true'
+      && editorSearchProgressPercent > 0 && editorSearchProgressPercent < 100
+      && document.querySelector('#markdownSource').selectionEnd - document.querySelector('#markdownSource').selectionStart === 100`,
+    'paged Find exposes its first result while the remaining scan is held', 30000);
+    await click('#nextSearchMatch');
+    await waitFor(window, `activeSearchMatchIndex === 1
+      && document.querySelector('#markdownSource').selectionStart === 100
+      && document.querySelector('#searchCount').getAttribute('aria-busy') === 'true'`,
+    'paged Find navigates between already discovered results while the scan continues', 30000);
+    await evaluate(window, 'window.__pagedFindProgress.release()');
+    await waitFor(window, `document.querySelector('#searchCount').getAttribute('aria-busy') !== 'true'`,
+      'paged Find completes after the held scan resumes', 30000);
     await evaluate(window, `(() => { const input = document.querySelector('#searchInput'); input.value = 'needleboundary'; input.dispatchEvent(new Event('input', { bubbles: true })); })()`);
     await waitFor(window, 'document.querySelector("#markdownSource").value.includes("NeedleBoundary") && document.querySelector("#searchCount").textContent.includes("1")',
       'paged search across a 64 KiB range boundary', 30000);
@@ -5458,6 +10119,7 @@ async function run() {
       state.restore = () => { store.iterateTextRanges = original; };
       store.iterateTextRanges = async function* (options) {
         state.restore();
+        state.signal = options.signal;
         try {
           for await (const chunk of original.call(this, options)) {
             state.chunks += 1;
@@ -5475,6 +10137,8 @@ async function run() {
     })()`);
     await waitFor(window, 'window.__pagedFindCancellation.started', 'obsolete Find scan to begin');
     await evaluate(window, `(() => { const input = document.querySelector('#searchInput'); input.value = 'needle at'; input.dispatchEvent(new Event('input', { bubbles: true })); })()`);
+    await waitFor(window, 'window.__pagedFindCancellation.signal?.aborted === true',
+      'obsolete Find requests cancel their queued store reads');
     await waitFor(window, 'document.querySelector("#markdownSource").value.includes("Needle at end") && document.querySelector("#searchCount").textContent.includes("1")',
       'document-wide paged search and window navigation', 30000);
     const pagedSearchSelection = await evaluate(window, `(() => { const source = document.querySelector('#markdownSource');
@@ -5759,6 +10423,7 @@ async function run() {
     await waitFor(window, `(() => {
       const doc = window.markdownVisionReader.getDocument();
       return doc.partial && !doc.loading && doc.documentStore === window.__readerRefreshFailureStore
+        && !window.__readerRefreshFailureStore._disposed
         && window.markdownVisionReader.hasUnsavedChanges() && !document.querySelector('#editorToggle').disabled;
     })()`, 'failed Reader refresh keeps the editable draft and marks the Reader incomplete');
     await click('#editorToggle');
@@ -5798,34 +10463,108 @@ async function run() {
     await waitFor(window, `(() => {
       const doc = window.markdownVisionReader.getDocument();
       return doc.partial && !doc.loading && doc.documentStore === window.__readerRefreshFailureStore
+        && !window.__readerRefreshFailureStore._disposed
         && window.markdownVisionReader.hasUnsavedChanges() && !document.querySelector('#editorToggle').disabled;
     })()`, 'cancelled Reader refresh also keeps the editable draft');
+    const cancelledRefreshState = await evaluate(window, `(() => {
+      const doc = window.markdownVisionReader.getDocument();
+      const store = window.__readerRefreshFailureStore;
+      return { sameStore: doc.documentStore === store, disposed: store._disposed,
+        dirty: window.markdownVisionReader.hasUnsavedChanges() };
+    })()`);
+    assert.deepEqual(cancelledRefreshState, { sameStore: true, disposed: false, dirty: true },
+      'cancelling a same-document Reader refresh retains the live store and unsaved draft');
     await click('#editorToggle');
     await waitFor(window, `document.body.classList.contains('is-editing')
       && document.querySelector('#markdownSource').value.includes('Unsaved needle')`, 'reopen the draft after cancelling');
     await click('#editorSave');
     await waitFor(window, `window.__pagedEditorHarness.lastSavedSession === 'paged-saved-3'
       && !window.markdownVisionReader.hasUnsavedChanges()`, 'save the preserved draft after failure and cancellation');
+    await evaluate(window, 'window.__pagedEditorHarness.advanceRevisionOnDrain = true');
     await click('#editorSaveAs');
     await waitFor(window, `(() => { const state = window.__pagedEditorHarness.saveAs;
       const doc = window.markdownVisionReader.getDocument();
-      return state?.saveAs === true && doc?.name === 'paged-copy.md' && !doc.documentStore
-        && !window.markdownVisionReader.hasUnsavedChanges(); })()`, 'store-backed Save As keeps the existing host dialog path');
+      return state?.saveAs === true && doc?.name === 'paged-copy.md' && doc.documentStore
+        && !window.markdownVisionReader.hasUnsavedChanges(); })()`, 'store-backed Save As streams and rebinds the shared store');
     const pagedSaveAs = await evaluate(window, `(() => {
       const state = window.__pagedEditorHarness.saveAs;
-      return { saveAs: state.saveAs, documentId: state.documentId, length: state.markdown.length,
-        hasSavedDraft: state.markdown.includes('Unsaved needle'), mediaReferences: state.imageReferences };
+      return { saveAs: state.saveAs, documentId: state.documentId, length: state.byteLength,
+        hasSavedDraft: state.text.includes('Unsaved needle'), mediaReferences: state.imageReferences,
+        hasDrainedDraft: state.text.includes('Pending Save As draft'),
+        requiredMediaReferences: state.requiredImageReferences, chunks: state.chunkCount,
+        labelSave: window.__pagedEditorHarness.saveAsBegin?.labels?.save };
     })()`);
-    assert.equal(pagedSaveAs.saveAs, true, 'store-backed Save As opens the host Save As path');
+    assert.equal(pagedSaveAs.saveAs, true, 'store-backed Save As selects the streaming host path');
     assert.equal(pagedSaveAs.documentId, 'paged-ui-document', 'Save As uses the current document identity');
     assert.equal(pagedSaveAs.hasSavedDraft, true, 'Save As includes the latest shared-store draft');
+    assert.equal(pagedSaveAs.hasDrainedDraft, true, 'Save As includes edits committed while draining the editor');
     assert.ok(pagedSaveAs.mediaReferences.includes('mv-01234567-89ab-cdef-0123-456789abcdef.png'),
       'Save As carries managed media references from the paged document');
+    assert.equal(pagedSaveAs.mediaReferences.filter((name) => name === 'mv-01234567-89ab-cdef-0123-456789abcdef.png').length, 1,
+      'Save As deduplicates media references repeated in link syntax and comments');
+    assert.ok(pagedSaveAs.requiredMediaReferences.includes('mv-01234567-89ab-cdef-0123-456789abcdef.png'),
+      'the bounded stream marks current-text media references as required');
+    assert.ok(pagedSaveAs.chunks > 1, 'Save As sends multiple bounded revision chunks');
+    assert.equal(typeof pagedSaveAs.labelSave, 'string', 'Save As carries localized labels to the host dialog');
+    await evaluate(window, `(() => {
+      const store = window.markdownVisionReader.getDocument().documentStore;
+      return store.replaceRange(store.length, store.length, '\\nCancel probe');
+    })()`);
+    await evaluate(window, 'window.__pagedEditorHarness.pauseSaveAs = true');
+    await click('#editorSaveAs');
+    await waitFor(window, 'window.__pagedEditorHarness.saveAsChunkStarted === true', 'Save As chunk before cancellation');
+    await click('#editorCancelSave');
+    await waitFor(window, 'window.__pagedEditorHarness.saveAsCanceled === true', 'Save As staging cancellation cleanup');
+    await waitFor(window, `window.markdownVisionReader.getDocument()?.documentStore
+      && window.markdownVisionReader.hasUnsavedChanges() && !window.markdownVisionReader.isSaving?.()`,
+    'cancelled Save As retains the editable store and dirty draft');
+    await evaluate(window, `(() => {
+      window.__pagedEditorHarness.storeBeforeFailedRebind = window.markdownVisionReader.getDocument().documentStore;
+      window.__pagedEditorHarness.failNextSaveAsRebind = true;
+    })()`);
+    await click('#editorSaveAs');
+    await waitFor(window, `window.__pagedEditorHarness.committedSaveWithoutSession === true
+      && !window.markdownVisionReader.isSaving?.()
+      && !window.markdownVisionReader.hasUnsavedChanges()`,
+      'Save As commit survives an unavailable read-session rebind');
+    const committedNoRebind = await evaluate(window, `(async () => {
+      const reader = window.markdownVisionReader;
+      const doc = reader.getDocument();
+      const source = document.querySelector('#markdownSource');
+      const savedText = window.__pagedEditorHarness.saveAs.text;
+      const tail = await doc.documentStore.readTextRange(Math.max(0, doc.documentStore.length - 64),
+        doc.documentStore.length, { maxChars: 64 });
+      return { sameStore: doc.documentStore === window.__pagedEditorHarness.storeBeforeFailedRebind,
+        storeDisposed: doc.documentStore?._disposed === true, dirty: reader.hasUnsavedChanges(),
+        committedDraft: savedText.includes('Unsaved needle') && savedText.includes('Cancel probe'),
+        liveDraft: tail.includes('Cancel probe'),
+        fileName: doc.name, imageBase: doc.imageBase, title: document.title,
+        visibleName: document.querySelector('#fileName').textContent,
+        sourceReadOnly: source.readOnly, toggleDisabled: document.querySelector('#editorToggle').disabled,
+        saveAsDisabled: document.querySelector('#editorSaveAs').disabled,
+        message: document.querySelector('#editorSaveError').textContent };
+    })()`);
+    assert.deepEqual(committedNoRebind, { sameStore: true, storeDisposed: false, dirty: false,
+      committedDraft: true, liveDraft: true,
+      fileName: 'committed-without-session.md', imageBase: 'https://saved-images.invalid/committed/',
+      title: 'committed-without-session.md', visibleName: 'committed-without-session.md',
+      sourceReadOnly: true, toggleDisabled: true, saveAsDisabled: false,
+      message: 'Saved — Could not open document' },
+    'committed Save As keeps the saved draft, updates destination metadata, and exposes the reopen limitation');
+    await click('#editorSaveAs');
+    await waitFor(window, `(() => {
+      const doc = window.markdownVisionReader.getDocument();
+      return doc?.name === 'paged-copy.md'
+        && doc.documentStore !== window.__pagedEditorHarness.storeBeforeFailedRebind
+        && !window.markdownVisionReader.hasUnsavedChanges() && !document.querySelector('#markdownSource').readOnly
+        && !document.querySelector('#editorToggle').disabled;
+    })()`, 'Save As retry reopens and rebinds the committed draft', 30000);
     await evaluate(window, 'delete window.__readerRefreshFailureStore');
     await evaluate(window, `(() => window.markdownVisionReader.showDocument('# Harness end\\n', 'harness-end.md'))()`);
     await evaluate(window, `(() => {
       for (const [name, value] of Object.entries(window.__pagedEditorHarness.originalDesktop)) window.desktop[name] = value;
       window.__pagedEditorHarness.editorPrototype.rebind = window.__pagedEditorHarness.originalRebind;
+      window.__pagedEditorHarness.editorPrototype.drain = window.__pagedEditorHarness.originalDrain;
       delete window.__pagedEditorHarness;
     })()`);
     if (pagedEditOnly) {
@@ -5888,6 +10627,7 @@ async function run() {
           resolve({ retainedStore: documentState.documentStore === store, partial: documentState.partial,
             storeDisposed: store._disposed, closeCalls, fallbackLength: fallback.textContent.length,
             fallbackMatches: fallback.textContent === source.slice(0, 64 * 1024),
+            batched: documentState.batched, sourceLength: documentState.sourceLength,
             toggleDisabled: document.querySelector('#editorToggle').disabled,
             statusHidden: document.querySelector('#documentOpenStatus').hidden,
             progressHidden: progress.hidden, label: label.textContent, sourceLength: store.length });
@@ -5905,6 +10645,33 @@ async function run() {
       assert.equal(storeRenderFailure.label, await evaluate(window,
         "interfaceText('Loading stopped. This preview is incomplete.')"),
       'the status clearly labels the retained source preview as incomplete');
+      const partialMetadataUpdate = await evaluate(window, `(() => {
+        const reader = window.markdownVisionReader;
+        const before = reader.getDocument();
+        const updated = reader.updateCurrentDocumentMetadata(before.documentId,
+          { name: 'partial-saved.md', imageBase: 'https://saved.invalid/partial/' });
+        const after = reader.getDocument();
+        const result = { updated, sameStore: before.documentStore === after.documentStore,
+          loading: after.loading, partial: after.partial, batched: after.batched,
+          sourceLength: after.sourceLength, name: after.name, imageBase: after.imageBase,
+          title: document.title, visibleName: document.querySelector('#fileName').textContent };
+        reader.updateCurrentDocumentMetadata(before.documentId,
+          { name: before.name, imageBase: before.imageBase });
+        return result;
+      })()`);
+      assert.equal(partialMetadataUpdate.updated, true, 'metadata-only Save As completion finds the current document');
+      assert.equal(partialMetadataUpdate.sameStore, true, 'metadata-only completion keeps the same source store');
+      assert.equal(partialMetadataUpdate.loading, false, 'metadata-only completion preserves settled loading state');
+      assert.equal(partialMetadataUpdate.partial, true, 'metadata-only completion preserves incomplete Reader state');
+      assert.equal(partialMetadataUpdate.batched, storeRenderFailure.batched,
+        'metadata-only completion does not mark a partial render complete');
+      assert.equal(partialMetadataUpdate.sourceLength, storeRenderFailure.sourceLength,
+        'metadata-only completion preserves the source length');
+      assert.equal(partialMetadataUpdate.name, 'partial-saved.md', 'metadata-only completion updates the saved name');
+      assert.equal(partialMetadataUpdate.imageBase, 'https://saved.invalid/partial/',
+        'metadata-only completion updates the destination image base');
+      assert.equal(partialMetadataUpdate.title, 'partial-saved.md', 'metadata-only completion updates the window title');
+      assert.equal(partialMetadataUpdate.visibleName, 'partial-saved.md', 'metadata-only completion updates the visible document name');
       const beforeFailureEditorState = await evaluate(window,
         'document.body.classList.contains("is-editing")');
       if (!beforeFailureEditorState) await click('#editorToggle');
@@ -5931,16 +10698,35 @@ async function run() {
     }
     const streamedOversizedFence = await evaluate(window, `new Promise((resolve, reject) => {
       const reader = window.markdownVisionReader;
+      const startedInEdit = document.body.classList.contains('is-editing');
+      if (startedInEdit) document.querySelector('#editorToggle').click();
+      const pausedAfterReaderHandoff = largeMarkdownPaused;
       const fence = String.fromCharCode(96).repeat(3);
       const source = '# Before code\\n\\n' + fence + 'js\\n' + String.fromCodePoint(0x1f600).repeat(525_000)
         + '\\n' + fence + '\\n\\n# After code\\n';
       const readSizes = [];
+      const originalWorker = window.Worker;
+      const workerTraffic = { sent: [], received: [] };
+      window.Worker = new Proxy(originalWorker, {
+        construct(target, args, newTarget) {
+          const worker = Reflect.construct(target, args, newTarget);
+          const postMessage = worker.postMessage.bind(worker);
+          worker.postMessage = (message, ...rest) => {
+            if (String(message?.type || '').startsWith('stream-')) workerTraffic.sent.push(message.type);
+            return postMessage(message, ...rest);
+          };
+          worker.addEventListener('message', ({ data }) => {
+            if (String(data?.type || '').startsWith('stream-')) workerTraffic.received.push(data.type);
+          });
+          return worker;
+        },
+      });
       const store = {
         length: source.length,
         needsDocumentContext: false,
         async readTextRange(start, end) {
           readSizes.push(end - start);
-          if (end - start > 128 * 1024) throw new Error('unbounded source read');
+          if (end - start > 256 * 1024) throw new Error('unbounded source read');
           return source.slice(start, end);
         },
         async dispose() { this.disposed = true; },
@@ -5949,14 +10735,31 @@ async function run() {
         clearTimeout(timer);
         reject(new Error('Oversized code block render failed: ' + (event.detail?.message || 'unknown renderer error')));
       };
-      const timer = setTimeout(() => reject(new Error('Oversized code block render timed out')), 30000);
-      document.addEventListener('markdownvision:largedocumentrenderfailed', fail, { once: true });
+      const timer = setTimeout(() => reject(new Error('Oversized code block render timed out: ' + JSON.stringify({
+        reads: readSizes.length, lastRead: readSizes.at(-1), maxRead: Math.max(0, ...readSizes),
+        rendering: reader.isLargeDocumentRendering(), loading: reader.getDocument()?.loading,
+        partial: reader.getDocument()?.partial,
+        sections: document.querySelectorAll('#markdownOutput .large-markdown-section').length,
+        workerPresent: typeof largeMarkdownWorker !== 'undefined' && Boolean(largeMarkdownWorker),
+        workerTraffic,
+        paused: largeMarkdownPaused,
+        editing: document.body.classList.contains('is-editing'),
+        view: document.querySelector('#editorPanes').dataset.view,
+        progress: document.querySelector('#documentOpenProgress')?.value,
+        status: document.querySelector('#documentOpenLabel')?.textContent,
+      }))), 30000);
+      document.addEventListener('markdownvision:largedocumentrenderfailed', (event) => {
+        window.Worker = originalWorker;
+        fail(event);
+      }, { once: true });
       document.addEventListener('markdownvision:largedocumentrendered', () => {
         clearTimeout(timer);
+        window.Worker = originalWorker;
         document.removeEventListener('markdownvision:largedocumentrenderfailed', fail);
-        const pre = document.querySelector('#markdownOutput pre');
-        const code = pre?.querySelector(':scope > code');
-        const segments = [...(code?.children || [])];
+        const codePages = [...document.querySelectorAll('#markdownOutput pre.large-code-fragment')];
+        const pre = codePages[0];
+        const lastPre = codePages.at(-1);
+        const segments = codePages.flatMap((page) => [...(page.querySelector(':scope > code')?.children || [])]);
         let sourceCursor = source.indexOf(fence + 'js\\n') + (fence + 'js\\n').length;
         let visibleCursor = 0;
         const codeRangesValid = segments.every((segment) => {
@@ -5970,11 +10773,14 @@ async function run() {
           visibleCursor = visibleEnd;
           return valid;
         });
-        resolve({ reads: readSizes.length, maxReadSize: Math.max(...readSizes), sourceLength: source.length, textLength: code?.textContent.length,
+        resolve({ startedInEdit, pausedAfterReaderHandoff, pausedAtCompletion: largeMarkdownPaused,
+          reads: readSizes.length, maxReadSize: Math.max(...readSizes), sourceLength: source.length,
+          textLength: codePages.reduce((length, page) =>
+            length + (page.querySelector(':scope > code')?.textContent.length || 0), 0),
           codeRangesValid, codeBodyStart: source.indexOf(fence + 'js\\n') + (fence + 'js\\n').length,
           codeBodyEnd: sourceCursor, codeBodyEndExpected: source.indexOf(fence + '\\n\\n# After code\\n'),
           codeVisibleLength: visibleCursor,
-          codeInfo: pre?.dataset.codeInfo, terminalNewline: pre?.dataset.codeTerminalNewline,
+          codeInfo: pre?.dataset.codeInfo, terminalNewline: lastPre?.dataset.codeTerminalNewline,
           detected: pre?.dataset.codeDetected, controls: Boolean(pre?.querySelector('.code-block-controls')),
           after: [...document.querySelectorAll('#markdownOutput h1')].at(-1)?.textContent,
           lastEnd: Number(document.querySelector('#markdownOutput .large-markdown-section:last-child')?.dataset.sourceEnd),
@@ -5982,9 +10788,9 @@ async function run() {
       }, { once: true });
       reader.showDocument('', 'oversized-fence.md', 'oversized-fence-id', '', false, { documentStore: store });
     })`);
-    assert.ok(streamedOversizedFence.reads > 5, 'large fenced code uses bounded store range reads');
-    assert.ok(streamedOversizedFence.maxReadSize > 64 * 1024 && streamedOversizedFence.maxReadSize <= 128 * 1024,
-      'render source reads align with the bounded 128 KiB worker page size');
+    assert.ok(streamedOversizedFence.reads > 3, 'large fenced code uses bounded store range reads');
+    assert.ok(streamedOversizedFence.maxReadSize > 64 * 1024 && streamedOversizedFence.maxReadSize <= 256 * 1024,
+      'render source reads align with the bounded 256 KiB worker page size');
     assert.equal(streamedOversizedFence.textLength, 1_050_001, 'a single long code line renders without materializing its full block');
     assert.equal(streamedOversizedFence.codeRangesValid, true,
       'every rendered code segment keeps contiguous document-wide source and visible-text offsets');
@@ -6025,7 +10831,7 @@ async function run() {
       reader.showDocument(source, 'forward-reference.md');
     })`);
     assert.deepEqual(referencedPagedRender.protocols, { stream: 2, legacy: 0 },
-      'forward reference definitions use a context pass before paged rendering');
+      'external forward references render after the definition pass without an alias-resolution scan');
     assert.equal(referencedPagedRender.href, 'https://example.test/target', 'forward references resolve across streamed pages');
     const recoveredRender = await evaluate(window, `new Promise((resolve, reject) => {
       const reader = window.markdownVisionReader;
@@ -6100,10 +10906,16 @@ async function run() {
     await waitFor(window, 'searchMatchCount === 20002', 'streamed search counts every match beyond the old cap', 15000);
     const oversizeProtocols = await evaluate(window, `(() => {
       window.Worker = window.__originalWorker;
-      return window.__oversizeProtocols;
+      const codePages = [...document.querySelectorAll('#markdownOutput pre.large-code-fragment')];
+      return { ...window.__oversizeProtocols,
+        codeLength: codePages.reduce((length, page) => length + (page.querySelector('code')?.textContent.length || 0), 0),
+        terminalNewline: codePages.at(-1)?.dataset.codeTerminalNewline };
     })()`);
     assert.equal(oversizeProtocols.stream, 1, 'oversized blocks are checked by the page protocol first');
-    assert.equal(oversizeProtocols.legacy, 1, 'a block beyond the configured carry limit falls back to the compatible parser');
+    assert.equal(oversizeProtocols.legacy, 0, 'an oversized fence stays on bounded streaming without invoking the full-document parser');
+    assert.deepEqual({ length: oversizeProtocols.codeLength, terminalNewline: oversizeProtocols.terminalNewline },
+      { length: 1_000_021, terminalNewline: 'true' },
+      'the bounded streamed-code fallback retains the complete body and terminal newline');
     await evaluate(window, 'document.querySelector("#previousSearchMatch").click()');
     const lastFrequentMatch = await evaluate(window, `(() => {
       const match = [...CSS.highlights.get('markdown-search-active')][0];

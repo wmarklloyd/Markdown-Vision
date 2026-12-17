@@ -1,0 +1,162 @@
+# Markdown Vision: audit and core-engine finish plan
+
+**17 December 2026.** This supersedes the handoff and review documents in this folder as the working plan. Keep the earlier documents as history. Do not add another handoff document. Update this one.
+
+## Standards
+
+| Standard | Size | Meaning, measured on the **shipping** hosts |
+| --- | --- | --- |
+| **Responsive** | 100 MB | First content under 1 s. Typing latency p95 under 50 ms. Scrolling, Find navigation and Undo never block the UI for more than 100 ms. Full open under 15 s. Peak memory across all app processes under 1.5 GB. |
+| **Working** | 1 GB | Open, read anywhere, Find, edit, Undo/Redo, Save and Save As all complete correctly. Peak memory across processes under 2 GB, independent of file size. No size-based refusal, and files above 1 GB still open. Slower is acceptable. Losing content, crashing or refusing is not. |
+
+The same engine and code path serve a 2 KB file and a 1 GB file. Size changes only scheduling and cache residency, never which code runs.
+
+## Audit findings
+
+### Project state
+
+1. **The work is in an unusual, fragile location.** The real code lives in the nested worktree `large-document-search` (branch `fix/large-document-search`, owned by the `release-2.8.80/.git` repository). The version is 2.8.92. The last commit was 14 December. There are about 20,500 uncommitted lines across 64 tracked files, plus about 80 untracked files. Those untracked files include the core modules (`durable-document-session.cjs`, `markdown-context-index.js`, `markdown-page-reconstruction.js`, `remote-document-store.js`, `streaming-inline-format.js` and others) and most tests. The top-level `C:\Users\Mark\MarkdownVision` checkout is a different, stale tree (`master`, 2.8.16) with its own unrelated edits. A disk failure or a careless `git checkout` would lose the project's latest week.
+2. **The 1 GB work targeted a host that does not ship.** Releases are the C++/WebView2 app (`native-cpp/`) on Windows and Tauri (`native-tauri/`) on macOS and Linux. Electron builds no release artifact. Every 1 GB measurement in these documents ran Electron. The following components exist only in Electron: the durable owner process, the edit journal, crash recovery, file-backed inserts and isolated Print. Before today, nobody had measured either shipping host on a large file.
+3. **The shipping Windows host does not compile from the current tree.** `native-cpp/WebViewHost.cpp:568` calls `JsonString` (declared at `:1098`) inside the anonymous namespace before its declaration. No CI job compiles `native-cpp`. A one-line forward declaration fixes it (verified in a scratch build). After that fix, the host's built-in document-session self-test passes.
+4. **The release gate is red.** `npm run check:semantic-core` runs in `predist`/`preinstaller`. Its `check-markdown-semantic-oracle.cjs` step fails all 6 configurations ("oversized nested item keeps Unicode source boundaries and emphasis"). The other 16 component suites pass.
+5. **Documentation drift.** There are 37 planning, handoff and review documents. Each added requirements, and none closed the scope. `PROJECT_DESCRIPTION.md` still describes version 2.8.41 and an in-memory editor.
+
+### Measured on the shipping Windows host (current tree, patched compile)
+
+Fixture: `tools/generate-large-document.cjs`, 100,000,000 bytes of repeated mixed GFM (heading, emphasis, inline code, forward reference, task list, table, fenced code). Driven through WebView2 DevTools. The harness is in the session scratchpad and should be moved to `tools/qa/native-cpp-large-document.cjs`.
+
+| Measure | Result |
+| --- | --- |
+| First content | 0.6 s (good) |
+| Open at 48% source progress | 6.2 million DOM nodes, 43 MB of live text, renderer **9.5 GB private memory** and still climbing |
+| Outcome | Renderer stopped responding (60 s evaluate timeout). Open never completed. Find and Print could not run. |
+| 1 GB | Not attempted: 100 MB already fails |
+
+**Root cause (a core bug on every host, not a Windows problem).** `ReaderPageVirtualizer.register` refuses any page whose `canSafelyVirtualizeSection` count exceeds `MAX_RESTORABLE_STATE_NODES = 4096` (`reader-page-virtualizer.js:16`, `:26-44`). Each 256 Ki-character page of this fixture holds about 868 code blocks (each with copy and language controls), 868 table wrappers and 1,736 task checkboxes. That gives about 5,200 state nodes, so all 29 of 29 pages were refused (instrumented: `register` returned `false` 29 times while `enabled` was `true`). A refused page can never be evicted. Dense GFM therefore makes Reader memory proportional to file size. The Electron runs used a less dense fixture and never hit this.
+
+This is the pattern behind most of the project's trouble. The page DOM is treated as the store of UI state (checkbox state, code-language choice, details open state). Eviction then has to prove it can capture and restore that state, and gives up when the state is large. In a core-engine design, that state lives in the engine, keyed by source offset. The DOM is always disposable.
+
+### What is sound and should be kept
+
+- `OpenDocumentStore` provides a piece tree with revision leases, bounded range reads, a line index, streamed UTF-8 Save with BOM and CRLF handling, and a saved-index rebind. It has been exercised at 1 GiB.
+- **All three shipping hosts already implement the same byte-session contract:** open session, `readRange(offset)` in 256 KiB chunks, `beginSave` / `beginSaveAs`, `writeSaveChunk`, `commitSave` and `cancelSave`, with 64-bit offsets and atomic staged writes. This is the right host boundary and needs no expansion for the core.
+- The Markdown page worker protocol with acknowledgement backpressure, and the parser-produced dependency records (definitions, footnotes, heading assignments).
+- `IndexedDbInsertBuffer` is a browser-side persistent store for inserted text. It works on every host.
+- The semantic oracle (chunk-size independence) is the right release gate for the parser.
+
+### What went wrong architecturally
+
+Each feature built its own large-file path over the shared store. Reader has its virtualizer, reconstruction worker and compressed-page database. The editor has its context index, edit-replay limit, rebuild scheduler and paged window. Find has two engines. Print has its own renderer and isolated process. Electron added an out-of-process owner. The UI files carry the split: `app.js` has about 120 `documentStore` branches and `editor-ui.js` about 140 size or paging branches. Most fixes went into consumers instead of the core: edit classifiers, invalidation heuristics, per-feature caps. As a result, every new feature must solve "large" again.
+
+## The core engine
+
+One engine, one API. Everything above it is a consumer that holds only view state.
+
+```
+Host (C++ / Tauri / Electron) ── byte session: open · readRange · save stream ──┐
+                                                                                 │
+DocumentCore (web layer, all hosts)                                              │
+ ├─ Source     piece tree, revisions, leases, edits, Undo/Redo, streamed Save ◄─┘
+ ├─ Journal    edits + inserted text in IndexedDB, keyed by base-file identity → crash recovery on every host
+ ├─ Semantics  one parser-owned, revision-keyed block/dependency index (worker; spill to IndexedDB)
+ ├─ UI state   checkbox / language / details state keyed by source offset (not in the DOM)
+ └─ Governor   one memory and disk budget; cancellation; progress
+        │
+Consumers: Reader viewport · Source editor · Visual editor · Find · Save · Print · word count · outline
+```
+
+### API that consumers program against
+
+```js
+const doc = await DocumentCore.open(hostSession | text);   // same call for 2 KB and 1 GB
+doc.on('progress' | 'revision' | 'semantics', handler);
+const rev = doc.current();                                // immutable, leased; rev.release()
+rev.length; rev.read(start, end); rev.iterate(start, end); rev.lineAt(offset); rev.offsetAt(line)
+await doc.apply([{ start, end, text }], { label });       // returns new revision; one Undo step
+doc.undo(); doc.redo();
+await doc.save({ as: false, signal });                   // streams the revision through the host
+rev.blocks(start, end)       // semantic records: kind, source span, resolved ids/targets; 'pending' where unresolved
+rev.render(start, end)       // HTML for a span, from records (Reader, Visual, Print all use this)
+rev.find(query, { mode: 'source' | 'rendered', signal })  // async cursor with exact count and checkpoints
+rev.outline(); rev.wordCount();
+doc.uiState.get(offset, key); doc.uiState.set(offset, key, value)
+```
+
+With this API, the features become close to trivial:
+
+- **Reader** mounts `rev.render()` for the viewport and drops everything else. Eviction can never fail, because nothing lives only in the DOM.
+- **Source editor** is a window over `rev.read()`. Typing calls `doc.apply()`.
+- **Visual editor** renders spans and maps DOM edits back to `doc.apply()` ranges.
+- **Find** calls `rev.find()`.
+- **Word count and outline** come from `rev.wordCount()` and `rev.outline()`, which the index maintains.
+- **Print** paginates `rev.blocks()` into pages (see Phase 5).
+
+### Decisions that resolve the conflicting assumptions in earlier documents
+
+1. **The core lives in the web layer, not in a host process.** The shipping hosts provide only the byte-session contract. Building an owner process three times (Electron, C++ and Rust) is how the project stalled. Crash safety comes from the IndexedDB journal, which survives a renderer crash on every host. On restart, the app offers recovery when the journal's base-file identity (size, mtime, chain hash) matches.
+2. **Retire the Electron owner process from the critical path.** Electron becomes one more host adapter behind the same byte contract. `document-owner*.cjs`, `durable-*`, `document-edit-journal.cjs` and `document-insert-buffer.cjs` move to `src/experimental/`, or are deleted once the journal exists.
+3. **The UI holds no state.** Interactive state is keyed by source offset in `doc.uiState`. This removes `MAX_RESTORABLE_STATE_NODES` and the capture/restore code.
+4. **There is one semantic index, owned by the parser.** Merge `markdown-page-stream`, `large-markdown-worker`, `markdown-context-index`, `markdown-page-reconstruction` and `streaming-inline-format` behind `rev.blocks` and `rev.render`. Delete the edit classifiers and invalidation heuristics in `paged-source-editor.js` and `editor-ui.js`, and replace them with index invalidation from the edited range forward until state converges.
+5. **There is one code path for every size.** Delete the string paths (`usesBatchedMarkdown`, `renderPrintDocument` for strings, `MAX_LEGACY_MARKDOWN_FALLBACK_CHARS`, `virtualSearchThreshold`, the `sourceLength > 1_000_000` gates). A small document is a one-page core document.
+
+## Path to finish
+
+Each phase ends with a measured result on the **shipping** Windows host, and a commit. Phases 1–4 deliver the Working and Responsive standards for Open, Read, Find, Edit and Save. Phases 5–6 cover the rest.
+
+### Phase 0: Stabilize (1–2 days)
+
+- Commit the current worktree as a snapshot on its branch, with untracked sources and tests, and push it. Leave out `build/arboryx-*` backups and fixtures.
+- Fix the `JsonString` forward declaration. Add a CI job (Windows runner) that compiles `native-cpp` and runs `--markdown-vision-test-document-sessions`.
+- Move the native WebView2 large-document driver into `tools/qa/` and add `npm run qa:native-100mb` and `qa:native-1gb`. These become the acceptance commands.
+- Take the semantic oracle out of `predist` until Phase 3, and run it as a tracked report instead. The current build cannot ship either way, but a red gate that everyone ignores teaches people to ignore gates.
+- Reduce this folder to this plan, `PROJECT_DESCRIPTION.md` (updated) and the capacity review. Archive the rest under `docs/project/history/`.
+
+### Phase 1: Core API and Reader (Responsive at 100 MB, Working at 1 GB for reading)
+
+- Create `src/web/document-core.js` exposing the API above over the existing `OpenDocumentStore`, with `doc.uiState` and a Governor.
+- Move checkbox, code-language and details state into `doc.uiState`. Delete `canSafelyVirtualizeSection` limits and state capture. Every page becomes evictable.
+- Reader mounts only viewport pages and re-renders evicted pages from source plus the current reference context. The verified-reconstruction proof stays as a debug assertion, not a gate.
+- **Exit:** `qa:native-100mb` completes open, scroll to the end and back, with peak memory under 1.5 GB and the Responsive timings. `qa:native-1gb` completes open and scroll with peak memory under 2 GB.
+
+### Phase 2: Edit, Undo and Save through the core, with crash recovery on every host
+
+- The source and visual editors call `doc.apply()` only. Undo and Redo are revision moves. Save is `doc.save()`. Delete the editor's paged-history and replay limits.
+- Journal applied edits to IndexedDB before acknowledging them. On startup, offer recovery when the base file still matches.
+- **Exit:** native 100 MB typing p95 under 50 ms; at 1 GB, edits at start/middle/end, Undo/Redo, Save, reopen and Save As pass with matching SHA-256 hashes. Killing the renderer after an acknowledged edit recovers it.
+
+### Phase 3: One semantic index
+
+- Merge the five parser modules behind `rev.blocks` and `rev.render`. Restart points come from the parser. Re-parse forward from the edit until block state and the following source match. Changes to definitions, footnotes or headings invalidate their recorded consumers.
+- Make the semantic oracle pass in all configurations (including the oversized list item), then restore it as a release gate.
+- **Exit:** an edit near the start of a 1 GB file reads about as many bytes as the same edit in a 100 KB file, unless it opens or closes a fence or HTML block. Formatting is never disabled document-wide.
+
+### Phase 4: Find on the core
+
+- Implement one `rev.find` with `source` and `rendered` modes, exact counts, checkpoints, cancellation and early navigation. Remove Reader Find's separate page reconstruction.
+- **Exit:** at 100 MB, first match under 1 s and full count under 10 s; at 1 GB, the count is exact and navigation works while counting.
+
+### Phase 5: Print (honest scope)
+
+- **Now:** above a measured threshold (start at 32 MiB of source), Print offers to print the current section or a chosen range, and explains why. It must never build a whole-document DOM in the window that holds the draft. This removes a data-loss risk on the shipping hosts today.
+- **Later:** a paginating consumer over `rev.blocks()` that writes finished pages to a file-backed PDF and hands it to the OS print dialog. Treat this as its own project after Phase 4.
+
+### Phase 6: macOS and Linux
+
+- The Tauri host already speaks the byte contract. Run `qa:*` against Tauri builds in the existing Linux and macOS workflows.
+- **Exit:** the Phase 1–4 exits pass on Tauri for Ubuntu, Fedora and macOS.
+
+## Working rules to prevent another drift
+
+1. Measure on the shipping host. An Electron-only result does not close a phase.
+2. A fix to a large-file symptom goes into the core or the host contract, never into a consumer. If a consumer needs a size branch, the core API is missing something. Add that instead.
+3. Commit at least daily. No untracked source files.
+4. Update this plan's phase status. Do not write new handoff documents.
+5. A phase is complete only when its exit command passes. A component test alone does not complete it.
+
+## Status
+
+| Phase | Status |
+| --- | --- |
+| 0 Stabilize | Not started. Build fix verified in scratch only. |
+| 1 Core API + Reader | Not started. Root cause of the 100 MB failure identified (state-node eviction gate). |
+| 2–6 | Not started |

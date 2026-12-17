@@ -1,7 +1,7 @@
 use base64::{engine::general_purpose::STANDARD as BASE64, Engine as _};
 use serde_json::{json, Value};
 use std::{
-    collections::{HashMap, VecDeque},
+    collections::{BTreeSet, HashMap, VecDeque},
     fs::{self, File},
     io::{Read, Seek, SeekFrom, Write},
     path::{Path, PathBuf},
@@ -42,6 +42,8 @@ struct StreamSaveSession {
     document_id: String,
     path: PathBuf,
     snapshot: FileSnapshot,
+    destination: Option<PathBuf>,
+    destination_snapshot: Option<FileSnapshot>,
     bom: bool,
     ending: &'static str,
     temp: tempfile::NamedTempFile,
@@ -209,10 +211,96 @@ fn begin_stream_save(
     let save_id = format!("{}-{}", documents.stream_save_sequence, SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_nanos());
     documents.stream_saves.insert(save_id.clone(), StreamSaveSession {
         owner: owner.to_owned(), document_id: document_id.to_owned(), path, snapshot: expected,
+        destination: None, destination_snapshot: None,
         bom, ending: match ending { "\r\n" => "\r\n", "\r" => "\r", _ => "\n" },
         temp, next_sequence: 0, written_bytes: 0,
     });
     Ok(json!({ "status": "ready", "saveId": save_id }))
+}
+
+fn begin_stream_save_as_to_path(
+    documents: &mut Documents,
+    owner: &str,
+    document_id: &str,
+    bom: bool,
+    ending: &str,
+    destination: PathBuf,
+) -> Result<Value, String> {
+    if !matches!(ending, "\n" | "\r\n" | "\r") {
+        return Err("The save request could not be completed.".into());
+    }
+    let current = current_for_save(documents, Some(document_id), true)?
+        .ok_or_else(|| "The document is no longer open. Use Save As.".to_string())?;
+    if documents.stream_saves.values().any(|save| save.document_id == document_id) {
+        return Err("The save request could not be completed.".into());
+    }
+    if !current.encoding_verified {
+        return Err("Markdown Vision could not read this file.".into());
+    }
+    if current.editable && (current.bom != bom || current.ending != ending) {
+        return Err("Markdown Vision could not read this file.".into());
+    }
+    if !current.editable && (bom || ending != "\n") {
+        return Err("Markdown Vision could not read this file.".into());
+    }
+    let source_path = current.path.clone();
+    let source_snapshot = current.snapshot.clone();
+    let source_metadata = fs::symlink_metadata(&source_path)
+        .map_err(|_| "The destination changed on disk. Use Save As to preserve your edits.")?;
+    if source_metadata.file_type().is_symlink() || file_snapshot(&source_metadata) != source_snapshot {
+        return Err("The destination changed on disk. Use Save As to preserve your edits.".into());
+    }
+
+    let destination = if destination.is_absolute() {
+        destination
+    } else {
+        std::env::current_dir().map_err(|error| error.to_string())?.join(destination)
+    };
+    let parent = destination.parent().ok_or("Invalid destination")?.canonicalize()
+        .map_err(|error| error.to_string())?;
+    let file_name = destination.file_name().ok_or("Invalid destination")?.to_owned();
+    let destination = parent.join(file_name);
+    let destination_snapshot = save_destination_snapshot(&destination)?;
+    if destination == source_path && destination_snapshot.as_ref() != Some(&source_snapshot) {
+        return Err("The destination changed on disk. Use Save As to preserve your edits.".into());
+    }
+    let parent = destination.parent().ok_or("Invalid destination")?;
+    let temp = tempfile::NamedTempFile::new_in(parent).map_err(|error| error.to_string())?;
+    if let Some(metadata) = destination_snapshot.as_ref() {
+        let destination_metadata = fs::metadata(&destination).map_err(|error| error.to_string())?;
+        if file_snapshot(&destination_metadata) != *metadata {
+            return Err("The destination changed on disk. Use Save As to preserve your edits.".into());
+        }
+        temp.as_file().set_permissions(destination_metadata.permissions()).map_err(|error| error.to_string())?;
+    }
+
+    documents.stream_save_sequence = documents.stream_save_sequence.wrapping_add(1);
+    let clock = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_nanos();
+    let save_id = format!("{}-{}", documents.stream_save_sequence, clock);
+    documents.stream_saves.insert(save_id.clone(), StreamSaveSession {
+        owner: owner.to_owned(),
+        document_id: document_id.to_owned(),
+        path: source_path,
+        snapshot: source_snapshot,
+        destination: Some(destination),
+        destination_snapshot,
+        bom,
+        ending: match ending { "\r\n" => "\r\n", "\r" => "\r", _ => "\n" },
+        temp,
+        next_sequence: 0,
+        written_bytes: 0,
+    });
+    Ok(json!({ "status": "ready", "saveId": save_id }))
+}
+
+fn save_destination_snapshot(path: &Path) -> Result<Option<FileSnapshot>, String> {
+    match fs::symlink_metadata(path) {
+        Ok(metadata) if metadata.file_type().is_symlink() || !metadata.is_file() =>
+            Err("Invalid destination".into()),
+        Ok(metadata) => Ok(Some(file_snapshot(&metadata))),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(error.to_string()),
+    }
 }
 
 fn write_stream_save(
@@ -236,49 +324,174 @@ fn write_stream_save(
 fn commit_stream_save(
     documents: &mut Documents, owner: &str, save_id: &str, chunk_count: u64, written_bytes: u64,
 ) -> Result<Value, String> {
+    commit_stream_save_with_media(documents, owner, save_id, chunk_count, written_bytes, &[], &[], None)
+}
+
+fn commit_stream_save_with_media(
+    documents: &mut Documents,
+    owner: &str,
+    save_id: &str,
+    chunk_count: u64,
+    written_bytes: u64,
+    image_references: &[String],
+    required_image_references: &[String],
+    location_file: Option<&Path>,
+) -> Result<Value, String> {
     let session = documents.stream_saves.remove(save_id)
         .filter(|session| session.owner == owner)
         .ok_or_else(|| "The save request could not be completed.".to_string())?;
     if session.next_sequence != chunk_count || session.written_bytes != written_bytes {
         return Err("The save request could not be completed.".into());
     }
-    let current = current_for_save(documents, Some(&session.document_id), false)?
+    let save_as = session.destination.is_some();
+    let current = current_for_save(documents, Some(&session.document_id), save_as)?
         .ok_or_else(|| "The document is no longer open. Use Save As.".to_string())?;
-    if current.path != session.path || current.snapshot != session.snapshot || current.bom != session.bom || current.ending != session.ending {
+    if current.path != session.path || current.snapshot != session.snapshot || !current.encoding_verified
+        || (!save_as && (current.bom != session.bom || current.ending != session.ending))
+        || (save_as && current.editable && (current.bom != session.bom || current.ending != session.ending)) {
         return Err("The destination changed on disk. Use Save As to preserve your edits.".into());
     }
-    let metadata = fs::symlink_metadata(&session.path).map_err(|_| "The destination changed on disk. Use Save As to preserve your edits.")?;
-    if metadata.file_type().is_symlink() || file_snapshot(&metadata) != session.snapshot {
+    let source_metadata = fs::symlink_metadata(&session.path)
+        .map_err(|_| "The destination changed on disk. Use Save As to preserve your edits.")?;
+    if source_metadata.file_type().is_symlink() || file_snapshot(&source_metadata) != session.snapshot {
+        return Err("The destination changed on disk. Use Save As to preserve your edits.".into());
+    }
+    let destination = session.destination.as_ref().unwrap_or(&session.path);
+    let expected_destination = if save_as {
+        session.destination_snapshot.as_ref()
+    } else {
+        Some(&session.snapshot)
+    };
+    if save_destination_snapshot(destination)?.as_ref() != expected_destination {
         return Err("The destination changed on disk. Use Save As to preserve your edits.".into());
     }
     session.temp.as_file().sync_all().map_err(|error| error.to_string())?;
+
+    let (created_images, created_assets_directory) = if save_as {
+        copy_stream_save_images(documents, &session.path, destination, image_references, required_image_references)?
+    } else {
+        if !image_references.is_empty() || !required_image_references.is_empty() {
+            return Err("The save request could not be completed.".into());
+        }
+        (Vec::new(), None)
+    };
+
+    let source_unchanged = fs::symlink_metadata(&session.path)
+        .is_ok_and(|metadata| !metadata.file_type().is_symlink() && file_snapshot(&metadata) == session.snapshot);
+    let destination_unchanged = save_destination_snapshot(destination)
+        .is_ok_and(|snapshot| snapshot.as_ref() == expected_destination);
+    if !source_unchanged || !destination_unchanged {
+        remove_stream_save_images(&created_images, created_assets_directory.as_deref());
+        return Err("The destination changed on disk. Use Save As to preserve your edits.".into());
+    }
+
     let old_session_ids: Vec<_> = documents.read_sessions.iter()
         .filter(|(_, open)| open.owner == owner)
         .map(|(id, _)| id.clone())
         .collect();
     close_read_sessions_for_owner(documents, owner);
-    if let Err(error) = session.temp.persist(&session.path) {
+    let temp = session.temp;
+    let published = if expected_destination.is_some() {
+        temp.persist(destination)
+    } else {
+        temp.persist_noclobber(destination)
+    };
+    if let Err(error) = published {
         for id in old_session_ids {
             let _ = file_session_info_with_id(documents, owner, &session.path, id);
         }
+        remove_stream_save_images(&created_images, created_assets_directory.as_deref());
         return Err(error.error.to_string());
     }
-    let metadata = match fs::metadata(&session.path) {
+    let metadata = match fs::metadata(destination) {
         Ok(metadata) => metadata,
         Err(_) => return Ok(json!({ "status": "saved", "documentId": session.document_id })),
     };
     let snapshot = file_snapshot(&metadata);
     if let Some(current) = documents.current.as_mut().filter(|document| document.id == session.document_id) {
+        current.path = destination.to_path_buf();
         current.snapshot = snapshot;
         current.bom = session.bom;
         current.ending = session.ending;
         current.editable = true;
         current.encoding_verified = true;
     }
-    match file_session_info(documents, owner, &session.path) {
-        Ok(file_session) => Ok(json!({ "status": "saved", "documentId": session.document_id, "fileSession": file_session })),
-        Err(_) => Ok(json!({ "status": "saved", "documentId": session.document_id })),
+    if save_as {
+        documents.staged_images.retain(|(name, _)| !image_references.contains(name));
+        if let (Some(location_file), Some(directory)) = (location_file, destination.parent()) {
+            let _ = remember_open_directory(location_file, directory);
+        }
     }
+    let file_name = destination.file_name().unwrap_or_default().to_string_lossy().into_owned();
+    let scheme = if cfg!(windows) { "http://mvimage.localhost" } else { "mvimage://localhost" };
+    let image_base = format!("{scheme}/{}/", session.document_id);
+    let file_session = file_session_info(documents, owner, destination).ok();
+    Ok(json!({ "status": "saved", "documentId": session.document_id,
+        "name": file_name, "imageBase": image_base, "fileSession": file_session }))
+}
+
+fn copy_stream_save_images(
+    documents: &Documents,
+    source: &Path,
+    destination: &Path,
+    references: &[String],
+    required_references: &[String],
+) -> Result<(Vec<PathBuf>, Option<PathBuf>), String> {
+    let assets_directory = destination.parent().unwrap_or_else(|| Path::new(".")).join("assets");
+    let created_assets_directory = match fs::symlink_metadata(&assets_directory) {
+        Ok(_) => None,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Some(assets_directory),
+        Err(_) => return Err("The save request could not be completed.".into()),
+    };
+    if references.len() > 10_000 || required_references.len() > 10_000 {
+        return Err("The save request could not be completed.".into());
+    }
+    let mut names = BTreeSet::new();
+    for name in references {
+        if !crate::image_assets::valid_name(name) { return Err("The save request could not be completed.".into()); }
+        names.insert(name.clone());
+    }
+    let mut required = BTreeSet::new();
+    for name in required_references {
+        if !crate::image_assets::valid_name(name) || !names.contains(name) {
+            return Err("The save request could not be completed.".into());
+        }
+        required.insert(name.clone());
+    }
+
+    let mut created = Vec::new();
+    let mut optional_bytes = 0usize;
+    for name in names {
+        let staged = documents.staged_images.iter().find(|(entry, _)| entry == &name).map(|(_, bytes)| bytes.as_slice());
+        let on_disk = if staged.is_none() { crate::image_assets::read_managed_image(source, &name) } else { None };
+        let bytes = staged.or(on_disk.as_deref());
+        let Some(bytes) = bytes else {
+            if required.contains(&name) {
+                remove_stream_save_images(&created, created_assets_directory.as_deref());
+                return Err("The save request could not be completed.".into());
+            }
+            continue;
+        };
+        if !required.contains(&name) {
+            if optional_bytes.saturating_add(bytes.len()) > 100 * 1024 * 1024 { continue; }
+            optional_bytes += bytes.len();
+        }
+        match crate::image_assets::write_staged_image(destination, &name, bytes) {
+            Ok(true) => created.push(destination.parent().unwrap_or_else(|| Path::new("."))
+                .join("assets").join(name)),
+            Ok(false) => {}
+            Err(error) => {
+                remove_stream_save_images(&created, created_assets_directory.as_deref());
+                return Err(error);
+            }
+        }
+    }
+    Ok((created, created_assets_directory))
+}
+
+fn remove_stream_save_images(paths: &[PathBuf], created_assets_directory: Option<&Path>) {
+    for path in paths { let _ = fs::remove_file(path); }
+    if let Some(directory) = created_assets_directory { let _ = fs::remove_dir(directory); }
 }
 
 fn cancel_stream_save(documents: &mut Documents, owner: &str, save_id: &str) {
@@ -737,6 +950,47 @@ pub fn begin_document_save(
 }
 
 #[tauri::command]
+pub fn begin_document_save_as(
+    app: tauri::AppHandle,
+    window: tauri::WebviewWindow,
+    state: State<'_, Mutex<Documents>>,
+    document_id: String,
+    bom: bool,
+    line_ending: String,
+    labels: Option<Value>,
+) -> Result<Value, String> {
+    let owner = window.label().to_owned();
+    let (suggested_name, source_directory) = {
+        let documents = state.lock().map_err(|error| error.to_string())?;
+        let current = current_for_save(&documents, Some(&document_id), true)?
+            .ok_or_else(|| "The document is no longer open. Use Save As.".to_string())?;
+        if !current.encoding_verified {
+            return Err("Markdown Vision could not read this file.".into());
+        }
+        if documents.stream_saves.values().any(|save| save.owner == owner && save.document_id == document_id) {
+            return Err("The save request could not be completed.".into());
+        }
+        (save_dialog_filename(Some(current), &labels), current.path.parent().map(Path::to_path_buf))
+    };
+
+    let mut dialog = rfd::FileDialog::new()
+        .set_title(dialog_label(&labels, "save", "Save Markdown file"))
+        .add_filter(dialog_label(&labels, "markdown", "Markdown files"), &["md", "markdown", "mdown", "mkd"])
+        .add_filter("JSON", &["json"])
+        .set_file_name(suggested_name.as_str());
+    if let Some(directory) = source_directory.filter(|directory| directory.is_dir()) {
+        dialog = dialog.set_directory(directory);
+    } else if let Some(location_file) = app.path().app_config_dir().ok().map(|dir| dir.join("last-open-directory")) {
+        if let Some(directory) = read_open_directory(&location_file) {
+            dialog = dialog.set_directory(directory);
+        }
+    }
+    let Some(destination) = dialog.save_file() else { return Ok(json!({ "status": "cancelled" })); };
+    let mut documents = state.lock().map_err(|error| error.to_string())?;
+    begin_stream_save_as_to_path(&mut documents, &owner, &document_id, bom, &line_ending, destination)
+}
+
+#[tauri::command]
 pub fn write_document_save_chunk(
     window: tauri::WebviewWindow, state: State<'_, Mutex<Documents>>,
     save_id: String, sequence: u64, bytes_base64: String,
@@ -751,11 +1005,27 @@ pub fn write_document_save_chunk(
 
 #[tauri::command]
 pub fn commit_document_save(
-    window: tauri::WebviewWindow, state: State<'_, Mutex<Documents>>,
-    save_id: String, chunk_count: u64, written_bytes: u64,
+    app: tauri::AppHandle,
+    window: tauri::WebviewWindow,
+    state: State<'_, Mutex<Documents>>,
+    save_id: String,
+    chunk_count: u64,
+    written_bytes: u64,
+    image_references: Option<Vec<String>>,
+    required_image_references: Option<Vec<String>>,
 ) -> Result<Value, String> {
     let mut documents = state.lock().map_err(|error| error.to_string())?;
-    commit_stream_save(&mut documents, window.label(), &save_id, chunk_count, written_bytes)
+    let location_file = app.path().app_config_dir().ok().map(|dir| dir.join("last-open-directory"));
+    commit_stream_save_with_media(
+        &mut documents,
+        window.label(),
+        &save_id,
+        chunk_count,
+        written_bytes,
+        image_references.as_deref().unwrap_or_default(),
+        required_image_references.as_deref().unwrap_or_default(),
+        location_file.as_deref(),
+    )
 }
 
 #[tauri::command]
@@ -1320,6 +1590,179 @@ mod tests {
         assert_eq!(&read_session_range(session, 500_000_000).unwrap()[..14], b"mIDDLE-MARKER\n");
         assert_eq!(&read_session_range(session, BYTE_LENGTH - 32).unwrap()[..15], b"tAIL-MARKER-1GB");
         assert_eq!(fs::read_dir(directory.path()).unwrap().count(), 1, "atomic save leaves no staging file");
+    }
+
+    #[test]
+    fn streamed_save_as_preserves_source_and_copies_required_managed_media() {
+        const IMAGE_NAME: &str = "mv-12345678-1234-1234-1234-123456789abc.png";
+        const IMAGE: &[u8] = b"\x89PNG\r\n\x1a\npayload";
+        let source_directory = tempfile::tempdir().unwrap();
+        let destination_directory = tempfile::tempdir().unwrap();
+        let source = source_directory.path().join("source.md");
+        let destination = destination_directory.path().join("copy.md");
+        fs::write(&source, "original source").unwrap();
+        crate::image_assets::write_staged_image(&source, IMAGE_NAME, IMAGE).unwrap();
+
+        let mut document = open_document_record(source.clone()).unwrap();
+        document.encoding_verified = true;
+        let mut documents = Documents::default();
+        let mut entry = register_document_record(&mut documents, document);
+        let document_id = entry["documentId"].as_str().unwrap().to_owned();
+        attach_file_session(&mut documents, "main", &mut entry).unwrap();
+
+        let begun = begin_stream_save_as_to_path(
+            &mut documents, "main", &document_id, false, "\n", destination.clone(),
+        ).unwrap();
+        let save_id = begun["saveId"].as_str().unwrap().to_owned();
+        let markdown = format!("![picture](assets/{IMAGE_NAME})\n");
+        write_stream_save(&mut documents, "main", &save_id, 0, markdown.as_bytes()).unwrap();
+        let saved = commit_stream_save_with_media(
+            &mut documents, "main", &save_id, 1, markdown.len() as u64,
+            &[IMAGE_NAME.to_owned()], &[IMAGE_NAME.to_owned()], None,
+        ).unwrap();
+
+        assert_eq!(saved["status"], "saved");
+        assert_eq!(saved["documentId"], document_id);
+        assert_eq!(saved["name"], "copy.md");
+        assert_eq!(fs::read(&source).unwrap(), b"original source");
+        assert_eq!(fs::read(&destination).unwrap(), markdown.as_bytes());
+        assert_eq!(read_image(&documents, &format!("/{document_id}/assets/{IMAGE_NAME}")).unwrap().1, IMAGE);
+        assert_eq!(fs::read_dir(destination_directory.path()).unwrap().count(), 2,
+            "Save As leaves the document and assets folder without a staging file");
+    }
+
+    #[test]
+    fn streamed_save_as_cancels_safely_replaces_existing_target_and_rebinds_same_path() {
+        let source_directory = tempfile::tempdir().unwrap();
+        let destination_directory = tempfile::tempdir().unwrap();
+        let source = source_directory.path().join("source.md");
+        let destination = destination_directory.path().join("copy.md");
+        fs::write(&source, "original source").unwrap();
+        fs::write(&destination, "approved old destination").unwrap();
+
+        let mut document = open_document_record(source.clone()).unwrap();
+        document.encoding_verified = true;
+        let mut documents = Documents::default();
+        let mut entry = register_document_record(&mut documents, document);
+        let document_id = entry["documentId"].as_str().unwrap().to_owned();
+        attach_file_session(&mut documents, "main", &mut entry).unwrap();
+
+        let cancelled = begin_stream_save_as_to_path(
+            &mut documents, "main", &document_id, false, "\n", destination.clone(),
+        ).unwrap();
+        let cancelled_id = cancelled["saveId"].as_str().unwrap().to_owned();
+        write_stream_save(&mut documents, "main", &cancelled_id, 0, b"cancelled draft").unwrap();
+        cancel_stream_save(&mut documents, "main", &cancelled_id);
+        assert_eq!(fs::read(&destination).unwrap(), b"approved old destination",
+            "cancelling Save As leaves an existing target untouched");
+        assert_eq!(fs::read(&source).unwrap(), b"original source");
+        assert_eq!(fs::read_dir(destination_directory.path()).unwrap().count(), 1,
+            "cancellation removes only the transaction's temporary file");
+
+        let begun = begin_stream_save_as_to_path(
+            &mut documents, "main", &document_id, false, "\n", destination.clone(),
+        ).unwrap();
+        let save_id = begun["saveId"].as_str().unwrap().to_owned();
+        write_stream_save(&mut documents, "main", &save_id, 0, b"saved to new path").unwrap();
+        let saved = commit_stream_save_with_media(
+            &mut documents, "main", &save_id, 1, 17, &[], &[], None,
+        ).unwrap();
+        assert_eq!(saved["status"], "saved");
+        assert!(saved["fileSession"].is_object(), "Save As rebinds the existing document session");
+        assert_eq!(fs::read(&source).unwrap(), b"original source");
+        assert_eq!(fs::read(&destination).unwrap(), b"saved to new path",
+            "Save As atomically replaces an existing destination");
+
+        let same_path = begin_stream_save_as_to_path(
+            &mut documents, "main", &document_id, false, "\n", destination.clone(),
+        ).unwrap();
+        let same_path_id = same_path["saveId"].as_str().unwrap().to_owned();
+        write_stream_save(&mut documents, "main", &same_path_id, 0, b"saved to same path").unwrap();
+        let saved_same_path = commit_stream_save_with_media(
+            &mut documents, "main", &same_path_id, 1, 18, &[], &[], None,
+        ).unwrap();
+        assert_eq!(saved_same_path["status"], "saved");
+        assert_eq!(fs::read(&destination).unwrap(), b"saved to same path",
+            "Save As to the current path safely replaces the active document");
+        assert_eq!(fs::read(&source).unwrap(), b"original source");
+    }
+
+    #[test]
+    fn streamed_save_as_rolls_back_partial_media_and_its_new_assets_directory() {
+        const IMAGE_NAME: &str = "mv-12345678-1234-1234-1234-123456789abc.png";
+        const MISSING_IMAGE_NAME: &str = "mv-12345678-1234-1234-1234-123456789abd.png";
+        const IMAGE: &[u8] = b"\x89PNG\r\n\x1a\npayload";
+        let source_directory = tempfile::tempdir().unwrap();
+        let destination_directory = tempfile::tempdir().unwrap();
+        let source = source_directory.path().join("source.md");
+        let destination = destination_directory.path().join("copy.md");
+        fs::write(&source, "source").unwrap();
+        fs::write(&destination, "destination").unwrap();
+        crate::image_assets::write_staged_image(&source, IMAGE_NAME, IMAGE).unwrap();
+
+        let documents = Documents::default();
+        let references = [IMAGE_NAME.to_owned(), MISSING_IMAGE_NAME.to_owned()];
+        let error = copy_stream_save_images(&documents, &source, &destination, &references, &references);
+
+        assert!(error.is_err(), "a missing required image aborts Save As staging");
+        assert!(!destination_directory.path().join("assets").exists(),
+            "rollback removes the newly created assets directory after removing its staged image");
+        assert_eq!(fs::read(&destination).unwrap(), b"destination",
+            "failed media staging leaves the destination Markdown untouched");
+    }
+
+    #[test]
+    fn streamed_save_as_preserves_a_preexisting_sidecar_on_conflict() {
+        const IMAGE_NAME: &str = "mv-12345678-1234-1234-1234-123456789abc.png";
+        const SOURCE_IMAGE: &[u8] = b"\x89PNG\r\n\x1a\nsource image";
+        const EXISTING_IMAGE: &[u8] = b"\x89PNG\r\n\x1a\nexisting image";
+        let source_directory = tempfile::tempdir().unwrap();
+        let destination_directory = tempfile::tempdir().unwrap();
+        let source = source_directory.path().join("source.md");
+        let destination = destination_directory.path().join("copy.md");
+        fs::write(&source, "source").unwrap();
+        fs::write(&destination, "destination").unwrap();
+        crate::image_assets::write_staged_image(&source, IMAGE_NAME, SOURCE_IMAGE).unwrap();
+        crate::image_assets::write_staged_image(&destination, IMAGE_NAME, EXISTING_IMAGE).unwrap();
+
+        let documents = Documents::default();
+        let references = [IMAGE_NAME.to_owned()];
+        let result = copy_stream_save_images(&documents, &source, &destination, &references, &references);
+
+        assert!(result.is_err(), "conflicting existing managed media aborts the staged Save As");
+        assert_eq!(crate::image_assets::read_managed_image(&destination, IMAGE_NAME).unwrap(), EXISTING_IMAGE,
+            "rollback never deletes or replaces a pre-existing sidecar");
+        assert_eq!(fs::read(&destination).unwrap(), b"destination");
+    }
+
+    #[test]
+    fn streamed_save_as_preserves_a_destination_changed_during_transfer() {
+        let source_directory = tempfile::tempdir().unwrap();
+        let destination_directory = tempfile::tempdir().unwrap();
+        let source = source_directory.path().join("source.md");
+        let destination = destination_directory.path().join("copy.md");
+        fs::write(&source, "original source").unwrap();
+        fs::write(&destination, "approved old destination").unwrap();
+
+        let mut document = open_document_record(source.clone()).unwrap();
+        document.encoding_verified = true;
+        let mut documents = Documents::default();
+        let entry = register_document_record(&mut documents, document);
+        let document_id = entry["documentId"].as_str().unwrap().to_owned();
+        let begun = begin_stream_save_as_to_path(
+            &mut documents, "main", &document_id, false, "\n", destination.clone(),
+        ).unwrap();
+        let save_id = begun["saveId"].as_str().unwrap().to_owned();
+        write_stream_save(&mut documents, "main", &save_id, 0, b"our draft").unwrap();
+        fs::write(&destination, "external destination change").unwrap();
+
+        assert!(commit_stream_save_with_media(
+            &mut documents, "main", &save_id, 1, 9, &[], &[], None,
+        ).is_err());
+        assert_eq!(fs::read(&source).unwrap(), b"original source");
+        assert_eq!(fs::read(&destination).unwrap(), b"external destination change");
+        assert_eq!(fs::read_dir(destination_directory.path()).unwrap().count(), 1,
+            "a destination conflict removes the staged Save As file");
     }
 
     #[test]

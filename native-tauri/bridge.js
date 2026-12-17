@@ -149,12 +149,14 @@
     beginSave: ({ documentId, bom, lineEnding }) => invoke('begin_document_save', {
       documentId, bom, lineEnding,
     }),
+    beginSaveAs: ({ documentId, bom, lineEnding, labels }) => invoke('begin_document_save_as', {
+      documentId, bom, lineEnding, labels,
+    }),
     writeSaveChunk: (saveId, sequence, bytes) => invoke('write_document_save_chunk', {
       saveId, sequence, bytesBase64: encodeChunk(bytes),
     }),
-    commitSave: (saveId, { chunkCount, writtenBytes }) => invoke('commit_document_save', {
-      saveId, chunkCount, writtenBytes,
-    }),
+    commitSave: (saveId, { chunkCount, writtenBytes, imageReferences, requiredImageReferences }) =>
+      invoke('commit_document_save', { saveId, chunkCount, writtenBytes, imageReferences, requiredImageReferences }),
     cancelSave: (saveId) => invoke('cancel_document_save', { saveId }),
     setDocumentEncoding: (documentId, encoding) => {
       return invoke('set_document_encoding', {

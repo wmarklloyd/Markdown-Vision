@@ -41,10 +41,33 @@ async function exercise(reason, response = 0) {
 
   const ordinaryCrash = await exercise('crashed', 0);
   assert.equal(ordinaryCrash.closeCalls, 1, 'Any renderer exit closes its native read session');
-  assert.equal(ordinaryCrash.dialogs.length, 0, 'Non-OOM renderer exits do not show the OOM prompt');
-  assert.equal(ordinaryCrash.destroyed, 0, 'Non-OOM behavior remains owned by Electron');
+  assert.equal(ordinaryCrash.dialogs.length, 1, 'A crash offers recovery even when Electron does not classify it as OOM');
+  assert.doesNotMatch(ordinaryCrash.dialogs[0].message, /out of memory/i, 'An unknown crash is not misdiagnosed as OOM');
+  assert.equal(ordinaryCrash.reopened, 1);
+  assert.equal(ordinaryCrash.destroyed, 1);
+  for (const reason of ['abnormal-exit', 'killed', 'launch-failed', 'integrity-failure']) {
+    const exited = await exercise(reason, 1);
+    assert.equal(exited.dialogs.length, 1, `${reason} offers recovery`);
+    assert.equal(exited.destroyed, 1);
+  }
+  const clean = await exercise('clean-exit');
+  assert.equal(clean.dialogs.length, 0, 'An orderly renderer exit does not show a crash prompt');
 
-  process.stdout.write('Electron renderer OOM recovery checks passed.\n');
+  const contents = new EventEmitter();
+  let prompts = 0, closes = 0;
+  attachRendererFailureHandling({ webContents: contents,
+    window: { isDestroyed: () => false, destroy() {} },
+    dialog: { showMessageBox() { prompts++; return Promise.resolve({ response: 1 }); } },
+    closeSession() { closes++; throw new Error('injected close failure'); }, reopenWindow() {},
+  });
+  contents.emit('render-process-gone', {}, { reason: 'crashed' });
+  contents.emit('render-process-gone', {}, { reason: 'oom' });
+  contents.emit('destroyed');
+  await flush();
+  assert.equal(closes, 1, 'Cleanup runs once even when its callback throws synchronously');
+  assert.equal(prompts, 1, 'Repeated exit notifications show one recovery prompt');
+
+  process.stdout.write('Electron renderer failure recovery checks passed.\n');
 })().catch((error) => {
   process.stderr.write(`${error.stack || error}\n`);
   process.exitCode = 1;

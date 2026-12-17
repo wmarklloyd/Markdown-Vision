@@ -7,7 +7,7 @@
     <ImplicitUsings>enable</ImplicitUsings>
     <AssemblyName>Markdown Vision Native</AssemblyName>
     <RootNamespace>MarkdownVision.Native</RootNamespace>
-    <Version>2.8.91</Version>
+    <Version>2.8.92</Version>
     <ApplicationManifest>app.manifest</ApplicationManifest>
   </PropertyGroup>
 
@@ -21,11 +21,16 @@
     <Content Include="..\src\web\vendor\*" Link="web\vendor\%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" />
     <Content Include="..\src\web\fonts\arboryx\*" Link="web\fonts\arboryx\%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" />
     <Content Include="..\src\web\app.js" Link="web\app.js" CopyToOutputDirectory="PreserveNewest" />
+    <Content Include="..\src\web\indexeddb-insert-buffer.js" Link="web\indexeddb-insert-buffer.js" CopyToOutputDirectory="PreserveNewest" />
     <Content Include="..\src\web\code-highlighting.js" Link="web\code-highlighting.js" CopyToOutputDirectory="PreserveNewest" />
     <Content Include="..\src\web\markdown-rendering.js" Link="web\markdown-rendering.js" CopyToOutputDirectory="PreserveNewest" />
     <Content Include="..\src\web\large-markdown-worker.js" Link="web\large-markdown-worker.js" CopyToOutputDirectory="PreserveNewest" />
     <Content Include="..\src\web\markdown-page-stream.js" Link="web\markdown-page-stream.js" CopyToOutputDirectory="PreserveNewest" />
+    <Content Include="..\src\web\markdown-context-index.js" Link="web\markdown-context-index.js" CopyToOutputDirectory="PreserveNewest" />
+    <Content Include="..\src\web\markdown-page-reconstruction.js" Link="web\markdown-page-reconstruction.js" CopyToOutputDirectory="PreserveNewest" />
     <Content Include="..\src\web\open-document-store.js" Link="web\open-document-store.js" CopyToOutputDirectory="PreserveNewest" />
+    <Content Include="..\src\web\streaming-inline-format.js" Link="web\streaming-inline-format.js" CopyToOutputDirectory="PreserveNewest" />
+    <Content Include="..\src\web\remote-document-store.js" Link="web\remote-document-store.js" CopyToOutputDirectory="PreserveNewest" />
     <Content Include="..\src\web\reader-page-virtualizer.js" Link="web\reader-page-virtualizer.js" CopyToOutputDirectory="PreserveNewest" />
     <Content Include="..\src\web\paged-source-editor.js" Link="web\paged-source-editor.js" CopyToOutputDirectory="PreserveNewest" />
     <Content Include="..\src\web\editor-ui.js" Link="web\editor-ui.js" CopyToOutputDirectory="PreserveNewest" />

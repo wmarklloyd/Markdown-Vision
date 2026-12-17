@@ -37,6 +37,8 @@ function localElectronRuntimeFiles(entrypoints) {
 }
 
 const electronRuntimeFiles = localElectronRuntimeFiles(['src/electron/main.cjs', 'src/electron/preload.cjs']);
+const webScripts = Array.from(read('src/web/index.html').matchAll(/<script\b[^>]*\bsrc=["']([^"']+)["']/gi),
+  (match) => `src/web/${match[1]}`).filter((file) => !file.startsWith('src/web/vendor/'));
 for (const [configPath, packagedFiles] of [
   ['package.json', electron.build.files],
   ['tools/electron-builder.json', electronBuilderConfig.files],
@@ -44,6 +46,10 @@ for (const [configPath, packagedFiles] of [
   const included = new Set(packagedFiles.map((file) => file.replaceAll('\\', '/')));
   for (const runtimeFile of electronRuntimeFiles) {
     assert.ok(included.has(runtimeFile), `${configPath} does not package Electron runtime dependency ${runtimeFile}`);
+  }
+  for (const script of webScripts) {
+    assert.ok(fs.existsSync(path.join(root, script)), `Web entrypoint script is missing: ${script}`);
+    assert.ok(included.has(script), `${configPath} does not package web entrypoint script ${script}`);
   }
 }
 

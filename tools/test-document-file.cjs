@@ -32,6 +32,19 @@ async function run() {
       await sessions.close(1);
     }
 
+    const smallerReadSessions = createDocumentSessions({ readBytes: 128 * 1024 });
+    try {
+      const smallerRead = await smallerReadSessions.open(3, unicodePath);
+      assert.equal(smallerRead.chunkBytes, 128 * 1024, 'the QA-configured session advertises its bounded read size');
+      const smallerPrefix = await smallerReadSessions.read(3, smallerRead.id, 0);
+      assert.equal(smallerPrefix.length, 128 * 1024);
+      const smallerFile = await openDocumentFile(unicodePath, 128 * 1024);
+      try { await assert.rejects(smallerFile.read(0, 128 * 1024 + 1), RangeError); }
+      finally { await smallerFile.close(); }
+    } finally {
+      await smallerReadSessions.close(3);
+    }
+
     const position = 1024 ** 3;
     const writer = await fs.open(largePath, 'w');
     try {

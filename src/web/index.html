@@ -170,6 +170,7 @@
           <div class="editor-save-actions" id="editorSaveActions" hidden>
             <button type="button" id="editorSave" title="Save (Ctrl+S)" disabled>Save</button>
             <button type="button" id="editorSaveAs" title="Save As (Ctrl+Shift+S)">Save As…</button>
+            <button type="button" id="editorCancelSave" hidden>Cancel</button>
           </div>
         </div>
         <p class="editor-save-error" id="editorSaveError" role="alert" hidden></p>
@@ -255,6 +256,12 @@
     <script src="code-highlighting.js"></script>
     <script src="markdown-rendering.js"></script>
     <script src="open-document-store.js"></script>
+    <script src="streaming-inline-format.js"></script>
+    <script src="indexeddb-insert-buffer.js"></script>
+    <script src="remote-document-store.js"></script>
+    <script src="markdown-context-index.js"></script>
+    <script src="markdown-page-stream.js"></script>
+    <script src="markdown-page-reconstruction.js"></script>
     <script src="reader-page-virtualizer.js"></script>
     <script src="app.js"></script>
     <script src="paged-source-editor.js"></script>

@@ -1,13 +1,14 @@
 {
   "name": "markdown-vision",
-  "version": "2.8.91",
+  "version": "2.8.92",
   "description": "Markdown Vision",
   "main": "src/electron/main.cjs",
   "author": "Markdown Vision",
   "license": "GPL-3.0-only",
   "scripts": {
-    "predist": "node tools/export-localization.cjs --check-generated && node tools/check-cross-platform-metadata.cjs",
-    "preinstaller": "node tools/export-localization.cjs --check-generated && node tools/check-cross-platform-metadata.cjs",
+    "check:semantic-core": "node tools/qa/test-markdown-page-worker.cjs && node tools/qa/test-markdown-page-reconstruction.cjs && node tools/qa/check-markdown-semantic-oracle.cjs",
+    "predist": "node tools/export-localization.cjs --check-generated && node tools/check-cross-platform-metadata.cjs && npm run check:semantic-core",
+    "preinstaller": "node tools/export-localization.cjs --check-generated && node tools/check-cross-platform-metadata.cjs && npm run check:semantic-core",
     "start": "electron .",
     "dist": "electron-builder --win",
     "installer": "electron-builder --win nsis",
@@ -16,7 +17,7 @@
     "dist-native-self-contained": "powershell -ExecutionPolicy Bypass -File native-windows\\build-self-contained.ps1"
   },
   "devDependencies": {
-    "electron": "latest",
+    "electron": "42.4.1",
     "electron-builder": "latest"
   },
   "build": {
@@ -33,7 +34,12 @@
       "src/web/app.js",
       "src/web/large-markdown-worker.js",
       "src/web/markdown-page-stream.js",
+      "src/web/markdown-page-reconstruction.js",
+      "src/web/markdown-context-index.js",
       "src/web/open-document-store.js",
+      "src/web/streaming-inline-format.js",
+      "src/web/indexeddb-insert-buffer.js",
+      "src/web/remote-document-store.js",
       "src/web/reader-page-virtualizer.js",
       "src/web/paged-source-editor.js",
       "src/web/code-highlighting.js",
@@ -41,7 +47,15 @@
       "src/web/editor-ui.js",
       "src/electron/main.cjs",
       "src/electron/document-file.cjs",
+      "src/electron/document-owner.cjs",
+      "src/electron/document-owner-client.cjs",
+      "src/electron/durable-session-registry.cjs",
+      "src/electron/durable-document-session.cjs",
+      "src/electron/document-insert-buffer.cjs",
+      "src/electron/document-edit-journal.cjs",
+      "src/electron/document-recovery-copy.cjs",
       "src/electron/renderer-failure.cjs",
+      "src/electron/isolated-print.cjs",
       "src/electron/preload.cjs"
     ],
     "fileAssociations": [

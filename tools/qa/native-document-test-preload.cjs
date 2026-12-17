@@ -16,6 +16,7 @@ const metrics = {
 };
 
 contextBridge.exposeInMainWorld('markdownVisionNativeCheck', {
+  largeDocumentQaHarness: true,
   recordProgress: (value, phase) => {
     metrics.progressValues.push(value);
     const elapsedMs = Date.now() - startedAt;

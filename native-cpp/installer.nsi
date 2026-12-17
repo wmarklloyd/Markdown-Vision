@@ -16,7 +16,7 @@ Unicode True
 !macroend
 
 !define APP_NAME "Markdown Vision"
-!define APP_VERSION "2.8.91"
+!define APP_VERSION "2.8.92"
 !define APP_ID "8d1dd6d6-9e38-5fc2-8139-94aece1f4a40"
 !ifndef SOURCE_DIR
 !ifdef ARM64
@@ -247,6 +247,7 @@ Section "Markdown Vision" SEC_APP
   File "${SOURCE_DIR}\web\code-highlighting.js"
   File "${SOURCE_DIR}\web\markdown-rendering.js"
   File "${SOURCE_DIR}\web\large-markdown-worker.js"
+  File "${SOURCE_DIR}\web\markdown-context-index.js"
   File "${SOURCE_DIR}\web\editor-ui.js"
   File /r "${SOURCE_DIR}\web\vendor"
   File /r "${SOURCE_DIR}\web\fonts"

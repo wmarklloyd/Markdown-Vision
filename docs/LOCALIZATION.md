@@ -244,6 +244,7 @@ Each JSON array contains the language name, the language label, the restart noti
 | `visual_editor_5665dd` | Visual editor | `src/web/index.html:157`, `src/web/index.html:158` | The rich text editor pane, where editing is visual. |
 | `visual_editing_restriction_d42cea` | Visual editing restriction | `src/web/index.html:159` | Heading for guidance about content the visual editor cannot safely modify; users can switch to Markdown editing. |
 | `large_selection_source_window` | This selection is too large to edit in the current bounded source window. Reduce the selection and try again. | `src/web/editor-ui.js:6120` | Notice shown when a selection crosses the maximum source window size; ask the user to select less text and retry. |
+| `large_selection_replace_notice` | The selection extends beyond the visible source. Typing replaces the entire selection. | `src/web/editor-ui.js` | Explain that typing replaces the complete selection, including its portions outside the visible source window. |
 | `edit_in_markdown_165fd4` | Edit in Markdown | `src/web/editor-ui.js:1162`, `src/web/editor-ui.js:739`, `src/web/index.html:162` | Action that opens the current item’s Markdown source for editing when the visual editor cannot safely represent its structure. |
 | `dismiss_48845b` | Dismiss | `src/web/index.html:163` | Hide the visual editing restriction notice. |
 | `count_word_1f505c` | {count} word | `src/web/editor-ui.js:312`, `src/web/index.html:169` | Singular reference for the editor status bar. The count describes the open document. |
@@ -521,14 +522,21 @@ Each JSON array contains the language name, the language label, the restart noti
 | `large_document_loading` | Loading document… | `src/web/app.js:1691` | Status shown above a large Markdown document while it is being parsed and rendered. |
 | `large_document_partial` | Loading stopped. This preview is incomplete. | `src/web/app.js` | Status shown when the user cancels loading after a partial preview is available. |
 | `search_could_not_be_completed` | Search could not be completed. | `src/web/app.js` | Status shown when an editor search fails or is unavailable for a very large document. |
+| `reader_memory_source_fallback` | Memory is limited. This section is shown as Markdown source. | `src/web/app.js` | Accessible notice when memory pressure requires a bounded, raw-Markdown Reader page fallback. |
+| `isolated_print_renderer_out_of_memory` | The isolated Print renderer ran out of memory. | `src/web/app.js:3888` | Status shown when Chromium reports that the isolated Print renderer ran out of memory. |
+| `isolated_print_renderer_stopped_unexpectedly` | The isolated Print renderer stopped unexpectedly. Your document remains open. | `src/web/app.js` | Status shown when the isolated Print renderer stops unexpectedly; the source document remains open. |
 | `renderer_stopped_unexpectedly_7ea192` | Markdown Vision restarted after the document view stopped unexpectedly. The original file remains on disk; unsaved edits could not be recovered. | `src/web/app.js` | Recovery notice after a native renderer process exits. Clarify that the disk file remains and unsaved renderer state was lost. |
 
+| `markdown_source_context_uncertain` | Formatting is disabled because Markdown structure is uncertain in this source range. | `src/web/editor-ui.js`, `src/web/app.js` | Accessible explanation when source formatting is disabled because parser context is unknown or stale. |
 ## Locale ar
 
 Arabic
 
 | Key | Translation |
 | --- | --- |
+| `isolated_print_renderer_out_of_memory` | نفدت ذاكرة العارض المعزول للطباعة. |
+| `isolated_print_renderer_stopped_unexpectedly` | توقّف عارض الطباعة المعزول على نحو غير متوقع. لا يزال المستند مفتوحًا. |
+| `reader_memory_source_fallback` | الذاكرة محدودة. يُعرض هذا القسم كمصدر Markdown. |
 | `large_document_partial` | توقف التحميل. هذه المعاينة غير مكتملة. |
 | `search_could_not_be_completed` | تعذر إكمال البحث. |
 | `json_go_to_issue` | انتقل إلى موضع المشكلة في JSON |
@@ -613,6 +621,8 @@ Arabic
 | `visual_editor_5665dd` | المحرر المرئي |
 | `visual_editing_restriction_d42cea` | تقييد التحرير المرئي |
 | `large_selection_source_window` | هذا التحديد كبير جدًا لتحريره في نافذة المصدر المحدودة الحالية. قلّص التحديد وحاول مرة أخرى. |
+| `large_selection_replace_notice` | يمتد التحديد خارج المصدر المرئي. تحل الكتابة محل التحديد بالكامل. |
+| `markdown_source_context_uncertain` | تم تعطيل التنسيق لأن بنية Markdown غير مؤكدة في هذا النطاق من المصدر. |
 | `edit_in_markdown_165fd4` | تحرير في Markdown |
 | `dismiss_48845b` | إغلاق الإشعار |
 | `count_word_1f505c` | عدد الكلمات: {count} |
@@ -896,6 +906,9 @@ Chinese (Simplified)
 
 | Key | Translation |
 | --- | --- |
+| `isolated_print_renderer_out_of_memory` | 隔离打印渲染进程的内存已耗尽。 |
+| `isolated_print_renderer_stopped_unexpectedly` | 隔离打印渲染器意外停止。文档仍处于打开状态。 |
+| `reader_memory_source_fallback` | 内存有限。此部分将以 Markdown 源码显示。 |
 | `large_document_partial` | 加载已停止。此预览不完整。 |
 | `search_could_not_be_completed` | 无法完成搜索。 |
 | `json_go_to_issue` | 转到 JSON 问题 |
@@ -980,6 +993,8 @@ Chinese (Simplified)
 | `visual_editor_5665dd` | 可视化编辑器 |
 | `visual_editing_restriction_d42cea` | 可视化编辑限制 |
 | `large_selection_source_window` | 此选区过大，无法在当前受限的源代码窗口中编辑。请缩小选区后重试。 |
+| `large_selection_replace_notice` | 选区超出可见源代码范围。输入会替换整个选区。 |
+| `markdown_source_context_uncertain` | 此源范围的 Markdown 结构尚不确定，格式设置已禁用。 |
 | `edit_in_markdown_165fd4` | 编辑于Markdown |
 | `dismiss_48845b` | 关闭提示 |
 | `count_word_1f505c` | {count}字 |
@@ -1263,6 +1278,9 @@ Chinese (Traditional)
 
 | Key | Translation |
 | --- | --- |
+| `isolated_print_renderer_out_of_memory` | 隔離列印算繪程序的記憶體已耗盡。 |
+| `isolated_print_renderer_stopped_unexpectedly` | 隔離列印算繪程序意外停止。文件仍保持開啟。 |
+| `reader_memory_source_fallback` | 記憶體有限。此區段將以 Markdown 原始碼顯示。 |
 | `large_document_partial` | 載入已停止。此預覽尚未完成。 |
 | `search_could_not_be_completed` | 無法完成搜尋。 |
 | `json_go_to_issue` | 移至 JSON 問題 |
@@ -1347,6 +1365,8 @@ Chinese (Traditional)
 | `visual_editor_5665dd` | 視覺化編輯器 |
 | `visual_editing_restriction_d42cea` | 視覺化編輯限制 |
 | `large_selection_source_window` | 此選取範圍過大，無法在目前受限的原始碼視窗中編輯。請縮小選取範圍後再試一次。 |
+| `large_selection_replace_notice` | 選取範圍超出可見原始碼。輸入會取代整個選取範圍。 |
+| `markdown_source_context_uncertain` | 此來源範圍的 Markdown 結構尚不確定，格式設定已停用。 |
 | `edit_in_markdown_165fd4` | 在 Markdown 中編輯 |
 | `dismiss_48845b` | 關閉通知 |
 | `count_word_1f505c` | {count}字 |
@@ -1630,6 +1650,9 @@ Czech
 
 | Key | Translation |
 | --- | --- |
+| `isolated_print_renderer_out_of_memory` | V samostatném vykreslovacím procesu tisku došla paměť. |
+| `isolated_print_renderer_stopped_unexpectedly` | Samostatný vykreslovač tisku se neočekávaně zastavil. Dokument zůstává otevřený. |
+| `reader_memory_source_fallback` | Paměť je omezená. Tato část se zobrazuje jako zdroj Markdownu. |
 | `large_document_partial` | Načítání se zastavilo. Tento náhled není úplný. |
 | `search_could_not_be_completed` | Hledání se nepodařilo dokončit. |
 | `json_go_to_issue` | Přejít na problém v JSON |
@@ -1714,6 +1737,8 @@ Czech
 | `visual_editor_5665dd` | Vizuální editor |
 | `visual_editing_restriction_d42cea` | Omezení vizuální úpravy |
 | `large_selection_source_window` | Tento výběr je příliš velký na úpravu v aktuálním omezeném okně zdroje. Zmenšete výběr a zkuste to znovu. |
+| `large_selection_replace_notice` | Výběr přesahuje viditelný zdrojový text. Psaní nahradí celý výběr. |
+| `markdown_source_context_uncertain` | Formátování je vypnuto, protože struktura Markdownu v tomto rozsahu zdroje není jistá. |
 | `edit_in_markdown_165fd4` | Upravit v Markdown |
 | `dismiss_48845b` | Zavřít oznámení |
 | `count_word_1f505c` | Slovo {count} |
@@ -1997,6 +2022,9 @@ Dutch
 
 | Key | Translation |
 | --- | --- |
+| `isolated_print_renderer_out_of_memory` | Het geheugen van het geïsoleerde Print-rendererproces is op. |
+| `isolated_print_renderer_stopped_unexpectedly` | De geïsoleerde Print-renderer is onverwacht gestopt. Je document blijft open. |
+| `reader_memory_source_fallback` | Er is weinig geheugen beschikbaar. Deze sectie wordt als Markdown-bron weergegeven. |
 | `large_document_partial` | Het laden is gestopt. Dit voorbeeld is onvolledig. |
 | `search_could_not_be_completed` | Zoeken kon niet worden voltooid. |
 | `json_go_to_issue` | Naar JSON-probleem |
@@ -2081,6 +2109,8 @@ Dutch
 | `visual_editor_5665dd` | Visuele editor |
 | `visual_editing_restriction_d42cea` | Beperking voor visuele bewerking |
 | `large_selection_source_window` | Deze selectie is te groot om in het huidige beperkte bronvenster te bewerken. Verklein de selectie en probeer het opnieuw. |
+| `large_selection_replace_notice` | De selectie loopt buiten de zichtbare brontekst. Typen vervangt de hele selectie. |
+| `markdown_source_context_uncertain` | Opmaak is uitgeschakeld omdat de Markdown-structuur voor dit bronbereik onzeker is. |
 | `edit_in_markdown_165fd4` | Bewerken in Markdown |
 | `dismiss_48845b` | Melding sluiten |
 | `count_word_1f505c` | {count}-woord |
@@ -2364,6 +2394,9 @@ French
 
 | Key | Translation |
 | --- | --- |
+| `isolated_print_renderer_out_of_memory` | Le processus de rendu d’impression isolé a manqué de mémoire. |
+| `isolated_print_renderer_stopped_unexpectedly` | Le moteur de rendu d’impression isolé s’est arrêté de façon inattendue. Votre document reste ouvert. |
+| `reader_memory_source_fallback` | La mémoire est limitée. Cette section s’affiche en source Markdown. |
 | `large_document_partial` | Le chargement est arrêté. Cet aperçu est incomplet. |
 | `search_could_not_be_completed` | La recherche n'a pas pu aboutir. |
 | `json_go_to_issue` | Aller au problème JSON |
@@ -2448,6 +2481,8 @@ French
 | `visual_editor_5665dd` | Éditeur visuel |
 | `visual_editing_restriction_d42cea` | Restriction d’édition visuelle |
 | `large_selection_source_window` | Cette sélection est trop grande pour être modifiée dans la fenêtre source limitée actuelle. Réduisez la sélection et réessayez. |
+| `large_selection_replace_notice` | La sélection dépasse le texte source visible. La saisie remplace toute la sélection. |
+| `markdown_source_context_uncertain` | La mise en forme est désactivée, car la structure Markdown de cette plage source est incertaine. |
 | `edit_in_markdown_165fd4` | Modifier dans Markdown |
 | `dismiss_48845b` | Fermer la notification |
 | `count_word_1f505c` | {count} mot |
@@ -2731,6 +2766,9 @@ German
 
 | Key | Translation |
 | --- | --- |
+| `isolated_print_renderer_out_of_memory` | Dem isolierten Druck-Renderer ist der Arbeitsspeicher ausgegangen. |
+| `isolated_print_renderer_stopped_unexpectedly` | Der isolierte Druck-Renderer wurde unerwartet beendet. Ihr Dokument bleibt geöffnet. |
+| `reader_memory_source_fallback` | Der Arbeitsspeicher ist knapp. Dieser Abschnitt wird als Markdown-Quelltext angezeigt. |
 | `large_document_partial` | Das Laden wurde angehalten. Diese Vorschau ist unvollständig. |
 | `search_could_not_be_completed` | Die Suche konnte nicht abgeschlossen werden. |
 | `json_go_to_issue` | Zum JSON-Problem springen |
@@ -2815,6 +2853,8 @@ German
 | `visual_editor_5665dd` | Visueller Editor |
 | `visual_editing_restriction_d42cea` | Einschränkung der visuellen Bearbeitung |
 | `large_selection_source_window` | Diese Auswahl ist zu groß, um sie im aktuellen begrenzten Quellfenster zu bearbeiten. Verkleinern Sie die Auswahl und versuchen Sie es erneut. |
+| `large_selection_replace_notice` | Die Auswahl reicht über den sichtbaren Quelltext hinaus. Die Eingabe ersetzt die gesamte Auswahl. |
+| `markdown_source_context_uncertain` | Die Formatierung ist deaktiviert, weil die Markdown-Struktur für diesen Quellbereich ungewiss ist. |
 | `edit_in_markdown_165fd4` | Bearbeiten in Markdown |
 | `dismiss_48845b` | Hinweis schließen |
 | `count_word_1f505c` | {count} Wort |
@@ -3098,6 +3138,9 @@ Hindi
 
 | Key | Translation |
 | --- | --- |
+| `isolated_print_renderer_out_of_memory` | अलग प्रिंट रेंडरर की मेमोरी समाप्त हो गई। |
+| `isolated_print_renderer_stopped_unexpectedly` | अलग प्रिंट रेंडरर अप्रत्याशित रूप से बंद हो गया। आपका दस्तावेज़ खुला है। |
+| `reader_memory_source_fallback` | मेमोरी सीमित है। यह अनुभाग Markdown स्रोत के रूप में दिखाया गया है। |
 | `large_document_partial` | लोडिंग रुक गई है। यह पूर्वावलोकन अधूरा है। |
 | `search_could_not_be_completed` | खोज पूरी नहीं की जा सकी। |
 | `json_go_to_issue` | JSON समस्या पर जाएँ |
@@ -3182,6 +3225,8 @@ Hindi
 | `visual_editor_5665dd` | विज़ुअल संपादक |
 | `visual_editing_restriction_d42cea` | दृश्य संपादन प्रतिबंध |
 | `large_selection_source_window` | मौजूदा सीमित स्रोत विंडो में संपादित करने के लिए यह चयन बहुत बड़ा है। चयन छोटा करें और फिर कोशिश करें। |
+| `large_selection_replace_notice` | चयन दिखाई देने वाले स्रोत से आगे तक है। टाइप करने पर पूरा चयन बदल जाएगा। |
+| `markdown_source_context_uncertain` | फ़ॉर्मैटिंग बंद है क्योंकि इस स्रोत सीमा की Markdown संरचना अनिश्चित है। |
 | `edit_in_markdown_165fd4` | Markdown में संपादित करें |
 | `dismiss_48845b` | सूचना बंद करें |
 | `count_word_1f505c` | {count} शब्द |
@@ -3465,6 +3510,9 @@ Indonesian
 
 | Key | Translation |
 | --- | --- |
+| `isolated_print_renderer_out_of_memory` | Memori perender Cetak terisolasi telah habis. |
+| `isolated_print_renderer_stopped_unexpectedly` | Perender Print terisolasi berhenti secara tak terduga. Dokumen Anda tetap terbuka. |
+| `reader_memory_source_fallback` | Memori terbatas. Bagian ini ditampilkan sebagai sumber Markdown. |
 | `large_document_partial` | Pemuatan dihentikan. Pratinjau ini belum lengkap. |
 | `search_could_not_be_completed` | Pencarian tidak dapat diselesaikan. |
 | `json_go_to_issue` | Buka lokasi masalah JSON |
@@ -3549,6 +3597,8 @@ Indonesian
 | `visual_editor_5665dd` | Editor visual |
 | `visual_editing_restriction_d42cea` | Pembatasan pengeditan visual |
 | `large_selection_source_window` | Pilihan ini terlalu besar untuk diedit di jendela sumber terbatas saat ini. Perkecil pilihan dan coba lagi. |
+| `large_selection_replace_notice` | Pilihan melampaui sumber yang terlihat. Mengetik akan mengganti seluruh pilihan. |
+| `markdown_source_context_uncertain` | Pemformatan dinonaktifkan karena struktur Markdown untuk rentang sumber ini tidak pasti. |
 | `edit_in_markdown_165fd4` | Sunting di Markdown |
 | `dismiss_48845b` | Tutup pemberitahuan |
 | `count_word_1f505c` | kata {count} |
@@ -3832,6 +3882,9 @@ Italian
 
 | Key | Translation |
 | --- | --- |
+| `isolated_print_renderer_out_of_memory` | La memoria del processo di rendering di stampa isolato è esaurita. |
+| `isolated_print_renderer_stopped_unexpectedly` | Il renderer di stampa isolato si è arrestato in modo imprevisto. Il documento resta aperto. |
+| `reader_memory_source_fallback` | La memoria è limitata. Questa sezione viene mostrata come sorgente Markdown. |
 | `large_document_partial` | Caricamento interrotto. Questa anteprima è incompleta. |
 | `search_could_not_be_completed` | Impossibile completare la ricerca. |
 | `json_go_to_issue` | Vai al problema JSON |
@@ -3916,6 +3969,8 @@ Italian
 | `visual_editor_5665dd` | Editor visuale |
 | `visual_editing_restriction_d42cea` | Restrizione alla modifica visiva |
 | `large_selection_source_window` | Questa selezione è troppo grande per essere modificata nella finestra sorgente limitata attuale. Riduci la selezione e riprova. |
+| `large_selection_replace_notice` | La selezione si estende oltre il testo sorgente visibile. La digitazione sostituisce l’intera selezione. |
+| `markdown_source_context_uncertain` | La formattazione è disattivata perché la struttura Markdown per questo intervallo sorgente è incerta. |
 | `edit_in_markdown_165fd4` | Modifica in Markdown |
 | `dismiss_48845b` | Chiudi avviso |
 | `count_word_1f505c` | Parola {count} |
@@ -4199,6 +4254,9 @@ Japanese
 
 | Key | Translation |
 | --- | --- |
+| `isolated_print_renderer_out_of_memory` | 分離された印刷レンダラーのメモリが不足しました。 |
+| `isolated_print_renderer_stopped_unexpectedly` | 分離された印刷レンダラーが予期せず停止しました。ドキュメントは開いたままです。 |
+| `reader_memory_source_fallback` | メモリが不足しています。このセクションは Markdown ソースとして表示されます。 |
 | `large_document_partial` | 読み込みを停止しました。このプレビューは未完了です。 |
 | `search_could_not_be_completed` | 検索を完了できませんでした。 |
 | `json_go_to_issue` | JSON の問題箇所へ移動 |
@@ -4283,6 +4341,8 @@ Japanese
 | `visual_editor_5665dd` | ビジュアルエディター |
 | `visual_editing_restriction_d42cea` | ビジュアル編集の制限 |
 | `large_selection_source_window` | この選択範囲は現在の制限付きソースウィンドウで編集するには大きすぎます。選択範囲を縮小して、もう一度お試しください。 |
+| `large_selection_replace_notice` | 選択範囲は表示中のソースの外まで続いています。入力すると選択範囲全体が置き換わります。 |
+| `markdown_source_context_uncertain` | このソース範囲の Markdown 構造が不確かなため、書式設定は無効です。 |
 | `edit_in_markdown_165fd4` | Markdownで編集 |
 | `dismiss_48845b` | 通知を閉じる |
 | `count_word_1f505c` | {count}語 |
@@ -4566,6 +4626,9 @@ Korean
 
 | Key | Translation |
 | --- | --- |
+| `isolated_print_renderer_out_of_memory` | 격리된 인쇄 렌더러의 메모리가 부족합니다. |
+| `isolated_print_renderer_stopped_unexpectedly` | 격리된 인쇄 렌더러가 예기치 않게 중지되었습니다. 문서는 계속 열려 있습니다. |
+| `reader_memory_source_fallback` | 메모리가 부족합니다. 이 섹션은 Markdown 원본으로 표시됩니다. |
 | `large_document_partial` | 로드를 중지했습니다. 이 미리보기는 불완전합니다. |
 | `search_could_not_be_completed` | 검색을 완료하지 못했습니다. |
 | `json_go_to_issue` | JSON 문제 위치로 이동 |
@@ -4650,6 +4713,8 @@ Korean
 | `visual_editor_5665dd` | 시각 편집기 |
 | `visual_editing_restriction_d42cea` | 시각적 편집 제한 |
 | `large_selection_source_window` | 이 선택 영역은 현재 제한된 소스 창에서 편집하기에 너무 큽니다. 선택 영역을 줄이고 다시 시도하세요. |
+| `large_selection_replace_notice` | 선택 영역이 보이는 원본 범위를 벗어납니다. 입력하면 전체 선택 영역이 바뀝니다. |
+| `markdown_source_context_uncertain` | 이 소스 범위의 Markdown 구조가 불확실하여 서식이 비활성화되었습니다. |
 | `edit_in_markdown_165fd4` | Markdown에서 편집 |
 | `dismiss_48845b` | 알림 닫기 |
 | `count_word_1f505c` | {count} 워드 |
@@ -4933,6 +4998,9 @@ Polish
 
 | Key | Translation |
 | --- | --- |
+| `isolated_print_renderer_out_of_memory` | W odizolowanym procesie renderowania wydruku zabrakło pamięci. |
+| `isolated_print_renderer_stopped_unexpectedly` | Odizolowany renderer drukowania nieoczekiwanie się zatrzymał. Dokument pozostaje otwarty. |
+| `reader_memory_source_fallback` | Pamięć jest ograniczona. Ta sekcja jest wyświetlana jako źródło Markdown. |
 | `large_document_partial` | Wczytywanie zostało zatrzymane. Ten podgląd jest niekompletny. |
 | `search_could_not_be_completed` | Nie udało się ukończyć wyszukiwania. |
 | `json_go_to_issue` | Przejdź do problemu w JSON |
@@ -5017,6 +5085,8 @@ Polish
 | `visual_editor_5665dd` | Edytor wizualny |
 | `visual_editing_restriction_d42cea` | Ograniczenia edycji wizualnej |
 | `large_selection_source_window` | To zaznaczenie jest zbyt duże, aby edytować je w bieżącym ograniczonym oknie źródła. Zmniejsz zaznaczenie i spróbuj ponownie. |
+| `large_selection_replace_notice` | Zaznaczenie wykracza poza widoczny tekst źródłowy. Pisanie zastąpi całe zaznaczenie. |
+| `markdown_source_context_uncertain` | Formatowanie jest wyłączone, ponieważ struktura Markdown w tym zakresie źródła jest niepewna. |
 | `edit_in_markdown_165fd4` | Edytuj w Markdown |
 | `dismiss_48845b` | Zamknij powiadomienie |
 | `count_word_1f505c` | Słowo {count} |
@@ -5300,6 +5370,9 @@ Portuguese (Brazil)
 
 | Key | Translation |
 | --- | --- |
+| `isolated_print_renderer_out_of_memory` | A memória do renderizador de impressão isolado acabou. |
+| `isolated_print_renderer_stopped_unexpectedly` | O renderizador de impressão isolado parou inesperadamente. Seu documento continua aberto. |
+| `reader_memory_source_fallback` | A memória está limitada. Esta seção é exibida como código-fonte Markdown. |
 | `large_document_partial` | O carregamento foi interrompido. Esta prévia está incompleta. |
 | `search_could_not_be_completed` | Não foi possível concluir a pesquisa. |
 | `json_go_to_issue` | Ir para o problema no JSON |
@@ -5384,6 +5457,8 @@ Portuguese (Brazil)
 | `visual_editor_5665dd` | Editor visual |
 | `visual_editing_restriction_d42cea` | Restrição de edição visual |
 | `large_selection_source_window` | Esta seleção é grande demais para ser editada na janela de origem limitada atual. Reduza a seleção e tente novamente. |
+| `large_selection_replace_notice` | A seleção vai além do código-fonte visível. A digitação substitui toda a seleção. |
+| `markdown_source_context_uncertain` | A formatação está desativada porque a estrutura Markdown deste intervalo de origem é incerta. |
 | `edit_in_markdown_165fd4` | Editar em Markdown |
 | `dismiss_48845b` | Fechar aviso |
 | `count_word_1f505c` | Palavra {count} |
@@ -5667,6 +5742,9 @@ Russian
 
 | Key | Translation |
 | --- | --- |
+| `isolated_print_renderer_out_of_memory` | В изолированном процессе подготовки печати закончилась память. |
+| `isolated_print_renderer_stopped_unexpectedly` | Изолированный процесс подготовки печати неожиданно остановился. Документ остаётся открытым. |
+| `reader_memory_source_fallback` | Память ограничена. Этот раздел отображается как исходный текст Markdown. |
 | `large_document_partial` | Загрузка остановлена. Этот предварительный просмотр неполный. |
 | `search_could_not_be_completed` | Не удалось завершить поиск. |
 | `json_go_to_issue` | Перейти к проблеме в JSON |
@@ -5751,6 +5829,8 @@ Russian
 | `visual_editor_5665dd` | Визуальный редактор |
 | `visual_editing_restriction_d42cea` | Ограничение визуального редактирования |
 | `large_selection_source_window` | Это выделение слишком велико для редактирования в текущем ограниченном окне исходного кода. Уменьшите выделение и попробуйте снова. |
+| `large_selection_replace_notice` | Выделение выходит за пределы видимого исходного текста. Ввод заменит всё выделение. |
+| `markdown_source_context_uncertain` | Форматирование отключено, поскольку структура Markdown для этого диапазона исходного текста не определена. |
 | `edit_in_markdown_165fd4` | Редактировать в Markdown |
 | `dismiss_48845b` | Закрыть уведомление |
 | `count_word_1f505c` | слово {count} |
@@ -6034,6 +6114,9 @@ Spanish
 
 | Key | Translation |
 | --- | --- |
+| `isolated_print_renderer_out_of_memory` | El proceso aislado de impresión se quedó sin memoria. |
+| `isolated_print_renderer_stopped_unexpectedly` | El renderizador de impresión aislado se detuvo inesperadamente. El documento sigue abierto. |
+| `reader_memory_source_fallback` | La memoria es limitada. Esta sección se muestra como código fuente Markdown. |
 | `large_document_partial` | La carga se detuvo. Esta vista previa está incompleta. |
 | `search_could_not_be_completed` | No se pudo completar la búsqueda. |
 | `json_go_to_issue` | Ir al problema de JSON |
@@ -6118,6 +6201,8 @@ Spanish
 | `visual_editor_5665dd` | Editor visual |
 | `visual_editing_restriction_d42cea` | Restricción de edición visual |
 | `large_selection_source_window` | Esta selección es demasiado grande para editarla en la ventana de código fuente limitada actual. Reduzca la selección e inténtelo de nuevo. |
+| `large_selection_replace_notice` | La selección se extiende fuera del texto fuente visible. Al escribir se reemplaza toda la selección. |
+| `markdown_source_context_uncertain` | El formato está desactivado porque la estructura Markdown de este intervalo de origen es incierta. |
 | `edit_in_markdown_165fd4` | Editar en Markdown |
 | `dismiss_48845b` | Cerrar aviso |
 | `count_word_1f505c` | {count} palabra |
@@ -6401,6 +6486,9 @@ Swedish
 
 | Key | Translation |
 | --- | --- |
+| `isolated_print_renderer_out_of_memory` | Den isolerade utskriftsrenderaren fick slut på minne. |
+| `isolated_print_renderer_stopped_unexpectedly` | Den isolerade utskriftsrenderaren stoppades oväntat. Dokumentet är fortfarande öppet. |
+| `reader_memory_source_fallback` | Minnet är begränsat. Det här avsnittet visas som Markdown-källa. |
 | `large_document_partial` | Inläsningen har stoppats. Förhandsvisningen är ofullständig. |
 | `search_could_not_be_completed` | Sökningen kunde inte slutföras. |
 | `json_go_to_issue` | Gå till JSON-problemet |
@@ -6485,6 +6573,8 @@ Swedish
 | `visual_editor_5665dd` | Visuell redigerare |
 | `visual_editing_restriction_d42cea` | Visuell redigeringsbegränsning |
 | `large_selection_source_window` | Markeringen är för stor för att redigeras i det aktuella begränsade källfönstret. Minska markeringen och försök igen. |
+| `large_selection_replace_notice` | Markeringen sträcker sig utanför den synliga källtexten. Det du skriver ersätter hela markeringen. |
+| `markdown_source_context_uncertain` | Formatering är inaktiverad eftersom Markdown-strukturen för det här källområdet är osäker. |
 | `edit_in_markdown_165fd4` | Redigera i Markdown |
 | `dismiss_48845b` | Stäng meddelandet |
 | `count_word_1f505c` | {count} ord |
@@ -6768,6 +6858,9 @@ Thai
 
 | Key | Translation |
 | --- | --- |
+| `isolated_print_renderer_out_of_memory` | หน่วยความจำของตัวแสดงผลการพิมพ์แบบแยกหมดแล้ว |
+| `isolated_print_renderer_stopped_unexpectedly` | ตัวแสดงผลการพิมพ์แบบแยกหยุดทำงานโดยไม่คาดคิด เอกสารของคุณยังคงเปิดอยู่ |
+| `reader_memory_source_fallback` | หน่วยความจำมีจำกัด ส่วนนี้จะแสดงเป็นซอร์ส Markdown |
 | `large_document_partial` | หยุดโหลดแล้ว ตัวอย่างนี้ยังไม่สมบูรณ์ |
 | `search_could_not_be_completed` | ไม่สามารถค้นหาให้เสร็จสิ้นได้ |
 | `json_go_to_issue` | ไปยังจุดที่มีปัญหาใน JSON |
@@ -6852,6 +6945,8 @@ Thai
 | `visual_editor_5665dd` | ตัวแก้ไขแบบภาพ |
 | `visual_editing_restriction_d42cea` | ข้อจำกัดในการแก้ไขภาพ |
 | `large_selection_source_window` | ส่วนที่เลือกมีขนาดใหญ่เกินกว่าจะแก้ไขในหน้าต่างแหล่งข้อมูลที่จำกัดในขณะนี้ โปรดย่อส่วนที่เลือกแล้วลองอีกครั้ง |
+| `large_selection_replace_notice` | ส่วนที่เลือกยาวเกินข้อความต้นฉบับที่มองเห็น การพิมพ์จะแทนที่ส่วนที่เลือกทั้งหมด |
+| `markdown_source_context_uncertain` | ปิดใช้การจัดรูปแบบเนื่องจากโครงสร้าง Markdown ในช่วงแหล่งข้อมูลนี้ไม่แน่ชัด |
 | `edit_in_markdown_165fd4` | แก้ไขใน Markdown |
 | `dismiss_48845b` | ปิดการแจ้งเตือน |
 | `count_word_1f505c` | คำว่า {count} |
@@ -7135,6 +7230,9 @@ Turkish
 
 | Key | Translation |
 | --- | --- |
+| `isolated_print_renderer_out_of_memory` | Yalıtılmış yazdırma işleyicisinin belleği tükendi. |
+| `isolated_print_renderer_stopped_unexpectedly` | Yalıtılmış yazdırma işleyicisi beklenmedik şekilde durdu. Belgeniz açık kalıyor. |
+| `reader_memory_source_fallback` | Bellek sınırlı. Bu bölüm Markdown kaynağı olarak gösteriliyor. |
 | `large_document_partial` | Yükleme durduruldu. Bu önizleme eksik. |
 | `search_could_not_be_completed` | Arama tamamlanamadı. |
 | `json_go_to_issue` | JSON sorununa git |
@@ -7219,6 +7317,8 @@ Turkish
 | `visual_editor_5665dd` | Görsel düzenleyici |
 | `visual_editing_restriction_d42cea` | Görsel düzenleme kısıtlaması |
 | `large_selection_source_window` | Bu seçim geçerli sınırlı kaynak penceresinde düzenlenemeyecek kadar büyük. Seçimi küçültüp yeniden deneyin. |
+| `large_selection_replace_notice` | Seçim görünür kaynak metnin dışına uzanıyor. Yazmak seçimin tamamını değiştirir. |
+| `markdown_source_context_uncertain` | Bu kaynak aralığındaki Markdown yapısı belirsiz olduğu için biçimlendirme devre dışı. |
 | `edit_in_markdown_165fd4` | Markdown'da düzenle |
 | `dismiss_48845b` | Bildirimi kapat |
 | `count_word_1f505c` | {count} kelime |
@@ -7502,6 +7602,9 @@ Ukrainian
 
 | Key | Translation |
 | --- | --- |
+| `isolated_print_renderer_out_of_memory` | В ізольованому процесі підготовки друку закінчилася пам’ять. |
+| `isolated_print_renderer_stopped_unexpectedly` | Ізольований процес підготовки друку несподівано зупинився. Документ залишається відкритим. |
+| `reader_memory_source_fallback` | Пам’ять обмежена. Цей розділ показано як вихідний текст Markdown. |
 | `large_document_partial` | Завантаження зупинено. Цей попередній перегляд неповний. |
 | `search_could_not_be_completed` | Не вдалося завершити пошук. |
 | `json_go_to_issue` | Перейти до проблеми в JSON |
@@ -7586,6 +7689,8 @@ Ukrainian
 | `visual_editor_5665dd` | Візуальний редактор |
 | `visual_editing_restriction_d42cea` | Обмеження візуального редагування |
 | `large_selection_source_window` | Це виділення завелике для редагування в поточному обмеженому вікні джерела. Зменште виділення й спробуйте ще раз. |
+| `large_selection_replace_notice` | Виділення виходить за межі видимого вихідного тексту. Введення замінить усе виділення. |
+| `markdown_source_context_uncertain` | Форматування вимкнено, оскільки структура Markdown для цього діапазону джерела невизначена. |
 | `edit_in_markdown_165fd4` | Редагувати в Markdown |
 | `dismiss_48845b` | Закрити сповіщення |
 | `count_word_1f505c` | Слово {count} |
@@ -7869,6 +7974,9 @@ Vietnamese
 
 | Key | Translation |
 | --- | --- |
+| `isolated_print_renderer_out_of_memory` | Bộ kết xuất bản in riêng biệt đã hết bộ nhớ. |
+| `isolated_print_renderer_stopped_unexpectedly` | Trình kết xuất Bản in cô lập đã dừng đột ngột. Tài liệu của bạn vẫn đang mở. |
+| `reader_memory_source_fallback` | Bộ nhớ có hạn. Phần này được hiển thị dưới dạng mã nguồn Markdown. |
 | `large_document_partial` | Đã dừng tải. Bản xem trước này chưa đầy đủ. |
 | `search_could_not_be_completed` | Không thể hoàn tất tìm kiếm. |
 | `json_go_to_issue` | Đến vị trí có vấn đề trong JSON |
@@ -7953,6 +8061,8 @@ Vietnamese
 | `visual_editor_5665dd` | Trình chỉnh sửa trực quan |
 | `visual_editing_restriction_d42cea` | Hạn chế chỉnh sửa trực quan |
 | `large_selection_source_window` | Lựa chọn này quá lớn để chỉnh sửa trong cửa sổ nguồn giới hạn hiện tại. Hãy thu nhỏ lựa chọn rồi thử lại. |
+| `large_selection_replace_notice` | Vùng chọn kéo dài ngoài phần mã nguồn hiển thị. Nhập văn bản sẽ thay thế toàn bộ vùng chọn. |
+| `markdown_source_context_uncertain` | Định dạng bị tắt vì cấu trúc Markdown trong phạm vi nguồn này chưa rõ ràng. |
 | `edit_in_markdown_165fd4` | Chỉnh sửa trong Markdown |
 | `dismiss_48845b` | Đóng thông báo |
 | `count_word_1f505c` | Từ {count} |

@@ -1,0 +1,836 @@
+((root, factory) => {
+  const api = factory();
+  if (typeof module === 'object' && module.exports) module.exports = api;
+  else root.MarkdownVisionMarkdownContext = api;
+})(globalThis, () => {
+  'use strict';
+
+  const RANGE_BYTES = 26;
+  const RANGE_CHUNK_SIZE = 4096;
+  const DEFAULT_MAX_RANGE_BYTES = 32 * 1024 * 1024;
+  const DEFAULT_MAX_RANGES = Math.floor(DEFAULT_MAX_RANGE_BYTES / RANGE_BYTES);
+  const DEFAULT_MAX_UNCERTAIN_REGIONS = 4096;
+  const DEFAULT_MAX_EDITS = 512;
+  const DEFAULT_MAX_QUERY_CHECKS = 4096;
+  const MARKDOWN_STRUCTURE = /[\r\n`|]/;
+
+  function safeOffset(value, name) {
+    if (!Number.isSafeInteger(value) || value < 0) throw new RangeError(`${name} must be a non-negative safe integer`);
+  }
+
+  function upperBound(items, value, key = 'start') {
+    let low = 0;
+    let high = items.length;
+    while (low < high) {
+      const middle = low + Math.floor((high - low) / 2);
+      if (items[middle][key] <= value) low = middle + 1;
+      else high = middle;
+    }
+    return low;
+  }
+
+  // Store document offsets as Float64 rather than 32-bit integers: offsets
+  // beyond 4 GiB remain exact up to Number.MAX_SAFE_INTEGER. Fixed chunks keep
+  // growth incremental, and the explicit byte budget bounds retained data.
+  class CompactRanges {
+    constructor(limit) {
+      this.limit = limit;
+      this.length = 0;
+      this.byteLength = 0;
+      this.chunks = [];
+      this.kindIds = new Map();
+      this.kinds = [];
+      this.lastMaxEnd = 0;
+    }
+
+    push(range) {
+      if (this.length >= this.limit) return false;
+      let kind = this.kindIds.get(range.kind);
+      if (kind === undefined) {
+        if (this.kinds.length >= 65536) return false;
+        kind = this.kinds.length;
+        this.kindIds.set(range.kind, kind);
+        this.kinds.push(range.kind);
+      }
+      const chunkIndex = Math.floor(this.length / RANGE_CHUNK_SIZE);
+      let chunk = this.chunks[chunkIndex];
+      if (!chunk) {
+        const capacity = Math.min(RANGE_CHUNK_SIZE, this.limit - this.length);
+        try {
+          chunk = { starts: new Float64Array(capacity), ends: new Float64Array(capacity),
+            maxEnds: new Float64Array(capacity), kinds: new Uint16Array(capacity) };
+        } catch (error) {
+          if (error instanceof RangeError) return false;
+          throw error;
+        }
+        this.chunks.push(chunk);
+        this.byteLength += capacity * RANGE_BYTES;
+      }
+      const offset = this.length % RANGE_CHUNK_SIZE;
+      this.lastMaxEnd = Math.max(this.lastMaxEnd, range.end);
+      chunk.starts[offset] = range.start;
+      chunk.ends[offset] = range.end;
+      chunk.maxEnds[offset] = this.lastMaxEnd;
+      chunk.kinds[offset] = kind;
+      this.length += 1;
+      return true;
+    }
+
+    startAt(index) { return this.chunks[Math.floor(index / RANGE_CHUNK_SIZE)].starts[index % RANGE_CHUNK_SIZE]; }
+    endAt(index) { return this.chunks[Math.floor(index / RANGE_CHUNK_SIZE)].ends[index % RANGE_CHUNK_SIZE]; }
+    maxEndAt(index) { return this.chunks[Math.floor(index / RANGE_CHUNK_SIZE)].maxEnds[index % RANGE_CHUNK_SIZE]; }
+    kindAt(index) { return this.kinds[this.chunks[Math.floor(index / RANGE_CHUNK_SIZE)].kinds[index % RANGE_CHUNK_SIZE]]; }
+  }
+
+  class MarkdownContextIndex {
+    constructor(store, revision, options = {}) {
+      if (!store || !Number.isSafeInteger(revision)) throw new TypeError('A revisioned document store is required');
+      this.store = store;
+      this.sourceIdentityRebound = false;
+      this.baseRevision = revision;
+      this.revision = revision;
+      this.logicalRevisionByExternal = new Map([[revision, revision]]);
+      this.pinnedRevisionAliases = new Set([revision]);
+      this.nextLogicalRevision = revision + 1;
+      this.maxRangeBytes = Number.isSafeInteger(options.maxRangeBytes)
+        ? Math.max(RANGE_BYTES, options.maxRangeBytes) : DEFAULT_MAX_RANGE_BYTES;
+      const byteLimitedRanges = Math.floor(this.maxRangeBytes / RANGE_BYTES);
+      this.maxRanges = Number.isSafeInteger(options.maxRanges)
+        ? Math.min(byteLimitedRanges, Math.max(1, options.maxRanges)) : byteLimitedRanges;
+      this.maxUncertainRegions = Number.isSafeInteger(options.maxUncertainRegions)
+        ? Math.max(1, options.maxUncertainRegions) : DEFAULT_MAX_UNCERTAIN_REGIONS;
+      this.maxEdits = Number.isSafeInteger(options.maxEdits) ? Math.max(1, options.maxEdits) : DEFAULT_MAX_EDITS;
+      this.maxRevisionAliases = Number.isSafeInteger(options.maxRevisionAliases)
+        ? Math.max(2, options.maxRevisionAliases) : Math.max(2, this.maxEdits + 1);
+      this.maxQueryChecks = Number.isSafeInteger(options.maxQueryChecks)
+        ? Math.max(1, options.maxQueryChecks) : DEFAULT_MAX_QUERY_CHECKS;
+      this.ranges = new CompactRanges(this.maxRanges);
+      this.uncertainRegions = [];
+      this.editsByRevision = new Map();
+      this.editCount = 0;
+      this.coveredThrough = 0;
+      this.complete = false;
+      this.overflowFrom = null;
+      this.editOverflowFrom = null;
+      this.invalid = false;
+      this.documentReferences = null;
+      this.semanticContext = null;
+      this.verifiedDestinationContext = null;
+      this.referencePages = null;
+      this.renderPages = null;
+    }
+
+    setDocumentReferences(references) {
+      if (this.invalid || this.store.revision !== this.baseRevision || !references
+          || typeof references !== 'object' || Array.isArray(references)) return false;
+      this.documentReferences = references;
+      return true;
+    }
+
+    referencesAt(revision = this.store.revision, { allowPartial = false } = {}) {
+      if (this.invalid || this.store.revision !== revision || (!this.complete && !allowPartial)) return null;
+      const logicalRevision = this.logicalRevisionByExternal.get(revision);
+      if (logicalRevision === this.baseRevision) return this.documentReferences;
+      return this.verifiedDestinationContext && this.verifiedDestinationContext.logicalRevision === logicalRevision
+        ? this.verifiedDestinationContext.context.references : null;
+    }
+
+    setSemanticContext(context) {
+      if (!context?.footnotes?.refs || !context.anchorAliases || !this.setDocumentReferences(context.references)) return false;
+      this.semanticContext = { references: context.references, footnotes: context.footnotes,
+        anchorAliases: context.anchorAliases };
+      return true;
+    }
+
+    contextAt(revision) {
+      if (this.referencesAt(revision) === null) return null;
+      return this.logicalRevisionByExternal.get(revision) === this.baseRevision
+        ? this.semanticContext : this.verifiedDestinationContext.context;
+    }
+
+    beginRenderPages(revision) {
+      if (this.invalid || this.store.revision !== revision) return null;
+      const pages = new MarkdownRenderPages(this.store, revision);
+      this.renderPages = pages;
+      return pages;
+    }
+
+    publishDestinationContext(edit, context) {
+      const logicalRevision = this.logicalRevisionByExternal.get(edit.revision);
+      const record = this.editsByRevision.get(logicalRevision);
+      if (!this.complete || this.invalid || this.store.revision !== edit.revision
+          || record?.previousRevision !== this.baseRevision || edit.previousRevision !== this.baseRevision
+          || record.start !== edit.start || record.removedLength !== edit.removedLength
+          || record.insertedLength !== edit.insertedLength || !context?.references || !context.footnotes?.refs
+          || !context.anchorAliases) return false;
+      // The producer still occupies the same block. Translate its range and
+      // the following ranges through the edit, and replace global resolution
+      // data for exactly this revision.
+      this.editsByRevision.set(logicalRevision, { ...record, structural: false,
+        global: false, localUnsafeStart: null, localUnsafeEnd: null });
+      this.verifiedDestinationContext = { logicalRevision, edit, context: {
+        references: context.references, footnotes: context.footnotes, anchorAliases: context.anchorAliases,
+      } };
+      return true;
+    }
+
+    async planDestinationEdit(edit) {
+      const { store, baseRevision, referencePages } = this;
+      if (!edit || !this.complete || this.invalid || this.sourceIdentityRebound || !referencePages
+          || edit.previousRevision !== baseRevision || edit.revision !== store.revision
+          || typeof store.sameSourceRange !== 'function') return null;
+      const { start, removedLength, insertedLength } = edit;
+      const oldEnd = start + removedLength;
+      if (this._findOverlap(start, oldEnd, start === oldEnd, true)?.kind !== 'reference-definition') return null;
+      const newEnd = start + insertedLength;
+      const delta = newEnd - oldEnd;
+      if (this.coveredThrough + delta !== store.length) return null;
+      const pageIndex = referencePages.findIndex(([from, to]) => from <= start && oldEnd < to);
+      if (pageIndex < 0) return null;
+      const [pageStart, pageEnd] = referencePages[pageIndex];
+      if (pageEnd - pageStart + delta > 1024 * 1024) return null;
+      const revision = edit.revision;
+      // A standalone, simple destination has no title or continuation. Use
+      // actual text on both revisions, never a renderer's edit classification.
+      const from = Math.max(0, start - 1024);
+      const oldTo = Math.min(this.coveredThrough, oldEnd + 1024);
+      const newTo = oldTo + delta;
+      if (oldTo - from > 4096 || newTo - from > 4096) return null;
+      const oldText = await store.readTextRange(from, oldTo, { revision: baseRevision });
+      const newText = await store.readTextRange(from, newTo, { revision });
+      const destination = (text, end, eof) => {
+        const offset = start - from;
+        const lastNewline = offset ? text.lastIndexOf('\n', offset - 1) : -1;
+        const lineStart = lastNewline + 1;
+        const lineEnd = text.indexOf('\n', offset);
+        if (lastNewline < 0 ? from !== 0
+          : !(lastNewline === 0 && from === 0) && text[lastNewline - 1] !== '\n') return null;
+        if (lineEnd < 0 ? !eof : text[lineEnd + 1] !== '\n' && !(eof && lineEnd + 1 === text.length)) return null;
+        const match = /^(\[[A-Za-z0-9 _-]+\]:[ \t]+)(#[\w-]+|https?:\/\/[A-Za-z0-9._~:/?&=%+\-]+)$/
+          .exec(text.slice(lineStart, lineEnd < 0 ? text.length : lineEnd));
+        return match && offset >= lineStart + match[1].length && end - from <= lineStart + match[0].length
+          ? match[1] : null;
+      };
+      const oldLabel = destination(oldText, oldEnd, oldTo === this.coveredThrough);
+      if (!oldLabel || oldLabel !== destination(newText, newEnd, newTo === store.length)) return null;
+      if (!await store.sameSourceRange(baseRevision, 0, revision, 0, start)
+          || !await store.sameSourceRange(baseRevision, oldEnd, revision, newEnd, this.coveredThrough - oldEnd)
+          || store.revision !== revision) return null;
+      return referencePages.map(([from, to], index) => [
+        from + (index > pageIndex ? delta : 0), to + (index >= pageIndex ? delta : 0),
+      ]);
+    }
+
+    async reuseIdenticalSource(revision) {
+      const { store, baseRevision, coveredThrough } = this;
+      if (!this.complete || this.invalid || this.sourceIdentityRebound
+          || store.revision !== revision || store.length !== coveredThrough
+          || typeof store.sameSourceRange !== 'function') return null;
+      const identical = await store.sameSourceRange(baseRevision, 0, revision, 0, coveredThrough);
+      if (!identical || this.invalid || this.store !== store || store.revision !== revision) return null;
+      const index = new MarkdownContextIndex(store, revision, {
+        maxRangeBytes: this.maxRangeBytes, maxRanges: this.maxRanges, maxEdits: this.maxEdits,
+        maxUncertainRegions: this.maxUncertainRegions, maxQueryChecks: this.maxQueryChecks,
+        maxRevisionAliases: this.maxRevisionAliases,
+      });
+      index.ranges = this.ranges;
+      index.uncertainRegions = this.uncertainRegions;
+      index.coveredThrough = coveredThrough;
+      index.overflowFrom = this.overflowFrom;
+      index.documentReferences = this.documentReferences;
+      index.semanticContext = this.semanticContext;
+      index.referencePages = this.referencePages;
+      index.complete = true;
+      return index;
+    }
+
+    addPage(start, end, contextRanges = [], options = {}) {
+      if (this.complete) return false;
+      safeOffset(start, 'page start');
+      safeOffset(end, 'page end');
+      if (end < start || this.invalid || this.store.revision !== this.baseRevision) {
+        this.invalid = true;
+        return false;
+      }
+      if (start !== this.coveredThrough) {
+        this.invalid = true;
+        return false;
+      }
+      const normalized = [];
+      let malformedRange = !Array.isArray(contextRanges);
+      for (const range of Array.isArray(contextRanges) ? contextRanges : []) {
+        const rangeStart = range?.start;
+        const rangeEnd = range?.end;
+        const kind = typeof range?.kind === 'string' ? range.kind : '';
+        if (!Number.isSafeInteger(rangeStart) || !Number.isSafeInteger(rangeEnd)
+            || rangeStart < start || rangeEnd > end || rangeEnd <= rangeStart || !kind) {
+          malformedRange = true;
+          continue;
+        }
+        normalized.push({ start: rangeStart, end: rangeEnd, kind });
+      }
+      // An incomplete page says nothing about subsequent, independently
+      // indexed pages. Keep uncertainty local to the affected page and bound
+      // the number of such intervals separately from detailed metadata.
+      normalized.sort((left, right) => left.start - right.start || right.end - left.end);
+      let uncertainStart = malformedRange || options.overflow === true ? start : null;
+      let uncertainEnd = uncertainStart === null ? null : end;
+      if (uncertainStart === null) {
+        for (const range of normalized) {
+          if (uncertainStart !== null || !this.ranges.push(range)) {
+            uncertainStart ??= range.start;
+            uncertainEnd = Math.max(uncertainEnd ?? range.end, range.end);
+            continue;
+          }
+        }
+      }
+      if (uncertainStart !== null) this._markUncertain(uncertainStart, uncertainEnd);
+      this.coveredThrough = Math.max(this.coveredThrough, end);
+      return true;
+    }
+
+    _markUncertain(start, end) {
+      if (end <= start) return;
+      const last = this.uncertainRegions.at(-1);
+      if (last && start <= last.end) { last.end = Math.max(last.end, end); return; }
+      if (this.uncertainRegions.length >= this.maxUncertainRegions) {
+        this.overflowFrom ??= start;
+        return;
+      }
+      this.uncertainRegions.push({ start, end });
+    }
+
+    markComplete() {
+      if (this.invalid || this.store.revision !== this.baseRevision) return false;
+      this.complete = true;
+      return true;
+    }
+
+    checkout(revision) {
+      if (!Number.isSafeInteger(revision) || this.store.revision !== revision) {
+        this.invalid = true;
+        return false;
+      }
+      let cursor = this.logicalRevisionByExternal.get(revision);
+      if (!Number.isSafeInteger(cursor)) return false;
+      let traversed = 0;
+      while (cursor !== this.baseRevision) {
+        const edit = this.editsByRevision.get(cursor);
+        if (!edit || traversed++ >= this.maxEdits) {
+          this.invalid = true;
+          return false;
+        }
+        cursor = edit.previousRevision;
+      }
+      this.revision = revision;
+      return true;
+    }
+
+    rebind(previousStore, nextStore) {
+      if (this.invalid || this.store !== previousStore || !nextStore
+          || !Number.isSafeInteger(nextStore.revision)) return false;
+      const logicalRevision = this.logicalRevisionByExternal.get(previousStore.revision);
+      if (!Number.isSafeInteger(logicalRevision)) return false;
+      this.store = nextStore;
+      this.sourceIdentityRebound = true;
+      this.pinnedRevisionAliases.add(nextStore.revision);
+      while (this.pinnedRevisionAliases.size > 2) {
+        this.pinnedRevisionAliases.delete(this.pinnedRevisionAliases.values().next().value);
+      }
+      this.logicalRevisionByExternal.set(nextStore.revision, logicalRevision);
+      this._trimRevisionAliases(nextStore.revision);
+      this.revision = nextStore.revision;
+      return true;
+    }
+
+    recordEdit(edit) {
+      if (this.invalid || !edit || !Number.isSafeInteger(edit.previousRevision)
+          || !Number.isSafeInteger(edit.revision) || edit.revision === edit.previousRevision
+          || this.store.revision !== edit.revision) {
+        this.invalid = true;
+        return false;
+      }
+      safeOffset(edit.start, 'edit start');
+      if (typeof edit.removedText !== 'string' || typeof edit.insertedText !== 'string') {
+        this.invalid = true;
+        return false;
+      }
+      const previousLogicalRevision = this.logicalRevisionByExternal.get(edit.previousRevision);
+      if (!Number.isSafeInteger(previousLogicalRevision)) {
+        this.invalid = true;
+        return false;
+      }
+      let record = {
+        revision: this.nextLogicalRevision++,
+        previousRevision: previousLogicalRevision,
+        start: edit.start,
+        removedLength: Number.isSafeInteger(edit.removedLength) && edit.removedLength >= 0
+          ? edit.removedLength : edit.removedText.length,
+        insertedLength: Number.isSafeInteger(edit.insertedLength) && edit.insertedLength >= 0
+          ? edit.insertedLength : edit.insertedText.length,
+        structural: edit.structural === true || (edit.structural === undefined
+          && (MARKDOWN_STRUCTURE.test(edit.removedText) || MARKDOWN_STRUCTURE.test(edit.insertedText))),
+        global: edit.global === true,
+        localUnsafeStart: Number.isSafeInteger(edit.localUnsafeStart) ? edit.localUnsafeStart : null,
+        localUnsafeEnd: Number.isSafeInteger(edit.localUnsafeEnd) ? edit.localUnsafeEnd : null,
+        historyGroup: typeof edit.historyGroup === 'string' ? edit.historyGroup : null,
+        historyStart: Number.isSafeInteger(edit.historyStart) ? edit.historyStart : null,
+        caret: Number.isSafeInteger(edit.caret) ? edit.caret : null,
+        timestamp: Number.isFinite(edit.timestamp) ? edit.timestamp : Date.now(),
+      };
+      const prior = this.editsByRevision.get(previousLogicalRevision);
+      const coalesced = this._coalesceTyping(prior, record);
+      if (coalesced) {
+        record = coalesced;
+        this.editsByRevision.delete(previousLogicalRevision);
+        this.editCount -= 1;
+      }
+      if (this.editCount >= this.maxEdits) {
+        const uncertainStart = record.global ? 0 : record.start;
+        this.editOverflowFrom = this.editOverflowFrom === null
+          ? uncertainStart : Math.min(this.editOverflowFrom, uncertainStart);
+      } else if (this.editOverflowFrom === null) {
+        this.editsByRevision.set(record.revision, record);
+        this.editCount += 1;
+      } else {
+        this.editOverflowFrom = Math.min(this.editOverflowFrom, record.global ? 0 : record.start);
+      }
+      this._rememberExternalRevision(edit.revision, record.revision);
+      this.revision = edit.revision;
+      return true;
+    }
+
+    query(start, end = start, revision = this.store.revision, options = {}) {
+      safeOffset(start, 'selection start');
+      safeOffset(end, 'selection end');
+      if (end < start) [start, end] = [end, start];
+      if (this.invalid || this.store.revision !== revision) {
+        return { safe: false, kind: 'unknown', reason: 'stale-revision' };
+      }
+      const caret = start === end;
+      if (this.editOverflowFrom !== null && end >= this.editOverflowFrom) {
+        return { safe: false, kind: 'unknown', reason: 'edit-log-limit' };
+      }
+      let originalStart = start;
+      let originalEnd = end;
+      let cursorRevision = this.logicalRevisionByExternal.get(revision);
+      if (!Number.isSafeInteger(cursorRevision)) return { safe: false, kind: 'unknown', reason: 'stale-revision' };
+      const editPath = [];
+      while (cursorRevision !== this.baseRevision) {
+        const edit = this.editsByRevision.get(cursorRevision);
+        if (!edit || editPath.length >= this.maxEdits) {
+          return { safe: false, kind: 'unknown', reason: 'edit-log-limit' };
+        }
+        editPath.push(edit);
+        cursorRevision = edit.previousRevision;
+      }
+      for (const edit of editPath) {
+        if (edit.global) return { safe: false, kind: 'unknown', reason: 'global-syntax-edit' };
+        if (edit.structural && (caret ? originalStart >= edit.start : originalEnd >= edit.start)) {
+          return { safe: false, kind: 'unknown', reason: 'structural-edit' };
+        }
+        if (edit.localUnsafeStart !== null
+            && (caret ? originalStart >= edit.localUnsafeStart && originalStart <= edit.localUnsafeEnd
+              : originalStart < edit.localUnsafeEnd && originalEnd > edit.localUnsafeStart)) {
+          return { safe: false, kind: 'unknown', reason: 'local-syntax-edit' };
+        }
+        originalStart = this._mapOffsetBack(originalStart, edit, 'left');
+        originalEnd = this._mapOffsetBack(originalEnd, edit, 'right');
+      }
+      if (!this.complete && (originalEnd > this.coveredThrough
+          || (caret && originalStart >= this.coveredThrough))) {
+        return { safe: false, kind: 'unknown', reason: 'index-incomplete' };
+      }
+      if (this.overflowFrom !== null
+          && (caret ? originalStart >= this.overflowFrom : originalEnd >= this.overflowFrom)) {
+        return { safe: false, kind: 'unknown', reason: 'range-limit' };
+      }
+      const uncertainIndex = upperBound(this.uncertainRegions, originalEnd) - 1;
+      if (uncertainIndex >= 0 && this.uncertainRegions[uncertainIndex].end >= originalStart) {
+        return { safe: false, kind: 'unknown', reason: 'range-limit' };
+      }
+      const candidate = this._findOverlap(originalStart, originalEnd, caret, options.dependenciesOnly === true);
+      return candidate ? { safe: false, kind: candidate.kind, reason: 'markdown-context' }
+        : { safe: true, kind: 'prose', reason: 'known-prose' };
+    }
+
+    _mapOffsetBack(offset, edit, bias) {
+      const insertedEnd = edit.start + edit.insertedLength;
+      if (offset < edit.start) return offset;
+      if (offset > insertedEnd) return offset + edit.removedLength - edit.insertedLength;
+      if (offset === insertedEnd && bias === 'right') return edit.start + edit.removedLength;
+      if (offset === edit.start && bias === 'left') return edit.start;
+      return bias === 'left' ? edit.start : edit.start + edit.removedLength;
+    }
+
+    _rememberExternalRevision(revision, logicalRevision) {
+      this.logicalRevisionByExternal.set(revision, logicalRevision);
+      this._trimRevisionAliases(revision);
+    }
+
+    _trimRevisionAliases(currentRevision) {
+      while (this.logicalRevisionByExternal.size > this.maxRevisionAliases) {
+        let removable = null;
+        for (const externalRevision of this.logicalRevisionByExternal.keys()) {
+          if (externalRevision !== currentRevision && !this.pinnedRevisionAliases.has(externalRevision)) {
+            removable = externalRevision;
+            break;
+          }
+        }
+        if (removable === null) break;
+        this.logicalRevisionByExternal.delete(removable);
+      }
+    }
+
+    _coalesceTyping(previous, next) {
+      if (!previous || !next.historyGroup || previous.historyGroup !== next.historyGroup
+          || previous.structural || next.structural || previous.global || next.global || next.historyStart !== previous.caret
+          || previous.localUnsafeStart !== null || next.localUnsafeStart !== null
+          || next.timestamp - previous.timestamp > 750) return null;
+      const merged = { ...next, previousRevision: previous.previousRevision, structural: false,
+        historyStart: previous.historyStart };
+      if (!previous.removedLength && !next.removedLength
+          && next.start === previous.start + previous.insertedLength) {
+        merged.start = previous.start;
+        merged.removedLength = previous.removedLength;
+        merged.insertedLength = previous.insertedLength + next.insertedLength;
+        return merged;
+      }
+      if (!previous.insertedLength && !next.insertedLength
+          && next.start + next.removedLength === previous.start) {
+        merged.start = next.start;
+        merged.removedLength = next.removedLength + previous.removedLength;
+        merged.insertedLength = 0;
+        return merged;
+      }
+      if (!previous.insertedLength && !next.insertedLength && next.start === previous.start) {
+        merged.start = previous.start;
+        merged.removedLength = previous.removedLength + next.removedLength;
+        merged.insertedLength = 0;
+        return merged;
+      }
+      return null;
+    }
+
+    _findOverlap(start, end, caret, dependenciesOnly = false) {
+      let low = 0;
+      let high = this.ranges.length;
+      while (low < high) {
+        const middle = low + Math.floor((high - low) / 2);
+        const value = this.ranges.startAt(middle);
+        if (caret ? value <= start : value < end) low = middle + 1;
+        else high = middle;
+      }
+      let index = low - 1;
+      let checked = 0;
+      let result = null;
+      const priority = { 'reference-definition': 110, unknown: 100, 'footnote-prefix': 95, 'fence-open': 94, 'fence-close': 94,
+        code: 90, 'inline-code': 85,
+        html: 80, link: 70, 'footnote-body': 25, table: 30, list: 20, quote: 10 };
+      while (index >= 0 && (this.ranges.maxEndAt(index) > start || (caret && this.ranges.maxEndAt(index) >= start))) {
+        if (++checked > this.maxQueryChecks) return { kind: 'unknown' };
+        const kind = this.ranges.kindAt(index);
+        const isDefinition = kind === 'reference-definition' || kind === 'footnote-definition'
+          || kind === 'potential-reference-definition' || kind === 'html-block-dependency' || kind === 'unknown';
+        if (dependenciesOnly ? !isDefinition
+          : kind === 'footnote-definition' || kind === 'potential-reference-definition' || kind === 'html-block-dependency') {
+          index -= 1;
+          continue;
+        }
+        const rangeStart = this.ranges.startAt(index);
+        const rangeEnd = this.ranges.endAt(index);
+        if (caret ? rangeStart <= start && rangeEnd >= start : rangeStart < end && rangeEnd > start) {
+          if (!result || (priority[kind] || 50) > (priority[result.kind] || 50)) result = { kind };
+        }
+        index -= 1;
+      }
+      if (checked > this.maxQueryChecks) return { kind: 'unknown' };
+      return result;
+    }
+  }
+
+  // Source coordinates identify page records independently of the DOM.
+  // A revision change makes the entire generation unavailable to callers.
+  class MarkdownRenderPages {
+    constructor(store, revision) {
+      this.store = store;
+      this.revision = revision;
+      this.entries = new Map();
+      this.bytes = 0;
+      this.maxBytes = 8 * 1024 * 1024;
+    }
+
+    add({ sourceStart: start, sourceEnd: end, headingAssignments = [], footnoteAssignments = [],
+      html, reusableProse = false }) {
+      if (this.store.revision !== this.revision || !Number.isSafeInteger(start) || !Number.isSafeInteger(end)
+          || start < 0 || end <= start || end > this.store.length || this.entries.has(start)) return null;
+      const headings = headingAssignments;
+      const footnotes = footnoteAssignments;
+      let weight = 128 + 96 * (headings.length + footnotes.length);
+      for (const entry of headings) weight += 2 * ((entry.id?.length || 0) + (entry.section?.length || 0));
+      for (const entry of footnotes) weight += 2 * (entry.label?.length || 0);
+      if (this.bytes + weight > this.maxBytes) return null;
+      const keepHtml = reusableProse && typeof html === 'string' && this.bytes + weight + html.length * 2 <= this.maxBytes;
+      const record = { end, headings, footnotes, verified: false, proof: null, html: keepHtml ? html : null };
+      this.entries.set(start, record);
+      this.bytes += weight + (keepHtml ? html.length * 2 : 0);
+      return record;
+    }
+
+    get(start, end) {
+      if (this.store.revision !== this.revision) return null;
+      const record = this.entries.get(start);
+      return record?.end === end ? record : null;
+    }
+
+    planRender(edit) {
+      if (this.revision !== edit.previousRevision || this.store.revision !== edit.revision
+          || this.entries.size > 16384) return null;
+      const ranges = [];
+      const cached = new Map();
+      let cursor = 0;
+      let containedEdit = false;
+      const oldEnd = edit.start + edit.removedLength;
+      const delta = edit.insertedLength - edit.removedLength;
+      for (const [start, page] of this.entries) {
+        if (start !== cursor) return null;
+        cursor = page.end;
+        if (start < edit.start && oldEnd < page.end) containedEdit = true;
+        const nextStart = start >= oldEnd && start > edit.start ? start + delta : start;
+        const nextEnd = page.end > edit.start ? page.end + delta : page.end;
+        if (nextEnd <= nextStart || nextEnd - nextStart > 1024 * 1024) return null;
+        ranges.push([nextStart, nextEnd]);
+        if (page.html !== null && (page.end <= edit.start || start >= oldEnd && start > edit.start)) {
+          cached.set(nextStart, { html: page.html, offsetShift: nextStart - start });
+        }
+      }
+      return containedEdit && cached.size && cursor + delta === this.store.length ? { ranges, cached } : null;
+    }
+  }
+
+  class MarkdownReferenceGeneration {
+    constructor(worker, store, revision) {
+      Object.assign(this, { worker, store, revision });
+      this.sequence = 0;
+      this.active = null;
+      this.waiting = null;
+      this.disposed = false;
+      worker.onmessage = ({ data }) => {
+        const request = this.active;
+        if (!request || data.id !== request.id) return;
+        this.active = null;
+        if (request.revision !== this.revision || this.store.revision !== this.revision) {
+          request.complete(new DOMException('The Markdown revision changed', 'AbortError'));
+        } else if (data.type === 'reference-query-result' && data.references && typeof data.references === 'object') {
+          request.complete(null, data.references);
+        } else request.complete(new Error(data.message || 'The Markdown reference lookup failed'));
+        this._startWaitingQuery();
+      };
+      worker.onerror = () => this.dispose();
+      worker.onmessageerror = () => this.dispose();
+    }
+
+    query(source, signal) {
+      if (this.disposed) return Promise.reject(new Error('The Markdown reference generation is closed'));
+      if (this.store.revision !== this.revision) {
+        return Promise.reject(new DOMException('The Markdown revision changed', 'AbortError'));
+      }
+      return new Promise((resolve, reject) => {
+        signal?.throwIfAborted();
+        const query = { source, id: ++this.sequence, revision: this.revision, complete(error, references) {
+          signal?.removeEventListener('abort', abort);
+          if (error) reject(error);
+          else resolve(references);
+        } };
+        const abort = () => {
+          if (this.waiting === query) this.waiting = null;
+          query.complete(signal.reason);
+        };
+        this.waiting?.complete(new DOMException('The Markdown reference lookup was superseded', 'AbortError'));
+        this.waiting = query;
+        signal?.addEventListener('abort', abort, { once: true });
+        this._startWaitingQuery();
+      });
+    }
+
+    _startWaitingQuery() {
+      if (this.active || !this.waiting) return;
+      const query = this.waiting;
+      this.waiting = null;
+      if (query.revision !== this.revision || this.store.revision !== this.revision) {
+        query.complete(new DOMException('The Markdown revision changed', 'AbortError'));
+        return;
+      }
+      this.active = query;
+      try {
+        this.worker.postMessage({ type: 'reference-query', id: query.id, source: query.source });
+        query.source = null;
+      } catch (error) {
+        query.complete(error);
+        this.dispose();
+      }
+    }
+
+    dispose() {
+      if (this.disposed) return;
+      this.disposed = true;
+      const error = new DOMException('The Markdown reference generation was closed', 'AbortError');
+      this.active?.complete(error);
+      this.waiting?.complete(error);
+      this.active = this.waiting = null;
+      this.worker.onmessage = this.worker.onerror = this.worker.onmessageerror = null;
+      this.worker.terminate();
+    }
+  }
+
+  // Owns the parser protocol for one immutable source revision. Consumers
+  // choose how to project records, but share the source and pass transitions.
+  class MarkdownSession {
+    constructor({ worker, length, read, pageChars, options, current, onContext, onProgress, onError,
+      onRenderRecord, readReferences }) {
+      safeOffset(length, 'Document length');
+      if (!Number.isSafeInteger(pageChars) || pageChars <= 0) throw new RangeError('Invalid Markdown read window');
+      if (typeof onRenderRecord !== 'function') throw new TypeError('A Markdown session requires a record consumer');
+      Object.assign(this, { worker, length, read, pageChars, options, current, onContext, onProgress, onError,
+        onRenderRecord, readReferences });
+      this.generation = 0;
+    }
+
+    start(mode, context = {}, reuseContext = false, candidates = null, cachedPages = null) {
+      this.generation += 1;
+      this.mode = mode;
+      this.offset = 0;
+      this.pendingEnd = null;
+      this.ranges = (mode !== 'render' || cachedPages) && Array.isArray(candidates) ? candidates : null;
+      this.cachedPages = cachedPages;
+      this.rangeIndex = 0;
+      this.worker.postMessage({
+        type: 'stream-start', mode, sourceLength: this.length,
+        pageChars: this.pageChars, env: context,
+        ...(reuseContext ? { reuseContext: true } : {}),
+        ...(this.ranges ? { resolutionRanges: this.ranges } : {}),
+        options: { ...this.options(reuseContext), acknowledgeRenderRecords: true,
+          externalReferences: Boolean(this.readReferences) },
+      });
+      void this.next().catch(this.onError);
+    }
+
+    async next() {
+      if (!this.current()) return;
+      const generation = this.generation;
+      const range = this.ranges?.[this.rangeIndex];
+      if (this.ranges ? !range : this.offset === this.length) {
+        this.worker.postMessage({ type: 'stream-finish' });
+        return;
+      }
+      const start = range?.[0] ?? this.offset;
+      const end = range?.[1] ?? Math.min(this.length, start + this.pageChars);
+      if (range && this.cachedPages?.has(start)) {
+        this.offset = start;
+        this.pendingEnd = end;
+        this.worker.postMessage({ type: 'stream-reuse-page', id: start, sourceStart: start });
+        return;
+      }
+      const source = await this.read(start, end);
+      if (!this.current() || generation !== this.generation) return;
+      if (typeof source !== 'string' || source.length !== end - start || !source.length) {
+        throw new Error('The Markdown source revision returned an incomplete range');
+      }
+      this.offset = start;
+      this.pendingEnd = end;
+      this.worker.postMessage({ type: range ? 'stream-resolve-page' : 'stream-chunk',
+        id: start, sourceStart: start, source });
+    }
+
+    accept(message) {
+      if (message.type === 'stream-reference-request') {
+        if (!this.readReferences) throw new Error('Unexpected Markdown reference request');
+        void this.sendReferences(message).catch(this.onError);
+        return true;
+      }
+      const needsFooterCredit = this.onRenderRecord && (message.type === 'stream-footer-start'
+        || message.type === 'stream-footnote-item' || message.type === 'stream-footnote-backlinks');
+      if (Number.isSafeInteger(message.renderRecordId) || needsFooterCredit) {
+        if (this.mode !== 'render' || !this.onRenderRecord) throw new Error('Unexpected Markdown render record');
+        void this.consumeRenderRecord(message, needsFooterCredit).catch(this.onError);
+        return true;
+      }
+      if (message.type === 'stream-footnote-source-request' && this.mode === 'render') {
+        void this.sendFootnoteSource(message).catch(this.onError);
+        return true;
+      }
+      if (message.type === 'stream-ack') {
+        if (this.pendingEnd === null || message.id !== this.offset) {
+          throw new Error('The Markdown worker acknowledged the wrong source range');
+        }
+        this.offset = this.pendingEnd;
+        this.pendingEnd = null;
+        if (this.ranges) this.rangeIndex += 1;
+        this.onProgress?.(this.mode, this.offset);
+        void this.next().catch(this.onError);
+        return true;
+      }
+      if (message.type !== 'stream-context' && message.type !== 'stream-context-ready') return false;
+      if (this.mode !== 'collect' && this.mode !== 'resolve') throw new Error('Unexpected Markdown context');
+      const mode = this.mode === 'collect' && message.needsResolution ? 'resolve' : 'render';
+      const context = message.context || {};
+      if (this.onContext?.(message, mode, this.mode) === false) return true;
+      this.start(mode, context, message.type === 'stream-context-ready',
+        message.candidateRanges ?? context.candidateRanges);
+      return true;
+    }
+
+    async consumeRenderRecord(message, needsFooterCredit) {
+      if (!this.current()) return;
+      const generation = this.generation;
+      await this.onRenderRecord(message);
+      if (!this.current() || generation !== this.generation) return;
+      this.worker.postMessage(needsFooterCredit ? { type: 'stream-footer-next' }
+        : { type: 'stream-render-ack', id: message.renderRecordId });
+    }
+
+    async sendReferences({ id, keys }) {
+      const generation = this.generation;
+      const result = await this.readReferences(keys);
+      if (this.current() && generation === this.generation) {
+        this.worker.postMessage({ type: 'stream-reference-result', id, result });
+      }
+    }
+
+    async sendFootnoteSource({ id, ranges, totalChars }) {
+      const generation = this.generation;
+      let response;
+      try {
+        if (!Array.isArray(ranges) || !ranges.length || ranges.length > 16
+            || !Number.isSafeInteger(totalChars) || totalChars > this.pageChars) {
+          throw new RangeError('Invalid Markdown footnote source batch');
+        }
+        let count = 0;
+        for (const { sourceStart: start, sourceEnd: end } of ranges) {
+          safeOffset(start, 'Footnote start');
+          safeOffset(end, 'Footnote end');
+          if (end <= start || end > this.length) throw new RangeError('Invalid Markdown footnote source range');
+          count += end - start;
+          if (count > totalChars) throw new RangeError('Markdown footnote batch exceeds its declared size');
+        }
+        if (count !== totalChars) throw new RangeError('Invalid Markdown footnote batch size');
+        const sources = await Promise.all(ranges.map(async ({ sourceStart: start, sourceEnd: end }) => {
+          const source = await this.read(start, end);
+          if (typeof source !== 'string' || source.length !== end - start) {
+            throw new Error('The Markdown footnote source is incomplete');
+          }
+          return source;
+        }));
+        response = { sources };
+      } catch (error) {
+        response = { error: String(error?.message || error) };
+      }
+      if (this.current() && generation === this.generation) {
+        this.worker.postMessage({ type: 'stream-footnote-source', id, ...response });
+      }
+    }
+  }
+
+  return { MarkdownSession, MarkdownContextIndex, MarkdownReferenceGeneration, DEFAULT_MAX_RANGES, DEFAULT_MAX_RANGE_BYTES, DEFAULT_MAX_UNCERTAIN_REGIONS,
+    DEFAULT_MAX_EDITS, DEFAULT_MAX_QUERY_CHECKS };
+});

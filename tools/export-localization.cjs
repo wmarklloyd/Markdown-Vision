@@ -65,6 +65,7 @@ const installerTerminologyKeys = new Set([
 
 
 const previewInterfaceSources = [
+  'The isolated Print renderer stopped unexpectedly. Your document remains open.',
   'Markdown formatting', 'Undo', 'Redo', 'Bold (Ctrl+B)', 'Bold', 'Italic (Ctrl+I)', 'Italic',
   'Strikethrough', 'Cycle heading level (H1–H6, then normal text)', 'Cycle heading level',
   'Bulleted list', 'Task list', 'Numbered list', 'Quote', 'Inline code', 'Code block', 'Link', 'Insert table', 'Insert picture',
@@ -80,6 +81,7 @@ const previewInterfaceSources = [
   'Could not save the draft. Your edits are still open.', 'Copy code', 'Code copied', 'Could not copy code',
   'Code language', 'No language', 'Automatic',
   'Could not open the print dialog.', 'Back to footnote reference', 'Loading document…',
+  'Formatting is disabled because Markdown structure is uncertain in this source range.',
   'Loading stopped. This preview is incomplete.',
   'Search could not be completed.',
   '© 2026 Mark Lloyd', 'GNU GPLv3 license',
@@ -152,7 +154,13 @@ function syncPreview({ messages, locales, wordForms, searchForms }, checkOnly = 
     if (!text) fail(`No paged selection translation for ${locale}`);
     return `  ${JSON.stringify(locale)}: ${JSON.stringify(text)},`;
   });
-  const selectionBlock = [selectionStart, 'const pagedSelectionMessages = {', ...selectionRows, '};', selectionEnd].join(newline);
+  const replacementRows = locales.map(locale => {
+    const text = messages.large_selection_replace_notice?.translations[locale];
+    if (!text) fail(`No selection replacement translation for ${locale}`);
+    return `  ${JSON.stringify(locale)}: ${JSON.stringify(text)},`;
+  });
+  const selectionBlock = [selectionStart, 'const pagedSelectionMessages = {', ...selectionRows, '};',
+    'const pagedSelectionReplaceMessages = {', ...replacementRows, '};', selectionEnd].join(newline);
   const noticeStart = '  // BEGIN GENERATED RENDERER RECOVERY NOTICE';
   const noticeEnd = '  // END GENERATED RENDERER RECOVERY NOTICE';
   const noticeFrom = source.indexOf(noticeStart);
@@ -175,6 +183,30 @@ function syncPreview({ messages, locales, wordForms, searchForms }, checkOnly = 
   const adjustedNoticeTo = revised.indexOf(noticeEnd);
   revised = revised.slice(0, adjustedNoticeFrom) + noticeBlock
     + revised.slice(adjustedNoticeTo + noticeEnd.length);
+  const memoryStart = '// BEGIN GENERATED READER MEMORY FALLBACK';
+  const memoryEnd = '// END GENERATED READER MEMORY FALLBACK';
+  const memoryFrom = revised.indexOf(memoryStart);
+  const memoryTo = revised.indexOf(memoryEnd);
+  if (memoryFrom < 0 || memoryTo <= memoryFrom) fail('Missing Reader memory fallback translation markers');
+  const memoryRows = locales.map(locale => {
+    const text = messages.reader_memory_source_fallback?.translations[locale];
+    if (!text) fail(`No Reader memory fallback translation for ${locale}`);
+    return `  ${JSON.stringify(locale)}: ${JSON.stringify(text)},`;
+  });
+  const memoryBlock = [memoryStart, 'const readerMemoryFallbackMessages = {', ...memoryRows, '};', memoryEnd].join(newline);
+  revised = revised.slice(0, memoryFrom) + memoryBlock + revised.slice(memoryTo + memoryEnd.length);
+  const oomStart = '// BEGIN GENERATED ISOLATED PRINT OOM MESSAGE';
+  const oomEnd = '// END GENERATED ISOLATED PRINT OOM MESSAGE';
+  const oomFrom = revised.indexOf(oomStart);
+  const oomTo = revised.indexOf(oomEnd);
+  if (oomFrom < 0 || oomTo <= oomFrom) fail('Missing isolated Print OOM translation markers');
+  const oomRows = locales.map(locale => {
+    const text = messages.isolated_print_renderer_out_of_memory?.translations[locale];
+    if (!text) fail(`No isolated Print OOM translation for ${locale}`);
+    return `  ${JSON.stringify(locale)}: ${JSON.stringify(text)},`;
+  });
+  const oomBlock = [oomStart, 'const isolatedPrintOutOfMemoryMessages = {', ...oomRows, '};', oomEnd].join(newline);
+  revised = revised.slice(0, oomFrom) + oomBlock + revised.slice(oomTo + oomEnd.length);
   if (revised !== source) {
     if (checkOnly) fail('Application translations are stale. Run node tools/export-localization.cjs --sync-preview');
     fs.writeFileSync(rendererPath, revised, 'utf8');

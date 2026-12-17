@@ -15,25 +15,169 @@
   const DEFAULT_READ_LIMIT = 1024 * 1024;
   const MAX_READ_LIMIT = 4 * 1024 * 1024;
 
+  // Charge logical UTF-16 output while it is being assembled. Limit active
+  // reads separately because a tiny range can still load a full source page.
+  function createTextReadBudget() {
+    const capacity = 2 * MAX_READ_LIMIT;
+    const waiting = new Set();
+    let available = capacity;
+    let active = 0;
+
+    function admit(chars) {
+      available -= chars;
+      active += 1;
+    }
+    function drain() {
+      for (const request of waiting) {
+        if (active >= 8 || request.chars > available) break;
+        waiting.delete(request);
+        admit(request.chars);
+        request.resolve();
+      }
+    }
+    return async function withReadBudget(chars, signal, read) {
+      assertOffset(chars, 'Read size');
+      if (chars > capacity) throw new RangeError('Use iterateTextRanges for a large document range');
+      throwIfAborted(signal);
+      if (!waiting.size && active < 8 && chars <= available) admit(chars);
+      else {
+        let cancel;
+        try {
+          await new Promise((resolve, reject) => {
+            const request = { chars, resolve };
+            waiting.add(request);
+            cancel = () => {
+              if (!waiting.delete(request)) return;
+              reject(signal.reason || new Error('The document read was cancelled'));
+              drain();
+            };
+            signal?.addEventListener('abort', cancel, { once: true });
+          });
+        } finally { signal?.removeEventListener('abort', cancel); }
+      }
+      try {
+        throwIfAborted(signal);
+        return await read();
+      } finally {
+        available += chars;
+        active -= 1;
+        drain();
+      }
+    };
+  }
+  const withSourceReadBudget = createTextReadBudget();
+
+  // A component may request a smaller allocation. Larger logical ranges
+  // travel through iterateTextRanges with the same revision pinned throughout.
+  function materializedReadLimit(requested, storeLimit = MAX_READ_LIMIT) {
+    if (!Number.isSafeInteger(storeLimit) || storeLimit < 1 || storeLimit > MAX_READ_LIMIT) {
+      throw new RangeError('Invalid document read budget');
+    }
+    return Number.isSafeInteger(requested) && requested >= 0 ? Math.min(requested, storeLimit) : storeLimit;
+  }
+  // The smallest native save receiver accepts 256 KiB of encoded bytes.
+  // Each message is part of a byte stream and can split a UTF-8 sequence.
+  const SAVE_TRANSFER_BYTES = 256 * 1024;
+  // Reference definitions inside block quotes and list containers still live
+  // in the document-wide parser environment. Recognize their punctuation
+  // prefixes too. The permissive prefix can trigger an extra context pass for
+  // indented code examples, which is safer than missing a forward definition.
+  const CONTEXT_EDIT_WINDOW = 4096;
+  const MAX_CONTEXT_CANDIDATE_CHARS = 2048;
+
+  async function writeEncodedTextRanges(ranges, writeBytes, { revision, totalChars, bom, lineEnding,
+    signal, onTextChunk }) {
+    let writtenChars = 0;
+    let writtenBytes = 0;
+    let first = true;
+    const encoder = new TextEncoder();
+    const emit = async text => {
+      throwIfAborted(signal);
+      await onTextChunk?.(text, { revision, writtenChars, totalChars });
+      const encoded = encoder.encode(lineEnding === '\n' ? text : text.replace(/\n/g, lineEnding));
+      let bytes = encoded;
+      if (first && bom) {
+        bytes = new Uint8Array(3 + encoded.length);
+        bytes.set([0xef, 0xbb, 0xbf]);
+        bytes.set(encoded, 3);
+      }
+      first = false;
+      for (let at = 0; at < bytes.length; at += SAVE_TRANSFER_BYTES) {
+        throwIfAborted(signal);
+        const end = Math.min(bytes.length, at + SAVE_TRANSFER_BYTES);
+        await writeBytes(bytes.subarray(at, end), { revision, writtenChars, totalChars, writtenBytes,
+          chunkChars: end === bytes.length ? text.length : 0, signal });
+        writtenBytes += end - at;
+      }
+      writtenChars += text.length;
+    };
+    for await (const text of ranges) await emit(text);
+    if (first && bom) await emit('');
+    return { revision, writtenChars, writtenBytes, bom, lineEnding };
+  }
+
   class DocumentContextProbe {
     constructor() {
       this.needsDocumentContext = false;
-      this.tail = '';
+      this.linePrefix = true;
+      this.labelState = 0;
+      this.labelEscape = false;
+      this.labelChars = 0;
+      this.anchorState = 0;
     }
 
     append(text) {
       if (this.needsDocumentContext || !text) return this.needsDocumentContext;
-      const probeText = this.tail + text;
-      if (/(?:^|\n)[ \t]{0,3}\[[^\]\n]{1,999}\]:|\]\(\s*<?#/.test(probeText)) {
-        this.needsDocumentContext = true;
+      for (let index = 0; index < text.length; index += 1) {
+        const character = text[index];
+        // Track local-anchor links independently of reference definitions.
+        if (this.anchorState === 1 && character === '(') this.anchorState = 2;
+        else if (this.anchorState === 2 && /\s/.test(character)) { /* destination whitespace */ }
+        else if (this.anchorState === 2 && character === '<') this.anchorState = 3;
+        else if ((this.anchorState === 2 || this.anchorState === 3) && character === '#') {
+          this.needsDocumentContext = true;
+          break;
+        } else this.anchorState = character === ']' ? 1 : 0;
+
+        if (this.labelState === 2) {
+          if (character === ':') { this.needsDocumentContext = true; break; }
+          this.labelState = 0;
+          this.linePrefix = character === '\n';
+          continue;
+        }
+        if (this.labelState === 1) {
+          this.labelChars += 1;
+          // Overly long or ambiguous candidates are conservatively treated as
+          // needing context; no unbounded label text is retained.
+          if (this.labelChars > MAX_CONTEXT_CANDIDATE_CHARS) {
+            this.needsDocumentContext = true;
+            break;
+          }
+          if (this.labelEscape) this.labelEscape = false;
+          else if (character === '\\') this.labelEscape = true;
+          else if (character === ']') this.labelState = 2;
+          else if (character === '[') {
+            // A malformed earlier candidate must not hide a later definition
+            // on another line. Restart conservatively at the newer opener.
+            this.labelChars = 0;
+            this.labelEscape = false;
+          }
+          continue;
+        }
+        if (character === '\n') this.linePrefix = true;
+        else if (this.linePrefix && /[ \t>+*.,\d)-]/.test(character)) { /* container prefix */ }
+        else if (this.linePrefix && character === '[') {
+          this.labelState = 1;
+          this.labelChars = 0;
+          this.labelEscape = false;
+          this.linePrefix = false;
+        } else this.linePrefix = false;
       }
-      // Reference labels can contain up to 999 characters and may straddle
-      // file-read boundaries. A bounded overlap keeps detection independent of
-      // document size without missing a split definition.
-      this.tail = probeText.slice(-1024);
       return this.needsDocumentContext;
     }
   }
+
+  function contextMayBePresent(text) { return new DocumentContextProbe().append(text); }
 
   function assertOffset(value, name) {
     if (!Number.isSafeInteger(value) || value < 0) throw new RangeError(`${name} must be a non-negative safe integer`);
@@ -138,6 +282,106 @@
   function utf8IsValid(bytes, decoder) {
     try { decoder.decode(bytes, { stream: true }); return true; }
     catch { return false; }
+  }
+
+  // Build the same bounded byte-to-text index while the exact encoded bytes
+  // are being written. The result is usable only when the host proves its
+  // reopened session refers to those committed bytes.
+  class SavedDocumentIndexBuilder {
+    constructor(pageBytes, encoding) {
+      if (!Number.isSafeInteger(pageBytes) || pageBytes < 1 || pageBytes > MAX_PAGE_BYTES
+          || typeof encoding?.bom !== 'boolean' || !['\n', '\r\n', '\r'].includes(encoding.lineEnding)) {
+        throw new TypeError('Invalid saved document index settings');
+      }
+      this.pageBytes = pageBytes;
+      this.encoding = { bom: encoding.bom, lineEnding: encoding.lineEnding, validUtf8: true, mixedLineEndings: false };
+      this.buffer = new Uint8Array(pageBytes);
+      this.used = 0;
+      this.byteLength = 0;
+      this.textLength = 0;
+      this.totalLines = 0;
+      this.pages = [];
+      this.linePrefix = [0];
+      this.decoder = new TextDecoder('utf-8', { ignoreBOM: true });
+      this.seed = new Uint8Array(0);
+      this.carryCr = false;
+      this.sawCrLf = false;
+      this.sawCr = false;
+      this.sawLf = false;
+      this.firstText = true;
+      this.contextProbe = new DocumentContextProbe();
+      this.initialBytes = [];
+      this.finished = false;
+    }
+
+    append(bytes) {
+      if (this.finished || !(bytes instanceof Uint8Array)) throw new TypeError('Invalid saved document bytes');
+      if (this.initialBytes.length < 3) this.initialBytes.push(...bytes.subarray(0, 3 - this.initialBytes.length));
+      let offset = 0;
+      while (offset < bytes.length) {
+        if (this.used === this.pageBytes) this._emit(false);
+        const count = Math.min(this.pageBytes - this.used, bytes.length - offset);
+        this.buffer.set(bytes.subarray(offset, offset + count), this.used);
+        this.used += count;
+        offset += count;
+      }
+    }
+
+    _emit(final) {
+      const bytes = this.buffer.subarray(0, this.used);
+      const seedBytes = this.seed;
+      const carryCrBefore = this.carryCr;
+      let decoded = this.decoder.decode(bytes, { stream: !final });
+      if (final) decoded += this.decoder.decode();
+      let text = (carryCrBefore ? '\r' : '') + decoded;
+      this.carryCr = false;
+      let lineEndingProbe = text;
+      if (!final && lineEndingProbe.endsWith('\r')) lineEndingProbe = lineEndingProbe.slice(0, -1);
+      if (lineEndingProbe.includes('\r')) {
+        const withoutCrLf = lineEndingProbe.replace(/\r\n/g, '');
+        if (withoutCrLf.length !== lineEndingProbe.length) this.sawCrLf = true;
+        if (withoutCrLf.includes('\r')) this.sawCr = true;
+        if (withoutCrLf.includes('\n')) this.sawLf = true;
+      } else if (lineEndingProbe.includes('\n')) this.sawLf = true;
+      if (this.firstText && text.length) {
+        this.firstText = false;
+        text = text.replace(/^\uFEFF/, '');
+      }
+      if (!final && text.endsWith('\r')) {
+        this.carryCr = true;
+        text = text.slice(0, -1);
+      }
+      text = text.replace(/\r\n?/g, '\n');
+      this.contextProbe.append(text);
+      const lines = indexLineStarts(text);
+      this.pages.push({ byteStart: this.byteLength, byteLength: bytes.length,
+        textStart: this.textLength, textLength: text.length, lineStart: this.totalLines,
+        lineCount: lines.count, lineCheckpoints: lines.checkpoints, seedBytes,
+        carryCrBefore, carryCrAfter: this.carryCr, final });
+      this.byteLength += bytes.length;
+      this.textLength += text.length;
+      this.totalLines += lines.count;
+      if (![this.byteLength, this.textLength, this.totalLines].every(Number.isSafeInteger)) {
+        throw new RangeError('Saved document index exceeds exact integer offsets');
+      }
+      this.linePrefix.push(this.totalLines);
+      this.seed = pendingUtf8Suffix(bytes, seedBytes);
+      this.used = 0;
+    }
+
+    finish() {
+      if (this.finished) throw new Error('Saved document index is already finished');
+      this.finished = true;
+      if (this.used) this._emit(true);
+      this.buffer = null;
+      this.encoding.bom = this.initialBytes.length === 3 && this.initialBytes[0] === 0xef
+        && this.initialBytes[1] === 0xbb && this.initialBytes[2] === 0xbf;
+      this.encoding.lineEnding = this.sawCrLf ? '\r\n' : this.sawCr ? '\r' : '\n';
+      this.encoding.mixedLineEndings = (this.sawCrLf && (this.sawCr || this.sawLf)) || (this.sawCr && this.sawLf);
+      return { byteLength: this.byteLength, totalTextLength: this.textLength, totalLines: this.totalLines,
+        pages: this.pages, linePrefix: this.linePrefix, encoding: this.encoding,
+        needsDocumentContext: this.contextProbe.needsDocumentContext };
+    }
   }
 
   function makeNode(piece, left, right, priority) {
@@ -343,8 +587,13 @@
       this.revision = 0;
       this._revisionSequence = 0;
       this.roots = new Map();
-      this.addText = new InsertTextBuffer();
+      this.pinnedRevisions = new Map();
+      this.addText = options.insertTextBuffer || new InsertTextBuffer();
+      for (const method of ['prepare', 'read', 'countNewlines', 'findNthNewline', 'dispose']) {
+        if (typeof this.addText[method] !== 'function') throw new TypeError('Invalid inserted-text storage');
+      }
       this._editQueue = Promise.resolve();
+      this._rangeReadQueue = Promise.resolve();
       this._priority = 0x6d2b79f5;
       this._abort = new AbortController();
       this._disposed = false;
@@ -357,7 +606,8 @@
         validUtf8: true,
         mixedLineEndings: false,
       };
-      this.ready = this._initialize();
+      this.ready = options.savedIndex && !this.contentHashAlgorithm
+        ? this._initializeSavedIndex(options.savedIndex) : this._initialize();
     }
 
     get state() { return this._state; }
@@ -369,6 +619,31 @@
     get canEdit() { return this._state === 'ready' && this._encoding.validUtf8 && !this._encoding.mixedLineEndings; }
     get cachedPageBytes() { return this.cacheBytes; }
     get pageCount() { return this.pages.length; }
+    get nextRevision() {
+      const next = this._revisionSequence + 1;
+      if (!Number.isSafeInteger(next)) throw new RangeError('Document revisions cannot be represented exactly');
+      return next;
+    }
+
+    lengthAtRevision(revision = this.revision) {
+      return this._root(revision)?.length || 0;
+    }
+
+    retainRevision(revision = this.revision) {
+      this._root(revision);
+      this.pinnedRevisions.set(revision, (this.pinnedRevisions.get(revision) || 0) + 1);
+      let released = false;
+      return () => {
+        if (released) return false;
+        released = true;
+        const count = this.pinnedRevisions.get(revision) || 0;
+        if (count <= 1) {
+          this.pinnedRevisions.delete(revision);
+          this._trimRevisions();
+        } else this.pinnedRevisions.set(revision, count - 1);
+        return true;
+      };
+    }
     get byteProgress() { return this._indexedBytes; }
 
     checkoutRevision(revision) {
@@ -389,7 +664,8 @@
     }
 
     releaseRevision(revision) {
-      if (!Number.isSafeInteger(revision) || revision < 0 || revision === this.revision) return false;
+      if (!Number.isSafeInteger(revision) || revision < 0 || revision === this.revision
+          || this.pinnedRevisions.has(revision)) return false;
       return this.roots.delete(revision);
     }
 
@@ -418,23 +694,39 @@
       this.pages.length = 0;
       this.linePrefix.length = 0;
       this.roots.clear();
-      this.addText.dispose();
-      await this._closeSession();
+      this.pinnedRevisions.clear();
+      try { await this.addText.dispose(); }
+      finally { await this._closeSession(); }
     }
 
     _throwIfAborted() {
       if (this._disposed || this._abort.signal.aborted) throw new DOMException('The document read was cancelled', 'AbortError');
     }
 
-    async _readBytes(start, length) {
+    _readHostRange(offset, signal) {
+      // Native hosts allow only one active read per file session. All store
+      // consumers share this queue, including indexing, Find and Reader
+      // restoration, so independent operations cannot collide at the host.
+      const operation = this._rangeReadQueue.then(() => {
+        this._throwIfAborted();
+        throwIfAborted(signal);
+        return this.readRange(offset);
+      });
+      this._rangeReadQueue = operation.then(() => undefined, () => undefined);
+      return operation;
+    }
+
+    async _readBytes(start, length, onProgress = null, signal = null) {
       const end = start + length;
       const parts = [];
       let offset = start;
       let total = 0;
       while (offset < end) {
         this._throwIfAborted();
-        const bytes = await this.readRange(offset);
+        throwIfAborted(signal);
+        const bytes = await this._readHostRange(offset, signal);
         this._throwIfAborted();
+        throwIfAborted(signal);
         if (!(bytes instanceof Uint8Array) || bytes.length < 1 || bytes.length > this.chunkBytes
             || bytes.length > this.byteLength - offset) {
           throw new Error('The file session returned an invalid byte range');
@@ -446,6 +738,7 @@
         parts.push(bytes.subarray(0, consumed));
         total += consumed;
         offset += consumed;
+        onProgress?.(offset);
       }
       if (parts.length === 1) return parts[0];
       const result = new Uint8Array(total);
@@ -454,8 +747,8 @@
       return result;
     }
 
-    async _readPageBytes(page) {
-      return this._readBytes(page.byteStart, page.byteLength);
+    async _readPageBytes(page, signal) {
+      return this._readBytes(page.byteStart, page.byteLength, null, signal);
     }
 
     _nextPriority() {
@@ -465,6 +758,72 @@
       value ^= value << 13; value ^= value >>> 17; value ^= value << 5;
       this._priority = value >>> 0;
       return this._priority;
+    }
+
+    async _initializeSavedIndex(index) {
+      try {
+        if (!index || index.byteLength !== this.byteLength || !Array.isArray(index.pages)
+            || !Array.isArray(index.linePrefix) || index.linePrefix.length !== index.pages.length + 1
+            || index.linePrefix[0] !== 0 || !Number.isSafeInteger(index.totalTextLength)
+            || !Number.isSafeInteger(index.totalLines) || typeof index.needsDocumentContext !== 'boolean'
+            || typeof index.encoding?.bom !== 'boolean' || index.encoding.validUtf8 !== true
+            || typeof index.encoding.mixedLineEndings !== 'boolean'
+            || !['\n', '\r\n', '\r'].includes(index.encoding.lineEnding)) throw new Error('Invalid saved index');
+        let bytes = 0, text = 0, lines = 0;
+        for (let position = 0; position < index.pages.length; position += 1) {
+          const page = index.pages[position];
+          if (!page || page.byteStart !== bytes || page.textStart !== text || page.lineStart !== lines
+              || !Number.isSafeInteger(page.byteLength) || page.byteLength < 1 || page.byteLength > MAX_PAGE_BYTES
+              || !Number.isSafeInteger(page.textLength) || page.textLength < 0
+              || !Number.isSafeInteger(page.lineCount) || page.lineCount < 0
+              || !(page.lineCheckpoints instanceof Uint32Array) || !(page.seedBytes instanceof Uint8Array)
+              || page.seedBytes.length > 3 || typeof page.carryCrBefore !== 'boolean'
+              || typeof page.carryCrAfter !== 'boolean' || page.final !== (position === index.pages.length - 1)
+              || page.carryCrBefore !== (position > 0 && index.pages[position - 1].carryCrAfter)
+              || (page.final && page.carryCrAfter) || (position === 0 && page.seedBytes.length !== 0)
+              || page.lineCheckpoints.length !== Math.floor(page.lineCount / LINE_CHECKPOINT_INTERVAL)) {
+            throw new Error('Invalid saved index page');
+          }
+          let checkpoint = 0;
+          for (const next of page.lineCheckpoints) {
+            if (next <= checkpoint || next > page.textLength) throw new Error('Invalid saved line checkpoint');
+            checkpoint = next;
+          }
+          bytes += page.byteLength;
+          text += page.textLength;
+          lines += page.lineCount;
+          if (![bytes, text, lines].every(Number.isSafeInteger) || index.linePrefix[position + 1] !== lines) {
+            throw new Error('Invalid saved index totals');
+          }
+        }
+        if (bytes !== this.byteLength || text !== index.totalTextLength || lines !== index.totalLines) {
+          throw new Error('Saved index length mismatch');
+        }
+        this._throwIfAborted();
+        this.pages = index.pages;
+        this.linePrefix = index.linePrefix;
+        this.totalTextLength = text;
+        this.totalLines = lines;
+        this.needsDocumentContext = index.needsDocumentContext;
+        this._encoding = { ...index.encoding };
+        const original = text ? { kind: 'original', start: 0, length: text, newlines: lines } : null;
+        this.roots.set(0, original ? makeNode(original, null, null, this._nextPriority()) : null);
+        this._indexedBytes = this.byteLength;
+        this._state = 'ready';
+        this.onProgress?.({ loadedBytes: this.byteLength, totalBytes: this.byteLength });
+        return this;
+      } catch (error) {
+        if (this._disposed || error?.name === 'AbortError') throw error;
+        // Invalid or unavailable metadata never prevents reopening the file.
+        this.pages = [];
+        this.linePrefix = [0];
+        this.totalTextLength = 0;
+        this.totalLines = 0;
+        this.needsDocumentContext = false;
+        this.roots.clear();
+        this._state = 'indexing';
+        return this._initialize();
+      }
     }
 
     async _initialize() {
@@ -488,12 +847,21 @@
         const initial = [];
         this._indexedBytes = 0;
         let lastProgressAt = 0;
+        let lastProgressBytes = 0;
+        const reportProgress = (loadedBytes, force = false) => {
+          if (loadedBytes === lastProgressBytes) return;
+          const now = Date.now();
+          if (!force && loadedBytes < this.byteLength && now - lastProgressAt < 80) return;
+          this.onProgress?.({ loadedBytes, totalBytes: this.byteLength });
+          lastProgressAt = now;
+          lastProgressBytes = loadedBytes;
+        };
 
         while (this._indexedBytes < this.byteLength) {
           this._throwIfAborted();
           const byteStart = this._indexedBytes;
           const byteCount = Math.min(this.pageBytes, this.byteLength - byteStart);
-          const bytes = await this._readBytes(byteStart, byteCount);
+          const bytes = await this._readBytes(byteStart, byteCount, (loadedBytes) => reportProgress(loadedBytes));
           const isLast = byteStart + bytes.length === this.byteLength;
           if (contentHash) {
             const input = new Uint8Array(contentHash.length + bytes.length);
@@ -553,13 +921,8 @@
           this._cachePage(this.pages.length - 1, pageText);
           this._indexedBytes += bytes.length;
           utf8Seed = pendingUtf8Suffix(bytes, seedBytes);
-
-          const now = Date.now();
-          if (now - lastProgressAt >= 80 || isLast) {
-            this.onProgress?.({ loadedBytes: this._indexedBytes, totalBytes: this.byteLength });
-            lastProgressAt = now;
-          }
-          this.onPage?.({
+          reportProgress(this._indexedBytes, isLast);
+          const pageConsumer = this.onPage?.({
             text: pageText,
             textStart: page.textStart,
             textEnd: page.textStart + page.textLength,
@@ -567,6 +930,7 @@
             byteEnd: byteStart + bytes.length,
             progress: this.byteLength ? this._indexedBytes / this.byteLength : 1,
           });
+          if (pageConsumer && typeof pageConsumer.then === 'function') await pageConsumer;
         }
         if (contentHash && this.byteLength === 0) {
           contentHash = new Uint8Array(await crypto.digest('SHA-256', contentHash));
@@ -606,8 +970,7 @@
           this.pages.length = 0;
           this.linePrefix.length = 0;
           this.roots.clear();
-          this.addText.currentSlab = null;
-          this.addText.length = 0;
+          try { await this.addText.dispose(); } catch { /* Preserve the indexing failure. */ }
         }
         await this._closeSession();
         throw error;
@@ -657,7 +1020,7 @@
       }
       const page = this.pages[index];
       if (!page) return '';
-      const bytes = await this._readPageBytes(page);
+      const bytes = await this._readPageBytes(page, signal);
       this._throwIfAborted();
       throwIfAborted(signal);
       const decoder = new TextDecoder('utf-8', { ignoreBOM: true });
@@ -763,15 +1126,22 @@
 
     _rememberRevision(revision, root) {
       this.roots.set(revision, root);
+      this._trimRevisions(revision);
+    }
+
+    _trimRevisions(pendingRevision = this.revision) {
       while (this.roots.size > this.maxRetainedRevisions) {
         const oldest = this.roots.keys().next().value;
-        if (oldest !== this.revision) {
+        if (oldest !== this.revision && oldest !== pendingRevision && !this.pinnedRevisions.has(oldest)) {
           this.roots.delete(oldest);
           continue;
         }
         let nextOldest;
         for (const candidate of this.roots.keys()) {
-          if (candidate !== this.revision) { nextOldest = candidate; break; }
+          if (candidate !== this.revision && candidate !== pendingRevision && !this.pinnedRevisions.has(candidate)) {
+            nextOldest = candidate;
+            break;
+          }
         }
         if (nextOldest === undefined) break;
         this.roots.delete(nextOldest);
@@ -802,40 +1172,244 @@
     }
 
     async replaceRange(start, end, text, options = {}) {
+      if (typeof text !== 'string') throw new TypeError('Replacement text must be a string');
       const operation = this._editQueue.then(() => this._replaceRange(start, end, text, options));
       this._editQueue = operation.then(() => undefined, () => undefined);
       return operation;
     }
 
-    async _replaceRange(start, end, text, options = {}) {
+    // Applies a single revision from bounded chunks. The backend must stage
+    // all chunks before publication, so a failed stream leaves the old root
+    // unchanged. Lengths and document offsets are normalized UTF-16 units.
+    async replaceRangeFromChunks(start, end, chunks, textLength, options = {}) {
+      assertOffset(textLength, 'replacement length');
+      if (!chunks || typeof chunks[Symbol.asyncIterator] !== 'function') {
+        throw new TypeError('Replacement chunks must be an async iterable');
+      }
+      if (typeof this.addText.prepareStream !== 'function') {
+        throw new Error('The inserted-text storage does not support streamed edits');
+      }
+      const operation = this._editQueue.then(() => this._replaceRange(start, end, { chunks, textLength }, options));
+      this._editQueue = operation.then(() => undefined, () => undefined);
+      return operation;
+    }
+
+    // Apply non-overlapping source-coordinate edits as one revision. This can
+    // wrap or unwrap an arbitrarily large selection without reading or copying
+    // the selected text into an editor window.
+    async applyEdits(edits, options = {}) {
+      if (!Array.isArray(edits)) throw new TypeError('Document edits must be an array');
+      const captured = edits.map(edit => ({ start: edit?.start, end: edit?.end, text: edit?.text }));
+      const transactionOptions = { baseRevision: options.baseRevision, signal: options.signal };
+      const operation = this._editQueue.then(() => this._applyEdits(captured, transactionOptions));
+      this._editQueue = operation.then(() => undefined, () => undefined);
+      return operation;
+    }
+
+    // Each replacement is read in bounded chunks. All replacements are
+    // staged before publishing the single resulting revision.
+    async applyEditsFromChunks(edits, options = {}) {
+      if (!Array.isArray(edits)) throw new TypeError('Document edits must be an array');
+      if (typeof this.addText.prepareStream !== 'function') throw new Error('The inserted-text storage does not support streamed edits');
+      const captured = edits.map(edit => ({ start: edit?.start, end: edit?.end,
+        textLength: edit?.textLength, chunks: edit?.chunks }));
+      const operation = this._editQueue.then(() => this._applyEdits(captured, {
+        baseRevision: options.baseRevision, signal: options.signal,
+      }));
+      this._editQueue = operation.then(() => undefined, () => undefined);
+      return operation;
+    }
+
+    // Snapshot all retained roots while edits are serialized, then traverse
+    // outside the edit queue. Later insertions get IDs above the captured
+    // watermark, so the backend cannot collect text from a concurrent edit.
+    async collectUnusedInsertText({ signal, maxNodes = 500_000 } = {}) {
+      if (!Number.isSafeInteger(maxNodes) || maxNodes < 1) throw new RangeError('Invalid insertion collection budget');
+      if (typeof this.addText.collectGarbage !== 'function' || typeof this.addText.getSlabId !== 'function') {
+        return { supported: false, complete: false, removed: 0 };
+      }
+      const capture = this._editQueue.then(async () => {
+        await this.ready;
+        this._assertReady();
+        throwIfAborted(signal);
+        return { roots: [...this.roots.values()].filter(Boolean), through: this.addText.nextId };
+      });
+      this._editQueue = capture.then(() => undefined, () => undefined);
+      const { roots, through } = await capture;
+      if (!Number.isSafeInteger(through) || through < 0) throw new Error('Insertion storage has an invalid watermark');
+      const seen = new WeakSet();
+      const liveIds = new Set();
+      const pending = roots;
+      let visited = 0;
+      while (pending.length) {
+        this._assertReady();
+        throwIfAborted(signal);
+        const node = pending.pop();
+        if (seen.has(node)) continue;
+        seen.add(node);
+        if (++visited > maxNodes) return { supported: true, complete: false, removed: 0 };
+        if (node.piece.kind === 'inserted') liveIds.add(this.addText.getSlabId(node.piece.buffer));
+        if (node.left) pending.push(node.left);
+        if (node.right) pending.push(node.right);
+        if (visited % 2048 === 0) await new Promise(resolve => setTimeout(resolve, 0));
+      }
+      this._assertReady();
+      throwIfAborted(signal);
+      const result = await this.addText.collectGarbage(liveIds, through, { signal });
+      return { supported: true, complete: true, removed: result.removed, visited };
+    }
+
+    async _applyEdits(edits, options = {}) {
       await this.ready;
       this._assertReady();
-      assertOffset(start, 'start'); assertOffset(end, 'end');
-      if (typeof text !== 'string') throw new TypeError('Replacement text must be a string');
-      if (start > end || end > this.length) throw new RangeError('The replacement range is outside the document');
+      if (!Array.isArray(edits)) throw new TypeError('Document edits must be an array');
       if (options.baseRevision !== undefined && options.baseRevision !== this.revision) {
         throw new Error('The document changed before this edit could be applied');
       }
-      if (start === end && text.length === 0) return { revision: this.revision, length: this.length };
+      let finalLength = this.length;
+      let previous = null;
+      const effective = [];
+      for (const edit of edits) {
+        assertOffset(edit?.start, 'edit start');
+        assertOffset(edit?.end, 'edit end');
+        const streamed = edit.chunks !== undefined;
+        if (streamed) {
+          assertOffset(edit.textLength, 'replacement length');
+          if (!edit.chunks || typeof edit.chunks[Symbol.asyncIterator] !== 'function') {
+            throw new TypeError('Replacement chunks must be an async iterable');
+          }
+        } else if (typeof edit.text !== 'string') throw new TypeError('Replacement text must be a string');
+        const textLength = streamed ? edit.textLength : edit.text.length;
+        if (edit.start > edit.end || edit.end > this.length
+            || (previous && (edit.start < previous.end || edit.start === previous.start))) {
+          throw new RangeError('Document edits must be ordered and non-overlapping');
+        }
+        finalLength += textLength - (edit.end - edit.start);
+        if (!Number.isSafeInteger(finalLength) || finalLength < 0) throw new RangeError('The edited document is too large for exact offsets');
+        previous = edit;
+        if (edit.start !== edit.end || textLength) effective.push(edit);
+      }
+      if (!effective.length) return { revision: this.revision, length: this.length };
+      let root = this._root();
+      const staged = [];
+      try {
+        for (let index = effective.length - 1; index >= 0; index -= 1) {
+          this._assertReady();
+          throwIfAborted(options.signal);
+          const edit = effective[index];
+          const [before, tail] = await this._split(root, edit.start);
+          const [, after] = await this._split(tail, edit.end - edit.start);
+          let inserted = null;
+          if (edit.chunks !== undefined || edit.text.length) {
+            let seen = 0;
+            async function* checkedChunks() {
+              for await (const chunk of edit.chunks) {
+                if (typeof chunk !== 'string') throw new TypeError('Replacement chunks must be strings');
+                seen += chunk.length;
+                if (!Number.isSafeInteger(seen) || seen > edit.textLength) throw new RangeError('Replacement stream exceeded its declared length');
+                yield chunk;
+              }
+              if (seen !== edit.textLength) throw new RangeError('Replacement stream ended before its declared length');
+            }
+            const prepared = edit.chunks !== undefined
+              ? await this.addText.prepareStream(checkedChunks(), options.signal || this._abort.signal)
+              : await this.addText.prepare(edit.text, options.signal || this._abort.signal);
+            staged.push(prepared);
+            for (const piece of prepared.pieces) inserted = merge(inserted, makeNode(piece, null, null, this._nextPriority()));
+          }
+          root = this._concatRoots(this._concatRoots(before, inserted), after);
+        }
+        this._assertReady();
+        throwIfAborted(options.signal);
+        const revision = this.nextRevision;
+        this._rememberRevision(revision, root);
+        for (const prepared of staged) prepared.commit();
+        this.revision = revision;
+        this._revisionSequence = revision;
+        // Multi-range edits can join or split syntax at either boundary. Until
+        // the dependency engine proves otherwise, require document context.
+        this.needsDocumentContext = true;
+        return { revision, length: root?.length || 0 };
+      } catch (error) {
+        for (let index = staged.length - 1; index >= 0; index -= 1) staged[index].rollback();
+        throw error;
+      }
+    }
+
+    async _replaceRange(start, end, text, options = {}) {
+      await this.ready;
+      this._assertReady();
+      throwIfAborted(options.signal);
+      assertOffset(start, 'start'); assertOffset(end, 'end');
+      const streaming = typeof text !== 'string';
+      const textLength = streaming ? text.textLength : text.length;
+      if (start > end || end > this.length) throw new RangeError('The replacement range is outside the document');
+      if (!Number.isSafeInteger(this.length - (end - start) + textLength)) {
+        throw new RangeError('The edited document is too large for exact offsets');
+      }
+      if (options.baseRevision !== undefined && options.baseRevision !== this.revision) {
+        throw new Error('The document changed before this edit could be applied');
+      }
+      if (start === end && textLength === 0 && !streaming) return { revision: this.revision, length: this.length };
       const currentRoot = this._root();
       const [before, tail] = await this._split(currentRoot, start);
       const [, after] = await this._split(tail, end - start);
       let inserted = null;
       let appended = null;
       try {
-        if (text.length) {
-          appended = await this.addText.prepare(text, this._abort.signal);
+        const probe = new DocumentContextProbe();
+        let contextMayBeNeeded = this.needsDocumentContext || (!streaming && probe.append(text));
+        if (streaming) {
+          let count = 0;
+          let complete = false;
+          const signal = this._abort.signal;
+          async function* checkedChunks() {
+            for await (const chunk of text.chunks) {
+              throwIfAborted(signal);
+              throwIfAborted(options.signal);
+              if (typeof chunk !== 'string') throw new TypeError('Replacement chunks must be strings');
+              count += chunk.length;
+              if (!Number.isSafeInteger(count) || count > textLength) throw new RangeError('Replacement stream exceeded its declared length');
+              if (!contextMayBeNeeded) contextMayBeNeeded = probe.append(chunk);
+              yield chunk;
+            }
+            if (count !== textLength) throw new RangeError('Replacement stream ended before its declared length');
+            complete = true;
+          }
+          appended = await this.addText.prepareStream(checkedChunks(), options.signal || this._abort.signal);
+          if (!complete) throw new Error('Inserted-text storage did not consume the replacement stream');
+        } else if (textLength) appended = await this.addText.prepare(text, options.signal || this._abort.signal);
+        if (appended) {
           for (const piece of appended.pieces) {
             inserted = merge(inserted, makeNode(piece, null, null, this._nextPriority()));
           }
         }
+        if (start === end && textLength === 0) {
+          appended?.rollback();
+          return { revision: this.revision, length: this.length };
+        }
         const nextRoot = this._concatRoots(this._concatRoots(before, inserted), after);
+        if (!contextMayBeNeeded) {
+          const nextLength = nextRoot?.length || 0;
+          const windows = textLength <= CONTEXT_EDIT_WINDOW * 2
+            ? [[Math.max(0, start - CONTEXT_EDIT_WINDOW), Math.min(nextLength, start + textLength + CONTEXT_EDIT_WINDOW)]]
+            : [
+              [Math.max(0, start - CONTEXT_EDIT_WINDOW), Math.min(nextLength, start + CONTEXT_EDIT_WINDOW)],
+              [Math.max(0, start + textLength - CONTEXT_EDIT_WINDOW), Math.min(nextLength, start + textLength + CONTEXT_EDIT_WINDOW)],
+            ];
+          for (const [windowStart, windowEnd] of windows) {
+            const sample = await this._readTextFromRoot(windowStart, windowEnd, nextRoot, CONTEXT_EDIT_WINDOW * 4);
+            if (contextMayBePresent(sample)) { contextMayBeNeeded = true; break; }
+          }
+        }
         this._assertReady();
-        const nextRevision = this._revisionSequence + 1;
+        throwIfAborted(options.signal);
+        const nextRevision = this.nextRevision;
         this._rememberRevision(nextRevision, nextRoot);
         appended?.commit();
         this.revision = nextRevision;
         this._revisionSequence = nextRevision;
+        if (contextMayBeNeeded) this.needsDocumentContext = true;
         return { revision: nextRevision, length: nextRoot?.length || 0 };
       } catch (error) {
         appended?.rollback();
@@ -846,11 +1420,60 @@
     async readTextRange(start, end, options = {}) {
       await this.ready;
       this._assertReady();
-      const root = this._root(options.revision);
-      const requestedLimit = options.maxChars;
-      const maxChars = Number.isSafeInteger(requestedLimit) && requestedLimit >= 0
-        ? Math.min(this.maxMaterializedChars, requestedLimit) : this.maxMaterializedChars;
-      return this._readTextFromRoot(start, end, root, maxChars, options.signal);
+      const revision = options.revision ?? this.revision;
+      const root = this._root(revision);
+      const release = this.retainRevision(revision);
+      try {
+        const limit = materializedReadLimit(options.maxChars, this.maxMaterializedChars);
+        return await this._readTextFromRoot(start, end, root, limit, options.signal);
+      }
+      finally { release(); }
+    }
+
+    // Compare immutable backing ranges, without reading text. A false result
+    // means that identity could not be proved within this work budget.
+    sameSourceRange(leftRevision, leftStart, rightRevision, rightStart, length) {
+      this._assertReady();
+      assertOffset(leftRevision, 'left revision');
+      assertOffset(rightRevision, 'right revision');
+      assertOffset(leftStart, 'left start');
+      assertOffset(rightStart, 'right start');
+      assertOffset(length, 'comparison length');
+      const leftRoot = this._root(leftRevision);
+      const rightRoot = this._root(rightRevision);
+      if (length > (leftRoot?.length || 0) - leftStart || length > (rightRoot?.length || 0) - rightStart) {
+        throw new RangeError('The source comparison is outside the document');
+      }
+      if (!length || (leftRoot === rightRoot && leftStart === rightStart)) return true;
+      const budget = { remaining: 8192 };
+      function* spans(node, base, start, end) {
+        if (!node || budget.remaining <= 0) return;
+        budget.remaining -= 1;
+        const at = base + (node.left?.length || 0);
+        const after = at + node.piece.length;
+        if (start < at) yield* spans(node.left, base, start, end);
+        if (start < after && end > at) {
+          const from = Math.max(at, start);
+          yield { piece: node.piece, offset: node.piece.start + from - at, length: Math.min(after, end) - from };
+        }
+        if (end > after) yield* spans(node.right, after, start, end);
+      }
+      const left = spans(leftRoot, 0, leftStart, leftStart + length);
+      const right = spans(rightRoot, 0, rightStart, rightStart + length);
+      let a = left.next().value;
+      let b = right.next().value;
+      while (length && a && b) {
+        if (a.piece.kind !== b.piece.kind || a.piece.buffer !== b.piece.buffer || a.offset !== b.offset) return false;
+        const n = Math.min(a.length, b.length);
+        length -= n;
+        a.length -= n;
+        b.length -= n;
+        a.offset += n;
+        b.offset += n;
+        if (length && !a.length) a = left.next().value;
+        if (length && !b.length) b = right.next().value;
+      }
+      return length === 0;
     }
 
     async _readTextFromRoot(start, end, root, maxChars, signal) {
@@ -859,6 +1482,10 @@
       const length = root?.length || 0;
       if (start > end || end > length) throw new RangeError('The read range is outside the document');
       if (end - start > maxChars) throw new RangeError('Use iterateTextRanges for a large document range');
+      return withSourceReadBudget(end - start, signal, () => this._collectRootText(start, end, root, signal));
+    }
+
+    async _collectRootText(start, end, root, signal) {
       const output = [];
       const visit = async (node, base) => {
         throwIfAborted(signal);
@@ -884,29 +1511,16 @@
       this._assertReady();
       const revision = options.revision ?? this.revision;
       const root = this._root(revision);
-      yield* this._iterateTextRangesFromRoot(root, options);
+      const release = this.retainRevision(revision);
+      try { yield* this._iterateTextRangesFromRoot(root, options); }
+      finally { release(); }
     }
 
-    async *_iterateTextRangesFromRoot(root, options = {}) {
-      const length = root?.length || 0;
-      const start = options.start ?? 0;
-      const end = options.end ?? length;
-      const chunkChars = Math.max(1, Math.min(this.maxMaterializedChars,
-        Number.isSafeInteger(options.chunkChars) ? options.chunkChars : 64 * 1024));
-      assertOffset(start, 'start'); assertOffset(end, 'end');
-      if (start > end || end > length) throw new RangeError('The iterator range is outside the document');
-      let offset = start;
-      while (offset < end) {
+    _iterateTextRangesFromRoot(root, options = {}) {
+      return readRevisionWindows(root?.length || 0, this.maxMaterializedChars, (start, end) => {
         this._throwIfAborted();
-        throwIfAborted(options.signal);
-        let chunkEnd = Math.min(end, offset + chunkChars);
-        if (chunkEnd < end && chunkEnd > offset) {
-          const edge = await this._readTextFromRoot(chunkEnd - 1, chunkEnd + 1, root, 2, options.signal);
-          if (/^[\uD800-\uDBFF][\uDC00-\uDFFF]$/.test(edge)) chunkEnd += 1;
-        }
-        yield await this._readTextFromRoot(offset, chunkEnd, root, chunkChars + 1, options.signal);
-        offset = chunkEnd;
-      }
+        return this._readTextFromRoot(start, end, root, end - start, options.signal);
+      }, options);
     }
 
     async writeRevision(writeChunk, options = {}) {
@@ -917,12 +1531,15 @@
       const root = this._root(revision);
       const totalChars = root?.length || 0;
       let writtenChars = 0;
-      for await (const text of this._iterateTextRangesFromRoot(root, { chunkChars: options.chunkChars, signal: options.signal })) {
-        throwIfAborted(options.signal);
-        await writeChunk(text, { revision, writtenChars, totalChars, signal: options.signal });
-        writtenChars += text.length;
-      }
-      return { revision, writtenChars };
+      const release = this.retainRevision(revision);
+      try {
+        for await (const text of this._iterateTextRangesFromRoot(root, { chunkChars: options.chunkChars, signal: options.signal })) {
+          throwIfAborted(options.signal);
+          await writeChunk(text, { revision, writtenChars, totalChars, signal: options.signal });
+          writtenChars += text.length;
+        }
+        return { revision, writtenChars };
+      } finally { release(); }
     }
 
     async writeEncodedRevision(writeBytes, options = {}) {
@@ -931,7 +1548,9 @@
       const revision = options.revision ?? this.revision;
       this._assertReady();
       const root = this._root(revision);
-      return this._writeEncodedRoot(root, revision, writeBytes, options);
+      const release = this.retainRevision(revision);
+      try { return await this._writeEncodedRoot(root, revision, writeBytes, options); }
+      finally { release(); }
     }
 
     async _writeEncodedRoot(root, revision, writeBytes, options = {}) {
@@ -941,41 +1560,28 @@
       const lineEnding = options.lineEnding ?? (canPreserve ? this._encoding.lineEnding : '\n');
       if (!['\n', '\r\n', '\r'].includes(lineEnding)) throw new TypeError('lineEnding must be LF, CRLF, or CR');
       const totalChars = root?.length || 0;
-      let writtenChars = 0;
-      let writtenBytes = 0;
-      let firstChunk = true;
-      const encoder = new TextEncoder();
-      const emit = async (text) => {
-        throwIfAborted(options.signal);
-        const normalized = lineEnding === '\n' ? text : text.replace(/\n/g, lineEnding);
-        const encoded = encoder.encode(normalized);
-        let bytes = encoded;
-        if (firstChunk && bom) {
-          bytes = new Uint8Array(3 + encoded.length);
-          bytes.set([0xef, 0xbb, 0xbf]);
-          bytes.set(encoded, 3);
-        }
-        firstChunk = false;
-        if (bytes.length) {
-          await writeBytes(bytes, { revision, writtenChars, totalChars, writtenBytes,
-            chunkChars: text.length, signal: options.signal });
-          writtenBytes += bytes.length;
-        }
-        writtenChars += text.length;
-      };
       const chunkChars = Math.max(1, Math.min(this.maxMaterializedChars,
         Number.isSafeInteger(options.chunkChars) ? options.chunkChars : 64 * 1024));
-      for await (const text of this._iterateTextRangesFromRoot(root, { chunkChars, signal: options.signal })) {
-        await emit(text);
-      }
-      if (firstChunk && bom) await emit('');
-      return { revision, writtenChars, writtenBytes, bom, lineEnding };
+      return writeEncodedTextRanges(this._iterateTextRangesFromRoot(root, { chunkChars, signal: options.signal }),
+        writeBytes, { revision, totalChars, bom, lineEnding, signal: options.signal, onTextChunk: options.onTextChunk });
     }
 
     async saveRevision(host, options = {}) {
-      if (!host || typeof host.beginSave !== 'function' || typeof host.writeSaveChunk !== 'function'
+      await this.ready;
+      this._assertReady();
+      const revision = options.revision ?? this.revision;
+      const release = this.retainRevision(revision);
+      try { return await this._saveRevision(host, { ...options, revision }); }
+      finally { release(); }
+    }
+
+    async _saveRevision(host, options = {}) {
+      const beginSave = options.saveAs ? host?.beginSaveAs : host?.beginSave;
+      if (!host || typeof beginSave !== 'function' || typeof host.writeSaveChunk !== 'function'
           || typeof host.commitSave !== 'function' || typeof host.cancelSave !== 'function') {
-        throw new TypeError('The save host must provide beginSave, writeSaveChunk, commitSave, and cancelSave');
+        throw new TypeError(options.saveAs
+          ? 'The save host must provide beginSaveAs, writeSaveChunk, commitSave, and cancelSave'
+          : 'The save host must provide beginSave, writeSaveChunk, commitSave, and cancelSave');
       }
       await this.ready;
       this._assertReady();
@@ -987,13 +1593,16 @@
       const lineEnding = options.lineEnding ?? (canPreserve ? this._encoding.lineEnding : '\n');
       if (!['\n', '\r\n', '\r'].includes(lineEnding)) throw new TypeError('lineEnding must be LF, CRLF, or CR');
       throwIfAborted(options.signal);
-      const started = await host.beginSave({
+      const started = options.startedSave ?? await beginSave.call(host, {
         documentId: options.documentId ?? null,
         revision,
         bom,
         lineEnding,
-        signal: options.signal,
+        ...(options.beginMetadata || {}),
       });
+      if (started?.status === 'canceled' || started?.status === 'cancelled') {
+        return { revision, writtenChars: 0, writtenBytes: 0, chunkCount: 0, result: started };
+      }
       const saveId = typeof started === 'string' ? started : started?.saveId;
       if (started?.status && started.status !== 'ready') {
         throw new Error(started.message || `The host could not begin saving (${started.status})`);
@@ -1001,12 +1610,20 @@
       if (typeof saveId !== 'string' || !saveId) throw new Error('The host did not return a save session identifier');
       let sequence = 0;
       let commitStarted = false;
+      let savedIndexBuilder = null;
+      if (options.buildSavedIndex === true) {
+        try { savedIndexBuilder = new SavedDocumentIndexBuilder(this.pageBytes, { bom, lineEnding }); }
+        catch { savedIndexBuilder = null; }
+      }
       try {
         const written = await this._writeEncodedRoot(root, revision, async (bytes, progress) => {
           throwIfAborted(options.signal);
           const accepted = await host.writeSaveChunk(saveId, sequence, bytes, progress);
           if (accepted === false || accepted?.status === 'error') {
             throw new Error(accepted?.message || 'The host rejected a save chunk');
+          }
+          if (savedIndexBuilder) {
+            try { savedIndexBuilder.append(bytes); } catch { savedIndexBuilder = null; }
           }
           sequence += 1;
           options.onProgress?.({ ...progress,
@@ -1016,18 +1633,33 @@
             chunkBytes: bytes.byteLength,
           });
         }, options);
+        let savedIndex = null;
+        if (savedIndexBuilder) {
+          try {
+            const candidate = savedIndexBuilder.finish();
+            if (candidate.byteLength === written.writtenBytes && candidate.totalTextLength === written.writtenChars) {
+              savedIndex = candidate;
+            }
+          } catch { savedIndex = null; }
+        }
+        throwIfAborted(options.signal);
+        const commitMetadata = typeof options.commitMetadata === 'function'
+          ? await options.commitMetadata({ revision, written, chunkCount: sequence })
+          : options.commitMetadata || {};
+        throwIfAborted(options.signal);
+        options.onCommit?.({ revision, written, chunkCount: sequence });
         throwIfAborted(options.signal);
         commitStarted = true;
         const committed = await host.commitSave(saveId, {
           revision,
           chunkCount: sequence,
           writtenBytes: written.writtenBytes,
-          signal: options.signal,
+          ...commitMetadata,
         });
         if (committed === false || committed?.status === 'error') {
           throw new Error(committed?.message || 'The host could not commit the saved file');
         }
-        return { ...written, chunkCount: sequence, result: committed };
+        return { ...written, chunkCount: sequence, result: committed, ...(savedIndex ? { savedIndex } : {}) };
       } catch (error) {
         if (!commitStarted) {
           try { await host.cancelSave(saveId, { signal: options.signal }); } catch {}
@@ -1114,7 +1746,7 @@
       if (pieceOrdinal < root.piece.newlines) {
         let offset;
         if (root.piece.kind === 'inserted') {
-          offset = this.addText.findNthNewline(root.piece.buffer, root.piece.start, root.piece.length, pieceOrdinal);
+          offset = await this.addText.findNthNewline(root.piece.buffer, root.piece.start, root.piece.length, pieceOrdinal);
         } else {
           offset = await this._findNthOriginalNewline(root.piece.start, root.piece.length, pieceOrdinal) - root.piece.start;
         }
@@ -1162,5 +1794,30 @@
     }
   }
 
-  return { OpenDocumentStore, DocumentContextProbe, DEFAULT_PAGE_BYTES, MAX_PAGE_BYTES };
+  // The caller pins the revision until the iterator is closed. A read window
+  // includes one code unit of lookahead to keep surrogate pairs together.
+  async function* readRevisionWindows(length, maxChunkChars, read, options) {
+    const start = options.start ?? 0;
+    const end = options.end ?? length;
+    assertOffset(start, 'start'); assertOffset(end, 'end');
+    if (start > end || end > length) throw new RangeError('The iterator range is outside the document');
+    const chunkChars = Math.max(1, Math.min(maxChunkChars,
+      Number.isSafeInteger(options.chunkChars) ? options.chunkChars : 64 * 1024));
+    for (let offset = start; offset < end;) {
+      throwIfAborted(options.signal);
+      const nominal = Math.min(chunkChars, end - offset);
+      const count = nominal + (nominal < end - offset ? 1 : 0);
+      const text = await read(offset, offset + count);
+      throwIfAborted(options.signal);
+      if (typeof text !== 'string' || text.length !== count) throw new Error('Incomplete document range');
+      const before = text.charCodeAt(nominal - 1);
+      const after = text.charCodeAt(nominal);
+      const used = nominal + (before >= 0xd800 && before <= 0xdbff && after >= 0xdc00 && after <= 0xdfff ? 1 : 0);
+      yield used === count ? text : text.slice(0, used);
+      offset += used;
+    }
+  }
+
+  return { OpenDocumentStore, DocumentContextProbe, SavedDocumentIndexBuilder, writeEncodedTextRanges, readRevisionWindows,
+    materializedReadLimit, createTextReadBudget, DEFAULT_PAGE_BYTES, MAX_PAGE_BYTES };
 });
