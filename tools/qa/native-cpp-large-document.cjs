@@ -32,11 +32,13 @@ const timeoutMs = Number(argument('timeout-minutes', bytes > 500e6 ? '40' : '10'
 const useGuard = !process.argv.includes('--no-guard');
 const smoke = process.argv.includes('--smoke');
 
+function validateArguments() {
 if (process.platform !== 'win32') throw new Error('The native C++ host check runs on Windows only.');
 if (!Number.isSafeInteger(bytes) || bytes < 4096) throw new Error('--bytes must be an integer of at least 4096.');
 if (!fs.existsSync(exe)) throw new Error(`Build the isolated test host first (npm run qa:native-build). Missing: ${exe}`);
 if (!fs.existsSync(path.join(path.dirname(exe), 'web', 'index.html'))) {
   throw new Error('The isolated test host needs its adjacent web folder. Rebuild with npm run qa:native-build.');
+}
 }
 
 // Standards. The responsive budget applies up to 100 MB, the working budget above it.
@@ -102,6 +104,7 @@ async function connect() {
 }
 
 async function main() {
+  validateArguments();
   stopHost();
   const fixture = ensureFixture();
   const result = { host: 'native-cpp', exe, fixture, bytes, standard: responsive ? 'responsive' : 'working',
@@ -232,6 +235,7 @@ async function main() {
 
 main().catch((error) => {
   console.error(error);
+  if (process.env.GITHUB_ACTIONS) console.log(`::error title=Native document check error::${String(error?.stack || error).split(/\r?\n/).slice(0, 8).join('%0A')}`);
   try { stopHost(); } catch { /* best effort */ }
   process.exitCode = 2;
 });
