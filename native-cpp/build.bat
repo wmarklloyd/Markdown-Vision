@@ -28,7 +28,11 @@ if not exist "%OUT%" mkdir "%OUT%"
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File "%~dp0embed-web-assets.ps1" -Root "%ROOT%" -Output "%OUT%\EmbeddedWebAssets.h"
 if errorlevel 1 exit /b %errorlevel%
 
-call "C:\Program Files\Microsoft Visual Studio\18\Community\Common7\Tools\VsDevCmd.bat" -arch=%ARCH% -host_arch=x64
+set "VSDEVCMD=C:\Program Files\Microsoft Visual Studio\18\Community\Common7\Tools\VsDevCmd.bat"
+rem Other machines and CI runners: find the newest Visual Studio with C++ tools.
+if not exist "%VSDEVCMD%" for /f "usebackq delims=" %%i in (`"%ProgramFiles(x86)%\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath`) do set "VSDEVCMD=%%i\Common7\Tools\VsDevCmd.bat"
+if not exist "%VSDEVCMD%" exit /b 1
+call "%VSDEVCMD%" -arch=%ARCH% -host_arch=x64
 if errorlevel 1 exit /b %errorlevel%
 
 if /I "%ARCH%"=="x64" (

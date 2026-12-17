@@ -1,0 +1,75 @@
+name: Core engine and native host
+
+on:
+  push:
+    paths:
+      - 'src/web/**'
+      - 'src/electron/**'
+      - 'native-cpp/**'
+      - 'native-tauri/bridge.js'
+      - 'tools/**'
+      - 'package.json'
+      - '.github/workflows/core-engine-check.yml'
+  pull_request:
+    paths:
+      - 'src/web/**'
+      - 'src/electron/**'
+      - 'native-cpp/**'
+      - 'native-tauri/bridge.js'
+      - 'tools/**'
+      - 'package.json'
+      - '.github/workflows/core-engine-check.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  core-tests:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - name: Check packaging asset lists
+        run: node tools/check-web-asset-lists.cjs
+      - name: Run core component tests
+        run: |
+          set -e
+          for test in test-markdown-page-stream test-markdown-page-worker test-markdown-context-index \
+            test-paged-source-editor test-open-document-store test-markdown-page-reconstruction \
+            test-streaming-inline-format test-large-markdown-worker-blob test-editor-virtual-search \
+            test-durable-session-registry test-experimental-durable-session test-experimental-owner \
+            test-file-insert-storage test-electron-stream-save test-safe-console; do
+            echo "::group::$test"
+            node "tools/qa/$test.cjs"
+            echo "::endgroup::"
+          done
+          node tools/test-document-file.cjs
+      - name: Report the semantic oracle (not yet a gate; see the core engine plan, Phase 3)
+        continue-on-error: true
+        run: node tools/qa/check-markdown-semantic-oracle.cjs
+
+  native-windows-host:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - name: Install the WebView2 SDK used by the build
+        shell: pwsh
+        run: |
+          $target = Join-Path $env:USERPROFILE '.nuget\packages\microsoft.web.webview2\1.0.3537.50'
+          if (-not (Test-Path (Join-Path $target 'build\native\include\WebView2.h'))) {
+            $package = Join-Path $env:RUNNER_TEMP 'webview2.zip'
+            Invoke-WebRequest -Uri 'https://www.nuget.org/api/v2/package/Microsoft.Web.WebView2/1.0.3537.50' -OutFile $package
+            Expand-Archive -Path $package -DestinationPath $target -Force
+          }
+      - name: Build the x64 host and run its document-session self-test
+        shell: cmd
+        run: native-cpp\build.bat ci-native x64 isolated-test
+      - name: Open a small document in the built host
+        shell: pwsh
+        run: node tools/qa/native-cpp-large-document.cjs --exe dist\ci-native\Markdown-Vision.exe --bytes 20000 --timeout-minutes 3
