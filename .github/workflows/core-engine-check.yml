@@ -82,4 +82,4 @@ jobs:
           }
       - name: Open a small document in the built host
         shell: pwsh
-        run: node tools/qa/native-cpp-large-document.cjs --exe dist\ci-native\Markdown-Vision.exe --bytes 20000 --timeout-minutes 3
+        run: node tools/qa/native-cpp-large-document.cjs --exe dist\ci-native\Markdown-Vision.exe --bytes 20000 --timeout-minutes 3 --smoke

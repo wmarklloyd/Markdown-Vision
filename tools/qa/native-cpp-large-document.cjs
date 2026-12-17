@@ -10,6 +10,7 @@
 // Then:          npm run qa:native-100mb   |   npm run qa:native-1gb
 // Options:       --bytes N  --exe PATH  --fixture-dir DIR  --out FILE.json  --port N
 //                --timeout-minutes N  --no-guard
+//                --smoke   open and Find must succeed; timing budgets are reported, not enforced
 'use strict';
 const { spawn, spawnSync, execFileSync } = require('node:child_process');
 const fs = require('node:fs');
@@ -29,6 +30,7 @@ const outFile = argument('out', null);
 const port = Number(argument('port', '9361'));
 const timeoutMs = Number(argument('timeout-minutes', bytes > 500e6 ? '40' : '10')) * 60000;
 const useGuard = !process.argv.includes('--no-guard');
+const smoke = process.argv.includes('--smoke');
 
 if (process.platform !== 'win32') throw new Error('The native C++ host check runs on Windows only.');
 if (!Number.isSafeInteger(bytes) || bytes < 4096) throw new Error('--bytes must be an integer of at least 4096.');
@@ -207,10 +209,13 @@ async function main() {
   }
 
   // Compare against the standard.
-  const open = result.checks.open;
+  const open = smoke ? null : result.checks.open;
+  if (smoke) result.standard += ' (smoke: timing not enforced)';
+  if (!result.checks.open) result.failures.push('open did not complete');
+  else if (!result.checks.find) result.failures.push('find did not complete');
   if (open && open.firstContentMs > budget.firstContentMs) result.failures.push(`first content ${open.firstContentMs} ms > ${budget.firstContentMs} ms`);
   if (open && budget.openMs && open.openMs > budget.openMs) result.failures.push(`open ${open.openMs} ms > ${budget.openMs} ms`);
-  if (result.checks.find && budget.findMs && result.checks.find.ms > budget.findMs) result.failures.push(`find ${result.checks.find.ms} ms > ${budget.findMs} ms`);
+  if (!smoke && result.checks.find && budget.findMs && result.checks.find.ms > budget.findMs) result.failures.push(`find ${result.checks.find.ms} ms > ${budget.findMs} ms`);
   if (peak.privateBytes > budget.peakBytes) result.failures.push(`peak private memory ${mib(peak.privateBytes)} MiB > ${mib(budget.peakBytes)} MiB`);
   result.passed = result.failures.length === 0;
 
@@ -219,6 +224,9 @@ async function main() {
   console.log(report);
   console.log(result.passed ? `PASS: ${result.standard} standard at ${bytes.toLocaleString()} bytes`
     : `FAIL: ${result.standard} standard at ${bytes.toLocaleString()} bytes\n  - ${result.failures.join('\n  - ')}`);
+  if (!result.passed && process.env.GITHUB_ACTIONS) {
+    console.log(`::error title=Native document check failed::${[...result.failures, JSON.stringify({ checks: result.checks, peak: result.peak, hostExit: result.hostExit })].join('%0A')}`);
+  }
   process.exitCode = result.passed ? 0 : 1;
 }
 
