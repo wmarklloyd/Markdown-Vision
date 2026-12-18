@@ -155,6 +155,113 @@ async function streamedSavedIndexMatchesFreshIndex() {
   }
 }
 
+// A host that copies unchanged ranges from the open file must produce the
+// bytes a full save writes, and the index built from the copied pages must
+// read back like a fresh index of those bytes.
+async function saveCopiesUnchangedPagesFromTheOpenFile() {
+  let seed = 7;
+  const next = () => { seed = (Math.imul(seed, 1103515245) + 12345) >>> 0; return seed / 4294967296; };
+  const words = ['alpha', 'beta 😀', 'gamma', 'ž ü ø', '[ref]', '# Heading', '- item', '日本語', ''];
+  const outcomes = { saves: 0, copies: 0, copiedBytes: 0, withoutCopies: 0, lineEndings: {} };
+  for (let round = 0; round < 160; round += 1) {
+    const lineEnding = ['\n', '\r\n', '\r', 'mixed'][Math.floor(next() * 4)];
+    outcomes.lineEndings[JSON.stringify(lineEnding)] = (outcomes.lineEndings[JSON.stringify(lineEnding)] || 0) + 1;
+    const bom = next() < 0.3;
+    const lines = [];
+    const count = 20 + Math.floor(next() * 200);
+    for (let index = 0; index < count; index += 1) {
+      let line = '';
+      const length = Math.floor(next() * 6);
+      for (let word = 0; word < length; word += 1) line += (word ? ' ' : '') + words[Math.floor(next() * words.length)];
+      lines.push(line);
+    }
+    const ending = (index) => lineEnding === 'mixed' ? ['\n', '\r\n'][index % 2] : lineEnding;
+    let text = bom ? '\uFEFF' : '';
+    lines.forEach((line, index) => { text += line + (index < lines.length - 1 || next() < 0.5 ? ending(index) : ''); });
+    const bytes = new TextEncoder().encode(text);
+    const pageBytes = 8 + Math.floor(next() * 60);
+    const store = OpenDocumentStore.open({ byteLength: bytes.length, chunkBytes: 7, hostSessionId: 'open-file',
+      async readRange(offset) { return bytes.slice(offset, offset + 7); } }, { pageBytes, cacheBytes: 0 });
+    await store.ready;
+    const edits = Math.floor(next() * 4);
+    for (let edit = 0; edit < edits; edit += 1) {
+      const start = Math.floor(next() * (store.length + 1));
+      const end = Math.min(store.length, start + Math.floor(next() * 12));
+      const inserted = ['', 'x', '\n', 'new 😀 text\n', words[Math.floor(next() * words.length)]][Math.floor(next() * 5)];
+      // Edits never split a surrogate pair, as the editor's never do.
+      const around = await store.readTextRange(Math.max(0, start - 1), Math.min(store.length, end + 1));
+      if (/[\ud800-\udbff]$/.test(around.slice(0, start - Math.max(0, start - 1)))
+          || /^[\udc00-\udfff]/.test(around.slice(end - Math.max(0, start - 1)))) continue;
+      await store.replaceRange(start, end, inserted);
+    }
+    const save = async (copying) => {
+      const chunks = [];
+      let expected = 0;
+      let copies = 0;
+      const host = {
+        async beginSave() { return { status: 'ready', saveId: 'recipe' }; },
+        async writeSaveChunk(id, sequence, chunk) {
+          assert.equal(sequence, expected++, 'chunks arrive in order');
+          chunks.push(Buffer.from(chunk));
+          return true;
+        },
+        async commitSave() { return { status: 'saved' }; },
+        async cancelSave() {},
+      };
+      if (copying) {
+        host.copySaveRange = async (id, sequence, sessionId, byteStart, byteLength) => {
+          assert.equal(sequence, expected++, 'copies are numbered with the chunks');
+          assert.equal(sessionId, 'open-file');
+          assert.ok(byteStart >= 0 && byteLength > 0 && byteStart + byteLength <= bytes.length);
+          copies += 1;
+          outcomes.copiedBytes += byteLength;
+          chunks.push(Buffer.from(bytes.subarray(byteStart, byteStart + byteLength)));
+          return true;
+        };
+      }
+      const saved = await store.saveRevision(host, { buildSavedIndex: true, chunkChars: 5 });
+      return { saved, written: Buffer.concat(chunks), copies };
+    };
+    const plain = await save(false);
+    const recipe = await save(true);
+    const label = `round ${round} (${JSON.stringify(lineEnding)}, bom ${bom}, pageBytes ${pageBytes}, edits ${edits})`;
+    assert.ok(recipe.written.equals(plain.written), `${label}: copied save writes the same bytes`);
+    assert.equal(recipe.saved.writtenBytes, plain.written.length, `${label}: written bytes include copies`);
+    assert.equal(recipe.saved.writtenChars, store.length, `${label}: written text includes copies`);
+    if (lineEnding === 'mixed' || lineEnding === '\r') assert.equal(recipe.copies, 0, `${label}: nothing is copied`);
+    outcomes.saves += 1;
+    outcomes.copies += recipe.copies;
+    if (!recipe.copies) outcomes.withoutCopies += 1;
+    if (recipe.saved.savedIndex) {
+      const written = recipe.written;
+      let reads = 0;
+      const reopened = OpenDocumentStore.open({ byteLength: written.length, chunkBytes: 7,
+        async readRange(offset) { reads += 1; return new Uint8Array(written.subarray(offset, offset + 7)); } },
+      { pageBytes, cacheBytes: 0, savedIndex: recipe.saved.savedIndex });
+      await reopened.ready;
+      assert.equal(reads, 0, `${label}: the recipe's index is accepted`);
+      const fresh = OpenDocumentStore.open({ byteLength: written.length, chunkBytes: 7,
+        async readRange(offset) { return new Uint8Array(written.subarray(offset, offset + 7)); } }, { pageBytes, cacheBytes: 0 });
+      await fresh.ready;
+      assert.equal(await reopened.readTextRange(0, reopened.length), await fresh.readTextRange(0, fresh.length), label);
+      assert.equal(reopened.totalLines, fresh.totalLines, label);
+      assert.deepEqual(reopened.encoding, fresh.encoding, label);
+      if (fresh.needsDocumentContext) assert.ok(reopened.needsDocumentContext, `${label}: context is not lost`);
+      for (let offset = 0; offset <= fresh.length; offset += 1 + Math.floor(fresh.length / 40)) {
+        assert.deepEqual(await reopened.offsetToLineColumn(offset), await fresh.offsetToLineColumn(offset), label);
+      }
+      await reopened.dispose();
+      await fresh.dispose();
+    } else if (lineEnding !== 'mixed' && lineEnding !== '\r') {
+      assert.fail(`${label}: a clean save builds an index`);
+    }
+    await store.dispose();
+  }
+  assert.ok(outcomes.copies > outcomes.saves, `most saves copy pages: ${JSON.stringify(outcomes)}`);
+  if (process.env.MV_QA_TIMING) process.stdout.write(`recipe saves: ${JSON.stringify(outcomes)}\n`);
+  return outcomes;
+}
+
 async function saveBuildsIndexFromAcceptedBytes() {
   const fixture = byteSession('\uFEFFfirst 😀\r\nsecond\r\n[ref]: https://example.test\r\n', 7);
   const store = OpenDocumentStore.open(fixture.session, { pageBytes: 16, cacheBytes: 0 });
@@ -1077,7 +1184,7 @@ async function nativeContentHashContract() {
 async function decoderBoundaryFuzz() {
   let seed = 0x2189;
   const random = (max) => {
-    seed = (seed * 1103515245 + 12345) >>> 0;
+    seed = (Math.imul(seed, 1103515245) + 12345) >>> 0;
     return seed % max;
   };
   for (let iteration = 0; iteration < 80; iteration += 1) {
@@ -1318,7 +1425,7 @@ async function encodedSaveChunksFitTheNativeWireBudget() {
     basicUnicodeAndLineEndings, concurrentConsumersShareHostRead, cancelledQueuedReadDoesNotReachHost,
     indexingHonorsPageConsumerBackpressure,
     streamedSavedIndexMatchesFreshIndex,
-    saveBuildsIndexFromAcceptedBytes,
+    saveBuildsIndexFromAcceptedBytes, saveCopiesUnchangedPagesFromTheOpenFile,
     streamedDocumentContextDetection, boundedDocumentContextProbe,
     rangeAndCacheBounds, revisionedEditsAndLineIndex, revisionCheckoutSupportsUndoRedoAndBranches,
     printRetainsItsDocumentRevision,

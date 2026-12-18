@@ -534,7 +534,9 @@
       }
       if (lead === HASH) {
         const heading = first === 0 && body.charCodeAt(0) === HASH ? atxHeading(body) : null;
-        if (heading && !group.htmlMaybe) group.natives.push({ line: lineIndex, heading });
+        // A heading line with a pipe is a table's header row when a
+        // delimiter row follows (tables come first in markdown-it).
+        if (heading && !group.htmlMaybe && !(flags & F_PIPE)) group.natives.push({ line: lineIndex, heading });
         else if (heading || atxHeading(remainder)) group.complex = true;
       } else if (lead === 91) {
         if (remainder.indexOf(']:') > 0 || remainder.indexOf(']') < 0) group.complex = true;
@@ -1015,30 +1017,242 @@
     position = 0;
     for (const page of regionPages) {
       const headings = page.headingAssignments || [];
-      if (!headings.length) continue;
-      const previous = [];
-      for (const heading of headings) {
-        const old = oldHeadings[position++];
-        if (old.id === heading.id && (old.section || null) === (heading.section || null)) continue;
-        previous.push(heading.id, heading.section);
-        heading.id = old.id;
-        heading.section = old.section || null;
-      }
-      if (!previous.length) continue;
-      const anchors = Array.isArray(page.anchors) ? page.anchors.slice() : [];
-      for (const value of previous) {
-        if (!value) continue;
-        const at = anchors.indexOf(value);
-        if (at >= 0) anchors.splice(at, 1);
-      }
-      for (const heading of headings) {
-        anchors.push(heading.id);
-        if (heading.section) anchors.push(heading.section);
-      }
-      page.anchors = anchors;
-      if (page.accessibility?.headingTag) page.accessibility = { ...page.accessibility, headingId: headings[0].id };
+      setPageHeadingIds(page, headings.map(() => oldHeadings[position++]));
     }
     return true;
+  }
+
+  // Gives a page's headings new IDs and sections (assigned[i] for heading
+  // i), updating its anchors and accessibility ID.
+  function setPageHeadingIds(page, assigned) {
+    const headings = page.headingAssignments || [];
+    const previous = [];
+    headings.forEach((heading, index) => {
+      const next = assigned[index];
+      if (next.id === heading.id && (next.section || null) === (heading.section || null)) return;
+      previous.push(heading.id, heading.section);
+      heading.id = next.id;
+      heading.section = next.section || null;
+    });
+    if (!previous.length) return;
+    const anchors = Array.isArray(page.anchors) ? page.anchors.slice() : [];
+    for (const value of previous) {
+      if (!value) continue;
+      const at = anchors.indexOf(value);
+      if (at >= 0) anchors.splice(at, 1);
+    }
+    for (const heading of headings) {
+      anchors.push(heading.id);
+      if (heading.section) anchors.push(heading.section);
+    }
+    page.anchors = anchors;
+    if (page.accessibility?.headingTag && headings.length) {
+      page.accessibility = { ...page.accessibility, headingId: headings[0].id };
+    }
+  }
+
+  // The document's headings in order as interned codes of their bases and
+  // short IDs (-1 for none), and where each page's headings start: about 8
+  // bytes a heading. A region scan uses it to number a region whose
+  // headings changed (assignRegionHeadingIds). Tables made by replacePages
+  // share the string table, which only grows.
+  class HeadingTable {
+    constructor(strings = null) {
+      this.strings = strings || { list: [], codes: new Map() };
+      this.bases = new Int32Array(256);
+      this.shorts = new Int32Array(256);
+      this.length = 0;
+      this.pageStarts = new Uint32Array(64);
+      this.pageCount = 0;
+      this.valid = true;
+    }
+
+    intern(value) {
+      if (typeof value !== 'string' || !value) return -1;
+      let code = this.strings.codes.get(value);
+      if (code === undefined) {
+        code = this.strings.list.length;
+        this.strings.list.push(value);
+        this.strings.codes.set(value, code);
+      }
+      return code;
+    }
+
+    _grow(headings) {
+      if (this.length + headings > this.bases.length) {
+        const size = Math.max(this.length + headings, this.bases.length * 2);
+        const bases = new Int32Array(size); bases.set(this.bases.subarray(0, this.length)); this.bases = bases;
+        const shorts = new Int32Array(size); shorts.set(this.shorts.subarray(0, this.length)); this.shorts = shorts;
+      }
+      if (this.pageCount + 2 > this.pageStarts.length) {
+        const starts = new Uint32Array(this.pageStarts.length * 2);
+        starts.set(this.pageStarts.subarray(0, this.pageCount + 1));
+        this.pageStarts = starts;
+      }
+    }
+
+    appendPage(headings) {
+      const list = Array.isArray(headings) ? headings : [];
+      this._grow(list.length);
+      for (const heading of list) {
+        const base = this.intern(heading?.base);
+        if (base < 0) this.valid = false;
+        this.bases[this.length] = base;
+        this.shorts[this.length] = this.intern(heading?.shortId);
+        this.length += 1;
+      }
+      this.pageCount += 1;
+      this.pageStarts[this.pageCount] = this.length;
+    }
+
+    // The table after pages [first, rest) were replaced by regionPages.
+    replacePages(first, rest, regionPages) {
+      const next = new HeadingTable(this.strings);
+      const from = this.pageStarts[first];
+      const to = this.pageStarts[rest];
+      let added = 0;
+      for (const page of regionPages) added += (page.headingAssignments || []).length;
+      next.bases = new Int32Array(Math.max(1, this.length - (to - from) + added));
+      next.shorts = new Int32Array(next.bases.length);
+      next.pageStarts = new Uint32Array(this.pageCount - (rest - first) + regionPages.length + 2);
+      next.bases.set(this.bases.subarray(0, from));
+      next.shorts.set(this.shorts.subarray(0, from));
+      next.pageStarts.set(this.pageStarts.subarray(0, first + 1));
+      next.length = from;
+      next.pageCount = first;
+      next.valid = this.valid;
+      for (const page of regionPages) next.appendPage(page.headingAssignments);
+      const tail = this.length - to;
+      next.bases.set(this.bases.subarray(to, this.length), next.length);
+      next.shorts.set(this.shorts.subarray(to, this.length), next.length);
+      for (let page = rest; page < this.pageCount; page += 1) {
+        next.pageCount += 1;
+        next.pageStarts[next.pageCount] = next.length + this.pageStarts[page + 1] - to;
+      }
+      next.length += tail;
+      return next;
+    }
+  }
+
+  // Numbers the headings of a region scan's pages, which replace the
+  // table's pages [first, rest). Heading IDs interact only within a class
+  // of strings: a heading's base and short ID, and strings where one is the
+  // other plus "-" and more (the only way a suffixed ID meets another
+  // string). A class whose headings in the region are the same sequence as
+  // before keeps its IDs, taken in order from oldHeadings (the replaced
+  // pages' assignments). A class whose sequence changed is numbered again
+  // from the document start through the region, which is valid while no
+  // heading after the region is in it. Returns false, changing nothing,
+  // when the table cannot tell or a later heading is in a changed class
+  // (the caller then scans everything).
+  function assignRegionHeadingIds(table, first, rest, regionPages, oldHeadings = null) {
+    if (!table?.valid) return false;
+    const fresh = [];
+    for (const page of regionPages) {
+      for (const heading of page.headingAssignments || []) {
+        if (typeof heading?.base !== 'string' || !heading.base) return false;
+        fresh.push([table.intern(heading.base), table.intern(heading.shortId), heading]);
+      }
+    }
+    const from = table.pageStarts[first];
+    const to = table.pageStarts[rest];
+    if (oldHeadings && oldHeadings.length !== to - from) oldHeadings = null;
+    const strings = table.strings.list;
+    const parent = new Int32Array(strings.length);
+    for (let index = 0; index < parent.length; index += 1) parent[index] = index;
+    const find = (code) => {
+      while (parent[code] !== code) { parent[code] = parent[parent[code]]; code = parent[code]; }
+      return code;
+    };
+    const join = (left, right) => {
+      if (left < 0 || right < 0) return;
+      const a = find(left);
+      const b = find(right);
+      if (a !== b) parent[a] = b;
+    };
+    for (let index = 0; index < table.length; index += 1) join(table.bases[index], table.shorts[index]);
+    for (const [base, short] of fresh) join(base, short);
+    strings.forEach((value, code) => {
+      for (let dash = value.indexOf('-'); dash > 0; dash = value.indexOf('-', dash + 1)) {
+        const prefix = table.strings.codes.get(value.slice(0, dash));
+        if (prefix !== undefined) join(code, prefix);
+      }
+    });
+    // Each class's sequence in the old and the new region.
+    const sequences = new Map();
+    const sequence = (root) => {
+      let entry = sequences.get(root);
+      if (!entry) sequences.set(root, entry = { old: [], fresh: [] });
+      return entry;
+    };
+    for (let index = from; index < to; index += 1) {
+      sequence(find(table.bases[index])).old.push(table.bases[index], table.shorts[index]);
+    }
+    for (const [base, short] of fresh) sequence(find(base)).fresh.push(base, short);
+    const renumber = new Set();
+    for (const [root, entry] of sequences) {
+      const same = entry.old.length === entry.fresh.length && entry.old.every((code, index) => code === entry.fresh[index]);
+      if (!same || !oldHeadings) renumber.add(root);
+    }
+    for (let index = to; index < table.length && renumber.size; index += 1) {
+      const root = find(table.bases[index]);
+      if (renumber.has(root) && !sameSequence(sequences.get(root))) return false;
+    }
+    // Unchanged classes take the old IDs in order.
+    const kept = new Map();
+    if (oldHeadings) {
+      for (let index = from; index < to; index += 1) {
+        const root = find(table.bases[index]);
+        if (renumber.has(root)) continue;
+        let list = kept.get(root);
+        if (!list) kept.set(root, list = []);
+        list.push(oldHeadings[index - from]);
+      }
+    }
+    const used = new HeadingIdSet();
+    const nextSuffix = new Map();
+    const number = (base, shortId) => {
+      let id = base;
+      if (used.has(id)) {
+        let suffix = nextSuffix.get(base) ?? 1;
+        do { id = base + '-' + suffix++; } while (used.has(id));
+        nextSuffix.set(base, suffix);
+      }
+      used.add(id);
+      const section = shortId && !used.has(shortId) ? shortId : null;
+      if (section) used.add(section);
+      return { id, section };
+    };
+    if (renumber.size) {
+      for (let index = 0; index < from; index += 1) {
+        if (renumber.has(find(table.bases[index]))) {
+          number(strings[table.bases[index]], table.shorts[index] < 0 ? null : strings[table.shorts[index]]);
+        }
+      }
+    }
+    const taken = new Map();
+    const assigned = fresh.map(([base, , heading]) => {
+      const root = find(base);
+      if (renumber.has(root)) return number(heading.base, heading.shortId || null);
+      const position = taken.get(root) || 0;
+      taken.set(root, position + 1);
+      const old = kept.get(root)[position];
+      return { id: old.id, section: old.section || null };
+    });
+    let position = 0;
+    for (const page of regionPages) {
+      const count = (page.headingAssignments || []).length;
+      setPageHeadingIds(page, assigned.slice(position, position + count));
+      position += count;
+    }
+    return true;
+  }
+
+  // True when a class's headings in the region did not change: renumbered
+  // only because the old IDs were not given, its later IDs stand.
+  function sameSequence(entry) {
+    return Boolean(entry) && entry.old.length === entry.fresh.length
+      && entry.old.every((code, index) => code === entry.fresh[index]);
   }
 
   // Page entries carry ordinals until finish() numbers them.
@@ -1107,7 +1321,7 @@
     return { html: parser.renderer.render(body, parser.options, env), endsParagraph: body.at(-1)?.type === 'paragraph_close' };
   }
 
-  root.MarkdownVisionScanIndex = { MarkdownScanIndex, HeadingIdSet, atxHeading, listMarkerEnd, renumberHeadings, adoptHeadingIds,
+  root.MarkdownVisionScanIndex = { MarkdownScanIndex, HeadingIdSet, atxHeading, listMarkerEnd, renumberHeadings, adoptHeadingIds, HeadingTable, assignRegionHeadingIds,
     planRegionScan, mergeRegionScan,
     resolveFootnoteAssignments, renderFootnoteBody };
 })(typeof self === 'undefined' ? globalThis : self);

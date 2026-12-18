@@ -3600,19 +3600,24 @@ async function regionScanPages(record, store, length, { createCollector, streamT
     if (page.referenceDefinitions > 0 || page.footnoteAssignments?.length > 0
         || page.contextRanges?.some((range) => range.kind === 'footnote-definition')) return fail('holds a definition');
   }
-  const oldHeadings = [];
-  for (let index = plan.first; index < rest; index += 1) {
+  // The region takes the old IDs when its headings are unchanged, or is
+  // numbered by itself when no later heading depends on its headings.
+  let oldHeadings = [];
+  for (let index = plan.first; index < rest && oldHeadings; index += 1) {
     const headings = await record.renderPages.headingsAt(light[index].sourceStart, light[index].sourceEnd).catch(() => null);
-    if (!Array.isArray(headings)) return fail('headings unavailable');
-    for (const heading of headings) oldHeadings.push(heading);
+    if (Array.isArray(headings)) for (const heading of headings) oldHeadings.push(heading);
+    else oldHeadings = null;
   }
   if (!isCurrent()) return fail('was replaced');
-  if (!Scan.adoptHeadingIds(oldHeadings, regionPages)) return fail('changed its headings');
+  const numbered = (oldHeadings && Scan.adoptHeadingIds(oldHeadings, regionPages))
+    || Scan.assignRegionHeadingIds?.(record.headingTable, plan.first, rest, regionPages, oldHeadings);
+  if (!numbered) return fail('changed headings that later headings depend on');
   const merged = Scan.mergeRegionScan(light, plan, regionPages, result.convergedAt);
   if (!merged) return fail('did not join');
   console.debug('Reader pages rescanned:', `${regionPages.length} pages from ${plan.regionStart} to ${result.convergedAt ?? length}`);
   const renderPages = record.renderPages.deriveBefore(plan.regionStart);
-  const pageIndex = createDocumentPageIndex({ sharedStorage: record.sharedStorage, renderPages });
+  const headingTable = record.headingTable?.replacePages(plan.first, rest, regionPages) || false;
+  const pageIndex = createDocumentPageIndex({ sharedStorage: record.sharedStorage, renderPages, headingTable });
   if (!pageIndex) return fail('index unavailable');
   for (let index = 0; index < merged.length; index += 1) {
     const page = merged[index];
@@ -5768,7 +5773,7 @@ const PAGE_INDEX_MAX_RANGES = Math.floor(32 * 1024 * 1024 / 26);
 // revision from a scan record (regionScanFromRecord) passes the record's
 // shared storage and its derived render pages; the storage, where page
 // metadata spills, is disposed when the last list or record holding it is.
-function createDocumentPageIndex({ sharedStorage = null, renderPages: derivedPages = null } = {}) {
+function createDocumentPageIndex({ sharedStorage = null, renderPages: derivedPages = null, headingTable = null } = {}) {
   const Pages = window.MarkdownVisionMarkdownContext?.MarkdownRenderPages;
   const Storage = window.MarkdownVisionMarkdownPageStream?.MarkdownReferenceStorage;
   if (!Pages || !Storage || typeof indexedDB === 'undefined' || typeof crypto?.randomUUID !== 'function'
@@ -5796,6 +5801,12 @@ function createDocumentPageIndex({ sharedStorage = null, renderPages: derivedPag
   };
   const releaseStorage = shared.hold();
   const openStorage = () => shared.open();
+  // Every heading's base and short ID, for numbering a later region scan
+  // (assignRegionHeadingIds). A list derived from a record is given its
+  // table (false: none); a scan builds one.
+  const HeadingTable = window.MarkdownVisionScanIndex?.HeadingTable;
+  const buildHeadings = headingTable === null;
+  let headings = buildHeadings ? (HeadingTable ? new HeadingTable() : null) : headingTable || null;
   const renderPages = derivedPages || new Pages(null, null);
   if (!derivedPages) {
     renderPages.maxBytes = READER_PAGE_METADATA_BYTES;
@@ -5825,6 +5836,7 @@ function createDocumentPageIndex({ sharedStorage = null, renderPages: derivedPag
       if (!Number.isSafeInteger(start) || !Number.isSafeInteger(end) || start !== cursor || end <= start
           || !Array.isArray(message.headingAssignments) || !renderPages.add(message)) return false;
       cursor = end;
+      if (buildHeadings) headings?.appendPage(message.headingAssignments);
       const ranges = Array.isArray(message.contextRanges) ? message.contextRanges : [];
       let overflow = message.contextOverflow === true || !Array.isArray(message.contextRanges);
       const rangeOffset = rangeCount;
@@ -5898,6 +5910,8 @@ function createDocumentPageIndex({ sharedStorage = null, renderPages: derivedPag
     takeRecord() {
       const record = createScanRecord(pages, starts, ends, codes, kinds);
       record.renderPages = renderPages;
+      record.headingTable = headings;
+      headings = null;
       record.sharedStorage = shared;
       record.release = shared.hold();
       pages = [];
@@ -5918,6 +5932,7 @@ function createDocumentPageIndex({ sharedStorage = null, renderPages: derivedPag
       pages = [];
       starts = ends = new Float64Array(0);
       codes = new Uint8Array(0);
+      headings = null;
     },
     dispose() {
       this.release();
@@ -6251,6 +6266,7 @@ async function loadOpenedDocumentIntoStore(entry, reportReadProgress, operation,
       chunkBytes,
       contentHashAlgorithm: fileSession.contentHashAlgorithm,
       readRange,
+      hostSessionId: typeof fileSession.readRange !== 'function' ? id : null,
       closeSession: () => closeDocumentReadSessionOnce(fileSession),
       ...(typeof fileSession.readRange !== 'function' && typeof window.desktop.setDocumentEncoding === 'function'
         ? { setDocumentEncoding: (encoding) => window.desktop.setDocumentEncoding(entry.documentId, encoding) } : {}),
@@ -6372,6 +6388,7 @@ async function openSavedDocumentStore(fileSession, documentId, options = {}) {
       readRange: typeof fileSession.readRange === 'function'
         ? (offset) => fileSession.readRange(offset)
         : (offset) => window.desktop.readDocumentRange(sessionId, offset),
+      hostSessionId: typeof fileSession.readRange !== 'function' ? sessionId : null,
       closeSession: () => closeDocumentReadSessionOnce(fileSession),
       ...(typeof fileSession.readRange !== 'function' && typeof window.desktop?.setDocumentEncoding === 'function'
         ? { setDocumentEncoding: (encoding) => window.desktop.setDocumentEncoding(documentId, encoding) } : {}),

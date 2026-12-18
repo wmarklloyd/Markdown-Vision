@@ -58,6 +58,9 @@ constexpr size_t kDocumentReadChunkBytes = 256 * 1024;
 // A save writes through one shared buffer of this size, reused for every
 // chunk, instead of base64 messages of 256 KiB.
 constexpr size_t kSaveTransferBufferBytes = 4 * 1024 * 1024;
+// The most one save copy request moves from the open file, so the UI thread
+// is never held long by one.
+constexpr size_t kMaximumSaveCopyBytes = 16 * 1024 * 1024;
 constexpr size_t kMaximumDocumentReadBatchBytes = 16 * kDocumentReadChunkBytes;
 
 HWND g_window = nullptr;
@@ -1701,6 +1704,35 @@ bool AppendSharedDocumentSaveChunk(const std::wstring& saveId, const std::wstrin
     return WriteDocumentSaveBytes(*session, g_saveTransferBytes, static_cast<size_t>(length));
 }
 
+// Writes a range of an open file's bytes into the save, for pages the
+// document still holds unchanged. The read checks that the file has not
+// changed since it was opened; any failure fails the save.
+bool CopyDocumentSaveRange(const std::wstring& saveId, const std::wstring& sequenceText,
+    const std::wstring& readSessionId, const std::wstring& offsetText, const std::wstring& lengthText) {
+    StagedDocumentSave* session = SaveSessionForChunk(saveId, sequenceText);
+    if (!session) return false;
+    const auto number = [](const std::wstring& text, uint64_t& value) {
+        if (text.empty() || text.size() > 16 || text.find_first_not_of(L"0123456789") != std::wstring::npos) return false;
+        value = std::stoull(text);
+        return value <= 9007199254740991ULL;
+    };
+    uint64_t offset = 0;
+    uint64_t length = 0;
+    const auto found = g_documentReadSessions.find(readSessionId);
+    if (!number(offsetText, offset) || !number(lengthText, length) || length < 1 || length > kMaximumSaveCopyBytes
+        || found == g_documentReadSessions.end() || offset > found->second->byteLength
+        || length > found->second->byteLength - offset) {
+        session->failed = true;
+        return false;
+    }
+    std::string bytes;
+    if (!ReadFileSpan(*found->second, offset, static_cast<size_t>(length), bytes) || bytes.size() != length) {
+        session->failed = true;
+        return false;
+    }
+    return WriteDocumentSaveBytes(*session, bytes.data(), bytes.size());
+}
+
 bool ParseSaveCounter(const std::wstring& value, uint64_t& parsed) {
     if (value.empty() || value.find_first_not_of(L"0123456789") != std::wstring::npos) return false;
     try { parsed = std::stoull(value); } catch (...) { return false; }
@@ -2501,6 +2533,19 @@ void HandleMessage(ICoreWebView2WebMessageReceivedEventArgs* args) {
     } else if (method == L"document.saveStreamBuffer") {
         if (argument == std::wstring::npos || !IsLocalAppMessage(args)) { Resolve(id, L"false"); return; }
         PostSaveTransferBuffer(id, message.substr(argument + 1));
+    } else if (method == L"document.saveStreamCopy") {
+        // document.saveStreamCopy|saveId|sequence|readSession|offset|length
+        std::vector<std::wstring> fields;
+        size_t start = argument == std::wstring::npos ? message.size() : argument + 1;
+        while (argument != std::wstring::npos && start <= message.size()) {
+            const auto end = message.find(L'|', start);
+            fields.push_back(message.substr(start, end == std::wstring::npos ? end : end - start));
+            if (end == std::wstring::npos) break;
+            start = end + 1;
+        }
+        const bool accepted = fields.size() == 5 && IsLocalAppMessage(args)
+            && CopyDocumentSaveRange(fields[0], fields[1], fields[2], fields[3], fields[4]);
+        Resolve(id, accepted ? L"true" : L"false");
     } else if (method == L"document.saveStreamChunkShared") {
         const size_t saveIdEnd = argument == std::wstring::npos ? argument : message.find(L'|', argument + 1);
         const size_t sequenceEnd = saveIdEnd == std::wstring::npos ? saveIdEnd : message.find(L'|', saveIdEnd + 1);
@@ -2912,6 +2957,16 @@ void InitializeWebView() {
     // host's chunks itself either way.
     saveChunkBytes: SAVE_BUFFER_BYTES,
     supportsSavedIndex: true,
+    // Copies a range of the open file into the save (pages the document
+    // holds unchanged), numbered with the written chunks.
+    copySaveRange: async (saveId, sequence, readSessionId, byteStart, byteLength) => {
+      const state = saveTransferFor(saveId);
+      const accepted = await request('document.saveStreamCopy', '|' + saveId + '|' + state.hostSequence + '|'
+        + readSessionId + '|' + byteStart + '|' + byteLength);
+      if (accepted !== true) return false;
+      state.hostSequence += 1;
+      return true;
+    },
     writeSaveChunk: async (saveId, sequence, bytes) => {
       if (!(bytes instanceof Uint8Array) || bytes.length < 1 || bytes.length > SAVE_BUFFER_BYTES) return false;
       const state = saveTransferFor(saveId);

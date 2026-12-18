@@ -78,6 +78,9 @@
   // The smallest native save receiver accepts 256 KiB of encoded bytes.
   // Each message is part of a byte stream and can split a UTF-8 sequence.
   const SAVE_TRANSFER_BYTES = 256 * 1024;
+  // The most one host copy request covers, so the host's thread is never
+  // held long by one.
+  const SAVE_COPY_BYTES = 16 * 1024 * 1024;
   // Reference definitions inside block quotes and list containers still live
   // in the document-wide parser environment. Recognize their punctuation
   // prefixes too. The permissive prefix can trigger an extra context pass for
@@ -85,8 +88,11 @@
   const CONTEXT_EDIT_WINDOW = 4096;
   const MAX_CONTEXT_CANDIDATE_CHARS = 2048;
 
+  // ranges yields text, or { copy } where the host can copy the bytes from
+  // the open file instead (see OpenDocumentStore._iterateSaveRecipe);
+  // copyBytes(copy, progress) does that.
   async function writeEncodedTextRanges(ranges, writeBytes, { revision, totalChars, bom, lineEnding,
-    signal, onTextChunk, transferBytes = SAVE_TRANSFER_BYTES }) {
+    signal, onTextChunk, transferBytes = SAVE_TRANSFER_BYTES, copyBytes = null }) {
     let writtenChars = 0;
     let writtenBytes = 0;
     let first = true;
@@ -111,7 +117,18 @@
       }
       writtenChars += text.length;
     };
-    for await (const text of ranges) await emit(text);
+    for await (const range of ranges) {
+      if (typeof range === 'string') { await emit(range); continue; }
+      const copy = range?.copy;
+      if (typeof copyBytes !== 'function' || !Number.isSafeInteger(copy?.byteLength) || copy.byteLength < 1
+          || !Number.isSafeInteger(copy.textLength)) throw new TypeError('Invalid save range');
+      if (first && bom) await emit('');
+      first = false;
+      throwIfAborted(signal);
+      await copyBytes(copy, { revision, writtenChars, totalChars, writtenBytes, chunkChars: copy.textLength, signal });
+      writtenBytes += copy.byteLength;
+      writtenChars += copy.textLength;
+    }
     if (first && bom) await emit('');
     return { revision, writtenChars, writtenBytes, bom, lineEnding };
   }
@@ -369,10 +386,41 @@
       this.used = 0;
     }
 
+    // Adds pages copied byte for byte from the open file's index. The bytes
+    // before must end cleanly (no carried CR or partial character); the
+    // copied run starts and ends the same way (_iterateSaveRecipe). Their
+    // text is not probed: needsContext is the store's knowledge of it.
+    appendCopiedPages(pages, lineEnding, needsContext) {
+      if (this.finished || !Array.isArray(pages) || !pages.length) throw new TypeError('Invalid copied pages');
+      if (this.used) this._emit(false);
+      if (this.carryCr || this.seed.length || pages[0].carryCrBefore || pages[0].seedBytes.length
+          || pages.at(-1).carryCrAfter) throw new Error('Copied pages do not start or end cleanly');
+      if (this.initialBytes.length < 3) this.initialBytes = [0, 0, 0];
+      this.firstText = false;
+      for (const page of pages) {
+        this.pages.push({ ...page, byteStart: this.byteLength, textStart: this.textLength, lineStart: this.totalLines,
+          final: false });
+        this.byteLength += page.byteLength;
+        this.textLength += page.textLength;
+        this.totalLines += page.lineCount;
+        if (page.lineCount) {
+          if (lineEnding === '\r\n') this.sawCrLf = true;
+          else if (lineEnding === '\r') this.sawCr = true;
+          else this.sawLf = true;
+        }
+        if (![this.byteLength, this.textLength, this.totalLines].every(Number.isSafeInteger)) {
+          throw new RangeError('Saved document index exceeds exact integer offsets');
+        }
+        this.linePrefix.push(this.totalLines);
+      }
+      if (needsContext) this.contextProbe.needsDocumentContext = true;
+    }
+
     finish() {
       if (this.finished) throw new Error('Saved document index is already finished');
       this.finished = true;
       if (this.used) this._emit(true);
+      else if (this.pages.length) this.pages[this.pages.length - 1] = { ...this.pages.at(-1), final: true };
       this.buffer = null;
       this.encoding.bom = this.initialBytes.length === 3 && this.initialBytes[0] === 0xef
         && this.initialBytes[1] === 0xbb && this.initialBytes[2] === 0xbf;
@@ -557,6 +605,9 @@
       this.chunkBytes = session.chunkBytes;
       this.readRange = session.readRange;
       this.closeSession = session.closeSession;
+      // The host's name for the open file, when the host can copy ranges of
+      // it into a save (copySaveRange).
+      this.hostSessionId = typeof session.hostSessionId === 'string' && session.hostSessionId ? session.hostSessionId : null;
       this.setDocumentEncoding = session.setDocumentEncoding;
       this.contentHashAlgorithm = session.contentHashAlgorithm;
       this._contractError = this.contentHashAlgorithm && this.contentHashAlgorithm !== 'sha256-chain-v1'
@@ -1524,6 +1575,79 @@
       finally { release(); }
     }
 
+    // True when Save can copy unchanged pages from the open file byte for
+    // byte: the output encoding reproduces the file's own bytes.
+    _canCopyOriginalBytes(bom, lineEnding) {
+      const encoding = this._encoding;
+      return Boolean(encoding?.validUtf8 && !encoding.mixedLineEndings && encoding.lineEnding === lineEnding
+        && lineEnding !== '\r' && bom === encoding.bom && this.pages.length
+        && this.pages.at(-1).byteStart + this.pages.at(-1).byteLength === this.byteLength);
+    }
+
+    // The revision as save ranges: text to encode, and { copy } for runs of
+    // whole pages of the open file that the revision still holds unchanged.
+    // A run starts and ends where no character or CR LF pair crosses the
+    // page boundary, leaves out the page holding a BOM, and stays within
+    // maxCopyBytes. Text between runs comes in windows of chunkChars.
+    async *_iterateSaveRecipe(root, { chunkChars, signal, maxCopyBytes }) {
+      const pages = this.pages;
+      const bom = this._encoding.bom;
+      const canStart = (index) => !pages[index].carryCrBefore && pages[index].seedBytes.length === 0
+        && !(bom && pages[index].byteStart === 0);
+      const canEnd = (index) => !pages[index].carryCrAfter
+        && (index + 1 >= pages.length || pages[index + 1].seedBytes.length === 0);
+      const firstPageFrom = (textOffset) => {
+        let low = 0;
+        let high = pages.length;
+        while (low < high) {
+          const middle = (low + high) >>> 1;
+          if (pages[middle].textStart < textOffset) low = middle + 1;
+          else high = middle;
+        }
+        return low;
+      };
+      const encoded = (start, end) => readRevisionWindows(root?.length || 0, this.maxMaterializedChars, (from, to) => {
+        this._throwIfAborted();
+        return this._readTextFromRoot(from, to, root, to - from, signal);
+      }, { start, end, chunkChars, signal });
+      let pending = 0;
+      let documentOffset = 0;
+      const stack = [];
+      for (let node = root; node || stack.length;) {
+        if (node) { stack.push(node); node = node.left; continue; }
+        node = stack.pop();
+        const piece = node.piece;
+        if (piece.kind !== 'inserted') {
+          const pieceEnd = piece.start + piece.length;
+          for (let index = firstPageFrom(piece.start); index < pages.length;) {
+            if (pages[index].textStart + pages[index].textLength > pieceEnd) break;
+            if (!canStart(index)) { index += 1; continue; }
+            let last = -1;
+            let bytes = 0;
+            for (let next = index; next < pages.length; next += 1) {
+              const page = pages[next];
+              if (page.textStart + page.textLength > pieceEnd || bytes + page.byteLength > maxCopyBytes) break;
+              bytes += page.byteLength;
+              if (canEnd(next)) last = next;
+            }
+            if (last < 0) { index += 1; continue; }
+            const run = pages.slice(index, last + 1);
+            const textStart = documentOffset + run[0].textStart - piece.start;
+            const textEnd = documentOffset + run.at(-1).textStart + run.at(-1).textLength - piece.start;
+            if (textStart > pending) yield* encoded(pending, textStart);
+            let byteLength = 0;
+            for (const page of run) byteLength += page.byteLength;
+            yield { copy: { byteStart: run[0].byteStart, byteLength, textLength: textEnd - textStart, pages: run } };
+            pending = textEnd;
+            index = last + 1;
+          }
+        }
+        documentOffset += piece.length;
+        node = node.right;
+      }
+      if (documentOffset > pending) yield* encoded(pending, documentOffset);
+    }
+
     _iterateTextRangesFromRoot(root, options = {}) {
       return readRevisionWindows(root?.length || 0, this.maxMaterializedChars, (start, end) => {
         this._throwIfAborted();
@@ -1575,9 +1699,15 @@
       const chunkChars = Math.max(1, Math.min(this.maxMaterializedChars,
         Number.isSafeInteger(options.chunkChars) ? options.chunkChars
           : transferBytes > SAVE_TRANSFER_BYTES ? Math.floor((transferBytes - 3) / 3) : 64 * 1024));
-      return writeEncodedTextRanges(this._iterateTextRangesFromRoot(root, { chunkChars, signal: options.signal }),
-        writeBytes, { revision, totalChars, bom, lineEnding, signal: options.signal, onTextChunk: options.onTextChunk,
-          transferBytes });
+      // Text a caller reads (onTextChunk) must all pass through it, so such
+      // a save copies nothing.
+      const copyBytes = typeof options.copyBytes === 'function' && !options.onTextChunk
+        && this._canCopyOriginalBytes(bom, lineEnding) ? options.copyBytes : null;
+      const ranges = copyBytes
+        ? this._iterateSaveRecipe(root, { chunkChars, signal: options.signal, maxCopyBytes: SAVE_COPY_BYTES })
+        : this._iterateTextRangesFromRoot(root, { chunkChars, signal: options.signal });
+      return writeEncodedTextRanges(ranges, writeBytes, { revision, totalChars, bom, lineEnding, signal: options.signal,
+        onTextChunk: options.onTextChunk, transferBytes, copyBytes });
     }
 
     async saveRevision(host, options = {}) {
@@ -1631,6 +1761,25 @@
       }
       try {
         const transferBytes = Number.isSafeInteger(host.saveChunkBytes) ? host.saveChunkBytes : undefined;
+        // A host that can copy from the open file gets unchanged pages as
+        // copy requests instead of their bytes.
+        const copyBytes = typeof host.copySaveRange === 'function' && this.hostSessionId
+          ? async (copy, progress) => {
+            throwIfAborted(options.signal);
+            const accepted = await host.copySaveRange(saveId, sequence, this.hostSessionId, copy.byteStart, copy.byteLength);
+            if (accepted !== true) throw new Error(accepted?.message || 'The host could not copy a saved range');
+            if (savedIndexBuilder) {
+              try { savedIndexBuilder.appendCopiedPages(copy.pages, lineEnding, this.needsDocumentContext); }
+              catch { savedIndexBuilder = null; }
+            }
+            sequence += 1;
+            options.onProgress?.({ ...progress,
+              writtenChars: progress.writtenChars + progress.chunkChars,
+              writtenBytes: progress.writtenBytes + copy.byteLength,
+              sequence,
+              chunkBytes: copy.byteLength,
+            });
+          } : null;
         const written = await this._writeEncodedRoot(root, revision, async (bytes, progress) => {
           throwIfAborted(options.signal);
           const accepted = await host.writeSaveChunk(saveId, sequence, bytes, progress);
@@ -1647,7 +1796,7 @@
             sequence,
             chunkBytes: bytes.byteLength,
           });
-        }, { ...options, transferBytes });
+        }, { ...options, transferBytes, copyBytes });
         let savedIndex = null;
         if (savedIndexBuilder) {
           try {

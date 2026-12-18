@@ -21,7 +21,7 @@ for (const script of ['vendor/markdown-it.js', 'vendor/markdown-it-footnote.js',
 }
 const { decorateMarkdown, applyHeadingAssignments, applyFootnoteAssignments, headingText, configureGfmLinks } = context.markdownVisionRendering;
 const { MarkdownScanIndex, HeadingIdSet, resolveFootnoteAssignments, renderFootnoteBody, planRegionScan,
-  mergeRegionScan, renumberHeadings, adoptHeadingIds } = context.MarkdownVisionScanIndex;
+  mergeRegionScan, renumberHeadings, adoptHeadingIds, HeadingTable, assignRegionHeadingIds } = context.MarkdownVisionScanIndex;
 const parser = context.markdownit({ html: true, linkify: true, maxNesting: 100 }).use(context.markdownitFootnote);
 configureGfmLinks(parser);
 parser.renderer.rules.softbreak = () => '\n';
@@ -117,7 +117,7 @@ function regionEditsMatchTheWholeDocument() {
   const count = Number(process.env.SCAN_INDEX_EDITS || 3000);
   const touchesDefinitions = (list) => list.some((page) => page.referenceDefinitions > 0
     || (page.contextRanges || []).some((range) => range.kind === 'footnote-definition'));
-  const outcomes = { merged: 0, adopted: 0, converged: 0, fallback: 0, ineligible: 0 };
+  const outcomes = { merged: 0, adopted: 0, numbered: 0, renumbered: 0, converged: 0, fallback: 0, ineligible: 0 };
   for (let documentIndex = 0; documentIndex < count; documentIndex += 1) {
     const parts = [];
     const length = 4 + Math.floor(next() * 30);
@@ -157,17 +157,37 @@ function regionEditsMatchTheWholeDocument() {
     }
     // The Reader's path: the region takes the replaced pages' heading IDs
     // when its heading sequence is unchanged, and nothing else is numbered.
+    // Otherwise it numbers the classes of heading strings the region
+    // touched, unless a later heading is in one of them.
+    const rest = result.converged === null ? old.pages.length : plan.oldIndexAt(result.converged);
+    const table = new HeadingTable();
+    for (const page of old.pages) table.appendPage(page.headingAssignments);
     const adopted = adoptHeadingIds(oldRegion.flatMap((page) => page.headingAssignments), regionPages);
+    const numbered = !adopted && assignRegionHeadingIds(table, plan.first, rest, regionPages,
+      next() < 0.8 ? oldRegion.flatMap((page) => page.headingAssignments) : null);
     const merged = mergeRegionScan(old.pages, plan, regionPages, result.converged);
     assert.ok(merged, `${label}: the region joins the old pages`);
     if (adopted) outcomes.adopted += 1;
-    else assert.ok(renumberHeadings(merged), `${label}: headings renumber`);
+    else if (numbered) outcomes.numbered += 1;
+    else {
+      outcomes.renumbered += 1;
+      assert.ok(renumberHeadings(merged), `${label}: headings renumber`);
+    }
+    const replaced = table.replacePages(plan.first, rest, regionPages);
+    const rebuilt = new HeadingTable();
+    for (const page of merged) rebuilt.appendPage(page.headingAssignments);
+    const codes = (from, which) => Array.from(from[which].subarray(0, from.length), (code) => code < 0 ? null : from.strings.list[code]);
+    assert.deepEqual(codes(replaced, 'bases'), codes(rebuilt, 'bases'), `${label}: replaced heading bases`);
+    assert.deepEqual(codes(replaced, 'shorts'), codes(rebuilt, 'shorts'), `${label}: replaced short IDs`);
+    assert.deepEqual(Array.from(replaced.pageStarts.subarray(0, replaced.pageCount + 1)),
+      Array.from(rebuilt.pageStarts.subarray(0, rebuilt.pageCount + 1)), `${label}: replaced page starts`);
     verifyPages(edited, merged, { references: old.result.references, footnotes: null }, label);
     outcomes.merged += 1;
     if (result.converged !== null) outcomes.converged += 1;
   }
   assert.ok(outcomes.merged > count * 0.4, `most edits merge: ${JSON.stringify(outcomes)}`);
   assert.ok(outcomes.adopted > outcomes.merged * 0.5, `most merges keep their heading IDs: ${JSON.stringify(outcomes)}`);
+  assert.ok(outcomes.numbered > 0, `some heading edits number only their region: ${JSON.stringify(outcomes)}`);
   assert.ok(outcomes.converged > outcomes.merged * 0.15, `many region scans converge early: ${JSON.stringify(outcomes)}`);
   return outcomes;
 }
