@@ -1293,6 +1293,58 @@ async function denseInlineContext() {
   assert.equal(pages.at(-1).contextOverflow, false);
 }
 
+// Long paragraphs that the offset resolver formats (stream-paragraph) must
+// render exactly as the whole-document parser does. Paragraphs it cannot
+// prove fall back to the source view, which this test only counts.
+async function longInlineUnicodeMatchesWholeParser() {
+  let seed = Number(process.env.MV_QA_SEED || 11);
+  const next = () => { seed = (Math.imul(seed, 1103515245) + 12345) >>> 0; return seed / 4294967296; };
+  const pick = (items) => items[Math.floor(next() * items.length)];
+  // Text the resolver should accept, and spans that need a space after.
+  const text = ['word', 'café', 'Ünïcödé', '😀', '日本語', '9', '\u00a0', '\u3000', '\u2028', '«', '»'];
+  const spans = ['**bold**', '**gras é**', '*em*', '*ñ9*', '`code`', '`co😀de`', '`a  b`'];
+  // Constructs it must either resolve exactly or leave to the source view.
+  const risky = ['x**y**z', '**😀**', '**«é**', 'é**x**', '**x**é', '**x**\u00a0', '** x**', '*\u00a0x*', '.', 'a.com',
+    '<b>', '&amp;', '\\*', '[x]', '_x_', '~~x~~'];
+  const containers = ['', '- ', '> ', '> - ', '1. '];
+  const outcomes = { formatted: 0, source: 0 };
+  for (let round = 0; round < 60; round += 1) {
+    const prefix = pick(containers);
+    let body = pick(['word ', 'café ', '😀 ', '\u00a0', '**start** ']);
+    const riskAt = next() < 0.4 ? Math.floor(next() * 4600) : -1;
+    while (body.length < 4600) {
+      if (riskAt >= 0 && body.length >= riskAt && !body.includes('\u0001')) { body += pick(risky) + '\u0001'; continue; }
+      body += next() < 0.15 ? pick(spans) + ' ' : pick(text) + (next() < 0.6 ? ' ' : '');
+    }
+    body = body.replace('\u0001', pick(['', ' ']));
+    body += pick(['', ' ', '\u00a0', ' **end**', '😀']);
+    const source = prefix + body + '\n';
+    const worker = await createWorker();
+    const options = { pageChars: pick([128, 2048]), maxCarryChars: 4096 };
+    const inputChunkChars = pick([17, 61, 127]);
+    const collected = await sendSource(worker, source, options, 'collect', {}, { inputChunkChars });
+    const context = collected.find(message => message.type === 'stream-context')?.context;
+    const resolved = await sendSource(worker, source, options, 'resolve', context, { inputChunkChars });
+    const resolvedContext = resolved.find(message => message.type === 'stream-context')?.context;
+    const messages = await sendSource(worker, source, options, 'render', resolvedContext, { inputChunkChars });
+    if (messages.some(message => message.type === 'stream-source-block')) { outcomes.source += 1; continue; }
+    outcomes.formatted += 1;
+    // Container markup differs only in source attributes and line breaks.
+    const normal = html => html.replace(/ data-md-[a-z-]+="[^"]*"/g, '').replace(/>\n+</g, '><').trim();
+    const actual = normal(streamedRender(messages, worker));
+    const expected = normal(currentRender(worker, source, {}));
+    if (actual !== expected) {
+      let at = 0;
+      while (actual[at] === expected[at]) at += 1;
+      assert.fail(`round ${round} (${JSON.stringify(prefix)}, page ${options.pageChars}, input ${inputChunkChars}) differs at ${at}:\n`
+        + `  stream: ${JSON.stringify(actual.slice(Math.max(0, at - 80), at + 80))}\n`
+        + `  parser: ${JSON.stringify(expected.slice(Math.max(0, at - 80), at + 80))}`);
+    }
+  }
+  assert.ok(outcomes.formatted >= 10, `the resolver formats long Unicode paragraphs: ${JSON.stringify(outcomes)}`);
+  if (process.env.MV_QA_TIMING) console.log(`long inline Unicode: ${JSON.stringify(outcomes)}`);
+}
+
 module.exports = { createWorker, sendSource, currentRender, streamedRender };
 
 if (require.main === module) (async () => {
@@ -1315,6 +1367,7 @@ if (require.main === module) (async () => {
   await oversizedFenceStreamsThroughWorker();
   await deferredFenceClosers();
   await oversizedPlainParagraphStreamsThroughWorker();
+  await longInlineUnicodeMatchesWholeParser();
   await storedJsonStreamsAsRawCode();
   await gigabyteSizedFenceLinesStayPaged();
   await unclosedFenceKeepsEndOfFileCode();

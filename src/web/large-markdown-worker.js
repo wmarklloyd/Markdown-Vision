@@ -1012,7 +1012,11 @@ class LongInlineParagraph {
           this.hasNonSpace = false;
           this.phase = 'open';
         } else if (char === '\n' && (this.hasSpan || this.containerLeaf)) this.phase = 'trailing';
-        else if (!/[A-Za-z0-9 ]/.test(char) || !this.continuation && pos === this.start && char === ' ') this.phase = 'invalid';
+        // Characters past ASCII start no inline syntax (linkify needs an
+        // ASCII '.', '@' or ':', which stay excluded), and markdown-it trims
+        // only ASCII spaces, so Unicode whitespace is ordinary text here.
+        else if (!(/[A-Za-z0-9 ]/.test(char) || char > '\x7f')
+            || !this.continuation && pos === this.start && char === ' ') this.phase = 'invalid';
         else if (char !== ' ') this.textEnd = pos + 1;
       } else if (this.phase === 'open') {
         if (char === this.marker) this.width += 1;
@@ -1043,7 +1047,12 @@ class LongInlineParagraph {
           const canContinue = this.marker === '`' || this.lastBody !== ' ';
           this.lastBody = ' ';
           this.phase = canContinue ? 'span-line-start' : 'invalid';
-        } else if (this.marker === '*' && !/[A-Za-z0-9 ]/.test(char)) this.phase = 'invalid';
+        } else if (this.marker === '*' && !/[A-Za-z0-9 ]/.test(char) && !/[\p{L}\p{N}]/u.test(char)) {
+          // Emphasis flanking treats Unicode punctuation, symbols (emoji)
+          // and whitespace specially, so its body admits only letters,
+          // digits and spaces. A lone surrogate half is not a letter.
+          this.phase = 'invalid';
+        }
         else {
           this.lastBody = char;
           this.hasNonSpace ||= char !== ' ';

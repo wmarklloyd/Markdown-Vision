@@ -6,7 +6,7 @@
   "author": "Markdown Vision",
   "license": "GPL-3.0-only",
   "scripts": {
-    "check:semantic-core": "node tools/qa/test-markdown-page-worker.cjs && node tools/qa/test-markdown-page-reconstruction.cjs",
+    "check:semantic-core": "node tools/qa/test-markdown-page-worker.cjs && node tools/qa/test-markdown-page-reconstruction.cjs && node tools/qa/check-markdown-semantic-oracle.cjs",
     "predist": "node tools/export-localization.cjs --check-generated && node tools/check-cross-platform-metadata.cjs && node tools/check-web-asset-lists.cjs && npm run check:semantic-core",
     "preinstaller": "node tools/export-localization.cjs --check-generated && node tools/check-cross-platform-metadata.cjs && node tools/check-web-asset-lists.cjs && npm run check:semantic-core",
     "start": "electron .",

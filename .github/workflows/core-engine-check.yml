@@ -47,8 +47,7 @@ jobs:
             echo "::endgroup::"
           done
           node tools/test-document-file.cjs
-      - name: Report the semantic oracle (not yet a gate; see the core engine plan, Phase 3)
-        continue-on-error: true
+      - name: Semantic oracle (chunk-size independence)
         run: node tools/qa/check-markdown-semantic-oracle.cjs
 
   native-windows-host:
