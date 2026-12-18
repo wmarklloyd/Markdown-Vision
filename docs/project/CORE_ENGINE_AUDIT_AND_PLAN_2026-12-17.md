@@ -228,7 +228,7 @@ Still open from this audit:
 | 2 Edit, Undo, Save | Exit passes on Windows (Tauri in Phase 6). Edit step in the native driver; edits at the start, middle and end, Undo/Redo and Save are byte-correct at 20 KB, 2 MB, 100 MB and 1 GB. The 100 MB and 1 GB edit exits pass (1 GB peak 1,775 MiB). After an edit the Reader rescans only the changed pages, heading edits included. Save copies unchanged pages from the open file on the native host. Edits are journaled, and killing the renderer recovers them on Windows. Save As and reopen are checked by hash. `--until saveas` passes at 20 KB, 2 MB, 100 MB and 1 GB. Open risk: the 1 GB reopen peaks at 1.7–2.6 GiB (one run in six over budget). Tauri recovery waits for Phase 6. |
 | 3 One semantic index | Exit passes on Windows. Semantic oracle passes and gates again. The editor's formatting context comes from the scan, one page at a time: exact at every size, ready 0.9 s after a structural edit at 100 MB and 1 GB; classified pages carry across edits; large selections are checked in the background. **Exit passes on Windows:** an edit near the start reads the same 328 K characters at 100 MB and 1 GB, and no file bytes. The module merge behind `rev.blocks` moves to Phases 4–5, driven by Find and Print. |
 | 4 Find | Exit passes on Windows. Reader Find renders and searches pages in up to four workers and settles matches that span pages on the main thread; it reads the same text as the page on screen. At 100 MB: first match 110 ms, full count 4.0–4.2 s (was 87 s). At 1 GB: exact counts (3,048,779), first match 116 ms, navigation while counting, count 51–58 s, peak 1,821 MiB. Results below. |
-| 5 Print | Measured; approach needs a decision (below). Whole-document Print works at 2 MB and breaks the window at 20 MB. |
+| 5 Print | Decided 18 Dec: option C (A, then B; see Phase 5 measurements). Not yet implemented. Whole-document Print works at 2 MB and breaks the window at 20 MB. |
 | 6–7 | Not started |
 
 ### Phase 2 progress (17 December 2026)
@@ -278,6 +278,10 @@ Still open from this audit:
   | 20 MB | 13.6 s | 1.4 M | failed after ~9 min ("Printing failed") | – | – | 1,598 MiB | unresponsive |
 
 - **What follows.** About 1,200 printed pages per MB of the mixed fixture: 100 MB would be about 120,000 pages, 1 GB about 1.2 million (about 25 GB of PDF). Whole-document Print in one window cannot reach 100 MB, and at 20 MB it hangs the window holding the draft. 2.8.16 used the same path, so it had the same ceiling.
+- **Decision (18 December 2026): C.**
+  - **A first, at every size:** Print asks what to print: the whole document, the current section, or a range of headings, plus "from the current position" for documents without headings. Each choice shows an estimated page count. A choice above the measured whole-document ceiling is greyed out with the reason. The ceiling lies between 2 and 20 MB; measure 5 and 10 MB first.
+  - **B after:** the whole document goes to a PDF file in batches of about 1 MB, joined on disk and opened in the system PDF viewer. This needs a PDF combiner in the C++ and Tauri hosts.
+- **Approach found for A.** Don't stream from offset 0: `renderLargeStoredPrintDocument` runs a reference-collecting pass over the whole file. Instead, render only the Reader pages that cover the range, in context, through the virtualizer (`getSearchPageContent` → `readSourceBackedPage`, the same path that remounts pages). Clone them into `#printDocument`, and trim at the heading elements on the first and last pages. In edit mode, wait for the Reader's region rescan so the page records match the revision. The driver's `--until print` step measures it.
 
 ### Phase 4 progress (18 December 2026)
 
