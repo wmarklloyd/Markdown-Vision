@@ -625,6 +625,26 @@
     // Returns the page's record with its assignments, reading spilled
     // assignments back from IndexedDB.
     async load(start, end) {
+      return this._numberFootnotes(await this._load(start, end));
+    }
+
+    // Scan index pages carry footnote ordinals; footnoteIds gives each one
+    // its number, or -1 for a reference to a label never defined.
+    _numberFootnotes(record) {
+      const entries = record?.footnotes;
+      if (!entries?.length || !entries.some((entry) => Number.isSafeInteger(entry?.ordinal))) return record;
+      const ids = this.footnoteIds;
+      const footnotes = [];
+      for (const entry of entries) {
+        if (!Number.isSafeInteger(entry?.ordinal)) { footnotes.push(entry); continue; }
+        const id = ids?.[entry.ordinal];
+        if (!Number.isSafeInteger(id)) throw new Error('The Markdown page footnote numbers are unavailable');
+        if (id >= 0) footnotes.push({ id, subId: entry.subId, label: entry.label });
+      }
+      return { ...record, footnotes };
+    }
+
+    async _load(start, end) {
       const record = this.get(start, end);
       if (!record?.spilled) return record;
       const pending = this.pendingSpill.get(start);
@@ -791,7 +811,8 @@
         options: { ...this.options(reuseContext), acknowledgeRenderRecords: true,
           externalReferences: Boolean(this.readReferences) },
       });
-      void this.next().catch(this.onError);
+      // An indexed document's footer pass reads only what the worker asks for.
+      if (mode !== 'footer') void this.next().catch(this.onError);
     }
 
     async next() {
@@ -841,12 +862,13 @@
       }
       const needsFooterCredit = this.onRenderRecord && (message.type === 'stream-footer-start'
         || message.type === 'stream-footnote-item' || message.type === 'stream-footnote-backlinks');
+      const rendering = this.mode === 'render' || this.mode === 'footer';
       if (Number.isSafeInteger(message.renderRecordId) || needsFooterCredit) {
-        if (this.mode !== 'render' || !this.onRenderRecord) throw new Error('Unexpected Markdown render record');
+        if (!rendering || !this.onRenderRecord) throw new Error('Unexpected Markdown render record');
         void this.consumeRenderRecord(message, needsFooterCredit).catch(this.onError);
         return true;
       }
-      if (message.type === 'stream-footnote-source-request' && this.mode === 'render') {
+      if (message.type === 'stream-footnote-source-request' && rendering) {
         void this.sendFootnoteSource(message).catch(this.onError);
         return true;
       }

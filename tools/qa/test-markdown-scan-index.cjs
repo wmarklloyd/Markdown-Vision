@@ -19,8 +19,8 @@ for (const script of ['vendor/markdown-it.js', 'vendor/markdown-it-footnote.js',
   const filename = path.join(root, 'src/web', script);
   vm.runInContext(fs.readFileSync(filename, 'utf8'), context, { filename });
 }
-const { decorateMarkdown, applyHeadingAssignments, headingText, configureGfmLinks } = context.markdownVisionRendering;
-const { MarkdownScanIndex, HeadingIdSet } = context.MarkdownVisionScanIndex;
+const { decorateMarkdown, applyHeadingAssignments, applyFootnoteAssignments, headingText, configureGfmLinks } = context.markdownVisionRendering;
+const { MarkdownScanIndex, HeadingIdSet, resolveFootnoteAssignments, renderFootnoteBody } = context.MarkdownVisionScanIndex;
 const parser = context.markdownit({ html: true, linkify: true, maxNesting: 100 }).use(context.markdownitFootnote);
 configureGfmLinks(parser);
 parser.renderer.rules.softbreak = () => '\n';
@@ -69,9 +69,18 @@ function check(source, pageChars, label, next) {
     assert.equal(page.sourceStart, cursor, `${label}: pages are contiguous`);
     cursor = page.sourceEnd;
     const text = source.slice(page.sourceStart, page.sourceEnd);
-    const env = { references: result.references };
+    // As the Reader renders a page: footnote labels from its assignments,
+    // definitions and the page's own footer dropped.
+    const footnotes = resolveFootnoteAssignments(page.footnoteAssignments, result.footnotes?.ids);
+    const refs = Object.create(null);
+    for (const entry of footnotes) if (entry.label !== null) refs[`:${entry.label}`] = -1;
+    const env = { references: result.references, footnotes: { refs } };
     const tokens = parser.parse(text, env);
+    const footer = tokens.findIndex((token) => token.type === 'footnote_block_open');
+    if (footer >= 0) tokens.length = footer;
     decorateMarkdown(tokens, text.split('\n'), 'en', 'Task', {});
+    assert.ok(applyFootnoteAssignments(tokens, footnotes),
+      `${label}: page ${page.sourceStart} footnotes match ${JSON.stringify(footnotes)}`);
     assert.ok(applyHeadingAssignments(tokens, page.headingAssignments),
       `${label}: page ${page.sourceStart} headings match ${JSON.stringify(page.headingAssignments)} `
       + `vs lines ${JSON.stringify(tokens.filter((t) => t.type === 'heading_open').map((t) => t.map[0]))}`);
@@ -83,11 +92,33 @@ function check(source, pageChars, label, next) {
     }
   }
   assert.equal(cursor, source.length, `${label}: pages cover the document`);
+  if (result.footnotes?.items.length) html += renderFooter(source, result);
   const wholeIds = whole.tokens.filter((t) => t.type === 'heading_open')
     .map((t) => [t.attrGet('id'), t.attrGet('data-section-anchor')]);
   assert.deepEqual(plain(ids), plain(wholeIds), `${label}: heading IDs`);
   assert.equal(html, whole.html, `${label}: pages render as the whole document`);
   return null;
+}
+
+// The footer as the Reader builds it from the scan: each note's body, its
+// backlinks inside the body's last paragraph.
+function renderFooter(source, result) {
+  const env = {};
+  const rule = (name, meta) => parser.renderer.rules[name](meta ? [{ meta }] : [], 0, parser.options, env, parser.renderer);
+  const decorate = (tokens, lines) => decorateMarkdown(tokens, lines, 'en', 'Task', {});
+  let html = rule('footnote_block_open');
+  result.footnotes.items.forEach((item, id) => {
+    const text = item.label === null ? '' : source.slice(item.sourceStart, item.sourceEnd);
+    const body = renderFootnoteBody(parser, item, text, result.footnotes.ids, result.references, decorate);
+    let anchors = '';
+    for (let subId = 0; subId < Math.max(1, item.count || 0); subId += 1) {
+      anchors += rule('footnote_anchor', { id, subId, label: item.label ?? undefined });
+    }
+    html += rule('footnote_open', { id, label: item.label ?? undefined });
+    html += body.endsParagraph ? body.html.replace(/<\/p>\n$/, '') + anchors + '</p>\n' : body.html + anchors;
+    html += rule('footnote_close', { id, label: item.label ?? undefined });
+  });
+  return html + rule('footnote_block_close');
 }
 
 function headingIdSetIsExact() {
@@ -131,8 +162,16 @@ const SNIPPETS = [
   `${fence}\nunclosed fence at end`, '<!-- unclosed comment', '[label\nsplit]: https://example.test/split',
   '## Heading\n=====', 'Para\n    not code\n# h', '\\## escaped heading', '## Ünïcödé 3. thing', '## 12. Twelve',
 ];
+const FOOTNOTE_SNIPPETS = [
+  'Text with a footnote.[^1]', '[^1]: The note.', 'Inline note^[like *this* https://example.test].', 'Again[^1] and [^two].',
+  '[^two]: Second note\n\n    with a second paragraph.', '[^two]: Redefined, the last one shows.', 'Refers to [^missing] text.',
+  '> Quoted[^q]\n>\n> [^q]: Quoted note.', '- item[^1]\n- [^li]: In a list.', 'See [^li] and ^[inline] here.',
+  '| A |\n| --- |\n| cell[^two] |', '[^nested]: Refers to [^1] and [^two].', 'Uses [^nested].', 'Code `[^1]` is not a note.',
+  '\\[^1] escaped.', '[^1]:\n    Body on the next line.', '[^empty]:', 'Uses [^empty].',
+  '[^link]: Back to [Custom Title](#chosen-id) and [Elsewhere](#elsewhere).', 'Uses [^link].',
+];
 const INELIGIBLE_SNIPPETS = [
-  'Text with a footnote.[^1]\n\n[^1]: The note.', 'Inline note^[like this].', '[local]: #somewhere',
+  'Nested ^[outer ^[inner]].', '## Heading[^missing]', '[local]: #somewhere',
   '## Late Title\n\n[Late Title](#late-target)', '## Later [ref][r8]\n\n[r8]: https://example.test/r8',
 ];
 
@@ -145,7 +184,8 @@ function generatedDocumentsMatchTheWholeDocument() {
     const parts = [];
     const length = 2 + Math.floor(next() * 24);
     for (let index = 0; index < length; index += 1) {
-      const pool = next() < 0.04 ? INELIGIBLE_SNIPPETS : SNIPPETS;
+      const roll = next();
+      const pool = roll < 0.04 ? INELIGIBLE_SNIPPETS : roll < 0.14 ? FOOTNOTE_SNIPPETS : SNIPPETS;
       parts.push(pool[Math.floor(next() * pool.length)]);
       parts.push(next() < 0.7 ? '\n\n' : next() < 0.8 ? '\n' : '\n\n\n');
     }
@@ -185,8 +225,10 @@ function fixturesMatchTheWholeDocument() {
 
 function ineligibleDocumentsAreReported() {
   const cases = {
-    footnotes: 'Text.[^1]\n\n[^1]: Note.\n',
-    'inline footnote': 'Text^[note].\n',
+    'nested inline footnote': 'Text^[outer ^[inner]].\n',
+    'undefined footnote in a heading': '## Title[^x]\n',
+    'self-referring footnote': 'Text[^a].\n\n[^a]: See [^a].\n',
+    'heading in a footnote': 'Text[^a].\n\n[^a]: Note\n\n    ## Heading\n',
     'local references': '[a]: #target\n\nSee [a].\n',
     'heading aliases': '## Late\n\n[Late](#late-anchor)\n',
     'heading references': '## See [r]\n\n[r]: https://example.test\n',

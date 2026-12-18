@@ -34,6 +34,47 @@
   const MAX_ALIASES = 65536;
 
   const isSpace = (code) => code === SPACE || code === TAB;
+
+  // A footnote definition's opening token records the lines it spans, so its
+  // source can be read again for the footer.
+  const DEFINITION_MAPS = Symbol.for('markdownVision.footnoteDefinitionMaps');
+  function mapFootnoteDefinitions(parser) {
+    if (parser[DEFINITION_MAPS]) return;
+    parser[DEFINITION_MAPS] = true;
+    const rule = parser.block.ruler.__rules__.find((entry) => entry.name === 'footnote_def');
+    if (!rule) return;
+    const parse = rule.fn;
+    parser.block.ruler.at('footnote_def', (state, startLine, endLine, silent) => {
+      const first = state.tokens.length;
+      const matched = parse(state, startLine, endLine, silent);
+      const token = state.tokens[first];
+      if (matched && !silent && token?.type === 'footnote_reference_open' && !token.map) token.map = [startLine, state.line];
+      return matched;
+    }, { alt: [...rule.alt] });
+  }
+  const hasFootnoteSyntax = (text) => text.indexOf('[^') !== -1 || text.indexOf('^[') !== -1;
+  // The footer reads each definition again; one read is bounded.
+  const MAX_FOOTNOTE_SOURCE_CHARS = 256 * 1024;
+
+  // One pass over a line records which special characters it holds, so each
+  // check below scans the line only when its characters are present.
+  const F_CARET = 1, F_OPEN = 2, F_CLOSE = 4, F_PAREN = 8, F_EQUALS = 16, F_QUOTE = 32;
+  const F_TICK = 64, F_LESS = 128, F_PIPE = 256, F_BANG = 512, F_CR = 1024;
+  const LINE_FLAG = new Uint16Array(128);
+  for (const [character, flag] of [['^', F_CARET], ['[', F_OPEN], [']', F_CLOSE], ['(', F_PAREN], ['=', F_EQUALS],
+    ['"', F_QUOTE], ['`', F_TICK], ['<', F_LESS], ['|', F_PIPE], ['!', F_BANG], ['\r', F_CR]]) {
+    LINE_FLAG[character.charCodeAt(0)] = flag;
+  }
+  function lineFlags(text) {
+    let flags = 0;
+    for (let index = 0; index < text.length; index += 1) {
+      const code = text.charCodeAt(index);
+      if (code < 128) flags |= LINE_FLAG[code];
+    }
+    return flags;
+  }
+  const SETEXT_UNDERLINE = /^(?:=+|-+)[ \t]*$/;
+  const mayUnderline = (code) => code === 61 || code === 45;
   const plainLabel = (text) => text.replace(/\s+/g, ' ').trim().slice(0, 160);
 
   function hash32(text) {
@@ -206,8 +247,18 @@
 
   class MarkdownScanIndex {
     constructor({ parser, headingText, pageChars, maxPageChars, maxReferenceBytes = 64 * 1024 * 1024,
-      maxHeadingIdBytes = 256 * 1024 * 1024, onPage }) {
+      maxHeadingIdBytes = 256 * 1024 * 1024, maxFootnoteBytes = 64 * 1024 * 1024, onPage }) {
+      mapFootnoteDefinitions(parser);
       this.parser = parser;
+      this.maxFootnoteBytes = maxFootnoteBytes;
+      // Footnote numbers follow the order of first references. A label's
+      // definition may come after its references, so each new label or
+      // inline note takes the next ordinal; finish() numbers the ordinals
+      // whose labels are defined.
+      this.noteLabels = new Map();
+      this.noteOrdinals = [];
+      this.noteDefinitions = new Map();
+      this.noteBytes = 0;
       this.headingText = headingText;
       this.pageChars = pageChars;
       this.maxPageChars = maxPageChars;
@@ -237,12 +288,12 @@
     }
 
     _newPage() {
-      return { firstLine: this.lineNumber, headings: [], anchors: [], ranges: [], overflow: false,
+      return { firstLine: this.lineNumber, headings: [], anchors: [], ranges: [], footnotes: [], overflow: false,
         accessibility: null, label: '' };
     }
 
     _newGroup() {
-      return { lines: [], firstLine: this.lineNumber, complex: false, containerSeen: false,
+      return { lines: [], sizes: [], firstLine: this.lineNumber, start: this.offset, complex: false, containerSeen: false,
         htmlMaybe: false, uncertain: false, verifyAfter: 0, fence: null, previousBlank: true, natives: [] };
     }
 
@@ -253,6 +304,7 @@
       this.page = this.group = null;
       this.references = this.aliases = this.usedIds = this.nextSuffix = this.fastText = null;
       this.missedHeadingKeys = this.headingTexts = null;
+      this.noteLabels = this.noteOrdinals = this.noteDefinitions = null;
     }
 
     push(text) {
@@ -291,7 +343,43 @@
           return null;
         }
       }
-      return { pages: this.pages, references: this.references, length: this.offset };
+      const footnotes = this._numberFootnotes();
+      if (!this.eligible) return null;
+      return { pages: this.pages, references: this.references, length: this.offset, footnotes };
+    }
+
+    // Numbers every ordinal whose label is defined; inline notes always
+    // count. A reference to a label that is never defined is plain text, so
+    // its ordinal gets -1. The scan parsed such a reference as a footnote;
+    // that changes nothing else except in a heading or a link, which the
+    // label's risky flag records.
+    _numberFootnotes() {
+      for (const hash of this.noteAliases || []) {
+        if (this.headingTexts.has(hash)) {
+          this.ineligible('heading aliases');
+          return null;
+        }
+      }
+      if (!this.noteOrdinals.length) return null;
+      for (const [label, note] of this.noteLabels) {
+        if (note.risky && !this.noteDefinitions.has(label)) {
+          this.ineligible('footnotes');
+          return null;
+        }
+      }
+      const ids = new Int32Array(this.noteOrdinals.length);
+      const items = [];
+      for (let ordinal = 0; ordinal < this.noteOrdinals.length; ordinal += 1) {
+        const entry = this.noteOrdinals[ordinal];
+        if (typeof entry === 'string') {
+          const definition = this.noteDefinitions.get(entry);
+          if (!definition) { ids[ordinal] = -1; continue; }
+          items.push({ label: entry, count: this.noteLabels.get(entry).count,
+            sourceStart: definition.sourceStart, sourceEnd: definition.sourceEnd, refs: definition.refs });
+        } else items.push({ label: null, content: entry.content });
+        ids[ordinal] = items.length - 1;
+      }
+      return { ids, items };
     }
 
     _line(raw, terminated) {
@@ -299,7 +387,8 @@
       const lineStart = this.offset;
       const lineLength = raw.length + (terminated ? 1 : 0);
       let body = raw.charCodeAt(raw.length - 1) === 13 ? raw.slice(0, -1) : raw;
-      if (body.indexOf('\r') !== -1) { this.ineligible('carriage returns'); return; }
+      const flags = lineFlags(body);
+      if (flags & F_CR) { this.ineligible('carriage returns'); return; }
       let first = 0;
       while (first < body.length && isSpace(body.charCodeAt(first))) first += 1;
       const blank = first === body.length;
@@ -332,7 +421,8 @@
       const group = this.group;
       const lineIndex = group.lines.length;
       group.lines.push(body);
-      this._classify(body, first, indent, blank, lineIndex, lineStart);
+      group.sizes.push(lineLength);
+      this._classify(body, first, indent, blank, lineIndex, lineStart, flags);
       this._trackSpans(body, indent, blank);
       group.previousBlank = blank;
       this.prevBlank = blank;
@@ -372,7 +462,7 @@
       }
     }
 
-    _classify(body, first, indent, blank, lineIndex, lineStart) {
+    _classify(body, first, indent, blank, lineIndex, lineStart, flags = lineFlags(body)) {
       const group = this.group;
       if (group.fence) {
         if (closesFence(body, group.fence)) {
@@ -389,7 +479,8 @@
         group.htmlMaybe = false;
         return;
       }
-      if (body.indexOf('^[') !== -1) { this.ineligible('footnotes'); return; }
+      // Footnote references and inline notes need the inline parser.
+      if ((flags & F_CARET) && hasFootnoteSyntax(body)) group.complex = true;
       const lineEnd = lineStart + body.length;
       // Inside a possible HTML block, a line's role depends on the block.
       if (this.span?.html) group.htmlMaybe = true;
@@ -415,8 +506,8 @@
       const remainder = containerRemainder(body, 0);
       const lead = remainder.charCodeAt(0);
       if (lead === 91 && remainder.charCodeAt(1) === 94 && remainder.indexOf(']:') > 0) {
-        this.ineligible('footnotes');
-        return;
+        group.complex = true;
+        this._range(lineStart, lineEnd, 'footnote-definition');
       }
       if (lead === HASH) {
         const heading = first === 0 && body.charCodeAt(0) === HASH ? atxHeading(body) : null;
@@ -429,19 +520,19 @@
       // A setext underline, on its own line or inside a container. A line of
       // only "-" and spaces after a paragraph underlines it rather than
       // starting an empty list item.
-      if (!group.previousBlank && ((indent <= 3 && /^(?:=+|-+)[ \t]*$/.test(body.slice(first)))
-          || /^(?:=+|-+)[ \t]*$/.test(remainder))) {
+      if (!group.previousBlank && ((indent <= 3 && mayUnderline(body.charCodeAt(first))
+          && SETEXT_UNDERLINE.test(body.slice(first)))
+          || (mayUnderline(lead) && SETEXT_UNDERLINE.test(remainder)))) {
         group.complex = true;
       }
-      if (body.indexOf('](') !== -1 && LOCAL_LINK.test(body)) group.complex = true;
-      if (body.indexOf('="') !== -1 && /(?:\sid|data-section-anchor)="/.test(body)) group.complex = true;
-      if (body.indexOf('`') !== -1) this._range(lineStart, lineEnd, 'inline-code');
-      else if (body.indexOf('<') !== -1) this._range(lineStart, lineEnd, 'html');
-      else if (body.indexOf('[') !== -1 || body.indexOf(']') !== -1 || body.indexOf('!') !== -1) {
-        this._range(lineStart, lineEnd, 'link');
-      }
-      if (body.indexOf('[') !== -1) this._range(lineStart, lineEnd, 'potential-reference-definition');
-      if (body.indexOf('|') !== -1) this._range(lineStart, lineEnd, 'table');
+      if ((flags & F_CLOSE) && (flags & F_PAREN) && body.indexOf('](') !== -1 && LOCAL_LINK.test(body)) group.complex = true;
+      if ((flags & F_EQUALS) && (flags & F_QUOTE) && body.indexOf('="') !== -1
+          && /(?:\sid|data-section-anchor)="/.test(body)) group.complex = true;
+      if (flags & F_TICK) this._range(lineStart, lineEnd, 'inline-code');
+      else if (flags & F_LESS) this._range(lineStart, lineEnd, 'html');
+      else if (flags & (F_OPEN | F_CLOSE | F_BANG)) this._range(lineStart, lineEnd, 'link');
+      if (flags & F_OPEN) this._range(lineStart, lineEnd, 'potential-reference-definition');
+      if (flags & F_PIPE) this._range(lineStart, lineEnd, 'table');
     }
 
     _range(start, end, kind) {
@@ -498,22 +589,50 @@
       });
       const tokens = [];
       parser.block.parse(source, parser, { references }, tokens);
-      if (tokens.some((token) => token.type.startsWith('footnote'))) { this.ineligible('footnotes'); return; }
       if (this.referenceBytes > this.maxReferenceBytes) { this.ineligible('reference definitions'); return; }
       // Aliases first: the full render collects every alias before it
       // assigns any heading ID.
       const inlineChildren = new Map();
+      const inlineNotes = new Map();
       const children = (token) => {
         if (!inlineChildren.has(token)) {
-          inlineChildren.set(token, this._parseInline(token.content).children);
+          const inline = this._parseInline(token.content);
+          inlineChildren.set(token, inline.children);
+          inlineNotes.set(token, inline.notes);
         }
         return inlineChildren.get(token);
       };
+      // Footnote references take ordinals in source order, inside
+      // definitions too, as markdown-it parses inline content.
+      let definition = null;
+      let lineOffsets = null;
+      const definitionInlines = new Set();
+      for (let index = 0; index < tokens.length; index += 1) {
+        const token = tokens[index];
+        if (token.type === 'footnote_reference_open') {
+          lineOffsets ||= this._groupLineOffsets(group);
+          definition = this._footnoteDefinition(group, token, definition, lineOffsets);
+          if (!this.eligible) return;
+        } else if (token.type === 'footnote_reference_close') definition = null;
+        else if (definition && token.type === 'heading_open') {
+          // The whole document moves definitions after every heading before
+          // it assigns heading IDs. The scan keeps source order.
+          this.ineligible('footnotes');
+          return;
+        } else if (token.type === 'inline' && definition) definitionInlines.add(token);
+        if (token.type === 'inline' && hasFootnoteSyntax(token.content)) {
+          const parts = children(token);
+          this._footnoteReferences(parts, inlineNotes.get(token), definition,
+            tokens[index - 1]?.type === 'heading_open' || token.content.indexOf('](') !== -1);
+          if (!this.eligible) return;
+        }
+      }
       for (const token of tokens) {
         if (token.type === 'html_block') this._anchorsFrom(token.content);
         if (token.type !== 'inline') continue;
         if (token.content.indexOf('](') !== -1) {
-          this._aliasesFrom(children(token));
+          if (definitionInlines.has(token)) this._definitionAliases(children(token));
+          else this._aliasesFrom(children(token));
           if (!this.eligible) return;
         }
         if (token.content.indexOf('<') !== -1) {
@@ -543,9 +662,110 @@
           return value;
         },
       });
-      const tokens = this.parser.parseInline(content, { references: lookup });
+      // Every footnote label counts as defined here; finish() drops the
+      // references to labels that never are.
+      const notes = hasFootnoteSyntax(content) ? {
+        refs: new Proxy(Object.create(null), {
+          get(target, key) { return target[key] ?? (typeof key === 'string' && key.startsWith(':') ? -1 : undefined); },
+        }),
+        list: [],
+      } : null;
+      const tokens = this.parser.parseInline(content, notes ? { references: lookup, footnotes: notes }
+        : { references: lookup });
       if (missed.size > MAX_ALIASES) this.ineligible('heading references');
-      return tokens[0] || { children: [] };
+      const inline = tokens[0] || { children: [] };
+      return { children: inline.children || [], notes: notes?.list || null };
+    }
+
+    _groupLineOffsets(group) {
+      const offsets = new Array(group.lines.length + 1);
+      let offset = group.start;
+      for (let index = 0; index < group.lines.length; index += 1) {
+        offsets[index] = offset;
+        offset += group.sizes[index];
+      }
+      offsets[group.lines.length] = Math.min(offset, this.offset);
+      return offsets;
+    }
+
+    _footnoteDefinition(group, token, open, lineOffsets) {
+      const label = token.meta?.label;
+      const map = token.map;
+      if (open || typeof label !== 'string' || !Array.isArray(map) || map[1] <= map[0] || map[1] > group.lines.length) {
+        this.ineligible('footnotes');
+        return null;
+      }
+      // The footer parses the definition's lines on their own. A definition
+      // indented under a container marker on an earlier line would parse
+      // differently there.
+      const first = group.lines[map[0]];
+      let indent = 0;
+      while (indent < first.length && isSpace(first.charCodeAt(indent))) indent += 1;
+      const sourceStart = lineOffsets[map[0]];
+      const sourceEnd = Math.min(lineOffsets[map[1]], this.offset);
+      if ((indent > 0 && first.charCodeAt(indent) === 91) || sourceEnd <= sourceStart
+          || sourceEnd - sourceStart > MAX_FOOTNOTE_SOURCE_CHARS) {
+        this.ineligible('footnotes');
+        return null;
+      }
+      // The last definition of a label is the one shown.
+      const definition = { label, sourceStart, sourceEnd, refs: [] };
+      this.noteDefinitions.set(label, definition);
+      this._chargeFootnotes(96 + 2 * label.length);
+      return definition;
+    }
+
+    _footnoteReferences(children, notes, definition, risky) {
+      for (const child of children) {
+        if (child.type !== 'footnote_ref') continue;
+        const label = child.meta?.label;
+        let entry;
+        if (typeof label !== 'string') {
+          // markdown-it numbers a note nested in an inline note with the
+          // outer note's number. The scan does not reproduce that.
+          const content = notes?.[child.meta?.id]?.content;
+          if (typeof content !== 'string' || hasFootnoteSyntax(content)) { this.ineligible('footnotes'); return; }
+          entry = { ordinal: this.noteOrdinals.length, subId: null, label: null };
+          this.noteOrdinals.push({ content });
+          this._chargeFootnotes(64 + 2 * content.length);
+        } else {
+          // A definition that refers to itself would be numbered again when
+          // the footer parses it on its own.
+          if (definition?.label === label) { this.ineligible('footnotes'); return; }
+          let note = this.noteLabels.get(label);
+          if (!note) {
+            note = { ordinal: this.noteOrdinals.length, count: 0, risky: false };
+            this.noteLabels.set(label, note);
+            this.noteOrdinals.push(label);
+            this._chargeFootnotes(128 + 2 * label.length);
+          }
+          if (risky) note.risky = true;
+          entry = { ordinal: note.ordinal, subId: note.count, label };
+          note.count += 1;
+        }
+        (definition ? definition.refs : this.page.footnotes).push(entry);
+        this._chargeFootnotes(64 + 2 * (label?.length || 0));
+        if (!this.eligible) return;
+      }
+    }
+
+    // The whole document collects link aliases only from the definitions it
+    // shows. An alias changes nothing unless a heading has its text, so the
+    // scan checks those texts at the end instead of applying them.
+    _definitionAliases(children) {
+      for (let index = 0; index < children.length - 2; index += 1) {
+        const link = children[index];
+        const label = children[index + 1];
+        const href = link.type === 'link_open' && link.attrGet('href');
+        if (!href || !/^#[\w-]+$/.test(href) || label.type !== 'text' || children[index + 2].type !== 'link_close') continue;
+        (this.noteAliases ||= []).push(hash32(label.content.toLowerCase()));
+        this._chargeFootnotes(16);
+      }
+    }
+
+    _chargeFootnotes(bytes) {
+      this.noteBytes += bytes;
+      if (this.noteBytes > this.maxFootnoteBytes) this.ineligible('footnote size');
     }
 
     _aliasesFrom(children) {
@@ -623,7 +843,7 @@
       const start = this.pageStart;
       if (end <= start) return;
       this.onPage({
-        sourceStart: start, sourceEnd: end, headingAssignments: page.headings, footnoteAssignments: [],
+        sourceStart: start, sourceEnd: end, headingAssignments: page.headings, footnoteAssignments: page.footnotes,
         contextRanges: page.overflow ? [] : page.ranges.map((range) => ({
           start: range.start, end: Math.min(range.end, end), kind: range.kind,
         })).filter((range) => range.end > range.start && range.start >= start),
@@ -637,5 +857,72 @@
     }
   }
 
-  root.MarkdownVisionScanIndex = { MarkdownScanIndex, HeadingIdSet, atxHeading, listMarkerEnd };
+  // Page entries carry ordinals until finish() numbers them.
+  function resolveFootnoteAssignments(entries, ids) {
+    if (!Array.isArray(entries) || !entries.length) return [];
+    const result = [];
+    for (const entry of entries) {
+      if (!Number.isSafeInteger(entry?.ordinal)) { result.push(entry); continue; }
+      const id = ids?.[entry.ordinal];
+      if (!Number.isSafeInteger(id)) throw new Error('A footnote number is missing');
+      if (id >= 0) result.push({ id, subId: entry.subId, label: entry.label });
+    }
+    return result;
+  }
+
+  // Runs markdown-it's core rules as parse() does, without building the
+  // footnote list (or the worker's stream capture around it).
+  function runCoreRules(parser, state, after = null) {
+    let started = after === null;
+    for (const rule of parser.core.ruler.__rules__) {
+      if (!started) { started = rule.name === after; continue; }
+      if (!rule.enabled || rule.name === 'footnote_tail' || rule.name.startsWith('markdown_vision_stream_footnote')) continue;
+      rule.fn(state);
+    }
+  }
+
+  // The HTML of one footer note's body, as the whole document renders it.
+  // A labeled note parses its definition's source again with the numbers
+  // its references were given; an inline note parses its content.
+  function renderFootnoteBody(parser, item, source, ids, references, decorate = null) {
+    const env = { references: references || {}, footnotes: { refs: Object.create(null), list: [] } };
+    if (item.label === null) {
+      const state = new parser.core.State(item.content, parser, env);
+      const children = [];
+      parser.inline.parse(item.content, parser, env, children);
+      const open = new state.Token('paragraph_open', 'p', 1);
+      const inline = new state.Token('inline', '', 0);
+      const close = new state.Token('paragraph_close', 'p', -1);
+      open.block = close.block = true;
+      inline.content = item.content;
+      inline.children = children;
+      state.tokens = [open, inline, close];
+      runCoreRules(parser, state, 'footnote_tail');
+      decorate?.(state.tokens, item.content.split('\n'));
+      return { html: parser.renderer.render(state.tokens, parser.options, env), endsParagraph: true };
+    }
+    for (const entry of item.refs) {
+      const id = ids[entry.ordinal];
+      const key = ':' + entry.label;
+      if (id < 0 || env.footnotes.refs[key] !== undefined) continue;
+      env.footnotes.refs[key] = id;
+      env.footnotes.list[id] = { label: entry.label, count: entry.subId };
+    }
+    const state = new parser.core.State(source, parser, env);
+    runCoreRules(parser, state);
+    let open = -1;
+    let close = -1;
+    for (let index = 0; index < state.tokens.length; index += 1) {
+      const token = state.tokens[index];
+      if (token.type === 'footnote_reference_open' && token.meta?.label === item.label) { open = index; close = -1; }
+      else if (token.type === 'footnote_reference_close' && open >= 0 && close < 0) close = index;
+    }
+    if (open < 0 || close < 0) throw new Error('A footnote definition could not be read again');
+    const body = state.tokens.slice(open + 1, close);
+    decorate?.(body, source.split('\n'));
+    return { html: parser.renderer.render(body, parser.options, env), endsParagraph: body.at(-1)?.type === 'paragraph_close' };
+  }
+
+  root.MarkdownVisionScanIndex = { MarkdownScanIndex, HeadingIdSet, atxHeading, listMarkerEnd,
+    resolveFootnoteAssignments, renderFootnoteBody };
 })(typeof self === 'undefined' ? globalThis : self);

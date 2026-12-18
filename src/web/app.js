@@ -3404,6 +3404,7 @@ function renderLargeMarkdown(markdown, renderOptions = {}) {
   const indexedPages = collectedContext?.indexed ? collectedContext.pageIndex : null;
   const renderPages = indexedPages ? renderContextIndex?.adoptRenderPages(indexedPages.renderPages, revision)
     : renderContextIndex?.beginRenderPages(revision);
+  if (renderPages && collectedContext?.indexed) renderPages.footnoteIds = collectedContext.footnoteIds;
   if (collectedContext?.indexed && !renderPages) {
     // The index does not match this revision. Render with a context pass.
     console.debug('Reader page index not used: it does not match the document revision');
@@ -3894,7 +3895,7 @@ function renderLargeMarkdown(markdown, renderOptions = {}) {
         progress: Math.min(0.99, renderProgressStart + data.progress * (0.99 - renderProgressStart)), done: false });
       return;
     }
-    if (data.type === 'stream-footer-start' && streamPass === 'render') {
+    if (data.type === 'stream-footer-start' && (streamPass === 'render' || streamPass === 'footer')) {
       if (documentStore && readerPageVirtualizer?.enabled && typeof indexedDB !== 'undefined'
           && typeof crypto?.randomUUID === 'function') {
         appendFootnoteSeparator(elements.markdownOutput);
@@ -3903,7 +3904,7 @@ function renderLargeMarkdown(markdown, renderOptions = {}) {
       updateRenderProgress(0.99);
       return;
     }
-    if (data.type === 'stream-footnote-item' && streamPass === 'render') {
+    if (data.type === 'stream-footnote-item' && (streamPass === 'render' || streamPass === 'footer')) {
       if (readerFootnotePages) {
         const item = await readerFootnotePages.appendItem(data.html);
         if (largeMarkdownWorker !== worker) return;
@@ -3917,7 +3918,7 @@ function renderLargeMarkdown(markdown, renderOptions = {}) {
       updateRenderProgress(0.99 + 0.01 * data.progress);
       return;
     }
-    if (data.type === 'stream-footnote-backlinks' && streamPass === 'render') {
+    if (data.type === 'stream-footnote-backlinks' && (streamPass === 'render' || streamPass === 'footer')) {
       if (readerFootnotePages) {
         await readerFootnotePages.appendBacklinks(data.html, data.inParagraph);
         if (largeMarkdownWorker === worker) updateRenderProgress(0.99 + 0.01 * data.progress);
@@ -3928,7 +3929,7 @@ function renderLargeMarkdown(markdown, renderOptions = {}) {
       updateRenderProgress(0.99 + 0.01 * data.progress);
       return;
     }
-    if (data.type === 'stream-footer-end' && streamPass === 'render') {
+    if (data.type === 'stream-footer-end' && (streamPass === 'render' || streamPass === 'footer')) {
       if (readerFootnotePages) {
         await readerFootnotePages.finish();
         readerFootnotePages = null;
@@ -3939,7 +3940,7 @@ function renderLargeMarkdown(markdown, renderOptions = {}) {
       updateRenderProgress(1);
       return;
     }
-    if (data.type === 'stream-done' && streamPass === 'render') {
+    if (data.type === 'stream-done' && (streamPass === 'render' || streamPass === 'footer')) {
       renderBatch({ type: 'batch', sourceStart: sourceLength, sourceEnd: sourceLength, progress: 1, done: true,
         referenceGeneration: data.referenceGeneration });
     }
@@ -4020,6 +4021,13 @@ function renderLargeMarkdown(markdown, renderOptions = {}) {
     const referenceGeneration = collectedContext.referenceGeneration;
     void firstPage.then(() => {
       if (largeMarkdownWorker !== worker) return;
+      // Footnotes render into stored footer pages; the render completes
+      // when the worker's footer pass ends (stream-done).
+      if (collectedContext.footnoteCount > 0) {
+        streamPass = 'footer';
+        stream.start('footer');
+        return;
+      }
       renderBatch({ type: 'batch', sourceStart: sourceLength, sourceEnd: sourceLength, progress: 1, done: true,
         referenceGeneration });
     });
@@ -5627,7 +5635,8 @@ function createIndexingContextCollector(byteLength, { onIndexPage = null, onInde
       }
       if (result.type === 'stream-indexed') {
         return { worker, indexed: true, references: result.references ?? null,
-          referenceStorageName: result.referenceStorageName, referenceGeneration: result.referenceGeneration ?? null };
+          referenceStorageName: result.referenceStorageName, referenceGeneration: result.referenceGeneration ?? null,
+          footnoteIds: result.footnoteIds ?? null, footnoteCount: result.footnoteCount || 0 };
       }
       return { worker, references: result.references ?? null, needsResolution: result.needsResolution === true,
         candidateRanges: result.candidateRanges, referenceStorageName: result.referenceStorageName,

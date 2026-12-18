@@ -1499,6 +1499,10 @@ function startStream(data) {
     startScanStream(data);
     return;
   }
+  if (data.mode === 'footer') {
+    startScanFooter(data);
+    return;
+  }
   if (!['collect', 'resolve', 'render'].includes(data.mode)) throw new TypeError('Unknown Markdown stream mode');
   if (!Number.isSafeInteger(data.sourceLength) || data.sourceLength < 0) {
     throw new TypeError('A valid Markdown source length is required');
@@ -1674,8 +1678,79 @@ function finishScanStream() {
     self.postMessage({ type: 'stream-scan-abandoned', reason: state.scan.reason });
     return;
   }
+  // The footer renders once the Reader holds the pages (startScanFooter).
+  const footnotes = result.footnotes;
+  scanFootnotes = footnotes?.items.length
+    ? { items: footnotes.items, ids: footnotes.ids, references: result.references, sourceLength: result.length } : null;
   self.postMessage({ type: 'stream-indexed', pages: result.pages, references: cloneContextRecord(result.references),
-    referenceGeneration: null });
+    referenceGeneration: null, footnoteIds: footnotes?.ids ?? null, footnoteCount: footnotes?.items.length || 0 });
+}
+
+// The scan's footnotes, kept for the footer pass that follows it.
+let scanFootnotes = null;
+
+function startScanFooter(data) {
+  const notes = scanFootnotes;
+  scanFootnotes = null;
+  if (!notes) throw new Error('The Markdown footnotes are unavailable');
+  const options = data.options || {};
+  locale = options.locale || 'en';
+  taskLabel = options.taskLabel || 'Task';
+  backReferenceLabel = options.backReferenceLabel || 'Back to footnote reference';
+  const state = { mode: 'footer', sourceLength: notes.sourceLength, options, footer: null };
+  state.footer = renderScanFootnotes(state, notes);
+  streamState = state;
+  sendNextStreamFooter();
+}
+
+// The footer of an indexed document, in the messages the render pass sends.
+// Definitions are read again from the document in bounded batches.
+async function* renderScanFootnotes(state, { items, ids, references }) {
+  const { renderFootnoteBody } = self.MarkdownVisionScanIndex;
+  const count = items.length;
+  const env = {};
+  const progress = (id, fraction) => Math.min(0.999, (id + fraction) / count);
+  const callRule = (name, meta) => parser.renderer.rules[name]([{ meta }], 0, parser.options, env, parser.renderer);
+  const decorate = (tokens, lines) => decorateMarkdown(tokens, lines, locale, taskLabel, state.options.alertLabels || {});
+  yield { type: 'stream-footer-start', progress: 0 };
+  for (let start = 0; start < count;) {
+    const records = [];
+    let chars = 0;
+    let end = start;
+    while (end < count && end - start < FOOTNOTE_SOURCE_BATCH_MAX_ITEMS) {
+      const item = items[end];
+      if (item.label !== null) {
+        const size = item.sourceEnd - item.sourceStart;
+        if (records.length && chars + size > FOOTNOTE_SOURCE_BATCH_MAX_CHARS) break;
+        records.push(item);
+        chars += size;
+      }
+      end += 1;
+    }
+    const sources = records.length ? await requestFootnoteSources(state, records) : [];
+    if (streamState !== state) return;
+    const sourceOf = new Map(records.map((record, index) => [record, sources[index]]));
+    for (let id = start; id < end; id += 1) {
+      const item = items[id];
+      items[id] = null;
+      const label = item.label ?? undefined;
+      const body = renderFootnoteBody(parser, item, sourceOf.get(item) ?? '', ids, references, decorate);
+      const inParagraph = body.endsParagraph;
+      const html = callRule('footnote_open', { id, label })
+        + (inParagraph ? body.html.replace(/<\/p>\s*$/, '') : body.html)
+        + callRule('footnote_close', { id, label });
+      yield { type: 'stream-footnote-item', html, inParagraph, progress: progress(id, 0.5) };
+      const anchorCount = Math.max(1, item.count || 0);
+      for (let first = 0; first < anchorCount; first += 128) {
+        let backlinks = '';
+        const last = Math.min(anchorCount, first + 128);
+        for (let subId = first; subId < last; subId += 1) backlinks += callRule('footnote_anchor', { id, subId, label });
+        yield { type: 'stream-footnote-backlinks', html: backlinks, inParagraph,
+          progress: progress(id, 0.5 + 0.5 * last / anchorCount) };
+      }
+    }
+    start = end;
+  }
 }
 
 async function appendStream(data) {
