@@ -11,7 +11,7 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 const { spawnSync } = require('child_process');
-const { checkPdf } = require('./pdf-structure.cjs');
+const { checkPdf, checkPdfParts } = require('./pdf-structure.cjs');
 
 const root = path.resolve(__dirname, '../..');
 const joinTool = path.join(root, 'dist/tools/test-pdf-join.exe');
@@ -97,6 +97,34 @@ for (const [label, options] of [['table', []], ['stream', ['--xref-stream']]]) {
   assert.equal(windows.rendered.length, 3);
   assert.ok(windows.rendered.every((page) => page.pngBytes > 1000), `${label}: pages draw`);
   console.log(`${label}: ${total} pages, ${check.objects} objects, ${check.links.internal} links resolved; Windows reads ${windows.pages} pages.`);
+}
+
+// Parts: with a limit of one byte each batch starts a new file. Links that
+// stay in a batch resolve there; the others open the part with the target.
+{
+  const output = path.join(work, 'joined-parts.pdf');
+  const joined = join(output, ['--part-bytes', '1']);
+  assert.ok(!joined.error, joined.error);
+  assert.equal(joined.parts, 3);
+  assert.ok(!fs.existsSync(output), 'parts take numbered names');
+  const files = [1, 2, 3].map((part) => path.join(work, `joined-parts (part ${part} of 3).pdf`));
+  const check = checkPdfParts(files);
+  assert.deepEqual(check.problems, [], 'parts: structure');
+  assert.equal(check.pages, total);
+  check.parts.forEach((part, index) => assert.equal(part.pages, batchChecks[index].pages, `part ${index + 1} has its batch`));
+  assert.deepEqual(check.links.unresolved, [], 'parts: every link resolves');
+  assert.equal(check.links.internal, 1, 'the link to its own batch stays inside the part');
+  assert.equal(check.links.remote, 5);
+  assert.equal(check.links.remoteResolved, 5);
+  assert.deepEqual([...check.parts[0].links.remote.keys()].sort(), [
+    'joined-parts (part 2 of 3).pdf\n/second', 'joined-parts (part 3 of 3).pdf\n/caf#25C3#25A9', 'joined-parts (part 3 of 3).pdf\n/third']);
+  for (const [index, file] of files.entries()) {
+    const windows = windowsPages(file, [1]);
+    assert.equal(windows.pages, batchChecks[index].pages, `Windows reads part ${index + 1}`);
+    assert.ok(windows.rendered[0].pngBytes > 1000);
+  }
+  assert.deepEqual(fs.readdirSync(work).filter((name) => /partial|dests/.test(name)), [], 'no temporary files are left');
+  console.log(`parts: ${files.length} files, ${check.links.remoteResolved} links between them resolve; Windows reads each.`);
 }
 
 // Refusals: a cross-reference stream input, a truncated file.

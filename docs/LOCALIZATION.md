@@ -540,6 +540,7 @@ Each JSON array contains the language name, the language label, the restart noti
 | `save_as_pdf_cb2425` | Save as PDF | `src/web/app.js` | Button of the Print dialog when saving to a PDF file is chosen, and the status while the file is written. |
 | `could_not_save_the_pdf_file_081242` | Could not save the PDF file. | `src/web/app.js` | Status when saving the document to a PDF file failed. |
 | `longer_than_count_pages_choose_a_shorter_part_or_save_the_whole_document_as_a_pdf_file_78583b` | Longer than {count} pages. Choose a shorter part, or save the whole document as a PDF file. | `src/web/app.js` | Why printing the whole document is unavailable when it would print more than {count} pages; saving it to a PDF file remains available. |
+| `name_part_part_of_count_1b929a` | {name} (part {part} of {count}) | `src/web/app.js` | Name of each file when a PDF too large for one file is saved in parts; {name} is the document's name, {part} the part's number and {count} the number of parts. |
 
 | `markdown_source_context_uncertain` | Formatting is disabled because Markdown structure is uncertain in this source range. | `src/web/editor-ui.js`, `src/web/app.js` | Accessible explanation when source formatting is disabled because parser context is unknown or stale. |
 | `recover_unsaved_changes_97f578` | Recover unsaved changes? | `src/web/app.js` | Title of the prompt shown at startup when the app or its document view stopped before edits were saved. |
@@ -939,6 +940,7 @@ Arabic
 | `save_as_pdf_cb2425` | حفظ بتنسيق PDF |
 | `could_not_save_the_pdf_file_081242` | تعذّر حفظ ملف PDF. |
 | `longer_than_count_pages_choose_a_shorter_part_or_save_the_whole_document_as_a_pdf_file_78583b` | أطول من {count} صفحة. اختر جزءًا أقصر، أو احفظ المستند بأكمله كملف PDF. |
+| `name_part_part_of_count_1b929a` | {name} (الجزء {part} من {count}) |
 
 ## Locale zh-hans
 
@@ -1331,6 +1333,7 @@ Chinese (Simplified)
 | `save_as_pdf_cb2425` | 另存为 PDF |
 | `could_not_save_the_pdf_file_081242` | 无法保存 PDF 文件。 |
 | `longer_than_count_pages_choose_a_shorter_part_or_save_the_whole_document_as_a_pdf_file_78583b` | 超过 {count} 页。请选择较短的部分，或将整个文档存为 PDF 文件。 |
+| `name_part_part_of_count_1b929a` | {name}（第 {part} 部分，共 {count} 部分） |
 
 ## Locale zh-hant
 
@@ -1723,6 +1726,7 @@ Chinese (Traditional)
 | `save_as_pdf_cb2425` | 另存為 PDF |
 | `could_not_save_the_pdf_file_081242` | 無法儲存 PDF 檔案。 |
 | `longer_than_count_pages_choose_a_shorter_part_or_save_the_whole_document_as_a_pdf_file_78583b` | 超過 {count} 頁。請選擇較短的部分，或將整份文件存為 PDF 檔案。 |
+| `name_part_part_of_count_1b929a` | {name}（第 {part} 部分，共 {count} 部分） |
 
 ## Locale cs
 
@@ -2115,6 +2119,7 @@ Czech
 | `save_as_pdf_cb2425` | Uložit jako PDF |
 | `could_not_save_the_pdf_file_081242` | Soubor PDF nelze uložit. |
 | `longer_than_count_pages_choose_a_shorter_part_or_save_the_whole_document_as_a_pdf_file_78583b` | Delší než {count} stran. Vyberte kratší část nebo uložte celý dokument jako soubor PDF. |
+| `name_part_part_of_count_1b929a` | {name} (část {part} z {count}) |
 
 ## Locale nl
 
@@ -2507,6 +2512,7 @@ Dutch
 | `save_as_pdf_cb2425` | Opslaan als pdf |
 | `could_not_save_the_pdf_file_081242` | Kan het pdf-bestand niet opslaan. |
 | `longer_than_count_pages_choose_a_shorter_part_or_save_the_whole_document_as_a_pdf_file_78583b` | Langer dan {count} pagina’s. Kies een korter deel of sla het hele document op als pdf-bestand. |
+| `name_part_part_of_count_1b929a` | {name} (deel {part} van {count}) |
 
 ## Locale fr
 
@@ -2899,6 +2905,7 @@ French
 | `save_as_pdf_cb2425` | Enregistrer en PDF |
 | `could_not_save_the_pdf_file_081242` | Impossible d’enregistrer le fichier PDF. |
 | `longer_than_count_pages_choose_a_shorter_part_or_save_the_whole_document_as_a_pdf_file_78583b` | Plus de {count} pages. Choisissez une partie plus courte ou enregistrez tout le document dans un fichier PDF. |
+| `name_part_part_of_count_1b929a` | {name} (partie {part} sur {count}) |
 
 ## Locale de
 
@@ -3291,6 +3298,7 @@ German
 | `save_as_pdf_cb2425` | Als PDF speichern |
 | `could_not_save_the_pdf_file_081242` | Die PDF-Datei konnte nicht gespeichert werden. |
 | `longer_than_count_pages_choose_a_shorter_part_or_save_the_whole_document_as_a_pdf_file_78583b` | Länger als {count} Seiten. Wählen Sie einen kürzeren Teil, oder speichern Sie das gesamte Dokument als PDF-Datei. |
+| `name_part_part_of_count_1b929a` | {name} (Teil {part} von {count}) |
 
 ## Locale hi
 
@@ -3683,6 +3691,7 @@ Hindi
 | `save_as_pdf_cb2425` | PDF के रूप में सहेजें |
 | `could_not_save_the_pdf_file_081242` | PDF फ़ाइल सहेजी नहीं जा सकी। |
 | `longer_than_count_pages_choose_a_shorter_part_or_save_the_whole_document_as_a_pdf_file_78583b` | {count} पृष्ठों से लंबा। छोटा भाग चुनें, या पूरे दस्तावेज़ को PDF फ़ाइल के रूप में सहेजें। |
+| `name_part_part_of_count_1b929a` | {name} ({count} में से भाग {part}) |
 
 ## Locale id
 
@@ -4075,6 +4084,7 @@ Indonesian
 | `save_as_pdf_cb2425` | Simpan sebagai PDF |
 | `could_not_save_the_pdf_file_081242` | Tidak dapat menyimpan file PDF. |
 | `longer_than_count_pages_choose_a_shorter_part_or_save_the_whole_document_as_a_pdf_file_78583b` | Lebih dari {count} halaman. Pilih bagian yang lebih pendek, atau simpan seluruh dokumen sebagai file PDF. |
+| `name_part_part_of_count_1b929a` | {name} (bagian {part} dari {count}) |
 
 ## Locale it
 
@@ -4467,6 +4477,7 @@ Italian
 | `save_as_pdf_cb2425` | Salva come PDF |
 | `could_not_save_the_pdf_file_081242` | Impossibile salvare il file PDF. |
 | `longer_than_count_pages_choose_a_shorter_part_or_save_the_whole_document_as_a_pdf_file_78583b` | Più di {count} pagine. Scegli una parte più breve o salva l’intero documento come file PDF. |
+| `name_part_part_of_count_1b929a` | {name} (parte {part} di {count}) |
 
 ## Locale ja
 
@@ -4859,6 +4870,7 @@ Japanese
 | `save_as_pdf_cb2425` | PDF として保存 |
 | `could_not_save_the_pdf_file_081242` | PDF ファイルを保存できませんでした。 |
 | `longer_than_count_pages_choose_a_shorter_part_or_save_the_whole_document_as_a_pdf_file_78583b` | {count} ページを超えています。短い範囲を選ぶか、文書全体を PDF ファイルに保存してください。 |
+| `name_part_part_of_count_1b929a` | {name}（パート {part}/{count}） |
 
 ## Locale ko
 
@@ -5251,6 +5263,7 @@ Korean
 | `save_as_pdf_cb2425` | PDF로 저장 |
 | `could_not_save_the_pdf_file_081242` | PDF 파일을 저장할 수 없습니다. |
 | `longer_than_count_pages_choose_a_shorter_part_or_save_the_whole_document_as_a_pdf_file_78583b` | {count}페이지를 넘습니다. 더 짧은 부분을 선택하거나 문서 전체를 PDF 파일로 저장하세요. |
+| `name_part_part_of_count_1b929a` | {name} (파트 {part}/{count}) |
 
 ## Locale pl
 
@@ -5643,6 +5656,7 @@ Polish
 | `save_as_pdf_cb2425` | Zapisz jako PDF |
 | `could_not_save_the_pdf_file_081242` | Nie można zapisać pliku PDF. |
 | `longer_than_count_pages_choose_a_shorter_part_or_save_the_whole_document_as_a_pdf_file_78583b` | Ponad {count} stron. Wybierz krótszą część albo zapisz cały dokument jako plik PDF. |
+| `name_part_part_of_count_1b929a` | {name} (część {part} z {count}) |
 
 ## Locale pt-br
 
@@ -6035,6 +6049,7 @@ Portuguese (Brazil)
 | `save_as_pdf_cb2425` | Salvar como PDF |
 | `could_not_save_the_pdf_file_081242` | Não foi possível salvar o arquivo PDF. |
 | `longer_than_count_pages_choose_a_shorter_part_or_save_the_whole_document_as_a_pdf_file_78583b` | Mais de {count} páginas. Escolha uma parte menor ou salve o documento inteiro como arquivo PDF. |
+| `name_part_part_of_count_1b929a` | {name} (parte {part} de {count}) |
 
 ## Locale ru
 
@@ -6427,6 +6442,7 @@ Russian
 | `save_as_pdf_cb2425` | Сохранить как PDF |
 | `could_not_save_the_pdf_file_081242` | Не удалось сохранить файл PDF. |
 | `longer_than_count_pages_choose_a_shorter_part_or_save_the_whole_document_as_a_pdf_file_78583b` | Больше {count} страниц. Выберите часть покороче или сохраните весь документ в файл PDF. |
+| `name_part_part_of_count_1b929a` | {name} (часть {part} из {count}) |
 
 ## Locale es
 
@@ -6819,6 +6835,7 @@ Spanish
 | `save_as_pdf_cb2425` | Guardar como PDF |
 | `could_not_save_the_pdf_file_081242` | No se pudo guardar el archivo PDF. |
 | `longer_than_count_pages_choose_a_shorter_part_or_save_the_whole_document_as_a_pdf_file_78583b` | Más de {count} páginas. Elija una parte más corta o guarde todo el documento como archivo PDF. |
+| `name_part_part_of_count_1b929a` | {name} (parte {part} de {count}) |
 
 ## Locale sv
 
@@ -7211,6 +7228,7 @@ Swedish
 | `save_as_pdf_cb2425` | Spara som PDF |
 | `could_not_save_the_pdf_file_081242` | Det gick inte att spara PDF-filen. |
 | `longer_than_count_pages_choose_a_shorter_part_or_save_the_whole_document_as_a_pdf_file_78583b` | Längre än {count} sidor. Välj en kortare del eller spara hela dokumentet som PDF-fil. |
+| `name_part_part_of_count_1b929a` | {name} (del {part} av {count}) |
 
 ## Locale th
 
@@ -7603,6 +7621,7 @@ Thai
 | `save_as_pdf_cb2425` | บันทึกเป็น PDF |
 | `could_not_save_the_pdf_file_081242` | ไม่สามารถบันทึกไฟล์ PDF ได้ |
 | `longer_than_count_pages_choose_a_shorter_part_or_save_the_whole_document_as_a_pdf_file_78583b` | ยาวเกิน {count} หน้า โปรดเลือกส่วนที่สั้นกว่า หรือบันทึกทั้งเอกสารเป็นไฟล์ PDF |
+| `name_part_part_of_count_1b929a` | {name} (ส่วนที่ {part} จาก {count}) |
 
 ## Locale tr
 
@@ -7995,6 +8014,7 @@ Turkish
 | `save_as_pdf_cb2425` | PDF olarak kaydet |
 | `could_not_save_the_pdf_file_081242` | PDF dosyası kaydedilemedi. |
 | `longer_than_count_pages_choose_a_shorter_part_or_save_the_whole_document_as_a_pdf_file_78583b` | {count} sayfadan uzun. Daha kısa bir bölüm seçin veya belgenin tamamını PDF dosyası olarak kaydedin. |
+| `name_part_part_of_count_1b929a` | {name} (bölüm {part}/{count}) |
 
 ## Locale uk
 
@@ -8387,6 +8407,7 @@ Ukrainian
 | `save_as_pdf_cb2425` | Зберегти як PDF |
 | `could_not_save_the_pdf_file_081242` | Не вдалося зберегти файл PDF. |
 | `longer_than_count_pages_choose_a_shorter_part_or_save_the_whole_document_as_a_pdf_file_78583b` | Понад {count} сторінок. Виберіть коротшу частину або збережіть увесь документ у файл PDF. |
+| `name_part_part_of_count_1b929a` | {name} (частина {part} з {count}) |
 
 ## Locale vi
 
@@ -8779,3 +8800,4 @@ Vietnamese
 | `save_as_pdf_cb2425` | Lưu dưới dạng PDF |
 | `could_not_save_the_pdf_file_081242` | Không thể lưu tệp PDF. |
 | `longer_than_count_pages_choose_a_shorter_part_or_save_the_whole_document_as_a_pdf_file_78583b` | Dài hơn {count} trang. Hãy chọn một phần ngắn hơn hoặc lưu toàn bộ tài liệu thành tệp PDF. |
+| `name_part_part_of_count_1b929a` | {name} (phần {part}/{count}) |

@@ -1,6 +1,6 @@
 // Joins PDF files with the host's joiner, for tools/qa/test-pdf-join.cjs.
-//   test-pdf-join <output.pdf> [--xref-stream] <input.pdf>[|placeholder,placeholder...] ...
-// Prints {"pages":N,"objects":N,"bytes":N} or {"error":"..."}.
+//   test-pdf-join <output.pdf> [--xref-stream] [--part-bytes N] <input.pdf>[|placeholder,placeholder...] ...
+// Prints {"pages":N,"objects":N,"bytes":N,"parts":N} or {"error":"..."}.
 #include <fstream>
 #include <iostream>
 #include <iterator>
@@ -13,7 +13,12 @@ int wmain(int argc, wchar_t** argv) {
     pdfjoin::Joiner joiner;
     std::string error;
     int first = 2;
-    if (std::wstring(argv[2]) == L"--xref-stream") { joiner.forceCrossReferenceStream = true; first = 3; }
+    for (; first < argc; ++first) {
+        const std::wstring option = argv[first];
+        if (option == L"--xref-stream") joiner.forceCrossReferenceStream = true;
+        else if (option == L"--part-bytes" && first + 1 < argc) joiner.partLimit = std::stoull(argv[++first]);
+        else break;
+    }
     if (!joiner.Begin(argv[1], error)) { std::cout << "{\"error\":\"" << error << "\"}\n"; return 1; }
     for (int i = first; i < argc; ++i) {
         std::wstring argument = argv[i];
@@ -38,7 +43,12 @@ int wmain(int argc, wchar_t** argv) {
             return 1;
         }
     }
-    if (!joiner.Finish("Joined \xC3\xA9 test", error)) { std::cout << "{\"error\":\"" << error << "\"}\n"; return 1; }
-    std::cout << "{\"pages\":" << joiner.Pages() << ",\"objects\":" << joiner.Objects() << ",\"bytes\":" << joiner.Bytes() << "}\n";
+    const uint64_t objects = joiner.Objects(), bytes = joiner.Bytes();
+    if (!joiner.Finish("Joined \xC3\xA9 test", "{name} (part {part} of {count})", error)) {
+        std::cout << "{\"error\":\"" << error << "\"}\n";
+        return 1;
+    }
+    std::cout << "{\"pages\":" << joiner.Pages() << ",\"objects\":" << objects << ",\"bytes\":" << bytes
+              << ",\"parts\":" << joiner.Files().size() << "}\n";
     return 0;
 }

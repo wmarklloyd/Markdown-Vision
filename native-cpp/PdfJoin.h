@@ -12,18 +12,28 @@
 // file, except the batch's catalog, information and destination
 // dictionaries. Link annotations are written inside their page, which keeps
 // the object count near two a page: about 2.5 million at 1 GB, well below
-// the 8,388,607 objects PDF readers accept. Destinations are merged, so a
-// link resolves to a target in another batch; each batch names the
-// placeholder targets it added for links leaving it, and those are dropped.
+// the 8,388,607 objects PDF readers accept. Destinations are merged. Each
+// batch names the placeholder targets it added for links leaving it: those
+// are dropped, and the links go through an action written once every
+// destination is known.
 // What is kept in memory per page is one object offset; the destination
 // list goes to a file beside the output.
+//
+// Output past Joiner::partLimit (2 GB) continues in a new file, since common
+// PDF readers cannot open 4 GiB or more: the parts are named from the chosen
+// file ("Notes (part 2 of 6).pdf"), and a link to a target in another part
+// opens that part at the target (a GoToR action).
 #pragma once
 
+#include <algorithm>
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
+#include <filesystem>
+#include <memory>
 #include <string>
 #include <string_view>
+#include <system_error>
 #include <unordered_map>
 #include <unordered_set>
 #include <utility>
@@ -288,33 +298,46 @@ public:
     // For tests: write a cross-reference stream even when a table fits.
     bool forceCrossReferenceStream = false;
 
-    bool Begin(const std::wstring& path, std::string& error) {
+    // The most bytes one output file takes before the next batch starts a new
+    // part. Windows' own PDF reader refuses a file of 4 GiB or more, and
+    // PDFium's file access (Chromium's and Edge's viewer) is 32-bit on
+    // Windows, so parts stay below 2 GiB.
+    uint64_t partLimit = 2'000'000'000ull;
+
+    // Starts writing beside `target`; Finish moves the result there (or, in
+    // parts, to names made from it).
+    bool Begin(const std::wstring& target, std::string& error) {
         Abort();
-        outputPath_ = path;
-        destinationsPath_ = path + L".dests";
-        output_ = Open(outputPath_);
-        destinations_ = Open(destinationsPath_);
-        if (!output_ || !destinations_) { error = "cannot create the PDF file"; Abort(); return false; }
-        std::setvbuf(output_, nullptr, _IOFBF, 4 << 20);
-        position_ = 0;
-        offsets_.assign(1, 0);
-        roots_.clear();
+        target_ = target;
         pages_ = 0;
-        destinationCount_ = 0;
-        Write("%PDF-1.7\n%\xE2\xE3\xCF\xD3\n");
+        definedIn_.clear();
+        files_.clear();
+        if (!StartPart()) { error = "cannot create the PDF file"; Abort(); return false; }
         return true;
     }
 
     uint64_t Pages() const { return pages_; }
-    uint64_t Bytes() const { return position_; }
-    size_t Objects() const { return offsets_.size(); }
+    uint64_t Bytes() const {
+        uint64_t total = 0;
+        for (const auto& part : parts_) total += part->position;
+        return total;
+    }
+    size_t Objects() const {
+        size_t total = 0;
+        for (const auto& part : parts_) total += part->offsets.size();
+        return total;
+    }
+    size_t Parts() const { return parts_.size(); }
+    // The files written, in order, after Finish.
+    const std::vector<std::wstring>& Files() const { return files_; }
 
     // Appends a batch. Destinations named in `placeholders` (their decoded
-    // names) are dropped from it.
+    // names) are dropped from it, and links to them go through an action
+    // that Finish writes once every destination is known.
     bool AddBatch(std::string_view data, const std::unordered_set<std::string>& placeholders,
         uint32_t& pagesAdded, std::string& error) {
         pagesAdded = 0;
-        if (!output_) { error = "no PDF file is open"; return false; }
+        if (parts_.empty() || !parts_.back()->file) { error = "no PDF file is open"; return false; }
         Batch batch(data);
         if (!batch.ReadCrossReference(error)) return false;
         Object catalog;
@@ -369,17 +392,6 @@ public:
             return false;
         }
 
-        // Annotations used once, by a page, as plain dictionaries go inside it.
-        std::unordered_map<uint32_t, Value> inlineAnnotations;
-        for (const auto& [number, uses] : annotationUses) {
-            if (uses != 1) continue;
-            Object annotation;
-            if (!batch.Load(number, annotation, error)) return false;
-            if (annotation.hasStream || annotation.value.kind != Value::Dict || annotation.value.get("/P")
-                || annotation.value.get("/Popup") || annotation.value.get("/Parent")) continue;
-            inlineAnnotations.emplace(number, std::move(annotation.value));
-        }
-
         uint32_t destinationsObject = 0;
         Value destinations;
         if (const Value* dests = catalog.value.get("/Dests")) {
@@ -392,22 +404,42 @@ public:
             if (destinations.kind != Value::Dict) { error = "bad destinations"; return false; }
         }
 
+        // A batch that would take the part past its limit starts the next one.
+        if (!parts_.back()->roots.empty() && parts_.back()->position + data.size() > partLimit) {
+            CloseForNow(*parts_.back());
+            if (!StartPart()) { error = "cannot create the PDF file"; return false; }
+        }
+        Part& part = *parts_.back();
+        const uint32_t partIndex = static_cast<uint32_t>(parts_.size() - 1);
+
+        // Annotations used once, by a page, as plain dictionaries go inside it.
+        std::unordered_map<uint32_t, Value> inlineAnnotations;
+        for (const auto& [number, uses] : annotationUses) {
+            if (uses != 1) continue;
+            Object annotation;
+            if (!batch.Load(number, annotation, error)) return false;
+            if (annotation.hasStream || annotation.value.kind != Value::Dict || annotation.value.get("/P")
+                || annotation.value.get("/Popup") || annotation.value.get("/Parent")) continue;
+            inlineAnnotations.emplace(number, std::move(annotation.value));
+        }
+
         // New numbers.
         std::unordered_set<uint32_t> skipped{batch.root, pagesRoot};
         if (batch.info) skipped.insert(batch.info);
         if (destinationsObject) skipped.insert(destinationsObject);
         for (const auto& entry : inlineAnnotations) skipped.insert(entry.first);
         std::vector<uint32_t> map(batch.offsets.size(), 0);
-        const size_t before = offsets_.size();
+        const size_t before = part.offsets.size();
         for (uint32_t number = 1; number < batch.offsets.size(); ++number) {
-            if (batch.InUse(number) && !skipped.count(number)) map[number] = Allocate();
+            if (batch.InUse(number) && !skipped.count(number)) map[number] = Allocate(part);
         }
-        map[pagesRoot] = Allocate();
-        if (offsets_.size() + destinations.keys.size() > kMaximumObjects) {
-            offsets_.resize(before);
+        map[pagesRoot] = Allocate(part);
+        if (part.offsets.size() + destinations.keys.size() + annotationUses.size() > kMaximumObjects) {
+            part.offsets.resize(before);
             error = "too many objects for one PDF";
             return false;
         }
+        for (auto& entry : inlineAnnotations) Retarget(part, entry.second, placeholders);
 
         std::unordered_set<uint32_t> pages(pageNumbers.begin(), pageNumbers.end());
         std::string text;
@@ -427,56 +459,228 @@ public:
                         if (found != inlineAnnotations.end()) item = found->second;
                     }
                 }
-            }
+            } else if (annotationUses.count(number)) Retarget(part, object.value, placeholders);
             Serialize(object.value, map, text);
-            BeginObject(map[number]);
-            Write(text);
+            BeginObject(part, map[number]);
+            Write(part, text);
             if (object.hasStream) {
-                Write("\nstream\n");
-                Write(object.stream);
-                Write("\nendstream");
+                Write(part, "\nstream\n");
+                Write(part, object.stream);
+                Write(part, "\nendstream");
             }
-            Write("\nendobj\n");
+            Write(part, "\nendobj\n");
         }
 
         Root root;
         root.number = map[pagesRoot];
         root.count = static_cast<uint32_t>(pageNumbers.size());
         for (const auto& kid : rootNode.value.get("/Kids")->items) root.kids.push_back(map[kid.number]);
-        roots_.push_back(std::move(root));
+        part.roots.push_back(std::move(root));
 
         for (size_t i = 0; i < destinations.keys.size(); ++i) {
             if (placeholders.count(DecodeName(destinations.keys[i]))) continue;
             text.clear();
             Serialize(destinations.items[i], map, text);
-            const uint32_t number = Allocate();
-            BeginObject(number);
-            Write(text);
-            Write("\nendobj\n");
+            const uint32_t number = Allocate(part);
+            BeginObject(part, number);
+            Write(part, text);
+            Write(part, "\nendobj\n");
             const std::string line = destinations.keys[i] + " " + std::to_string(number) + " 0 R\n";
-            std::fwrite(line.data(), 1, line.size(), destinations_);
-            destinationCount_ += 1;
+            std::fwrite(line.data(), 1, line.size(), part.dests);
+            part.destinationCount += 1;
+            definedIn_.emplace(destinations.keys[i], partIndex);
         }
-        if (std::ferror(output_) || std::ferror(destinations_)) { error = "could not write the PDF file"; return false; }
+        if (std::ferror(part.file) || std::ferror(part.dests)) { error = "could not write the PDF file"; return false; }
+        part.pages += pageNumbers.size();
         pages_ += pageNumbers.size();
         pagesAdded = static_cast<uint32_t>(pageNumbers.size());
         return true;
     }
 
-    // Writes the page tree, destinations, catalog and cross-reference, and
-    // closes the file. The title is UTF-8.
-    bool Finish(const std::string& title, std::string& error) {
-        if (!output_) { error = "no PDF file is open"; return false; }
-        if (roots_.empty()) { error = "no pages"; return false; }
+    // Writes each part's page tree, destinations, link actions, catalog and
+    // cross-reference, and moves the parts into place. The title is UTF-8.
+    // With more than one part, each file and title is `partPattern` (UTF-8)
+    // with {name}, {part} and {count} filled in.
+    bool Finish(const std::string& title, std::string partPattern, std::string& error) {
+        if (parts_.empty() || !parts_.back()->file) { error = "no PDF file is open"; return false; }
+        if (parts_.back()->roots.empty()) { error = "no pages"; return false; }
+        namespace fs = std::filesystem;
+        if (partPattern.find("{part}") == std::string::npos) partPattern = "{name} (part {part} of {count})";
+        const size_t count = parts_.size();
+        const fs::path target(target_);
+        std::vector<std::string> names(count);
+        std::vector<std::wstring> files(count);
+        for (size_t k = 0; k < count; ++k) {
+            names[k] = count == 1 ? target.filename().u8string()
+                : FileName(Fill(partPattern, target.stem().u8string(), k + 1, count)) + target.extension().u8string();
+            files[k] = (target.parent_path() / fs::u8path(names[k])).wstring();
+        }
+        for (size_t k = 0; k < count; ++k) {
+            if (!FinishPart(k, count == 1 ? title : Fill(partPattern, title, k + 1, count), names, error)) { Abort(); return false; }
+        }
+        for (size_t k = 0; k < count; ++k) {
+            std::error_code code;
+            fs::rename(fs::path(parts_[k]->path), fs::path(files[k]), code);
+            if (code) {
+                for (size_t moved = 0; moved < k; ++moved) Remove(files[moved]);
+                error = "could not move the PDF file into place";
+                Abort();
+                return false;
+            }
+            parts_[k]->path.clear();
+        }
+        parts_.clear();
+        files_ = std::move(files);
+        return true;
+    }
+
+    // Closes and deletes whatever was written.
+    void Abort() {
+        for (auto& part : parts_) {
+            if (part->file) { std::fclose(part->file); part->file = nullptr; }
+            if (part->dests) { std::fclose(part->dests); part->dests = nullptr; }
+            if (!part->path.empty()) Remove(part->path);
+            Remove(part->destsPath);
+        }
+        parts_.clear();
+    }
+
+private:
+    static constexpr size_t kMaximumObjects = 8'388'607;
+    static constexpr size_t kTreeKids = 32;
+    struct Root { uint32_t number = 0; uint32_t count = 0; std::vector<uint32_t> kids; };
+    struct Part {
+        std::FILE* file = nullptr;
+        std::FILE* dests = nullptr;   // "/name N 0 R" lines
+        std::wstring path;
+        std::wstring destsPath;
+        uint64_t position = 0;
+        std::vector<uint64_t> offsets{0};
+        std::vector<Root> roots;
+        uint64_t pages = 0;
+        uint64_t destinationCount = 0;
+        std::unordered_map<std::string, uint32_t> actions;  // destination name -> action object
+    };
+
+    std::wstring target_;
+    std::vector<std::unique_ptr<Part>> parts_;
+    std::unordered_map<std::string, uint32_t> definedIn_;  // destination name -> part
+    std::vector<std::wstring> files_;
+    uint64_t pages_ = 0;
+
+    static std::FILE* Open(const std::wstring& path, const wchar_t* mode = L"w+b") {
+#ifdef _WIN32
+        std::FILE* file = nullptr;
+        return _wfopen_s(&file, path.c_str(), mode) == 0 ? file : nullptr;
+#else
+        const std::wstring wide(mode);
+        return std::fopen(std::string(path.begin(), path.end()).c_str(), std::string(wide.begin(), wide.end()).c_str());
+#endif
+    }
+    static bool SeekEnd(std::FILE* file) {
+#ifdef _WIN32
+        return _fseeki64(file, 0, SEEK_END) == 0;
+#else
+        return fseeko(file, 0, SEEK_END) == 0;
+#endif
+    }
+    static void Remove(const std::wstring& path) {
+        if (path.empty()) return;
+#ifdef _WIN32
+        _wremove(path.c_str());
+#else
+        std::remove(std::string(path.begin(), path.end()).c_str());
+#endif
+    }
+
+    bool StartPart() {
+        auto part = std::make_unique<Part>();
+        part->path = parts_.empty() ? target_ + L".partial"
+                                    : target_ + L".part" + std::to_wstring(parts_.size() + 1) + L".partial";
+        part->destsPath = part->path + L".dests";
+        part->file = Open(part->path);
+        part->dests = Open(part->destsPath);
+        const bool opened = part->file && part->dests;
+        parts_.push_back(std::move(part));
+        if (!opened) return false;
+        std::setvbuf(parts_.back()->file, nullptr, _IOFBF, 4 << 20);
+        Write(*parts_.back(), "%PDF-1.7\n%\xE2\xE3\xCF\xD3\n");
+        return true;
+    }
+    // A finished part's files close (and free their buffers) until Finish.
+    static void CloseForNow(Part& part) {
+        if (part.file) { std::fclose(part.file); part.file = nullptr; }
+        if (part.dests) { std::fclose(part.dests); part.dests = nullptr; }
+    }
+    static uint32_t Allocate(Part& part) {
+        part.offsets.push_back(0);
+        return static_cast<uint32_t>(part.offsets.size() - 1);
+    }
+    static void Write(Part& part, std::string_view text) {
+        if (text.empty()) return;
+        std::fwrite(text.data(), 1, text.size(), part.file);
+        part.position += text.size();
+    }
+    static void BeginObject(Part& part, uint32_t number) {
+        part.offsets[number] = part.position;
+        Write(part, std::to_string(number) + " 0 obj\n");
+    }
+
+    // A link to a placeholder (its target is in another batch) gets an
+    // action object of the part, shared by every link to that name.
+    static void Retarget(Part& part, Value& annotation, const std::unordered_set<std::string>& placeholders) {
+        if (annotation.kind != Value::Dict) return;
+        for (size_t i = 0; i < annotation.keys.size(); ++i) {
+            if (annotation.keys[i] != "/Dest" || annotation.items[i].kind != Value::Name) continue;
+            if (!placeholders.count(DecodeName(annotation.items[i].text))) continue;
+            auto [found, added] = part.actions.try_emplace(annotation.items[i].text, 0);
+            if (added) found->second = Allocate(part);
+            annotation.keys[i] = "/A";
+            annotation.items[i] = Value{};
+            annotation.items[i].kind = Value::Keyword;
+            annotation.items[i].text = std::to_string(found->second) + " 0 R";
+        }
+    }
+
+    static std::string Fill(const std::string& pattern, const std::string& name, size_t part, size_t count) {
+        std::string out;
+        for (size_t i = 0; i < pattern.size();) {
+            if (pattern.compare(i, 6, "{name}") == 0) { out += name; i += 6; }
+            else if (pattern.compare(i, 6, "{part}") == 0) { out += std::to_string(part); i += 6; }
+            else if (pattern.compare(i, 7, "{count}") == 0) { out += std::to_string(count); i += 7; }
+            else out += pattern[i++];
+        }
+        return out;
+    }
+    static std::string FileName(std::string name) {
+        name.erase(std::remove_if(name.begin(), name.end(), [](char c) {
+            return static_cast<unsigned char>(c) < 32 || std::strchr("<>:\"/\\|?*", c) != nullptr; }), name.end());
+        return name;
+    }
+    static std::string HexBytes(const std::string& bytes) {
+        static const char digits[] = "0123456789ABCDEF";
+        std::string out = "<";
+        for (unsigned char c : bytes) { out.push_back(digits[c >> 4]); out.push_back(digits[c & 15]); }
+        return out + ">";
+    }
+
+    bool FinishPart(size_t index, const std::string& title, const std::vector<std::string>& names, std::string& error) {
+        Part& part = *parts_[index];
+        if (!part.file) {
+            part.file = Open(part.path, L"r+b");
+            part.dests = Open(part.destsPath, L"r+b");
+            if (!part.file || !part.dests || !SeekEnd(part.file)) { error = "could not reopen the PDF file"; return false; }
+            std::setvbuf(part.file, nullptr, _IOFBF, 4 << 20);
+        }
         // Batch roots under a tree of 32-kid nodes.
         struct Node { uint32_t number; uint64_t count; std::vector<uint32_t> kids; uint32_t parent = 0; };
         std::vector<std::vector<Node>> levels(1);
-        for (auto& root : roots_) levels[0].push_back(Node{root.number, root.count, std::move(root.kids)});
+        for (auto& root : part.roots) levels[0].push_back(Node{root.number, root.count, std::move(root.kids)});
         while (levels.back().size() > 1) {
             std::vector<Node> upper;
             auto& lower = levels.back();
             for (size_t i = 0; i < lower.size(); i += kTreeKids) {
-                Node node{Allocate(), 0, {}};
+                Node node{Allocate(part), 0, {}};
                 for (size_t j = i; j < lower.size() && j < i + kTreeKids; ++j) {
                     lower[j].parent = node.number;
                     node.kids.push_back(lower[j].number);
@@ -496,127 +700,90 @@ public:
                 text += "]";
                 if (node.parent) text += "\n/Parent " + std::to_string(node.parent) + " 0 R";
                 text += ">>\nendobj\n";
-                BeginObject(node.number);
-                Write(text);
+                BeginObject(part, node.number);
+                Write(part, text);
             }
         }
         const uint32_t pagesRoot = levels.back()[0].number;
 
-        uint32_t destinations = 0;
-        if (destinationCount_) {
-            destinations = Allocate();
-            BeginObject(destinations);
-            Write("<<\n");
-            std::fflush(destinations_);
-            std::rewind(destinations_);
-            std::vector<char> buffer(1 << 20);
-            for (size_t read; (read = std::fread(buffer.data(), 1, buffer.size(), destinations_)) > 0;) {
-                Write(std::string_view(buffer.data(), read));
-            }
-            Write(">>\nendobj\n");
+        // Links that left their batch: within this part, or to the part
+        // that has the target.
+        for (const auto& [name, number] : part.actions) {
+            BeginObject(part, number);
+            const auto found = definedIn_.find(name);
+            if (found != definedIn_.end() && found->second != index) {
+                const std::string& file = names[found->second];
+                Write(part, "<</S /GoToR\n/F <</Type /Filespec\n/F " + HexBytes(file) + "\n/UF " + Utf16Hex(file)
+                    + ">>\n/D " + name + "\n/NewWindow false>>\nendobj\n");
+            } else Write(part, "<</S /GoTo\n/D " + name + ">>\nendobj\n");
         }
-        const uint32_t info = Allocate();
-        BeginObject(info);
-        Write("<</Producer (Markdown Vision)\n/Title " + Utf16Hex(title) + ">>\nendobj\n");
-        const uint32_t catalog = Allocate();
-        BeginObject(catalog);
+
+        uint32_t destinations = 0;
+        if (part.destinationCount) {
+            destinations = Allocate(part);
+            BeginObject(part, destinations);
+            Write(part, "<<\n");
+            std::fflush(part.dests);
+            std::rewind(part.dests);
+            std::vector<char> buffer(1 << 20);
+            for (size_t read; (read = std::fread(buffer.data(), 1, buffer.size(), part.dests)) > 0;) {
+                Write(part, std::string_view(buffer.data(), read));
+            }
+            Write(part, ">>\nendobj\n");
+        }
+        const uint32_t info = Allocate(part);
+        BeginObject(part, info);
+        Write(part, "<</Producer (Markdown Vision)\n/Title " + Utf16Hex(title) + ">>\nendobj\n");
+        const uint32_t catalog = Allocate(part);
+        BeginObject(part, catalog);
         std::string text = "<</Type /Catalog\n/Pages " + std::to_string(pagesRoot) + " 0 R";
         if (destinations) text += "\n/Dests " + std::to_string(destinations) + " 0 R";
         text += "\n/ViewerPreferences <</Type /ViewerPreferences\n/DisplayDocTitle true>>>>\nendobj\n";
-        Write(text);
+        Write(part, text);
+        if (part.offsets.size() >= kMaximumObjects) { error = "too many objects for one PDF"; return false; }
 
         const std::string tail = "/Root " + std::to_string(catalog) + " 0 R\n/Info " + std::to_string(info) + " 0 R";
-        if (!forceCrossReferenceStream && position_ < 9'000'000'000ull) {
-            const uint64_t at = position_;
-            const size_t size = offsets_.size();
-            Write("xref\n0 " + std::to_string(size) + "\n0000000000 65535 f\r\n");
+        if (!forceCrossReferenceStream && part.position < 9'000'000'000ull) {
+            const uint64_t at = part.position;
+            const size_t size = part.offsets.size();
+            Write(part, "xref\n0 " + std::to_string(size) + "\n0000000000 65535 f\r\n");
             char entry[32];
             for (size_t i = 1; i < size; ++i) {
-                std::snprintf(entry, sizeof(entry), "%010llu 00000 n\r\n", static_cast<unsigned long long>(offsets_[i]));
-                Write(std::string_view(entry, 20));
+                std::snprintf(entry, sizeof(entry), "%010llu 00000 n\r\n", static_cast<unsigned long long>(part.offsets[i]));
+                Write(part, std::string_view(entry, 20));
             }
-            Write("trailer\n<</Size " + std::to_string(size) + "\n" + tail + ">>\nstartxref\n" + std::to_string(at) + "\n%%EOF\n");
+            Write(part, "trailer\n<</Size " + std::to_string(size) + "\n" + tail + ">>\nstartxref\n" + std::to_string(at) + "\n%%EOF\n");
         } else {
-            const uint32_t number = Allocate();
-            const size_t size = offsets_.size();
-            BeginObject(number);
-            const uint64_t at = offsets_[number];
-            Write("<</Type /XRef\n/Size " + std::to_string(size) + "\n/W [1 5 2]\n" + tail
+            const uint32_t number = Allocate(part);
+            const size_t size = part.offsets.size();
+            BeginObject(part, number);
+            const uint64_t at = part.offsets[number];
+            Write(part, "<</Type /XRef\n/Size " + std::to_string(size) + "\n/W [1 5 2]\n" + tail
                 + "\n/Length " + std::to_string(static_cast<uint64_t>(size) * 8) + ">>\nstream\n");
             std::string chunk;
             chunk.reserve(1 << 16);
             for (size_t i = 0; i < size; ++i) {
-                const uint64_t offset = offsets_[i];
+                const uint64_t offset = part.offsets[i];
                 if (i == 0) chunk.append("\x00\x00\x00\x00\x00\x00\xFF\xFF", 8);
                 else {
                     chunk.push_back('\x01');
                     for (int shift = 32; shift >= 0; shift -= 8) chunk.push_back(static_cast<char>((offset >> shift) & 0xFF));
                     chunk.append("\x00\x00", 2);
                 }
-                if (chunk.size() >= (1 << 16) - 8) { Write(chunk); chunk.clear(); }
+                if (chunk.size() >= (1 << 16) - 8) { Write(part, chunk); chunk.clear(); }
             }
-            Write(chunk);
-            Write("\nendstream\nendobj\nstartxref\n" + std::to_string(at) + "\n%%EOF\n");
+            Write(part, chunk);
+            Write(part, "\nendstream\nendobj\nstartxref\n" + std::to_string(at) + "\n%%EOF\n");
         }
-        const bool failed = std::ferror(output_) != 0;
-        const bool closed = std::fclose(output_) == 0;
-        output_ = nullptr;
-        CloseDestinations();
-        if (failed || !closed) { error = "could not write the PDF file"; Remove(outputPath_); return false; }
+        const bool failed = std::ferror(part.file) != 0;
+        const bool closed = std::fclose(part.file) == 0;
+        part.file = nullptr;
+        std::fclose(part.dests);
+        part.dests = nullptr;
+        Remove(part.destsPath);
+        part.offsets = {};
+        if (failed || !closed) { error = "could not write the PDF file"; return false; }
         return true;
-    }
-
-    // Closes and deletes whatever was written.
-    void Abort() {
-        if (output_) { std::fclose(output_); output_ = nullptr; Remove(outputPath_); }
-        CloseDestinations();
-    }
-
-private:
-    static constexpr size_t kMaximumObjects = 8'388'607;
-    static constexpr size_t kTreeKids = 32;
-    struct Root { uint32_t number = 0; uint32_t count = 0; std::vector<uint32_t> kids; };
-
-    std::FILE* output_ = nullptr;
-    std::FILE* destinations_ = nullptr;
-    std::wstring outputPath_;
-    std::wstring destinationsPath_;
-    uint64_t position_ = 0;
-    std::vector<uint64_t> offsets_{0};
-    std::vector<Root> roots_;
-    uint64_t pages_ = 0;
-    uint64_t destinationCount_ = 0;
-
-    static std::FILE* Open(const std::wstring& path) {
-#ifdef _WIN32
-        std::FILE* file = nullptr;
-        return _wfopen_s(&file, path.c_str(), L"w+b") == 0 ? file : nullptr;
-#else
-        return std::fopen(std::string(path.begin(), path.end()).c_str(), "w+b");
-#endif
-    }
-    static void Remove(const std::wstring& path) {
-#ifdef _WIN32
-        _wremove(path.c_str());
-#else
-        std::remove(std::string(path.begin(), path.end()).c_str());
-#endif
-    }
-    void CloseDestinations() {
-        if (destinations_) { std::fclose(destinations_); destinations_ = nullptr; Remove(destinationsPath_); }
-    }
-    uint32_t Allocate() {
-        offsets_.push_back(0);
-        return static_cast<uint32_t>(offsets_.size() - 1);
-    }
-    void Write(std::string_view text) {
-        if (text.empty()) return;
-        std::fwrite(text.data(), 1, text.size(), output_);
-        position_ += text.size();
-    }
-    void BeginObject(uint32_t number) {
-        offsets_[number] = position_;
-        Write(std::to_string(number) + " 0 obj\n");
     }
 
     static void Serialize(const Value& value, const std::vector<uint32_t>& map, std::string& out) {

@@ -175,24 +175,70 @@ function checkOpenPdf(pdf) {
     if (!pageSet.has(page)) problems.push(`destination ${name} is not on a page`);
     destinations.set(name, pages.indexOf(page));
   }
-  const links = { internal: 0, resolved: 0, external: 0, unresolved: [] };
+  // Links: to a destination here (/Dest, or a GoTo action), to a destination
+  // in another file (GoToR: counted by file and name), or out (URI).
+  const links = { internal: 0, resolved: 0, external: 0, unresolved: [], remote: new Map() };
+  const internal = (name, index) => {
+    links.internal += 1;
+    if (destinations.has(name)) links.resolved += 1;
+    else links.unresolved.push(`${name} on page ${index + 1}`);
+  };
   for (const [index, number] of pages.entries()) {
     const page = load(number).dict;
     if (!page.get('/MediaBox') || !page.get('/Contents')) problems.push(`page ${number} lacks a media box or contents`);
     for (const item of page.get('/Annots')?.items || []) {
       const annotation = item.ref ? load(item.ref)?.dict : item.dict;
       const dest = annotation?.get('/Dest');
-      if (dest?.token) {
-        links.internal += 1;
-        if (destinations.has(dest.token)) links.resolved += 1;
-        else links.unresolved.push(`${dest.token} on page ${index + 1}`);
-      } else if (annotation?.get('/A')) links.external += 1;
+      const actionValue = annotation?.get('/A');
+      const action = actionValue?.ref ? load(actionValue.ref)?.dict : actionValue?.dict;
+      const kind = action?.get('/S')?.token;
+      if (dest?.token) internal(dest.token, index);
+      else if (kind === '/GoTo' && action.get('/D')?.token) internal(action.get('/D').token, index);
+      else if (kind === '/GoToR') {
+        const spec = action.get('/F');
+        const fileToken = spec?.dict ? spec.dict.get('/F')?.token : spec?.token;
+        const file = fileToken?.startsWith('<') ? Buffer.from(fileToken.slice(1, -1), 'hex').toString('utf8')
+          : (fileToken || '').slice(1, -1);
+        const key = `${file}\n${action.get('/D')?.token}`;
+        links.remote.set(key, (links.remote.get(key) || 0) + 1);
+      } else if (action) links.external += 1;
     }
   }
   return { pages: pageCount, objects: inUse, bytes: pdf.size, destinations: Object.fromEntries(destinations),
     links, problems };
 }
 
-module.exports = { checkPdf };
+// Checks the parts of one saved document together: each part on its own,
+// and every link into another part names one of them and a destination it
+// has. Returns the totals and each part's result.
+function checkPdfParts(files) {
+  const path = require('path');
+  const parts = files.map((file) => checkPdf(file));
+  const byName = new Map(files.map((file, index) => [path.basename(file), parts[index]]));
+  const problems = [];
+  const links = { internal: 0, resolved: 0, external: 0, remote: 0, remoteResolved: 0, unresolved: [] };
+  parts.forEach((part, index) => {
+    for (const problem of part.problems) problems.push(`${path.basename(files[index])}: ${problem}`);
+    links.internal += part.links.internal;
+    links.resolved += part.links.resolved;
+    links.external += part.links.external;
+    links.unresolved.push(...part.links.unresolved.map((item) => `${path.basename(files[index])}: ${item}`));
+    for (const [key, count] of part.links.remote) {
+      const [file, name] = key.split('\n');
+      links.remote += count;
+      const target = byName.get(file);
+      if (target && target !== part && Object.prototype.hasOwnProperty.call(target.destinations, name)) links.remoteResolved += count;
+      else links.unresolved.push(`${path.basename(files[index])}: ${name} in ${file}`);
+    }
+  });
+  return { pages: parts.reduce((sum, part) => sum + part.pages, 0), bytes: parts.reduce((sum, part) => sum + part.bytes, 0),
+    objects: parts.reduce((sum, part) => sum + part.objects, 0), links, problems, parts };
+}
 
-if (require.main === module) console.log(JSON.stringify(checkPdf(process.argv[2]), null, 1));
+module.exports = { checkPdf, checkPdfParts };
+
+if (require.main === module) {
+  const result = checkPdfParts(process.argv.slice(2));
+  for (const part of result.parts) part.links.remote = Object.fromEntries(part.links.remote);
+  console.log(JSON.stringify(result, null, 1));
+}

@@ -101,6 +101,27 @@ const pdfOptions = JSON.parse(argument('pdf-options', '{}'));
 const keepPdf = process.argv.includes('--keep-pdf');
 // Pages per PDF batch, in place of the app's (to measure the batch size).
 const pdfBatchPages = Number(argument('pdf-batch-pages', '0')) || 0;
+// Bytes per PDF part file, in place of the host's 2 GB (to make parts at a
+// small size).
+const pdfPartBytes = Number(argument('pdf-part-bytes', '0')) || 0;
+// Batches between the host's garbage collections, in place of its own (0:
+// none), to measure the interval.
+const pdfCollectEvery = argument('pdf-collect-every', null);
+// The saved PDF: one file, or its numbered parts in order; and the
+// joiner's temporary files.
+function savedPdfFiles(pdfPath) {
+  if (fs.existsSync(pdfPath)) return [pdfPath];
+  const stem = path.basename(pdfPath, '.pdf');
+  const escaped = stem.replace(/[.*+?^$()|[\]\\{}]/g, '\\$&');
+  const pattern = new RegExp('^' + escaped + ' \\(part (\\d+) of (\\d+)\\)\\.pdf$');
+  return fs.readdirSync(path.dirname(pdfPath)).map((name) => [name, pattern.exec(name)]).filter(([, match]) => match)
+    .sort((left, right) => Number(left[1][1]) - Number(right[1][1])).map(([name]) => path.join(path.dirname(pdfPath), name));
+}
+function pdfTemporaryFiles(pdfPath) {
+  const base = path.basename(pdfPath);
+  return fs.readdirSync(path.dirname(pdfPath)).filter((name) => name.startsWith(base) && /\.partial/.test(name))
+    .map((name) => path.join(path.dirname(pdfPath), name));
+}
 // 'pdf' (the whole document to a PDF file) runs only when asked for, with
 // --until pdf: at 1 GB it writes about a million pages.
 const STEPS = ['open', 'scroll', 'edit', 'recover', 'saveas', 'find', 'print', 'pdf'];
@@ -804,11 +825,12 @@ async function main() {
   const saveAsPath = path.join(path.dirname(fixture), `saved-as-${path.basename(fixture)}`);
   if (fs.existsSync(saveAsPath)) fs.rmSync(saveAsPath);
   const pdfPath = path.join(path.dirname(fixture), `saved-${path.basename(fixture, '.md')}.pdf`);
-  for (const file of [pdfPath, `${pdfPath}.partial`, `${pdfPath}.partial.dests`]) if (fs.existsSync(file)) fs.rmSync(file);
+  for (const file of [...savedPdfFiles(pdfPath), ...pdfTemporaryFiles(pdfPath)]) fs.rmSync(file);
   const host = spawn(exe, ['--markdown-vision-detached', fixture], { stdio: 'ignore',
     env: { ...process.env, WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS: `--remote-debugging-port=${port}`,
       MARKDOWN_VISION_TEST_SAVE_AS_PATH: saveAsPath, MARKDOWN_VISION_TEST_OPEN_PATH: saveAsPath,
-      MARKDOWN_VISION_TEST_PDF_PATH: pdfPath } });
+      MARKDOWN_VISION_TEST_PDF_PATH: pdfPath, ...(pdfPartBytes ? { MARKDOWN_VISION_TEST_PDF_PART_BYTES: String(pdfPartBytes) } : {}),
+      ...(pdfCollectEvery !== null ? { MARKDOWN_VISION_TEST_PDF_COLLECT_EVERY: pdfCollectEvery } : {}) } });
   host.on('exit', (code) => { result.hostExit = { code, afterMs: Date.now() - started }; });
 
   let socket = await connect(result);
@@ -1328,47 +1350,69 @@ async function main() {
           }
           if (state?.unresponsive) { result.failures.push(`pdf: renderer unresponsive (${state.unresponsive})`); break; }
           if (/could not/i.test(state.status || '')) { result.failures.push(`pdf: ${state.status}`); break; }
-          if (!state.busy && state.status === null && fs.existsSync(pdfPath)) break;
+          if (!state.busy && state.status === null && savedPdfFiles(pdfPath).length) break;
           if (Date.now() - lastLog > 60000) {
             lastLog = Date.now();
-            const partial = fs.existsSync(`${pdfPath}.partial`) ? fs.statSync(`${pdfPath}.partial`).size : 0;
+            const partial = pdfTemporaryFiles(pdfPath).reduce((sum, file) => sum + (fs.existsSync(file) ? fs.statSync(file).size : 0), 0);
             log('pdf', `${state.status} after ${Math.round((Date.now() - started) / 1000)} s, ${(partial / 1048576).toFixed(0)} MiB written`);
+            if (showAllocators) log('pdf', `allocators: ${await allocatorDump(port).catch((error) => error.message)}`);
           }
           if (Date.now() - started > timeoutMs) { result.failures.push(`pdf: not written in time (${state.status})`); break; }
         }
         check.ms = Date.now() - started;
         sample('pdf written', true);
-        if (fs.existsSync(pdfPath)) {
-          const { checkPdf } = require('./pdf-structure.cjs');
+        const files = savedPdfFiles(pdfPath);
+        if (files.length) {
+          const { checkPdfParts } = require('./pdf-structure.cjs');
           const checkedAt = Date.now();
-          const structure = checkPdf(pdfPath);
+          const structure = checkPdfParts(files);
           check.checkMs = Date.now() - checkedAt;
+          check.files = files.map((file, index) => ({ name: path.basename(file), bytes: structure.parts[index].bytes,
+            pages: structure.parts[index].pages }));
           check.bytes = structure.bytes;
           check.pages = structure.pages;
           check.objects = structure.objects;
           check.links = { ...structure.links, unresolved: structure.links.unresolved.slice(0, 10),
             unresolvedCount: structure.links.unresolved.length };
-          check.destinations = Object.keys(structure.destinations).length;
+          check.destinations = structure.parts.reduce((sum, part) => sum + Object.keys(part.destinations).length, 0);
           if (structure.problems.length) result.failures.push(`pdf: ${structure.problems.length} structure problems: ${structure.problems.slice(0, 5).join('; ')}`);
           if (structure.links.unresolved.length) result.failures.push(`pdf: ${structure.links.unresolved.length} links do not resolve`);
           if (check.estimatedPages && (check.pages > check.estimatedPages * 2 || check.pages < check.estimatedPages / 2)) {
             result.failures.push(`pdf: ${check.pages} pages, estimated ${check.estimatedPages}`);
           }
-          // Windows' own PDF reader opens it and draws the first and last pages.
-          const windowsAt = Date.now();
-          const windows = require('child_process').spawnSync('powershell.exe', ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File',
-            path.join(__dirname, 'windows-pdf-pages.ps1'), '-Path', pdfPath, '-Render', `1,${check.pages}`],
-          { encoding: 'utf8', timeout: 30 * 60000 });
-          check.windowsMs = Date.now() - windowsAt;
-          try { check.windows = JSON.parse(windows.stdout.trim()); } catch { check.windows = { error: (windows.stderr || windows.stdout || '').slice(0, 300) }; }
-          if (check.windows.pages !== check.pages) result.failures.push(`pdf: Windows reads ${check.windows.pages ?? check.windows.error} pages of ${check.pages}`);
-          else if ((check.windows.rendered || []).length !== 2 || check.windows.rendered.some((page) => page.pngBytes < 1000)) {
-            result.failures.push('pdf: Windows could not draw the first and last pages');
+          const limit = pdfPartBytes || 2e9;
+          for (const file of check.files) {
+            if (file.bytes >= 2 ** 31) result.failures.push(`pdf: ${file.name} is ${file.bytes} bytes, past 2 GiB`);
           }
-          if (!keepPdf) fs.rmSync(pdfPath);
+          if (files.length > 1 && check.files.slice(0, -1).some((file) => file.bytes < limit / 2 && !pdfPartBytes)) {
+            result.failures.push('pdf: a part other than the last is under half the part size');
+          }
+          // Windows' own PDF reader opens each part and draws its first and
+          // last pages.
+          const windowsAt = Date.now();
+          check.windows = [];
+          for (const [index, file] of files.entries()) {
+            const pages = check.files[index].pages;
+            const windows = require('child_process').spawnSync('powershell.exe', ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File',
+              path.join(__dirname, 'windows-pdf-pages.ps1'), '-Path', file, '-Render', `1,${pages}`],
+            { encoding: 'utf8', timeout: 30 * 60000 });
+            let read;
+            try { read = JSON.parse(windows.stdout.trim()); } catch { read = { error: (windows.stderr || windows.stdout || '').slice(0, 300) }; }
+            check.windows.push({ pages: read.pages, error: read.error, drawn: (read.rendered || []).map((page) => page.pngBytes) });
+            if (read.pages !== pages) result.failures.push(`pdf: Windows reads ${read.pages ?? read.error} pages of ${pages} in ${path.basename(file)}`);
+            else if ((read.rendered || []).length !== Math.min(2, pages) || read.rendered.some((page) => page.pngBytes < 1000)) {
+              result.failures.push(`pdf: Windows could not draw the first and last pages of ${path.basename(file)}`);
+            }
+          }
+          check.windowsMs = Date.now() - windowsAt;
+          if (!keepPdf) for (const file of files) fs.rmSync(file);
         } else if (!result.failures.some((failure) => failure.startsWith('pdf'))) result.failures.push('pdf: no file was written');
-        for (const file of [`${pdfPath}.partial`, `${pdfPath}.partial.dests`]) {
-          if (fs.existsSync(file)) { result.failures.push(`pdf: ${path.basename(file)} was left behind`); fs.rmSync(file); }
+        // After a timeout the host still holds its files; they go at the next run.
+        if (!result.failures.some((failure) => failure.startsWith('pdf: not written in time'))) {
+          for (const file of pdfTemporaryFiles(pdfPath)) {
+            result.failures.push(`pdf: ${path.basename(file)} was left behind`);
+            try { fs.rmSync(file); } catch { /* still open */ }
+          }
         }
         const after = await evaluate(`(() => ({ printChildren: document.querySelector('#printDocument')?.childElementCount ?? -1,
           readerPages: document.querySelector('#markdownOutput')?.childNodes.length ?? 0 }))()`, 60000);
@@ -1376,7 +1420,8 @@ async function main() {
         if (after?.unresponsive) result.failures.push('pdf: renderer unresponsive afterwards');
         else if (after.printChildren !== 0 || !after.readerPages) result.failures.push(`pdf: not cleaned up afterwards (${JSON.stringify(after)})`);
         log('pdf', JSON.stringify({ ms: check.ms, pages: check.pages, estimate: check.estimatedPages, bytes: check.bytes,
-          objects: check.objects, links: check.links?.internal, windows: check.windows?.pages }));
+          objects: check.objects, parts: check.files?.length, links: check.links?.internal, remote: check.links?.remote,
+          windows: check.windows?.map((read) => read.pages ?? read.error) }));
       }
     }
   } catch (error) {

@@ -8922,7 +8922,7 @@ async function run() {
           if (${cancelAfterFirstBatch}) document.querySelector('#cancelPrint').click();
           return { pages: 1, totalPages: fixture.batches.length };
         };
-        window.desktop.savePdfFinish = async (title) => { fixture.finished = title; return { pages: fixture.batches.length }; };
+        window.desktop.savePdfFinish = async (title, partPattern) => { fixture.finished = title; fixture.partPattern = partPattern; return { pages: fixture.batches.length, parts: 1 }; };
         window.desktop.savePdfCancel = async () => { fixture.cancelled += 1; return true; };
         document.querySelector('#printButton').click();
         return true;
@@ -8957,6 +8957,7 @@ async function run() {
       statusHidden: document.querySelector('#printStatus').hidden }))()`);
     assert.equal(pdfRun.begun, 'pdf-links.pdf', 'the suggested file name');
     assert.equal(pdfRun.finished, 'pdf-links.md', 'the PDF title is the document name');
+    assert.equal(pdfRun.partPattern, '{name} (part {part} of {count})', 'the host gets the pattern for part file names');
     assert.equal(pdfRun.cancelled, 0);
     assert.ok(pdfRun.batches.length >= 3, `the document goes in several batches (${pdfRun.batches.length})`);
     assert.equal(pdfRun.printChildren, 0, 'the print document is cleared afterwards');
