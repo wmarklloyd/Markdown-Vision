@@ -85,6 +85,7 @@ copy /y "%ROOT%\src\web\large-markdown-worker.js" "%OUT%\web\large-markdown-work
 copy /y "%ROOT%\src\web\markdown-page-stream.js" "%OUT%\web\markdown-page-stream.js" >nul
 copy /y "%ROOT%\src\web\markdown-context-index.js" "%OUT%\web\markdown-context-index.js" >nul
 copy /y "%ROOT%\src\web\open-document-store.js" "%OUT%\web\open-document-store.js" >nul
+copy /y "%ROOT%\src\web\document-core.js" "%OUT%\web\document-core.js" >nul
 copy /y "%ROOT%\src\web\remote-document-store.js" "%OUT%\web\remote-document-store.js" >nul
 copy /y "%ROOT%\src\web\reader-page-virtualizer.js" "%OUT%\web\reader-page-virtualizer.js" >nul
 copy /y "%ROOT%\src\web\paged-source-editor.js" "%OUT%\web\paged-source-editor.js" >nul

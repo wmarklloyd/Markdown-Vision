@@ -15,6 +15,7 @@ $assets = @(
     @{ RelativePath = 'markdown-context-index.js'; SourcePath = Join-Path (Join-Path $rootPath 'src/web') 'markdown-context-index.js' },
     @{ RelativePath = 'markdown-page-reconstruction.js'; SourcePath = Join-Path (Join-Path $rootPath 'src/web') 'markdown-page-reconstruction.js' },
     @{ RelativePath = 'open-document-store.js'; SourcePath = Join-Path (Join-Path $rootPath 'src/web') 'open-document-store.js' },
+    @{ RelativePath = 'document-core.js'; SourcePath = Join-Path (Join-Path $rootPath 'src/web') 'document-core.js' },
     @{ RelativePath = 'streaming-inline-format.js'; SourcePath = Join-Path (Join-Path $rootPath 'src/web') 'streaming-inline-format.js' },
     @{ RelativePath = 'remote-document-store.js'; SourcePath = Join-Path (Join-Path $rootPath 'src/web') 'remote-document-store.js' },
     @{ RelativePath = 'reader-page-virtualizer.js'; SourcePath = Join-Path (Join-Path $rootPath 'src/web') 'reader-page-virtualizer.js' },
@@ -43,9 +44,14 @@ $builder = [System.Text.StringBuilder]::new()
 [void]$builder.AppendLine('#include <cstddef>')
 [void]$builder.AppendLine('struct EmbeddedWebAsset { const wchar_t* path; const unsigned char* data; size_t size; };')
 
+# Each size comes from the bytes actually embedded. Reading it from the file
+# system again would let an edit made during the build declare a size larger
+# than the array, and the host would read past the end of it.
+$embeddedLengths = [System.Collections.Generic.List[long]]::new()
 for ($assetIndex = 0; $assetIndex -lt $assets.Count; $assetIndex++) {
     $asset = $assets[$assetIndex]
     $bytes = [System.IO.File]::ReadAllBytes($asset.SourcePath)
+    $embeddedLengths.Add($bytes.Length)
     [void]$builder.AppendLine("inline constexpr unsigned char kEmbeddedWebAsset$assetIndex`[] = {")
     for ($offset = 0; $offset -lt $bytes.Length; $offset += 16) {
         $limit = [Math]::Min($offset + 15, $bytes.Length - 1)
@@ -58,7 +64,7 @@ for ($assetIndex = 0; $assetIndex -lt $assets.Count; $assetIndex++) {
 [void]$builder.AppendLine('inline constexpr EmbeddedWebAsset kEmbeddedWebAssets[] = {')
 for ($assetIndex = 0; $assetIndex -lt $assets.Count; $assetIndex++) {
     $relativePath = $assets[$assetIndex].RelativePath.Replace('/', '\\')
-    $length = (Get-Item -LiteralPath $assets[$assetIndex].SourcePath).Length
+    $length = $embeddedLengths[$assetIndex]
     [void]$builder.AppendLine(('    {{ L"{0}", kEmbeddedWebAsset{1}, {2} }},' -f $relativePath, $assetIndex, $length))
 }
 [void]$builder.AppendLine('};')

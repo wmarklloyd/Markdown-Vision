@@ -2496,19 +2496,36 @@ function addCodeCopyButtons(container) {
     setInterfaceLanguage(select);
     select.setAttribute('aria-label', interfaceText('Code language'));
     select.title = interfaceText('Code language');
-    const codeText = pre.dataset.codeDetected === undefined
-      ? (pre.querySelector('.visual-code-editor')?.value ?? pre.querySelector(':scope > code')?.textContent ?? '') : '';
-    const detected = pre.dataset.codeDetected ?? window.markdownVisionCode.detect(codeText);
-    const detectedLabel = window.markdownVisionCode.languages.find(([name]) => name === detected)?.[1];
-    const choices = [['', interfaceText('Automatic') + (detectedLabel ? ` (${detectedLabel})` : '')], ['plaintext', interfaceText('No language')], ...window.markdownVisionCode.languages];
-    for (const [value, label] of choices) select.add(new Option(label, value));
     const field = pre.querySelector('.visual-code-editor');
     const info = pre.dataset.codeInfo ?? field?.dataset.codeLanguage ?? '';
     const normalized = window.markdownVisionCode.normalize(info);
-    if (normalized && !choices.some(([value]) => value === normalized)) {
-      select.add(new Option(info, normalized));
-    }
-    select.value = normalized;
+    // A page can hold thousands of code blocks, so each starts with only its
+    // current language. The full list, and detection for the Automatic label,
+    // load when the reader focuses or presses the control.
+    const languageLabel = (value) => value === ''
+      ? interfaceText('Automatic') : value === 'plaintext' ? interfaceText('No language')
+        : window.markdownVisionCode.languages.find(([name]) => name === value)?.[1] ?? info;
+    select.add(new Option(languageLabel(normalized), normalized, true, true));
+    let populated = false;
+    const populateLanguages = () => {
+      if (populated) return;
+      populated = true;
+      const current = select.value;
+      const codeText = pre.dataset.codeDetected === undefined
+        ? (field?.value ?? pre.querySelector(':scope > code')?.textContent ?? '') : '';
+      const detected = pre.dataset.codeDetected ?? window.markdownVisionCode.detect(codeText);
+      const detectedLabel = window.markdownVisionCode.languages.find(([name]) => name === detected)?.[1];
+      const choices = [['', interfaceText('Automatic') + (detectedLabel ? ` (${detectedLabel})` : '')],
+        ['plaintext', interfaceText('No language')], ...window.markdownVisionCode.languages];
+      if (normalized && !choices.some(([value]) => value === normalized)) choices.push([normalized, info]);
+      const options = choices.map(([value, label]) => new Option(label, value, value === normalized, value === current));
+      select.replaceChildren(...options);
+      select.value = current;
+    };
+    select.addEventListener('focus', populateLanguages);
+    select.addEventListener('pointerdown', populateLanguages);
+    select.addEventListener('keydown', populateLanguages);
+    select.addEventListener('markdownvision:populate-languages', populateLanguages);
     select.addEventListener('change', () => {
       if (pre.closest('.editor-preview-content') && field) {
         pre.dispatchEvent(new CustomEvent('markdownvision:codelanguage', { bubbles: true, detail: { language: select.value } }));
@@ -2997,6 +3014,57 @@ function estimatedMarkdownSectionHeight(sourceChars, metrics) {
   return Math.max(1200, Math.ceil((sourceChars / metrics.averageCharactersPerLine) * metrics.lineHeight * 1.2));
 }
 
+// One DocumentCore per open store. Consumers move onto it phase by phase; the
+// Reader keeps its interactive page state in core.uiState from Phase 1.
+const documentCores = new WeakMap();
+function documentCoreFor(store) {
+  const DocumentCore = window.MarkdownVisionDocumentCore?.DocumentCore;
+  if (!store || !DocumentCore) return null;
+  let core = documentCores.get(store);
+  if (!core) {
+    core = DocumentCore.fromStore(store);
+    documentCores.set(store, core);
+  }
+  return core;
+}
+
+// Reader pages are mounted only near the viewport. While a document streams in,
+// the first pages mount for first content; later pages register unmounted
+// unless the reader is already looking at the end of what has arrived.
+const READER_LEAD_MOUNTED_PAGES = 8;
+
+function decodeHtmlText(text) {
+  return text.replace(/&(?:#(\d+)|#x([\da-f]+)|(amp|lt|gt|quot|apos|nbsp));/gi, (_entity, decimal, hex, name) => {
+    if (decimal) return String.fromCodePoint(Number(decimal));
+    if (hex) return String.fromCodePoint(Number.parseInt(hex, 16));
+    return { amp: '&', lt: '<', gt: '>', quot: '"', apos: "'", nbsp: '\u00a0' }[name.toLowerCase()];
+  });
+}
+
+// Anchor ids and the accessible label of a page, read from its HTML without
+// building DOM. Extra matches are harmless: an anchor only selects a page.
+function readerPageSummaryFromHtml(html) {
+  const anchors = [];
+  for (const match of html.matchAll(/\s(?:id|data-section-anchor)="([^"]+)"/g)) anchors.push(decodeHtmlText(match[1]));
+  const heading = /<h([1-6])\b([^>]*)>([\s\S]*?)<\/h\1>/i.exec(html);
+  const plain = (fragment) => decodeHtmlText(fragment.replace(/<[^>]*>/g, ' ')).replace(/\s+/g, ' ').trim().slice(0, 160);
+  if (heading) {
+    const id = /\sid="([^"]*)"/.exec(heading[2])?.[1];
+    return { anchors, accessibility: { headingTag: `h${heading[1]}`, headingId: id ? decodeHtmlText(id) : '',
+      label: plain(heading[3]) } };
+  }
+  return { anchors, accessibility: { headingTag: '', headingId: '', label: plain(html.slice(0, 2000)) } };
+}
+
+function readerTailNearViewport() {
+  const last = elements.markdownOutput.lastElementChild;
+  if (!last) return true;
+  if (last.dataset?.readerOutsideWindow === 'true') return false;
+  const box = elements.readerShell.getBoundingClientRect();
+  const rect = last.getBoundingClientRect();
+  return rect.top < box.bottom + box.height * 2;
+}
+
 function createReaderPageVirtualizer(store, revision, readSourceRange = null, renderOptions = null, renderPages = null,
   referenceStorageName = undefined) {
   const pageMetadata = record => renderPages?.get(record.sourceStart, record.sourceEnd);
@@ -3119,22 +3187,6 @@ function createReaderPageVirtualizer(store, revision, readSourceRange = null, re
       headingAnchor.setAttribute('aria-hidden', 'true');
       page.append(headingAnchor);
     }
-    const existingIds = new Set(record.accessibility.headingId ? [record.accessibility.headingId] : []);
-    for (const target of record.anchorTargets || []) {
-      if (target.id && !existingIds.has(target.id)) {
-        const anchor = document.createElement('span');
-        anchor.className = 'reader-virtual-anchor';
-        anchor.id = target.id;
-        page.append(anchor);
-        existingIds.add(target.id);
-      }
-      if (target.sectionAnchor) {
-        const anchor = document.createElement('span');
-        anchor.className = 'reader-virtual-anchor';
-        anchor.setAttribute('data-section-anchor', target.sectionAnchor);
-        page.append(anchor);
-      }
-    }
     const notice = document.createElement('p');
     notice.className = 'reader-page-memory-fallback-label';
     notice.setAttribute('role', 'status');
@@ -3169,18 +3221,29 @@ function createReaderPageVirtualizer(store, revision, readSourceRange = null, re
     maxResidentPages: 24,
     maxPageChars: window.MarkdownVisionMarkdownPageStream.MAX_CARRY_CHARS,
     maxResidentEstimatedBytes: 16 * 1024 * 1024,
+    uiState: documentCoreFor(store)?.uiState,
     compressedStorage: store && typeof indexedDB !== 'undefined' ? openReaderStorage : null,
     onDispose: () => {
       reconstruction?.dispose();
       void readerStorage?.then(storage => storage.dispose()).catch(() => {});
     },
+    // A page with recorded parser context is rebuilt from source when it comes
+    // back into view, so eviction keeps no copy of its HTML. Comparing the
+    // rebuilt page with the streamed one is a debug check, not a condition.
     prepareSourceBackedPage: async (record) => {
       const metadata = pageMetadata(record);
       if (!metadata || currentDocument?.documentStore !== store || store.revision !== revision) return false;
-      if (metadata.proof) await metadata.proof;
-      if (metadata.verified) return true;
-      const page = await makeReconstructedPage(record);
-      return page.innerHTML === record.section.innerHTML;
+      if (globalThis.markdownVisionDebugPageReconstruction === true) {
+        if (metadata.proof) await metadata.proof;
+        if (!metadata.verified) {
+          const page = await makeReconstructedPage(record);
+          if (page.innerHTML !== record.section.innerHTML) {
+            console.error('Reader page reconstruction differs from the streamed page', record.sourceStart, record.sourceEnd);
+            return false;
+          }
+        }
+      }
+      return true;
     },
     readSourceBackedPage: (record, options) => record.footerPage !== null ? readStoredFooterPage(record, options)
       : pageMetadata(record) ? makeReconstructedPage(record, options) : makeSourceBackedCodePage(record, options),
@@ -3192,6 +3255,14 @@ function createReaderPageVirtualizer(store, revision, readSourceRange = null, re
       return source.length === record.sourceLength;
     },
     restoreSourceFallbackPage: makeSourceFallbackPage,
+    // Pages registered before they were mounted keep the parser's HTML; it is
+    // sanitized here, on the way into the DOM, exactly as on first render.
+    restoreUnsanitizedPage(target, html) {
+      appendMarkdownBatch(target, { html });
+      containWideTables(target);
+      syncPictureSourcesToTheme(target);
+      target.querySelectorAll('img').forEach((image) => { image.loading = 'lazy'; });
+    },
     async restoreSourceBackedPage(section, record) {
       const page = record.footerPage !== null ? await readStoredFooterPage(record) : pageMetadata(record)
         ? await makeReconstructedPage(record) : await makeSourceBackedCodePage(record);
@@ -3649,6 +3720,24 @@ function renderLargeMarkdown(markdown, { preserveUntilFirstBatch = false, onFirs
           section.dataset.sourceStart = String(data.sourceStart);
           section.dataset.sourceEnd = String(data.sourceEnd);
           section.dataset.sourceLength = String(Math.max(0, data.sourceEnd - data.sourceStart));
+          if (documentStore && readerPageVirtualizer?.enabled && !data.tableStart && !data.code
+              && data.pageDescriptor?.kind === 'markdown' && typeof data.html === 'string'
+              && readerPageVirtualizer.records.length >= READER_LEAD_MOUNTED_PAGES && !readerTailNearViewport()) {
+            elements.markdownOutput.append(section);
+            readerPageVirtualizer.scheduleReconstructionProof(data);
+            sectionHeightMetrics ||= markdownSectionHeightMetrics();
+            const estimatedHeight = estimatedMarkdownSectionHeight(Number(section.dataset.sourceLength), sectionHeightMetrics);
+            section.style.containIntrinsicSize = `auto ${estimatedHeight}px`;
+            const summary = readerPageSummaryFromHtml(data.html);
+            if (readerPageVirtualizer.registerDeferred(section, { html: data.html, anchors: summary.anchors,
+              accessibility: summary.accessibility, estimatedHeight,
+              sourceBacked: Boolean(renderPages?.get(data.sourceStart, data.sourceEnd)) })) {
+              updateRenderProgress(data.progress);
+              document.dispatchEvent(new CustomEvent('markdownvision:largedocumentbatch', { detail: { sourceEnd: data.sourceEnd } }));
+              return;
+            }
+            section.remove();
+          }
           appendMarkdownBatch(section, data);
           if (data.tableStart) tableBody = section.querySelector('table > tbody');
           containWideTables(section);

@@ -13,127 +13,167 @@
   const READER_WINDOW_MAX_HEIGHT = 6_000_000;
   const READER_WINDOW_SPACER_HEIGHT = 1_000_000;
   const READER_WINDOW_MAX_SECTIONS = 128;
-  const MAX_RESTORABLE_STATE_NODES = 4096;
+  let nextStateKey = 0;
+  const SCROLLER_SELECTOR = '.markdown-table-scroll, pre';
+  const SPOILER_SELECTOR = '.markdown-spoiler';
 
+  // A page can be rebuilt from its source only when every interactive state it
+  // holds is one the Reader knows how to record and reapply. The number of
+  // controls does not matter: only changed state is recorded.
   function canSafelyVirtualizeSection(section) {
     const document = section?.ownerDocument;
     if (!document?.createTreeWalker) return false;
     const walker = document.createTreeWalker(section, 1);
-    let stateNodes = 0;
     while (walker.nextNode()) {
       const node = walker.currentNode;
       const tag = node.tagName;
       if ((tag === 'SUMMARY' && !node.closest('details')) || tag === 'TEXTAREA'
           || tag === 'VIDEO' || tag === 'AUDIO' || tag === 'IFRAME'
           || tag === 'OBJECT' || tag === 'EMBED') return false;
-      if (tag === 'DETAILS') {
-        stateNodes += 1;
-      } else if (tag === 'INPUT') {
+      if (tag === 'INPUT') {
         if (node.type !== 'checkbox' || !node.disabled) return false;
-        stateNodes += 1;
       } else if (tag === 'SELECT') {
         if (!node.classList.contains('code-language-select')
             || !node.closest('.code-block-controls')) return false;
-        stateNodes += 1;
       } else if (tag === 'BUTTON') {
         if (!node.classList.contains('code-copy-button')
             || !node.closest('.code-block-controls')) return false;
-        stateNodes += 1;
       }
-      if (tag === 'PRE' || node.classList.contains('markdown-table-scroll')) stateNodes += 1;
-      if (stateNodes > MAX_RESTORABLE_STATE_NODES) return false;
     }
     return true;
   }
 
-  function captureSectionState(section) {
-    if (!canSafelyVirtualizeSection(section)) return null;
-    const state = { scrollPositions: [], taskCheckboxes: [], codeLanguages: [], detailsOpen: [] };
-    const walker = section.ownerDocument.createTreeWalker(section, 1);
-    while (walker.nextNode()) {
-      const node = walker.currentNode;
-      const tag = node.tagName;
-      if (tag === 'DETAILS') state.detailsOpen.push(node.open);
-      else if (tag === 'INPUT') state.taskCheckboxes.push(node.checked);
-      else if (tag === 'SELECT') state.codeLanguages.push(node.value);
-      if (tag === 'PRE' || node.classList.contains('markdown-table-scroll')) {
-        state.scrollPositions.push({ left: node.scrollLeft, top: node.scrollTop });
-      }
-    }
-    return state;
+  function defaultSelectValue(select) {
+    for (const option of select.options) if (option.defaultSelected) return option.value;
+    return select.options[0]?.value ?? '';
   }
 
+  // Records only what differs from a fresh render of the page, so the stored
+  // state grows with what the reader changed, not with the size of the page.
+  // Returns null when nothing differs.
+  function captureSectionChanges(section) {
+    const changes = {};
+    const openDetails = [];
+    section.querySelectorAll('details').forEach((node, index) => { if (node.open) openDetails.push(index); });
+    if (openDetails.length) changes.openDetails = openDetails;
+    const toggledCheckboxes = [];
+    section.querySelectorAll('input[type="checkbox"]').forEach((node, index) => {
+      if (node.checked !== node.defaultChecked) toggledCheckboxes.push(index);
+    });
+    if (toggledCheckboxes.length) changes.toggledCheckboxes = toggledCheckboxes;
+    const languages = [];
+    section.querySelectorAll('select.code-language-select').forEach((node, index) => {
+      if (node.value !== defaultSelectValue(node)) languages.push([index, node.value]);
+    });
+    if (languages.length) changes.codeLanguages = languages;
+    const revealed = [];
+    section.querySelectorAll(SPOILER_SELECTOR).forEach((node, index) => {
+      if (node.classList.contains('revealed')) revealed.push(index);
+    });
+    if (revealed.length) changes.revealedSpoilers = revealed;
+    const scrolls = [];
+    section.querySelectorAll(SCROLLER_SELECTOR).forEach((node, index) => {
+      if (node.scrollLeft || node.scrollTop) scrolls.push([index, node.scrollLeft, node.scrollTop]);
+    });
+    if (scrolls.length) changes.scrollPositions = scrolls;
+    return Object.keys(changes).length ? changes : null;
+  }
+
+  // Sets every recorded control to its recorded state and every other control
+  // to its rendered default. Safe whether the page came back from stored HTML
+  // (which may already carry some state) or was rebuilt from source.
+  function applySectionChanges(section, changes) {
+    const openDetails = new Set(changes?.openDetails || []);
+    section.querySelectorAll('details').forEach((node, index) => {
+      const open = openDetails.has(index);
+      if (node.open !== open) node.open = open;
+    });
+    const toggled = new Set(changes?.toggledCheckboxes || []);
+    section.querySelectorAll('input[type="checkbox"]').forEach((node, index) => {
+      node.checked = toggled.has(index) ? !node.defaultChecked : node.defaultChecked;
+    });
+    const languages = new Map(changes?.codeLanguages || []);
+    section.querySelectorAll('select.code-language-select').forEach((node, index) => {
+      const value = languages.has(index) ? languages.get(index) : defaultSelectValue(node);
+      const codeInfo = node.closest('pre')?.dataset.codeInfo;
+      if (node.value !== value || (codeInfo !== undefined && codeInfo !== value && languages.has(index))) {
+        node.dispatchEvent(new Event('markdownvision:populate-languages'));
+        if (![...node.options].some((option) => option.value === value)) node.add(new Option(value, value));
+        node.value = value;
+        node.dispatchEvent(new Event('change', { bubbles: true }));
+      }
+    });
+    const revealed = new Set(changes?.revealedSpoilers || []);
+    section.querySelectorAll(SPOILER_SELECTOR).forEach((node, index) => {
+      if (node.classList.contains('revealed') !== revealed.has(index)) node.click();
+    });
+    if (changes?.scrollPositions?.length) {
+      const scrollers = section.querySelectorAll(SCROLLER_SELECTOR);
+      for (const [index, left, top] of changes.scrollPositions) {
+        if (!scrollers[index]) continue;
+        scrollers[index].scrollLeft = left;
+        scrollers[index].scrollTop = top;
+      }
+    }
+  }
+
+  // Minimal stand-in used when no document core supplies UI state (tests).
+  function createLocalUiState() {
+    const scopes = new Map();
+    return {
+      get(offset, key) { return scopes.get(offset)?.get(key); },
+      set(offset, key, value) {
+        if (value === undefined || value === null) { this.delete(offset, key); return; }
+        if (!scopes.has(offset)) scopes.set(offset, new Map());
+        scopes.get(offset).set(key, value);
+      },
+      delete(offset, key) {
+        const scope = scopes.get(offset);
+        if (!scope) return;
+        scope.delete(key);
+        if (!scope.size) scopes.delete(offset);
+      },
+      deleteKey(key) {
+        for (const offset of [...scopes.keys()]) this.delete(offset, key);
+      },
+    };
+  }
+
+  const BLOCK_SELECTOR = 'p,li,tr,h1,h2,h3,h4,h5,h6,blockquote,pre,hr';
+
+  // Size and height estimates from native element counts and the page's
+  // source length. Walking every node and attribute here cost more than
+  // rendering the page on dense documents.
   function estimateSectionMetrics(section, sourceLength) {
-    const qaProfile = globalThis.markdownVisionNativeCheck?.largeDocumentQaHarness === true
-      ? globalThis.__nativeSectionMetricProfile : null;
-    const qaStarted = qaProfile ? performance.now() : 0;
     const document = section.ownerDocument;
     const view = document.defaultView;
-    const styleStarted = qaProfile ? performance.now() : 0;
     const rootStyle = view?.getComputedStyle(section.parentElement || section);
-    if (qaProfile) {
-      qaProfile.computedStyleCalls += 1;
-      qaProfile.computedStyleMs += performance.now() - styleStarted;
-    }
     const fontSize = Number.parseFloat(rootStyle?.fontSize) || 18;
     const lineHeight = Number.parseFloat(rootStyle?.lineHeight) || fontSize * 1.6;
-    const widthStarted = qaProfile ? performance.now() : 0;
     const width = Math.max(fontSize * 12, section.parentElement?.clientWidth || 800);
-    if (qaProfile) {
-      qaProfile.widthReads += 1;
-      qaProfile.widthReadMs += performance.now() - widthStarted;
-    }
     const averageCharactersPerLine = Math.max(24, width / (fontSize * 0.54));
-    const show = (document.defaultView?.NodeFilter?.SHOW_ELEMENT ?? 1)
-      | (document.defaultView?.NodeFilter?.SHOW_TEXT ?? 4);
-    const walker = document.createTreeWalker(section, show);
-    let estimatedBytes = 0;
-    let textLength = 0;
-    let lineBreaks = 0;
-    let blockCount = 0;
-    let imageCount = 0;
-    let qaVisited = 0;
-    while (walker.nextNode()) {
-      if (qaProfile) qaVisited += 1;
-      const node = walker.currentNode;
-      if (node.nodeType === 3) {
-        estimatedBytes += 48 + node.length * 2;
-        textLength += node.length;
-        if (!section.classList.contains('large-code-page')) {
-          let index = node.data.indexOf('\n');
-          while (index >= 0) {
-            lineBreaks += 1;
-            index = node.data.indexOf('\n', index + 1);
-          }
-        }
-      }
-      else if (node.nodeType === 1) {
-        estimatedBytes += 160 + node.attributes.length * 32;
-        for (const attribute of node.attributes) estimatedBytes += (attribute.name.length + attribute.value.length) * 2;
-        if (/^(P|LI|TR|H[1-6]|BLOCKQUOTE|PRE|HR)$/.test(node.tagName)) blockCount += 1;
-        if (node.tagName === 'IMG') imageCount += 1;
-      }
-    }
+    const elementCount = section.getElementsByTagName('*').length;
+    const textLength = sourceLength > 0 ? sourceLength : section.textContent.length;
     let estimatedHeight;
     if (section.classList.contains('large-code-page')) {
       const pre = section.querySelector('pre.large-code-fragment');
       const maxBlockSize = Number.parseFloat(view?.getComputedStyle(pre || section).maxBlockSize) || 1200;
       estimatedHeight = Math.min(maxBlockSize, 1200) + fontSize * 1.2;
     } else {
-      const visualLines = Math.max(1, lineBreaks + blockCount,
-        Math.ceil(textLength / averageCharactersPerLine));
+      const blockCount = section.querySelectorAll(BLOCK_SELECTOR).length;
+      const imageCount = section.getElementsByTagName('img').length;
+      let codeLineBreaks = 0;
+      for (const code of section.querySelectorAll('pre > code')) {
+        const text = code.textContent;
+        for (let index = text.indexOf('\n'); index >= 0; index = text.indexOf('\n', index + 1)) codeLineBreaks += 1;
+      }
+      const visualLines = Math.max(1, codeLineBreaks + blockCount, Math.ceil(textLength / averageCharactersPerLine));
       estimatedHeight = visualLines * lineHeight + blockCount * fontSize * 0.55 + imageCount * fontSize * 8;
     }
-    const metrics = {
-      estimatedResidentBytes: Math.max(estimatedBytes, sourceLength * 2),
+    return {
+      estimatedResidentBytes: Math.max(elementCount * 200 + textLength * 2, sourceLength * 2),
       estimatedHeight: Math.max(lineHeight * 2, estimatedHeight),
     };
-    if (qaProfile) {
-      qaProfile.calls += 1;
-      qaProfile.nodesVisited += qaVisited;
-      qaProfile.selfMs += performance.now() - qaStarted;
-    }
-    return metrics;
   }
 
   function streamsAvailable() {
@@ -173,13 +213,6 @@
     return sectionAnchorElements(section, footnoteRange)
       .flatMap((element) => [element.id, element.getAttribute('data-section-anchor')])
       .filter((value) => typeof value === 'string' && value.length > 0);
-  }
-
-  function sectionAnchorTargets(section, footnoteRange) {
-    return sectionAnchorElements(section, footnoteRange).map((element) => ({
-      id: element.id || '',
-      sectionAnchor: element.getAttribute('data-section-anchor') || '',
-    })).filter((target) => target.id || target.sectionAnchor);
   }
 
   function accessibleTextPrefix(root, limit = 160) {
@@ -243,8 +276,14 @@
         ? options.isSourceFallbackCurrent : null;
       this.restoreSourceFallbackPage = typeof options.restoreSourceFallbackPage === 'function'
         ? options.restoreSourceFallbackPage : null;
+      this.restoreUnsanitizedPage = typeof options.restoreUnsanitizedPage === 'function'
+        ? options.restoreUnsanitizedPage : null;
       this.sourceFallbackLabel = typeof options.sourceFallbackLabel === 'string' ? options.sourceFallbackLabel : '';
       this.onError = typeof options.onError === 'function' ? options.onError : () => {};
+      this.uiState = options.uiState || createLocalUiState();
+      // Page offsets belong to one rendering of one revision, so each Reader
+      // instance records under its own key and removes it when disposed.
+      this.stateKey = `reader-page:${++nextStateKey}`;
       this.records = [];
       this.windowSections = [];
       this.windowSectionByNode = new WeakMap();
@@ -306,13 +345,15 @@
       const tailIndex = this.root.lastChild === section ? this.root.childNodes.length - 1 : -1;
       const pageIndex = tailIndex >= 0 ? tailIndex : Array.prototype.indexOf.call(this.root.childNodes, section);
       let windowSection = this.windowSectionByNode.get(section);
+      let anchors = null;
       if (!windowSection && pageIndex >= 0) {
         const metrics = estimateSectionMetrics(section, Number(section.dataset.sourceLength) || 0);
         windowSection = { section, pageIndex, ...metrics };
         this.windowSectionByNode.set(section, windowSection);
         this.windowSections.push(windowSection);
         if (footnoteRange) this.footnoteAnchorPages.push({ ...footnoteRange, windowSection });
-        for (const anchor of sectionAnchors(section, footnoteRange)) {
+        anchors = sectionAnchors(section, footnoteRange);
+        for (const anchor of anchors) {
           if (!this.windowAnchorSections.has(anchor)) this.windowAnchorSections.set(anchor, windowSection);
         }
         this.estimatedDocumentHeight += metrics.estimatedHeight;
@@ -355,19 +396,91 @@
         virtual: false,
         pending: null,
         restore: null,
-        anchors: sectionAnchors(section, footnoteRange),
-        anchorTargets: sectionAnchorTargets(section, footnoteRange),
         accessibility: sectionAccessibilitySummary(section),
       };
       this.records.push(record);
       this._trackResident(record);
       this.byNode.set(section, record);
       if (record.pageIndex >= 0) this.byPageIndex.set(record.pageIndex, record);
-      for (const anchor of record.anchors) if (!this.anchors.has(anchor)) this.anchors.set(anchor, record);
+      // In-page links resolve through this map (revealAnchor), so evicted
+      // pages keep no placeholder element per anchor.
+      for (const anchor of anchors || sectionAnchors(section, footnoteRange)) {
+        if (!this.anchors.has(anchor)) this.anchors.set(anchor, record);
+      }
       this.observer.observe(section);
       if (this.windowed) this._markWindowSection(windowSection);
       this._scheduleTrim();
       return true;
+    }
+
+    // Registers a streamed page that was never mounted. Its content comes back
+    // when it nears the viewport: rebuilt from source when the parser recorded
+    // its context (sourceBacked), otherwise from the page's HTML, which is
+    // compressed to storage here without building any DOM.
+    registerDeferred(section, { html = null, anchors = [], accessibility = null, estimatedHeight = 1200,
+      sourceBacked = false } = {}) {
+      if (!this.enabled || this.disposed || !section || section.parentElement !== this.root
+          || this.byNode.has(section)) return false;
+      const sourceStart = Number(section.dataset.sourceStart);
+      const sourceEnd = Number(section.dataset.sourceEnd);
+      const sourceLength = sourceEnd - sourceStart;
+      if (!Number.isSafeInteger(sourceStart) || !Number.isSafeInteger(sourceEnd) || sourceLength <= 0
+          || sourceLength > this.maxPageChars || (!sourceBacked && typeof html !== 'string')) return false;
+      const tailIndex = this.root.lastChild === section ? this.root.childNodes.length - 1 : -1;
+      const pageIndex = tailIndex >= 0 ? tailIndex : Array.prototype.indexOf.call(this.root.childNodes, section);
+      // A dense rendered page holds roughly 24 bytes of DOM per source character.
+      const estimatedResidentBytes = sourceLength * 24;
+      const windowSection = { section, pageIndex, estimatedResidentBytes, estimatedHeight };
+      this.windowSectionByNode.set(section, windowSection);
+      this.windowSections.push(windowSection);
+      for (const anchor of anchors) {
+        if (!this.windowAnchorSections.has(anchor)) this.windowAnchorSections.set(anchor, windowSection);
+      }
+      this.estimatedDocumentHeight += estimatedHeight;
+      section.dataset.readerVirtualizerRegistered = 'true';
+      const record = {
+        section, index: this.records.length, pageIndex, sourceStart, sourceEnd, sourceLength,
+        footerPage: null, sourceBacked: Boolean(sourceBacked), sourceFallback: false, sourceFallbackVisible: false,
+        estimatedResidentBytes, residentWeightBytes: estimatedResidentBytes, lastVirtualizedBytes: 0,
+        estimatedHeight, payload: null, deferredHtml: sourceBacked ? null : html, unsanitized: !sourceBacked,
+        compressionFailed: false, virtualizationBlocked: false, inRange: false, wasSeen: false, lastSeen: 0,
+        pinned: false, virtual: true, pending: null,
+        accessibility: accessibility || { headingTag: '', headingId: '', label: '' },
+      };
+      section.style.minHeight = `${Math.round(estimatedHeight)}px`;
+      section.replaceChildren(...this._createVirtualShell(record, false));
+      this._markVirtualShell(record, false);
+      this.records.push(record);
+      this.byNode.set(section, record);
+      this.byPageIndex.set(pageIndex, record);
+      for (const anchor of anchors) if (!this.anchors.has(anchor)) this.anchors.set(anchor, record);
+      this.observer.observe(section);
+      if (this.windowed) {
+        this._markWindowSection(windowSection);
+        this._updateWindowSpacers();
+      } else if (this.estimatedDocumentHeight > this.windowActivationHeight) {
+        this._scheduleWindowRefresh(pageIndex);
+      }
+      if (record.deferredHtml !== null) this._storeDeferredHtml(record);
+      return true;
+    }
+
+    // Compresses deferred page HTML one page at a time. Until it is stored the
+    // HTML stays in memory, so a page that scrolls into view early still opens.
+    _storeDeferredHtml(record) {
+      this.deferredStoreQueue = (this.deferredStoreQueue || Promise.resolve()).then(async () => {
+        if (this.disposed || record.deferredHtml === null) return;
+        let payload = await compressText(record.deferredHtml);
+        if (this.compressedStorage) {
+          const storage = await this.compressedStorage();
+          if (this.disposed || record.deferredHtml === null) return;
+          await storage.writeCompressedPage(record.pageIndex, payload);
+          payload = { stored: true, byteLength: payload.byteLength };
+        }
+        if (this.disposed || record.deferredHtml === null || !record.virtual) return;
+        record.payload = payload;
+        record.deferredHtml = null;
+      }).catch((error) => this.onError(error));
     }
 
     registerExisting() {
@@ -795,16 +908,21 @@
           return this.root.contains(record.section) ? record.section : null;
         }
       }
-      if (!record.payload) return section;
+      if (!record.payload && record.deferredHtml == null) return section;
       try {
         const payload = record.payload;
-        const html = await this._readPayload(record, payload);
+        const html = record.deferredHtml ?? await this._readPayload(record, payload);
         checkCanceled();
         if (this.disposed || record.payload !== payload || !record.virtual) {
           return this.root.childNodes[pageIndex] || null;
         }
         const detachedPage = this.root.ownerDocument.createElement('div');
-        detachedPage.innerHTML = html;
+        // Deferred pages hold the parser's HTML before sanitization; it never
+        // reaches the DOM except through the Reader's sanitizer.
+        if (record.unsanitized) {
+          if (!this.restoreUnsanitizedPage) throw new Error('This page cannot be read before it is sanitized');
+          this.restoreUnsanitizedPage(detachedPage, html, record);
+        } else detachedPage.innerHTML = html;
         return detachedPage;
       } catch (error) {
         if (signal?.aborted || error?.name === 'AbortError') throw error;
@@ -894,6 +1012,7 @@
     dispose() {
       if (this.disposed) return;
       this.disposed = true;
+      this.uiState.deleteKey?.(this.stateKey);
       this.onDispose?.();
       this.windowTransitionVersion += 1;
       this.windowTransitioning = false;
@@ -1084,7 +1203,7 @@
         if (record.sourceFallback && record.sourceFallbackVisible) {
           if (!this._canReplaceWithSourceShell(record)) return false;
           record.lastVirtualizedBytes = record.residentWeightBytes;
-          record.restore = null;
+          this._holdShellHeight(record);
           record.section.replaceChildren(...this._createVirtualShell(record, true));
           this._markVirtualShell(record, true);
           record.virtual = true;
@@ -1111,15 +1230,15 @@
         }
         if (this.disposed || this.holdAll || this._isPaused() || record.inRange || this._isPinned(record)
             || !this.root.contains(record.section)) return false;
-        const state = captureSectionState(record.section);
-        if (!state) {
+        if (!canSafelyVirtualizeSection(record.section)) {
           record.virtualizationBlocked = true;
           return false;
         }
-        record.restore = state;
+        this.uiState.set(this._stateOffset(record), this.stateKey, captureSectionChanges(record.section));
         record.sourceBacked = Boolean(sourceBacked);
         record.payload = payload;
         record.lastVirtualizedBytes = record.residentWeightBytes;
+        this._holdShellHeight(record);
         record.section.replaceChildren(...this._createVirtualShell(record, false));
         this._markVirtualShell(record, false);
         record.virtual = true;
@@ -1140,10 +1259,10 @@
               record.payload = null;
               record.sourceFallback = true;
               record.sourceFallbackVisible = false;
-              record.section.replaceChildren(...this._createVirtualShell(record, true));
+              this._holdShellHeight(record);
+          record.section.replaceChildren(...this._createVirtualShell(record, true));
               this._markVirtualShell(record, true);
               record.virtual = true;
-              record.restore = null;
               this._untrackResident(record);
               return true;
             }
@@ -1156,6 +1275,19 @@
       } finally {
         record.pending = null;
       }
+    }
+
+    // An evicted page keeps its height. Otherwise a run of evicted pages
+    // collapses to their headings, all of them land in view at once, and all
+    // of them restore together.
+    _holdShellHeight(record) {
+      const measured = record.section.offsetHeight;
+      const height = measured > 0 ? measured : record.estimatedHeight;
+      if (height > 0) record.section.style.minHeight = `${Math.round(height)}px`;
+    }
+
+    _stateOffset(record) {
+      return record.footerPage !== null ? `footer:${record.footerPage}` : record.sourceStart;
     }
 
     _canReplaceWithSourceShell(record) {
@@ -1180,22 +1312,6 @@
         heading.textContent = record.accessibility.label;
         shell.push(heading);
       }
-      const representedIds = new Set(shell.flatMap((element) => element.id ? [element.id] : []));
-      for (const target of record.anchorTargets || []) {
-        if (target.id && !representedIds.has(target.id)) {
-          const anchor = document.createElement('span');
-          anchor.className = 'reader-virtual-anchor';
-          anchor.id = target.id;
-          shell.push(anchor);
-          representedIds.add(target.id);
-        }
-        if (target.sectionAnchor) {
-          const anchor = document.createElement('span');
-          anchor.className = 'reader-virtual-anchor';
-          anchor.setAttribute('data-section-anchor', target.sectionAnchor);
-          shell.push(anchor);
-        }
-      }
       if (sourceFallback) {
         const notice = document.createElement('span');
         notice.className = 'reader-source-fallback-shell-label';
@@ -1218,7 +1334,8 @@
     }
 
     async _restore(record) {
-      if (this.disposed || !record.virtual || (!record.payload && !record.sourceBacked && !record.sourceFallback)) return;
+      if (this.disposed || !record.virtual || (!record.payload && record.deferredHtml == null
+          && !record.sourceBacked && !record.sourceFallback)) return;
       if (record.restoreFailed) return;
       if (record.pending === 'restore') return record.pendingPromise;
       record.pending = 'restore';
@@ -1233,10 +1350,16 @@
           } else if (record.sourceBacked && this.restoreSourceBackedPage) {
             await this.restoreSourceBackedPage(record.section, record);
           } else {
-            const html = await this._readPayload(record, record.payload);
+            const html = record.deferredHtml ?? await this._readPayload(record, record.payload);
             if (this.disposed || !this.root.contains(record.section)) return;
-            record.section.innerHTML = html;
+            if (record.unsanitized && this.restoreUnsanitizedPage) {
+              record.section.replaceChildren();
+              this.restoreUnsanitizedPage(record.section, html, record);
+            } else record.section.innerHTML = html;
           }
+          record.deferredHtml = null;
+          record.unsanitized = false;
+          record.section.style.removeProperty('min-height');
           record.payload = null;
           record.virtual = false;
           if (record.sourceFallback) {
@@ -1251,29 +1374,9 @@
           record.section.removeAttribute('aria-busy');
           record.section.removeAttribute('data-reader-source-fallback');
           this.onRestore(record.section, record);
-          const state = record.restore;
-          const scrollers = record.section.querySelectorAll('.markdown-table-scroll, pre');
-          const details = record.section.querySelectorAll('details');
-          const checkboxes = record.section.querySelectorAll('input[type="checkbox"]');
-          const codeLanguages = record.section.querySelectorAll('select.code-language-select');
-          state?.detailsOpen?.forEach((open, index) => {
-            if (details[index]) details[index].open = open;
-          });
-          state?.taskCheckboxes?.forEach((checked, index) => {
-            const checkbox = checkboxes[index];
-            if (checkbox) checkbox.checked = checked;
-          });
-          state?.codeLanguages?.forEach((value, index) => {
-            const select = codeLanguages[index];
-            if (select) select.value = value;
-          });
-          state?.scrollPositions?.forEach((position, index) => {
-            if (scrollers[index]) {
-              scrollers[index].scrollLeft = position.left;
-              scrollers[index].scrollTop = position.top;
-            }
-          });
-          record.restore = null;
+          if (!record.sourceFallback) {
+            applySectionChanges(record.section, this.uiState.get(this._stateOffset(record), this.stateKey));
+          }
         } catch (error) {
           record.section.removeAttribute('aria-busy');
           if (this.disposed || !this.root.contains(record.section)) throw error;
@@ -1307,5 +1410,5 @@
     }
   }
 
-  return { ReaderPageVirtualizer, streamsAvailable };
+  return { ReaderPageVirtualizer, streamsAvailable, captureSectionChanges, applySectionChanges };
 });

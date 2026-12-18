@@ -3805,6 +3805,10 @@ async function run() {
             }
             const select = section.querySelector('select.code-language-select');
             const pre = select.closest('pre');
+            if (select.options.length !== 1 || !select.options[0].defaultSelected) {
+              throw new Error('Code language selector should start with only its default language');
+            }
+            select.focus();
             if (![...select.options].some((option) => option.value === 'plaintext')) {
               throw new Error('Code language selector lacks its plain-text option');
             }

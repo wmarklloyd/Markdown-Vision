@@ -45,6 +45,9 @@ constexpr UINT kPrintShortcut = WM_APP + 1;
 constexpr UINT kUpdateDownloaded = WM_APP + 2;
 constexpr UINT kCloseDecision = WM_APP + 3;
 constexpr UINT kRendererOutOfMemory = WM_APP + 4;
+// Posted by a document read thread when its range is ready, so each 256 KiB
+// read returns at once instead of at the next timer tick.
+constexpr UINT kDocumentReadReady = WM_APP + 5;
 constexpr UINT_PTR kDocumentOpenTimer = 1;
 constexpr UINT_PTR kDocumentReadTimer = 2;
 constexpr UINT_PTR kDocumentSaveTimer = 3;
@@ -2118,13 +2121,16 @@ void BeginDocumentRead(const std::wstring& requestId, const std::wstring& sessio
             return;
         }
         g_pendingDocumentRead = pending;
-        std::thread([pending, offset]() {
+        const HWND window = g_window;
+        std::thread([pending, offset, window]() {
             std::string bytes;
             if (ReadFileRange(*pending->session, offset, bytes)) {
                 pending->response = JsonString(Base64String(bytes));
                 pending->succeeded.store(true, std::memory_order_relaxed);
             }
             pending->ready.store(true, std::memory_order_release);
+            // The timer set above remains as a backstop if this post fails.
+            PostMessageW(window, kDocumentReadReady, 0, 0);
         }).detach();
     } catch (...) {
         KillTimer(g_window, kDocumentReadTimer);
@@ -2621,6 +2627,7 @@ void InitializeWebView() {
     readDocumentRange: async (sessionId, offset) => {
       const encoded = await request('document.readRange', '|' + sessionId + '|' + offset);
       if (typeof encoded !== 'string') return null;
+      if (typeof Uint8Array.fromBase64 === 'function') return Uint8Array.fromBase64(encoded);
       const binary = atob(encoded);
       const bytes = new Uint8Array(binary.length);
       for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
@@ -2807,6 +2814,9 @@ LRESULT CALLBACK WindowProcedure(HWND window, UINT message, WPARAM wParam, LPARA
         return 0;
     case WM_SIZE:
         ResizeWebView();
+        return 0;
+    case kDocumentReadReady:
+        FinishDocumentRead();
         return 0;
     case WM_TIMER:
         if (wParam == kDocumentOpenTimer) {

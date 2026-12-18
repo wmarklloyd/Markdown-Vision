@@ -22,6 +22,7 @@ const files = [
   'markdown-context-index.js',
   'markdown-page-reconstruction.js',
   'open-document-store.js',
+  'document-core.js',
   'streaming-inline-format.js',
   'indexeddb-insert-buffer.js',
   'remote-document-store.js',

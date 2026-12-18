@@ -2,7 +2,7 @@
 //
 // Opens a generated mixed-GFM document in an isolated-test build, drives it
 // through the WebView2 DevTools protocol, and checks the core-engine standards
-// in docs/project/CORE_ENGINE_AUDIT_AND_PLAN_2026-12-17.md:
+// in docs/project/CORE_ENGINE_AUDIT_AND_PLAN_2026-12-17.md (open, scroll to the end and back, Find):
 //   100 MB  responsive: first content < 1 s, open < 15 s, peak memory < 1.5 GiB
 //   1 GB    working:    open and tail Find complete, peak memory < 2 GiB
 //
@@ -150,6 +150,7 @@ async function main() {
   });
 
   const peak = { privateBytes: 0, workingSet: 0, largestProcess: 0 };
+  const phasePeaks = {};
   let lastSample = 0;
   const sample = (phase, force = false) => {
     if (!force && Date.now() - lastSample < 2000) return null;
@@ -157,6 +158,8 @@ async function main() {
     const processes = hostProcesses();
     const total = processes.reduce((sum, item) => sum + item.privateBytes, 0);
     peak.privateBytes = Math.max(peak.privateBytes, total);
+    const phaseName = phase.split(' ')[0] === 'after' ? phase.split(' ')[1] : phase.split(' ')[0];
+    phasePeaks[phaseName] = Math.max(phasePeaks[phaseName] || 0, total);
     peak.workingSet = Math.max(peak.workingSet, processes.reduce((sum, item) => sum + item.workingSet, 0));
     peak.largestProcess = Math.max(peak.largestProcess, ...processes.map((item) => item.privateBytes), 0);
     if (useGuard && total > guardBytes) {
@@ -196,6 +199,37 @@ async function main() {
     sample('after open', true);
     if (result.checks.open) log('open complete', JSON.stringify(result.checks.open));
 
+    // Scroll to the end and back, as a reader dragging the scroll bar would.
+    // Each end counts only when its marker is on screen in a rendered page.
+    if (result.checks.open) {
+      const scrollTo = async (where, marker) => {
+        const begun = Date.now();
+        for (let step = 0; ; step += 1) {
+          const state = await evaluate(`(() => { const shell = document.querySelector('#readerShell') || document.scrollingElement;
+            shell.scrollTop = ${where === 'end' ? 'shell.scrollHeight' : '0'};
+            const box = shell.getBoundingClientRect();
+            const visible = [...document.querySelectorAll('#markdownOutput > .large-markdown-section')].find((section) => {
+              if (section.dataset.readerVirtualized === 'true' || !section.textContent.includes('${marker}')) return false;
+              const rect = section.getBoundingClientRect();
+              return rect.bottom > box.top && rect.top < box.bottom;
+            });
+            return { found: Boolean(visible), nodes: document.getElementsByTagName('*').length }; })()`, 60000);
+          if (state.unresponsive) { result.failures.push(`scroll ${where}: renderer unresponsive (${state.unresponsive})`); return null; }
+          if (state.found) return { ms: Date.now() - begun, steps: step + 1, nodes: state.nodes };
+          sample(`scroll ${where}`);
+          if (Date.now() - begun > timeoutMs) { result.failures.push(`scroll ${where}: ${marker} never came into view`); return null; }
+          await sleep(250);
+        }
+      };
+      const end = await scrollTo('end', 'MV-FIXTURE-LAST');
+      const back = end ? await scrollTo('start', 'MV-FIXTURE-FIRST') : null;
+      if (end && back) {
+        result.checks.scroll = { endMs: end.ms, endSteps: end.steps, backMs: back.ms, backSteps: back.steps, nodes: back.nodes };
+        log('scroll complete', JSON.stringify(result.checks.scroll));
+      }
+      sample('after scroll', true);
+    }
+
     // Reader Find for the marker in the final section.
     if (result.checks.open) {
       const findStarted = Date.now();
@@ -219,7 +253,8 @@ async function main() {
     if (!error.guard) throw error;
     result.failures.push(error.message);
   } finally {
-    result.peak = { privateMiB: mib(peak.privateBytes), workingSetMiB: mib(peak.workingSet), largestProcessMiB: mib(peak.largestProcess) };
+    result.peak = { privateMiB: mib(peak.privateBytes), workingSetMiB: mib(peak.workingSet), largestProcessMiB: mib(peak.largestProcess),
+      byPhaseMiB: Object.fromEntries(Object.entries(phasePeaks).map(([name, bytes]) => [name, mib(bytes)])) };
     try { socket.close(); } catch { /* closed */ }
     stopHost();
   }
@@ -228,6 +263,7 @@ async function main() {
   const open = smoke ? null : result.checks.open;
   if (smoke) result.standard += ' (smoke: timing not enforced)';
   if (!result.checks.open) result.failures.push('open did not complete');
+  else if (!result.checks.scroll) result.failures.push('scroll to the end and back did not complete');
   else if (!result.checks.find) result.failures.push('find did not complete');
   if (open && open.firstContentMs > budget.firstContentMs) result.failures.push(`first content ${open.firstContentMs} ms > ${budget.firstContentMs} ms`);
   if (open && budget.openMs && open.openMs > budget.openMs) result.failures.push(`open ${open.openMs} ms > ${budget.openMs} ms`);

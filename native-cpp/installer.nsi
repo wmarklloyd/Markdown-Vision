@@ -250,6 +250,7 @@ Section "Markdown Vision" SEC_APP
   File "${SOURCE_DIR}\web\markdown-context-index.js"
   File "${SOURCE_DIR}\web\editor-ui.js"
   File "${SOURCE_DIR}\web\open-document-store.js"
+  File "${SOURCE_DIR}\web\document-core.js"
   File "${SOURCE_DIR}\web\streaming-inline-format.js"
   File "${SOURCE_DIR}\web\indexeddb-insert-buffer.js"
   File "${SOURCE_DIR}\web\remote-document-store.js"
