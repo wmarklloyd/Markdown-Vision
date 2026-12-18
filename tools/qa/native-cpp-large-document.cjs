@@ -341,6 +341,56 @@ async function runEditStep({ evaluate, command, sample, stopIfHidden, result, fi
     if (!ready) return;
     result.checks.context = { readyMs: Date.now() - started, reason: ready.reason, before };
     log('edit: formatting context ready', JSON.stringify(result.checks.context));
+    // Select All: the selection is checked page by page in the background,
+    // stopping at the first range that blocks formatting.
+    const selection = `document.querySelector('#editorTools, .editor-tools, [data-context-reason]')?.dataset.selectionReason ?? null`;
+    const selectStarted = Date.now();
+    await key('a', 'KeyA', 65);
+    // A document the editor holds whole is selected in the text box alone,
+    // and the caret's context covers it.
+    const wholeInWindow = await evaluate(`(() => { const store = window.markdownVisionReader.getDocument()?.documentStore;
+      return !!store && document.querySelector('#markdownSource').value.length >= store.length; })()`);
+    if (wholeInWindow === true) {
+      await key('a', 'KeyA', 65);
+      const selectedWindow = await waitFor('the Select All formatting check', `(() => { const value = ${reason};
+        const source = document.querySelector('#markdownSource');
+        return { ready: !!value && value !== 'index-incomplete' && source.selectionStart === 0 && source.selectionEnd === source.value.length, reason: value }; })()`, 60000);
+      if (!selectedWindow) return;
+      result.checks.selectAll = { readyMs: Date.now() - selectStarted, reason: selectedWindow.reason, inWindow: true };
+    }
+    const firstSeen = wholeInWindow === true ? { reason: result.checks.selectAll.reason } : await waitFor('the Select All selection', `(() => { const value = ${selection};
+      return { ready: !!value, reason: value }; })()`, Math.max(60000, bytes / 1e6 * 200));
+    const firstMs = Date.now() - selectStarted;
+    if (!wholeInWindow) {
+      const selected = await waitFor('the Select All formatting check', `(() => { const value = ${selection};
+        return { ready: !!value && value !== 'index-incomplete', reason: value }; })()`, Math.max(60000, bytes / 1e6 * 200));
+      if (!selected) return;
+      result.checks.selectAll = { readyMs: Date.now() - selectStarted, reason: selected.reason,
+        firstMs, firstReason: firstSeen?.reason };
+    }
+    await key('ArrowRight', 'ArrowRight', 39, 0);
+    await sleep(200);
+    result.checks.contextPages = await evaluate(`(() => { const stats = window.MarkdownVisionMarkdownContext?.ScanContextIndex?.stats;
+      return stats ? { ...stats, classifyMs: Math.round(stats.classifyMs), wideMs: Math.round(stats.wideMs),
+        maxClassifyMs: Math.round(stats.maxClassifyMs * 10) / 10,
+        meanClassifyMs: stats.classified ? Math.round(stats.classifyMs / stats.classified * 10) / 10 : null } : null; })()`);
+    // What a selection check pays per page: pages classified one after
+    // another from the middle of the document, the text read included.
+    result.checks.contextPages.sequential = await evaluate(`(async () => {
+      const index = [...(window.MarkdownVisionMarkdownContext?.ScanContextIndex?.live || [])].pop();
+      if (!index) return null;
+      const count = Math.min(64, index.pageStarts.length);
+      const first = Math.max(0, Math.floor(index.pageStarts.length / 2) - count / 2);
+      const started = performance.now();
+      let ranges = 0;
+      for (let page = first; page < first + count; page += 1) {
+        const found = await index.classify(index.pageStarts[page], index._pageEnd(page), index.baseRevision);
+        ranges += found?.length || 0;
+      }
+      const elapsed = performance.now() - started;
+      return { pages: count, meanMs: Math.round(elapsed / count * 10) / 10, rangesPerPage: Math.round(ranges / count) };
+    })()`, 120000);
+    log('edit: Select All checked', JSON.stringify(result.checks.selectAll), 'pages', JSON.stringify(result.checks.contextPages));
   }
   if (!await editAt('end', MARKERS.end)) return;
   const typing = await evaluate('window.__mvTyping.slice()');

@@ -11,7 +11,7 @@ const path = require('node:path');
 const vm = require('node:vm');
 
 const root = path.resolve(__dirname, '../..');
-const context = vm.createContext({ TextEncoder, TextDecoder, Uint8Array, Uint32Array, Int32Array });
+const context = vm.createContext({ TextEncoder, TextDecoder, Uint8Array, Uint32Array, Int32Array, performance });
 context.self = context;
 context.globalThis = context;
 for (const script of ['vendor/markdown-it.js', 'vendor/markdown-it-footnote.js', 'vendor/highlight.min.js',
@@ -360,6 +360,7 @@ function largeDocumentScansQuickly() {
 async function scanContextMatchesWholeScan() {
   const { MarkdownContextIndex, ScanContextIndex } = context.MarkdownVisionMarkdownContext;
   const next = random(Number(process.env.SCAN_INDEX_SEED || 20261218));
+  const pick = (items) => items[Math.floor(next() * items.length)];
   const outcomes = { documents: 0, queries: 0, blocked: 0, classified: 0, evicted: 0 };
   for (let documentIndex = 0; documentIndex < 120; documentIndex += 1) {
     const parts = [];
@@ -416,17 +417,82 @@ async function scanContextMatchesWholeScan() {
       // The first page a caret at a page start touches is the one before.
       const firstPage = Math.max(0, index._pageAt(start) - (start === end && start > 0 && index.pageStarts[index._pageAt(start)] === start ? 1 : 0));
       const spanned = index._pageAt(start === end ? start : Math.max(start, end - 1)) - firstPage + 1;
+      const expected = reference.query(start, end, 0, options);
       if (spanned > maxCachedPages) {
-        assert.equal(actual.safe, false, 'a query wider than the page cache is refused');
+        // Checked page by page: whether formatting is safe is exact. A wide
+        // dependency check (never wider than one editor window) is refused.
+        if (options.dependenciesOnly || start === end) assert.equal(actual.safe, false, 'a wide dependency check is refused');
+        else assert.equal(actual.safe, expected.safe, `document ${documentIndex}: wide selection [${start}, ${end}) is checked exactly`);
         outcomes.wide = (outcomes.wide || 0) + 1;
         continue;
       }
-      const expected = reference.query(start, end, 0, options);
       assert.deepEqual(plain(actual), plain(expected),
         `document ${documentIndex}, pageChars ${pageChars}, [${start}, ${end}) ${JSON.stringify(options)}: ${JSON.stringify(source.slice(Math.max(0, start - 40), end + 40))}`);
       outcomes.queries += 1;
       if (!actual.safe) outcomes.blocked += 1;
       assert.ok(index.pageRanges.size <= maxCachedPages, 'the page cache stays bounded');
+    }
+    // An edited document's index keeps the classified pages whose source is
+    // unchanged; its answers equal an index of the edited document's scan.
+    {
+      const at = Math.floor(next() * (source.length + 1));
+      const edited = source.slice(0, at) + pick(['x', '\n\n', '`a` ', '# New\n\n', '- item\n']) + source.slice(at);
+      const editedPages = [];
+      const editedScan = new MarkdownScanIndex({ parser, headingText, pageChars, maxPageChars: 1024 * 1024,
+        maxContextRanges: Number.MAX_SAFE_INTEGER, onPage: (page) => editedPages.push(page) });
+      editedScan.push(edited);
+      if (editedScan.finish() && !editedPages.some((page) => page.contextOverflow)) {
+        const texts = new Map([[10, source], [11, edited]]);
+        const editStore = { revision: 10, length: source.length, retainRevision: () => () => {},
+          sameSourceRange: (left, leftStart, right, rightStart, length) =>
+            texts.get(left).slice(leftStart, leftStart + length) === texts.get(right).slice(rightStart, rightStart + length) };
+        const classifyIn = (text) => async (start, end) => {
+          const ranges = [];
+          const one = new MarkdownScanIndex({ parser, headingText, pageChars: end - start + 1, maxPageChars: 1024 * 1024,
+            startOffset: start, maxContextRanges: Number.MAX_SAFE_INTEGER,
+            onPage: (page) => { for (const range of page.contextRanges) ranges.push(range); } });
+          one.push(text.slice(start, end));
+          one.finish();
+          return ranges;
+        };
+        let warmed = 0;
+        const before = new ScanContextIndex(editStore, 10, { pageStarts: Float64Array.from(pages, (page) => page.sourceStart),
+          length: source.length, classify: classifyIn(source), onPageReady: () => { warmed += 1; }, maxCachedPages: 4096 });
+        for (const page of pages) {
+          while (before.query(page.sourceStart, page.sourceStart + 1, 10).reason === 'index-incomplete') {
+            await new Promise((resolve) => setTimeout(resolve, 0));
+          }
+        }
+        editStore.revision = 11;
+        editStore.length = edited.length;
+        const editedReference = new MarkdownContextIndex(editStore, 11, { maxRanges: 1e7 });
+        for (const page of editedPages) editedReference.addPage(page.sourceStart, page.sourceEnd, page.contextRanges);
+        editedReference.markComplete();
+        let classifiedAfter = 0;
+        const after = new ScanContextIndex(editStore, 11, { pageStarts: Float64Array.from(editedPages, (page) => page.sourceStart),
+          length: edited.length, classify: async (...args) => { classifiedAfter += 1; return classifyIn(edited)(...args); },
+          maxCachedPages: 4096 });
+        const adopted = await after.adoptPagesFrom(before);
+        outcomes.adopted = (outcomes.adopted || 0) + adopted;
+        for (let query = 0; query < 30; query += 1) {
+          const start = Math.floor(next() * (edited.length + 1));
+          const end = next() < 0.5 ? start : Math.min(edited.length, start + Math.floor(next() * 120));
+          let actual;
+          for (;;) {
+            actual = after.query(start, end, 11);
+            if (actual.reason !== 'index-incomplete') break;
+            await new Promise((resolve) => setTimeout(resolve, 0));
+          }
+          const expected = editedReference.query(start, end, 11);
+          if (actual.safe || expected.safe || after._pageAt(start === end ? start : end - 1) - after._pageAt(start) < 4096) {
+            assert.deepEqual(plain(actual), plain(expected),
+              `document ${documentIndex}: after an edit at ${at}, [${start}, ${end}) with ${adopted} pages kept`);
+          }
+        }
+        assert.ok(adopted + classifiedAfter >= 1, 'pages are kept or classified');
+        before.dispose();
+        after.dispose();
+      }
     }
     // A plain edit maps through the edit log; identical source shares pages.
     const atStart = reference.query(0, 0, 0);
@@ -448,6 +514,10 @@ async function scanContextMatchesWholeScan() {
   }
   assert.ok(outcomes.documents > 60 && outcomes.blocked > 0 && outcomes.blocked < outcomes.queries,
     `scan context covers varied documents: ${JSON.stringify(outcomes)}`);
+  if (process.env.SCAN_INDEX_VERBOSE) console.log(JSON.stringify(outcomes), JSON.stringify(ScanContextIndex.stats));
+  assert.ok(outcomes.adopted > outcomes.documents, `edits keep most classified pages: ${JSON.stringify(outcomes)}`);
+  assert.ok(outcomes.wide > 0 && ScanContextIndex.stats.wideChecks > 0 && ScanContextIndex.stats.classified > 0,
+    `wide selections are checked: ${JSON.stringify(outcomes)} ${JSON.stringify(ScanContextIndex.stats)}`);
   return outcomes;
 }
 

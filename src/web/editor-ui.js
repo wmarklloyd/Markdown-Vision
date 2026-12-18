@@ -8790,6 +8790,12 @@
       ? sourceSelectionMarkdownContext() : null;
     // Why the toolbar allows or blocks formatting at the caret (QA reads it).
     tools.dataset.contextReason = sourceMarkdownContext?.reason || '';
+    const documentSelectionContext = pagedDocumentSelection && pagedEditor
+      && pagedDocumentSelection.revision === pagedEditor.revision
+      ? window.markdownVisionReader.getMarkdownSourceContext(pagedDocumentSelection.start,
+        pagedDocumentSelection.end, pagedEditor.store, pagedEditor.revision) : null;
+    tools.dataset.selectionReason = documentSelectionContext
+      ? documentSelectionContext.reason || (documentSelectionContext.safe ? 'safe' : documentSelectionContext.kind || '') : '';
     const sourceWindowEdgeBlocked = editingSurface === source && pagedStoreMode
       && sourceSelectionTouchesUnknownWindowEdge();
     for (const button of tools.querySelectorAll('[data-command]')) {
@@ -8798,8 +8804,7 @@
       const largeSelectionAllowed = pagedDocumentSelection && pagedEditor
         && pagedDocumentSelection.revision === pagedEditor.revision
         && ['bold', 'italic', 'strike', 'code'].includes(command)
-        && window.markdownVisionReader.getMarkdownSourceContext(pagedDocumentSelection.start,
-          pagedDocumentSelection.end, pagedEditor.store, pagedEditor.revision)?.safe;
+        && documentSelectionContext?.safe;
       const sourceContextBlocked = editingSurface === source && pagedStoreMode && !history
         && (pagedInputPending || (pagedDocumentSelection ? !largeSelectionAllowed
           : sourceWindowEdgeBlocked || sourceMarkdownContextBlocksCommand(sourceMarkdownContext, command)));

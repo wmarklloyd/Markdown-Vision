@@ -931,13 +931,18 @@ async function rebuildContextFromScanRecord(store, revision, generation) {
     const index = createScanContextIndex(store, revision, pageStarts, length, record.references);
     if (!index) return false;
     index.setDocumentReferences(record.references || {});
-    if (!current()) return true;
+    // Pages outside the edit keep their classification.
+    const previousIndex = readerMarkdownContextIndex;
+    const previousPages = previousIndex?.pageRanges?.size ?? null;
+    const adopted = await index.adoptPagesFrom(previousIndex).catch(() => 0);
+    if (!current()) { index.dispose(); return true; }
     if (referenceGenerationFor(store)) releaseDocumentReferenceGeneration();
     rememberMarkdownContextIndex(readerMarkdownContextIndex);
     readerMarkdownContextIndex = index;
     sweepScanContextIndices();
     console.debug('Markdown context rebuilt from the scan:', `${regionPages.length} pages rescanned in`,
-      `${Math.round(performance.now() - started)} ms`);
+      `${Math.round(performance.now() - started)} ms, ${adopted} of ${previousPages ?? 'no'} classified pages kept`,
+      previousIndex?.constructor?.name || 'none', previousIndex?.baseRevision, revision);
     document.dispatchEvent(new CustomEvent('markdownvision:markdowncontextready', {
       detail: { documentId: currentDocument.documentId, revision },
     }));
@@ -3844,6 +3849,7 @@ function renderLargeMarkdown(markdown, renderOptions = {}) {
       || new window.MarkdownVisionMarkdownContext.MarkdownContextIndex(documentStore, revision)
     : null;
   readerMarkdownContextIndex = renderContextIndex;
+  if (previousIndex && renderContextIndex !== previousIndex) void renderContextIndex?.adoptPagesFrom?.(previousIndex);
   sweepScanContextIndices();
   const renderPages = indexedPages ? renderContextIndex?.adoptRenderPages(indexedPages.renderPages, revision)
     : renderContextIndex?.beginRenderPages(revision);

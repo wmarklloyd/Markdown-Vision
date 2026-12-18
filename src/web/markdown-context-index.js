@@ -574,6 +574,7 @@
   const DEFAULT_MAX_CACHED_PAGES = 32;
   const MAX_QUERY_PAGES = 64;
   const MAX_CLASSIFYING_PAGES = 4;
+  const MAX_WIDE_CHECKS = 4;
   class ScanContextIndex extends MarkdownContextIndex {
     constructor(store, revision, { pageStarts, length, classify, onPageReady = null,
       maxCachedPages = DEFAULT_MAX_CACHED_PAGES, ...options } = {}) {
@@ -590,6 +591,9 @@
       this.classifying = new Set();
       this.unclassified = new Set();
       this.pagePending = false;
+      // Formatting checks of selections wider than the page cache, by
+      // selection: { settled, result }.
+      this.wideChecks = new Map();
       this.coveredThrough = length;
       this.complete = true;
       // Pages are read at this revision, so it stays available until
@@ -631,6 +635,79 @@
       return index;
     }
 
+    // Takes the classified pages of the index this one replaces where the
+    // page is unchanged: same length at the same start, or after the edit
+    // shifted by the length change, with identical source proved by the
+    // store. Unchanged page source at a page start classifies the same.
+    async adoptPagesFrom(previous) {
+      if (!(previous instanceof ScanContextIndex) || previous === this || previous.invalid || this.invalid
+          || previous.store !== this.store || typeof this.store.sameSourceRange !== 'function') return 0;
+      const delta = this.coveredThrough - previous.coveredThrough;
+      let adopted = 0;
+      for (const [page, ranges] of [...previous.pageRanges]) {
+        const start = previous.pageStarts[page];
+        const length = previous._pageEnd(page) - start;
+        for (const shift of delta ? [0, delta] : [0]) {
+          const target = this._pageAt(start + shift);
+          if (this.pageStarts[target] !== start + shift || this._pageEnd(target) - (start + shift) !== length
+              || this.pageRanges.has(target) || this.unclassified.has(target)) continue;
+          let same = false;
+          try {
+            same = await this.store.sameSourceRange(previous.baseRevision, start, this.baseRevision, start + shift, length);
+          } catch { same = false; }
+          if (!same || this.invalid || this.pageRanges.has(target)) continue;
+          const moved = new CompactRanges(Math.max(1, ranges.length));
+          for (let index = 0; index < ranges.length; index += 1) {
+            moved.push({ start: ranges.startAt(index) + shift, end: ranges.endAt(index) + shift, kind: ranges.kindAt(index) });
+          }
+          this.pageRanges.set(target, moved);
+          while (this.pageRanges.size > this.maxCachedPages) this.pageRanges.delete(this.pageRanges.keys().next().value);
+          adopted += 1;
+          ScanContextIndex.stats.adopted += 1;
+          break;
+        }
+      }
+      if (adopted && !this.invalid) this.onPageReady?.(this);
+      return adopted;
+    }
+
+    // A selection wider than the cache is checked page by page in the
+    // background, stopping at the first range that blocks formatting:
+    // whether it is safe is exact; its kind is the first blocking kind.
+    _checkWide(key, first, last, start, end) {
+      while (this.wideChecks.size >= MAX_WIDE_CHECKS) this.wideChecks.delete(this.wideChecks.keys().next().value);
+      const check = { settled: false, result: null };
+      this.wideChecks.set(key, check);
+      const begun = performance.now();
+      ScanContextIndex.stats.wideChecks += 1;
+      (async () => {
+        for (let page = first; page <= last; page += 1) {
+          if (this.invalid || this.wideChecks.get(key) !== check) return;
+          ScanContextIndex.stats.widePages += 1;
+          let ranges = this.pageRanges.get(page);
+          if (!ranges && !this.unclassified.has(page)) {
+            const pageStart = this.pageStarts[page];
+            const pageEnd = this._pageEnd(page);
+            const found = await this.classify(pageStart, pageEnd, this.baseRevision);
+            if (Array.isArray(found) && found.every((range) => Number.isSafeInteger(range?.start)
+                && Number.isSafeInteger(range?.end) && range.start >= pageStart && range.end <= pageEnd
+                && range.end > range.start && typeof range.kind === 'string' && range.kind)) {
+              ranges = new CompactRanges(Math.max(1, found.length));
+              for (const range of found.slice().sort((left, right) => left.start - right.start || right.end - left.end)) {
+                ranges.push(range);
+              }
+            }
+          }
+          const result = ranges ? findOverlap(ranges, start, end, false, false, this.maxQueryChecks) : { kind: 'unknown' };
+          if (result) { check.result = result; break; }
+        }
+        check.settled = true;
+        ScanContextIndex.stats.wideMs += performance.now() - begun;
+      })().catch(() => { check.result = { kind: 'unknown' }; check.settled = true; }).finally(() => {
+        if (!this.invalid && this.wideChecks.get(key) === check) this.onPageReady?.(this);
+      });
+    }
+
     _pageAt(offset) {
       const starts = this.pageStarts;
       let low = 0;
@@ -652,7 +729,13 @@
       this.classifying.add(page);
       const start = this.pageStarts[page];
       const end = this._pageEnd(page);
+      const begun = performance.now();
       Promise.resolve().then(() => this.classify(start, end, this.baseRevision)).then((ranges) => {
+        const stats = ScanContextIndex.stats;
+        const elapsed = performance.now() - begun;
+        stats.classified += 1;
+        stats.classifyMs += elapsed;
+        stats.maxClassifyMs = Math.max(stats.maxClassifyMs, elapsed);
         if (this.invalid) return;
         const compact = Array.isArray(ranges) ? new CompactRanges(Math.max(1, ranges.length)) : null;
         if (compact) {
@@ -673,6 +756,12 @@
 
     static live = new Set();
 
+    // Running totals across indices, for the QA driver: page lookups that
+    // found the page cached or not, pages classified and the time it took,
+    // pages carried across edits, and wide selection checks.
+    static stats = { lookups: 0, hits: 0, misses: 0, classified: 0, classifyMs: 0, maxClassifyMs: 0,
+      adopted: 0, wideChecks: 0, wideMs: 0, widePages: 0 };
+
     query(start, end = start, revision = this.store.revision, options = {}) {
       this.pagePending = false;
       const result = super.query(start, end, revision, options);
@@ -684,14 +773,27 @@
       // A caret at a page start also touches a range that ends there.
       const first = Math.max(0, this._pageAt(start) - (caret && start > 0 && this.pageStarts[this._pageAt(start)] === start ? 1 : 0));
       const last = this._pageAt(caret ? start : Math.max(start, end - 1));
-      // Every page a query spans must be cached at once.
-      if (last - first >= Math.min(MAX_QUERY_PAGES, this.maxCachedPages)) return { kind: 'unknown' };
+      // Every page a narrower query spans is cached at once; a wider
+      // formatting check runs in the background (dependency checks cover
+      // one edit in the editor's window, and are refused).
+      if (last - first >= Math.min(MAX_QUERY_PAGES, this.maxCachedPages)) {
+        if (caret || dependenciesOnly) return { kind: 'unknown' };
+        const key = `${start}:${end}`;
+        const check = this.wideChecks.get(key);
+        if (check?.settled) return check.result;
+        if (!check) this._checkWide(key, first, last, start, end);
+        this.pagePending = true;
+        return { kind: 'unknown' };
+      }
       let result = null;
       // From the last page, as findOverlap searches, so equal priorities
       // resolve to the later range.
       for (let page = last; page >= first; page -= 1) {
         if (this.unclassified.has(page)) return { kind: 'unknown' };
         const ranges = this.pageRanges.get(page);
+        ScanContextIndex.stats.lookups += 1;
+        if (ranges) ScanContextIndex.stats.hits += 1;
+        else if (!this.classifying.has(page)) ScanContextIndex.stats.misses += 1;
         if (!ranges) {
           this.pagePending = true;
           this._classifyPage(page);
