@@ -45,6 +45,9 @@ constexpr UINT kPrintShortcut = WM_APP + 1;
 constexpr UINT kUpdateDownloaded = WM_APP + 2;
 constexpr UINT kCloseDecision = WM_APP + 3;
 constexpr UINT kRendererOutOfMemory = WM_APP + 4;
+// The renderer exited for another reason (killed or crashed): reload it so
+// the page can offer to recover unsaved edits from its journal.
+constexpr UINT kRendererExited = WM_APP + 40;
 // Posted by a document read thread when its range is ready, so each 256 KiB
 // read returns at once instead of at the next timer tick.
 constexpr UINT kDocumentReadReady = WM_APP + 5;
@@ -591,6 +594,8 @@ void RecordCommittedDocumentSave(const std::shared_ptr<PendingDocumentSave>& pen
     pending->succeeded.store(!pending->readSessionId.empty(), std::memory_order_relaxed);
 }
 
+std::wstring RecoveryTicket(const std::wstring& path);
+
 std::wstring CommittedDocumentSaveResponse(const PendingDocumentSave& pending, bool sessionAttached,
     const OpenDocument* document) {
     std::wstring response = L"{\"status\":\"saved\",\"documentId\":" + JsonString(pending.session->documentId)
@@ -605,7 +610,8 @@ std::wstring CommittedDocumentSaveResponse(const PendingDocumentSave& pending, b
             + L",\"chunkBytes\":262144,\"contentHashAlgorithm\":\"sha256-chain-v1\""
             // The host hashed the file it committed, which holds exactly the
             // bytes the page wrote, so the page's index of them is valid.
-            + L",\"committedIndexEligible\":true,\"contentHash\":" + JsonString(pending.contentHash) + L"}}";
+            + L",\"committedIndexEligible\":true,\"contentHash\":" + JsonString(pending.contentHash)
+            + L",\"recoveryTicket\":" + JsonString(RecoveryTicket(pending.session->path)) + L"}}";
     } else {
         response += L",\"fileSession\":null,\"rebindRequired\":true}";
     }
@@ -1055,6 +1061,41 @@ std::wstring Base64String(const std::string& bytes) {
     return std::wstring(encoded.begin(), encoded.end());
 }
 
+// A document path sealed for the page's edit journal. Only this Windows user
+// can unseal it, and the page cannot make one for a path it was not given,
+// so document.openRecovery reopens only files the user opened.
+const char kRecoveryTicketEntropy[] = "Markdown Vision recovery ticket v1";
+
+std::wstring RecoveryTicket(const std::wstring& path) {
+    if (path.empty()) return {};
+    DATA_BLOB input{ static_cast<DWORD>(path.size() * sizeof(wchar_t)),
+        reinterpret_cast<BYTE*>(const_cast<wchar_t*>(path.data())) };
+    DATA_BLOB entropy{ sizeof(kRecoveryTicketEntropy), reinterpret_cast<BYTE*>(const_cast<char*>(kRecoveryTicketEntropy)) };
+    DATA_BLOB output{};
+    if (!CryptProtectData(&input, nullptr, &entropy, nullptr, nullptr, CRYPTPROTECT_UI_FORBIDDEN, &output)) return {};
+    std::string bytes(reinterpret_cast<const char*>(output.pbData), output.cbData);
+    LocalFree(output.pbData);
+    return Base64String(bytes);
+}
+
+bool OpenRecoveryTicket(const std::wstring& ticket, std::wstring& path) {
+    if (ticket.empty() || ticket.size() > 16384) return false;
+    DWORD size = 0;
+    if (!CryptStringToBinaryW(ticket.c_str(), static_cast<DWORD>(ticket.size()), CRYPT_STRING_BASE64,
+        nullptr, &size, nullptr, nullptr) || !size) return false;
+    std::string sealed(size, '\0');
+    if (!CryptStringToBinaryW(ticket.c_str(), static_cast<DWORD>(ticket.size()), CRYPT_STRING_BASE64,
+        reinterpret_cast<BYTE*>(sealed.data()), &size, nullptr, nullptr)) return false;
+    DATA_BLOB input{ size, reinterpret_cast<BYTE*>(sealed.data()) };
+    DATA_BLOB entropy{ sizeof(kRecoveryTicketEntropy), reinterpret_cast<BYTE*>(const_cast<char*>(kRecoveryTicketEntropy)) };
+    DATA_BLOB output{};
+    if (!CryptUnprotectData(&input, nullptr, &entropy, nullptr, nullptr, CRYPTPROTECT_UI_FORBIDDEN, &output)) return false;
+    const bool valid = output.cbData > 0 && output.cbData % sizeof(wchar_t) == 0;
+    if (valid) path.assign(reinterpret_cast<const wchar_t*>(output.pbData), output.cbData / sizeof(wchar_t));
+    LocalFree(output.pbData);
+    return valid && path.find(L'\0') == std::wstring::npos;
+}
+
 bool WriteEmbeddedWebAssets(const std::filesystem::path& webDirectory) {
     try {
         for (const auto& asset : kEmbeddedWebAssets) {
@@ -1151,7 +1192,8 @@ void ReadDocumentForOpen(PendingDocumentOpen& pending, OpenDocument document) {
         L",\"documentId\":" + JsonString(document.id) + L",\"imageBase\":" +
         JsonString(MapDocumentImages(document)) + L",\"fileSession\":{\"id\":" + JsonString(session->id) +
         L",\"byteLength\":" + std::to_wstring(session->byteLength)
-        + L",\"chunkBytes\":262144,\"contentHashAlgorithm\":\"sha256-chain-v1\"}}}";
+        + L",\"chunkBytes\":262144,\"contentHashAlgorithm\":\"sha256-chain-v1\",\"recoveryTicket\":"
+        + JsonString(RecoveryTicket(document.path)) + L"}}}";
     pending.response = std::move(json);
     pending.readSession = std::move(session);
     pending.document = std::move(document);
@@ -2479,6 +2521,14 @@ void HandleMessage(ICoreWebView2WebMessageReceivedEventArgs* args) {
         if (valid) g_fileDialogLabels = { labels[0], labels[1], labels[2], labels[3], labels[4], labels[5], labels[6], labels[7] == L"rtl" };
         Resolve(id, valid ? L"true" : L"false");
     } else if (method == L"document.open") BeginDocumentOpen(id, g_saving || g_pendingDocumentOpen ? L"" : PickDocument());
+    else if (method == L"document.openRecovery") {
+        // document.openRecovery|ticket: reopens a file the page was given, to
+        // replay its edit journal.
+        std::wstring path;
+        const bool valid = argument != std::wstring::npos && IsLocalAppMessage(args) && !g_saving && !g_pendingDocumentOpen
+            && OpenRecoveryTicket(message.substr(argument + 1), path);
+        BeginDocumentOpen(id, valid ? path : L"");
+    }
     else if (method == L"document.readRange") {
         const size_t split = argument == std::wstring::npos ? argument : message.find(L'|', argument + 1);
         if (split == std::wstring::npos || !IsLocalAppMessage(args)) { Resolve(id, L"null"); return; }
@@ -2931,6 +2981,8 @@ void InitializeWebView() {
       await updateFileDialogLabels();
       return request('document.open');
     },
+    // Reopens a file from its recovery ticket (fileSession.recoveryTicket).
+    openRecoveryDocument: (ticket) => request('document.openRecovery', '|' + ticket),
     readDocumentRange,
     closeDocumentReadSession: (sessionId) => {
       releaseReadAhead(readAhead.get(sessionId));
@@ -3079,11 +3131,14 @@ void InitializeWebView() {
                                         ComPtr<ICoreWebView2ProcessFailedEventArgs2> extendedArgs;
                                         if (FAILED(args->QueryInterface(IID_PPV_ARGS(&extendedArgs))) || !extendedArgs) return S_OK;
                                         COREWEBVIEW2_PROCESS_FAILED_REASON reason{};
-                                        if (FAILED(extendedArgs->get_Reason(&reason)) ||
-                                            reason != COREWEBVIEW2_PROCESS_FAILED_REASON_OUT_OF_MEMORY) return S_OK;
+                                        if (FAILED(extendedArgs->get_Reason(&reason))) return S_OK;
+                                        const bool outOfMemory = reason == COREWEBVIEW2_PROCESS_FAILED_REASON_OUT_OF_MEMORY;
+                                        if (!outOfMemory && reason != COREWEBVIEW2_PROCESS_FAILED_REASON_TERMINATED
+                                            && reason != COREWEBVIEW2_PROCESS_FAILED_REASON_CRASHED
+                                            && reason != COREWEBVIEW2_PROCESS_FAILED_REASON_UNEXPECTED) return S_OK;
 
                                         if (g_rendererRecoveryReloadPending) {
-                                            // The recovery reload also exhausted memory; do not leave a blank window open.
+                                            // The recovery reload failed too; do not leave a blank window open or reload in a loop.
                                             PostMessageW(g_window, kRendererOutOfMemory, 1, 0);
                                             return S_OK;
                                         }
@@ -3104,7 +3159,7 @@ void InitializeWebView() {
                                         for (auto& entry : g_documentReadSessions)
                                             entry.second->cancelled.store(true, std::memory_order_release);
                                         g_documentReadSessions.clear();
-                                        PostMessageW(g_window, kRendererOutOfMemory, 0, 0);
+                                        PostMessageW(g_window, outOfMemory ? kRendererOutOfMemory : kRendererExited, 0, 0);
                                         return S_OK;
                                     }).Get(), &token);
                             g_webView->add_DocumentTitleChanged(
@@ -3210,6 +3265,15 @@ LRESULT CALLBACK WindowProcedure(HWND window, UINT message, WPARAM wParam, LPARA
         } else {
             DestroyWindow(window);
         }
+        return 0;
+    case kRendererExited:
+        // Reload without reopening the startup file; the page offers to
+        // recover unsaved edits from its journal.
+        g_closePending = false;
+        CancelStagedSave();
+        g_initialTaken = true;
+        g_rendererRecoveryReloadPending = true;
+        if (!g_webView || FAILED(g_webView->Reload())) DestroyWindow(window);
         return 0;
     case kPrintShortcut:
         if (g_webView) g_webView->ExecuteScript(L"window.markdownVisionReader?.printDocument()", nullptr);

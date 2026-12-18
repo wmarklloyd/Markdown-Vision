@@ -93,7 +93,7 @@ async function allocatorDump(port) {
 // The edit step types at the start, middle and end, checks Undo and Redo,
 // saves, and compares the saved file with the original. It works on a copy.
 const until = argument('until', 'find');
-const STEPS = ['open', 'scroll', 'edit', 'find'];
+const STEPS = ['open', 'scroll', 'edit', 'recover', 'find'];
 const runs = (step) => STEPS.indexOf(step) <= STEPS.indexOf(until);
 
 function validateArguments() {
@@ -163,7 +163,7 @@ function ensureFixture() {
 // Types markers at the start, middle and end of the document through the
 // source editor, checks Undo and Redo, saves, and verifies the saved file:
 // without the markers it must equal the original byte for byte.
-const MARKERS = { start: 'MVEDITSTART', middle: 'MVEDITMIDDLE', end: 'MVEDITEND', undo: 'MVEDITUNDO' };
+const MARKERS = { start: 'MVEDITSTART', middle: 'MVEDITMIDDLE', end: 'MVEDITEND', undo: 'MVEDITUNDO', recover: 'MVRECOVERED' };
 async function runEditStep({ evaluate, command, sample, stopIfHidden, result, fixture, original, workerHeaps, port }) {
   const begun = Date.now();
   // With --worker-heaps: collects garbage, then logs memory, so live data
@@ -348,11 +348,100 @@ async function runEditStep({ evaluate, command, sample, stopIfHidden, result, fi
   log('edit complete', JSON.stringify(result.checks.edit));
 }
 
-async function verifySavedFile(saved, original) {
+// Types a marker in the middle of the document, waits until the edit is
+// stored, kills the renderer, accepts the recovery prompt after the host
+// reloads the page, and saves. The saved file must hold the edit step's
+// markers and the recovered one.
+async function runRecoverStep({ evaluate, command, sample, stopIfHidden, result, fixture, original, reconnect }) {
+  const begun = Date.now();
+  const fail = (message) => { result.failures.push(`recover: ${message}`); log(`recover failed: ${message}`); return null; };
+  const waitFor = async (label, expression, limitMs = timeoutMs) => {
+    const started = Date.now();
+    let lastLog = started;
+    for (;;) {
+      const state = await evaluate(expression, 60000);
+      if (Date.now() - lastLog > 5000) { lastLog = Date.now(); log(`recover: waiting for ${label}  ${mib(sample('recover', true))} MiB`, JSON.stringify(state)); }
+      if (state?.hidden) stopIfHidden(state, `recover ${label}`);
+      if (state?.ready) return state;
+      sample('recover');
+      if (Date.now() - started > limitMs) return fail(`${label}: not ready after ${Math.round(limitMs / 1000)} s (${JSON.stringify(state)})`);
+      await sleep(250);
+    }
+  };
+  const editing = `(() => { const toggle = document.querySelector('#editorToggle');
+    const editing = document.body.classList.contains('is-editing');
+    if (!editing && !toggle.disabled && performance.now() - (window.__mvToggleAt || 0) > 2000) {
+      window.__mvToggleAt = performance.now(); toggle.click(); }
+    const view = document.querySelector('.editor-views [data-view="source"]');
+    if (editing && view && view.getAttribute('aria-pressed') !== 'true' && !view.disabled) view.click();
+    const source = document.querySelector('#markdownSource');
+    return { ready: editing && source && !source.disabled && source.value.length > 0 && source.offsetParent !== null,
+      hidden: document.visibilityState === 'hidden' }; })()`;
+  // The edit step left the editor open at the end; type at the start of
+  // its window, which is in the last part of the document.
+  if (!await waitFor('the editor', editing, 120000)) return;
+  const before = await evaluate(`window.markdownVisionReader.getDocument().documentStore.revision`);
+  await evaluate(`(() => { const source = document.querySelector('#markdownSource'); source.focus();
+    source.setSelectionRange(0, 0); return true; })()`);
+  for (const character of MARKERS.recover) await command('Input.insertText', { text: character });
+  // Stored: the store has the marker and the editor has nothing pending.
+  const stored = await waitFor('the edit to be stored', `(async () => {
+    const store = window.markdownVisionReader.getDocument().documentStore;
+    const dirty = document.querySelector('#editorDirty').textContent.trim();
+    const source = document.querySelector('#markdownSource');
+    return { ready: store.revision !== ${Number(before)} && source.value.includes(${JSON.stringify(MARKERS.recover)})
+      && !document.querySelector('#editorToggle').disabled, revision: store.revision, dirty }; })()`, 60000);
+  if (!stored) return;
+  await sleep(500);
+  const renderers = hostProcesses().filter((item) => /--type=renderer/.test(item.command));
+  if (!renderers.length) return fail('no renderer process to stop');
+  log(`recover: stopping ${renderers.length} renderer process(es) at revision ${stored.revision}`);
+  const killed = Date.now();
+  for (const { pid } of renderers) { try { process.kill(pid); } catch { /* exited */ } }
+  await sleep(1500);
+  await reconnect();
+  const prompt = await waitFor('the recovery prompt', `(() => { const dialog = document.querySelector('#recoveryDialog');
+    const open = Boolean(dialog?.open);
+    if (open) document.querySelector('#recoveryRecover').click();
+    return { ready: open, hidden: document.visibilityState === 'hidden', text: dialog?.textContent.trim().slice(0, 160) }; })()`, 60000);
+  if (!prompt) return;
+  log(`recover: prompt "${prompt.text}"`);
+  const opened = await waitFor('the recovered document', `(async () => { const reader = window.markdownVisionReader;
+    const store = reader?.getDocument?.()?.documentStore;
+    const error = document.querySelector('#openErrorDialog');
+    const ready = Boolean(store) && !reader.isOpeningDocument() && !reader.isLargeDocumentRendering();
+    return { ready, revision: store?.revision ?? null, unsaved: reader?.hasUnsavedChanges?.() ?? null,
+      error: error?.open ? error.textContent.trim().slice(0, 300) : null, hidden: document.visibilityState === 'hidden' }; })()`);
+  if (!opened) return;
+  if (opened.error) return fail(`recovery reported: ${opened.error}`);
+  if (opened.revision !== stored.revision) return fail(`recovered revision ${opened.revision}, expected ${stored.revision}`);
+  const recoveredMs = Date.now() - killed;
+  log(`recover: recovered revision ${opened.revision} in ${recoveredMs} ms; unsaved ${opened.unsaved}`);
+  if (opened.unsaved !== true) return fail('the recovered edits do not show as unsaved');
+  if (!await waitFor('the editor after recovery', editing, 120000)) return;
+  await command('Input.dispatchKeyEvent', { type: 'keyDown', key: 's', code: 'KeyS', windowsVirtualKeyCode: 83, modifiers: 2 });
+  await command('Input.dispatchKeyEvent', { type: 'keyUp', key: 's', code: 'KeyS', windowsVirtualKeyCode: 83, modifiers: 2 });
+  const saved = await waitFor('Save', `(() => { const save = document.querySelector('#editorSave');
+    const error = document.querySelector('#editorSaveError');
+    const dirty = document.querySelector('#editorDirty').textContent.trim();
+    return { ready: save.disabled && document.querySelector('#editorCancelSave').hidden && error.hidden
+      && (!dirty || dirty === 'Saved'), error: error.hidden ? '' : error.textContent, dirty }; })()`,
+    Math.max(60000, bytes / 1e6 * 1000));
+  if (!saved) return;
+  const verify = await verifySavedFile(fixture, original, [MARKERS.recover]);
+  if (verify.error) { fail(verify.error); return; }
+  result.checks.recover = { recoveredMs, revision: opened.revision, totalMs: Date.now() - begun, savedBytes: verify.savedBytes,
+    markers: verify.markers };
+  log('recover complete', JSON.stringify(result.checks.recover));
+}
+
+async function verifySavedFile(saved, original, extraMarkers = []) {
   const crypto = require('node:crypto');
   const savedBytes = fs.statSync(saved).size;
   const expectedMarkers = { [MARKERS.start]: 1, [MARKERS.middle]: 1, [MARKERS.end]: 1, [MARKERS.undo]: 0 };
-  const insertedBytes = MARKERS.start.length + MARKERS.middle.length + MARKERS.end.length;
+  for (const marker of extraMarkers) expectedMarkers[marker] = 1;
+  const insertedBytes = MARKERS.start.length + MARKERS.middle.length + MARKERS.end.length
+    + extraMarkers.reduce((sum, marker) => sum + marker.length, 0);
   if (savedBytes !== fs.statSync(original).size + insertedBytes) {
     return { error: `saved size ${savedBytes} is not the original plus the typed markers (${insertedBytes} bytes)`, savedBytes };
   }
@@ -442,11 +531,12 @@ async function main() {
     env: { ...process.env, WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS: `--remote-debugging-port=${port}` } });
   host.on('exit', (code) => { result.hostExit = { code, afterMs: Date.now() - started }; });
 
-  const socket = await connect(result);
+  let socket = await connect(result);
   let nextId = 0;
   let closed = false;
   const pending = new Map();
   const workerSessions = new Map();
+  const listen = () => {
   socket.onclose = () => { closed = true; };
   socket.onmessage = ({ data }) => {
     const message = JSON.parse(data);
@@ -463,6 +553,16 @@ async function main() {
       log('page dialog', message.params?.type, message.params?.message);
       socket.send(JSON.stringify({ id: ++nextId, method: 'Page.handleJavaScriptDialog', params: { accept: false } }));
     }
+  };
+  };
+  listen();
+  // Connects again after the renderer was replaced (the recover step).
+  const reconnect = async () => {
+    try { socket.close(); } catch { /* closed */ }
+    socket = await connect(result);
+    closed = false;
+    listen();
+    if (showConsole) await command('Runtime.enable');
   };
   // Resolves to the expression's value, or to { unresponsive } when the renderer cannot answer.
   const evaluate = (expression, waitMs = 30000) => new Promise((resolve) => {
@@ -526,7 +626,10 @@ async function main() {
 
   try {
     // Open.
+    // A recovery prompt left by an earlier run that was stopped with unsaved
+    // edits is dismissed; it would hold the startup document.
     const openState = `(() => { const reader = window.markdownVisionReader; const status = document.querySelector('#documentOpenStatus');
+      if (document.querySelector('#recoveryDialog')?.open) document.querySelector('#recoveryDiscard').click();
       return { opening: reader?.isOpeningDocument?.(), rendering: reader?.isLargeDocumentRendering?.(),
         name: reader?.getDocument?.()?.name || null, failed: reader?.getDocument?.()?.renderFailed === true,
         progress: status && !status.hidden ? document.querySelector('#documentOpenProgress')?.value ?? null : null,
@@ -598,6 +701,11 @@ async function main() {
       sample('after edit', true);
     }
 
+    if (result.checks.edit && runs('recover')) {
+      await runRecoverStep({ evaluate, command, sample, stopIfHidden, result, fixture, original, reconnect });
+      sample('after recover', true);
+    }
+
     // Reader Find for the marker in the final section.
     if (result.checks.open && runs('find')) {
       const findStarted = Date.now();
@@ -636,6 +744,7 @@ async function main() {
   if (!result.checks.open) result.failures.push('open did not complete');
   else if (runs('scroll') && !result.checks.scroll) result.failures.push('scroll to the end and back did not complete');
   else if (runs('edit') && !result.checks.edit) result.failures.push('edit, Undo, Redo and Save did not complete');
+  else if (runs('recover') && !result.checks.recover) result.failures.push('recovery after the renderer was killed did not complete');
   else if (runs('find') && !result.checks.find) result.failures.push('find did not complete');
   if (!smoke && result.checks.edit && budget.typingP95Ms && result.checks.edit.typingP95Ms > budget.typingP95Ms) {
     result.failures.push(`typing p95 ${result.checks.edit.typingP95Ms} ms > ${budget.typingP95Ms} ms`);

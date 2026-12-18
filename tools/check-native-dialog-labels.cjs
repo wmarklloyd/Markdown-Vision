@@ -57,8 +57,9 @@ let handleNativeMessage;
 const opened = { name: 'Document.md', content: 'Markup with "quotes", \\ and \n' };
 const chrome = { webview: {
   addEventListener(type, listener) {
-    assert.equal(type, 'message');
-    handleNativeMessage = listener;
+    // Shared-buffer reads and saves have their own event; this check covers messages.
+    assert.ok(type === 'message' || type === 'sharedbufferreceived', `unexpected bridge event ${type}`);
+    if (type === 'message') handleNativeMessage = listener;
   },
   postMessage(message) {
     requests.push(message);

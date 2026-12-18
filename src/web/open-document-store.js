@@ -661,6 +661,10 @@
       // it describes, which the host computed when it committed the save.
       this._savedContentHash = typeof options.savedContentHash === 'string'
         && /^[\da-f]{64}$/.test(options.savedContentHash) ? options.savedContentHash : null;
+      // The base file's SHA-256 chain hash (hex) once known, which identifies
+      // it to the edit journal.
+      this.contentHash = null;
+      if (options.savedIndex && this._savedContentHash) this.contentHash = this._savedContentHash;
       this.ready = options.savedIndex && (!this.contentHashAlgorithm || this._savedContentHash)
         ? this._initializeSavedIndex(options.savedIndex) : this._initialize();
     }
@@ -713,9 +717,105 @@
       if (!Number.isSafeInteger(revision) || revision < 0 || !this.roots.has(revision)) {
         throw new RangeError('The requested document revision is no longer available');
       }
+      // The move is journaled before it is published.
+      if (this.revision !== revision) await this._journal(() => ({ r: revision, c: 1 }));
       this.revision = revision;
       const root = this.roots.get(revision);
       return { revision, length: root?.length || 0 };
+    }
+
+    // Records a published revision in the inserted-text storage's journal
+    // before the edit resolves, when the storage keeps one. A journal that
+    // fails stops recording; the edit itself stands.
+    async _journal(makeRecord) {
+      if (this._journalFailed || typeof this.addText.appendJournal !== 'function') return;
+      try { await this.addText.appendJournal(makeRecord()); }
+      catch { this._journalFailed = true; }
+    }
+
+    _journalPieces(prepared) {
+      const pieces = [];
+      for (const piece of prepared?.pieces || []) {
+        pieces.push([this.addText.getSlabId(piece.buffer), piece.length, piece.newlines]);
+      }
+      return pieces;
+    }
+
+    // Applies a journal from an earlier session of this file (records from
+    // the inserted-text storage it adopted) to the freshly opened revision 0.
+    // Revision numbers continue from the journal. Fails without changing
+    // anything when a record does not fit.
+    replayJournal(records) {
+      const operation = this._editQueue.then(() => this._replayJournal(records));
+      this._editQueue = operation.then(() => undefined, () => undefined);
+      return operation;
+    }
+
+    async _replayJournal(records) {
+      await this.ready;
+      this._assertReady();
+      if (!Array.isArray(records) || this.revision !== 0 || this._revisionSequence !== 0 || this.roots.size !== 1) {
+        throw new Error('A journal can be replayed only onto a freshly opened document');
+      }
+      const invalid = () => new Error('The recovery journal does not match this file');
+      const slabs = new Set();
+      for (const record of records) {
+        if (record?.c === 1) continue;
+        for (const edit of Array.isArray(record?.e) ? record.e : []) {
+          for (const piece of Array.isArray(edit?.[2]) ? edit[2] : []) slabs.add(piece?.[0]);
+        }
+      }
+      if (typeof this.addText.hasSlabs === 'function' && !(await this.addText.hasSlabs(slabs))) throw invalid();
+      const roots = new Map([[0, this.roots.get(0)]]);
+      let current = 0;
+      let highest = 0;
+      let needsContext = false;
+      for (const record of records) {
+        this._assertReady();
+        if (!record || !Number.isSafeInteger(record.r) || record.r < 0) throw invalid();
+        if (record.c === 1) {
+          if (!roots.has(record.r)) throw invalid();
+          current = record.r;
+          continue;
+        }
+        if (!roots.has(record.b) || roots.has(record.r) || !Array.isArray(record.e) || !record.e.length) throw invalid();
+        let root = roots.get(record.b);
+        let previousEnd = -1;
+        for (const edit of record.e) {
+          if (!Array.isArray(edit) || !Number.isSafeInteger(edit[0]) || !Number.isSafeInteger(edit[1])
+              || edit[0] < previousEnd || edit[0] > edit[1] || edit[1] > (root?.length || 0) || !Array.isArray(edit[2])) {
+            throw invalid();
+          }
+          previousEnd = edit[1];
+        }
+        for (let index = record.e.length - 1; index >= 0; index -= 1) {
+          const [start, end, pieces] = record.e[index];
+          const [before, tail] = await this._split(root, start);
+          const [, after] = await this._split(tail, end - start);
+          let inserted = null;
+          for (const piece of pieces) {
+            const [id, length, newlines] = Array.isArray(piece) ? piece : [];
+            if (!Number.isSafeInteger(id) || id < 1 || !Number.isSafeInteger(length) || length < 1
+                || !Number.isSafeInteger(newlines) || newlines < 0 || newlines > length) throw invalid();
+            inserted = merge(inserted, makeNode({ kind: 'inserted', buffer: { id, length }, start: 0, length, newlines },
+              null, null, this._nextPriority()));
+          }
+          root = this._concatRoots(this._concatRoots(before, inserted), after);
+        }
+        if ((root?.length || 0) !== record.l) throw invalid();
+        roots.set(record.r, root);
+        current = record.r;
+        highest = Math.max(highest, record.r);
+        if (record.x) needsContext = true;
+      }
+      this._assertReady();
+      const root = roots.get(current);
+      this.roots.clear();
+      this.roots.set(current, root);
+      this.revision = current;
+      this._revisionSequence = Math.max(highest, current);
+      if (needsContext) this.needsDocumentContext = true;
+      return { revision: current, length: root?.length || 0 };
     }
 
     releaseRevision(revision) {
@@ -1010,6 +1110,9 @@
             ...(contentHashHex ? { contentHash: contentHashHex } : {}),
           });
           if (accepted === false) throw new Error('The file changed while it was being read');
+        }
+        if (contentHash) {
+          this.contentHash = [...contentHash].map((byte) => byte.toString(16).padStart(2, '0')).join('');
         }
         const original = this.totalTextLength
           ? { kind: 'original', start: 0, length: this.totalTextLength, newlines: this.totalLines }
@@ -1349,6 +1452,7 @@
         if (edit.start !== edit.end || textLength) effective.push(edit);
       }
       if (!effective.length) return { revision: this.revision, length: this.length };
+      const baseRevision = this.revision;
       let root = this._root();
       const staged = [];
       try {
@@ -1359,6 +1463,7 @@
           const [before, tail] = await this._split(root, edit.start);
           const [, after] = await this._split(tail, edit.end - edit.start);
           let inserted = null;
+          edit.prepared = null;
           if (edit.chunks !== undefined || edit.text.length) {
             let seen = 0;
             async function* checkedChunks() {
@@ -1374,6 +1479,7 @@
               ? await this.addText.prepareStream(checkedChunks(), options.signal || this._abort.signal)
               : await this.addText.prepare(edit.text, options.signal || this._abort.signal);
             staged.push(prepared);
+            edit.prepared = prepared;
             for (const piece of prepared.pieces) inserted = merge(inserted, makeNode(piece, null, null, this._nextPriority()));
           }
           root = this._concatRoots(this._concatRoots(before, inserted), after);
@@ -1383,6 +1489,9 @@
         const revision = this.nextRevision;
         this._rememberRevision(revision, root);
         for (const prepared of staged) prepared.commit();
+        // The revision is journaled before it is published.
+        await this._journal(() => ({ r: revision, b: baseRevision, l: root?.length || 0, x: 1,
+          e: effective.map((edit) => [edit.start, edit.end, this._journalPieces(edit.prepared)]) }));
         this.revision = revision;
         this._revisionSequence = revision;
         // Multi-range edits can join or split syntax at either boundary. Until
@@ -1410,6 +1519,7 @@
         throw new Error('The document changed before this edit could be applied');
       }
       if (start === end && textLength === 0 && !streaming) return { revision: this.revision, length: this.length };
+      const baseRevision = this.revision;
       const currentRoot = this._root();
       const [before, tail] = await this._split(currentRoot, start);
       const [, after] = await this._split(tail, end - start);
@@ -1466,6 +1576,9 @@
         const nextRevision = this.nextRevision;
         this._rememberRevision(nextRevision, nextRoot);
         appended?.commit();
+        // The revision is journaled before it is published.
+        await this._journal(() => ({ r: nextRevision, b: baseRevision, l: nextRoot?.length || 0,
+          ...(contextMayBeNeeded ? { x: 1 } : {}), e: [[start, end, this._journalPieces(appended)]] }));
         this.revision = nextRevision;
         this._revisionSequence = nextRevision;
         if (contextMayBeNeeded) this.needsDocumentContext = true;

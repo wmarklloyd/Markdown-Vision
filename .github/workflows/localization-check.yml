@@ -88,6 +88,9 @@ jobs:
       - name: Exercise localized interface
         timeout-minutes: 5
         run: node tools/run-renderer-ui-harness.cjs
+      - name: Recover journaled edits after a crash (real IndexedDB)
+        timeout-minutes: 5
+        run: node tools/qa/test-edit-journal.cjs
       - name: Audit the reader and Visual editor against the GFM examples
         shell: pwsh
         run: |

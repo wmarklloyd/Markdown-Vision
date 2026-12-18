@@ -230,6 +230,16 @@
         </div>
       </form>
     </dialog>
+    <dialog class="visual-edit-dialog" id="recoveryDialog" aria-labelledby="recoveryDialogTitle" aria-describedby="recoveryDialogMessage">
+      <form method="dialog">
+        <h2 id="recoveryDialogTitle">Recover unsaved changes?</h2>
+        <p id="recoveryDialogMessage"></p>
+        <div class="visual-edit-actions">
+          <button type="submit" value="discard" id="recoveryDiscard">Discard changes</button>
+          <button type="submit" value="recover" class="primary-button" id="recoveryRecover">Recover</button>
+        </div>
+      </form>
+    </dialog>
     <dialog class="visual-edit-dialog" id="closeDialog" aria-labelledby="closeDialogTitle">
       <form method="dialog">
         <h2 id="closeDialogTitle">Save your changes?</h2>

@@ -100,6 +100,10 @@ const previewInterfaceSources = [
   'Text',
   'Discard unsaved changes and restart?', 'Could not restart: {error}',
   'Discard your unsaved changes and open another document?',
+  'Recover unsaved changes?', 'Markdown Vision closed before your changes to {name} were saved.', 'Recover',
+  'The unsaved changes could not be recovered.',
+  'The unsaved changes could not be recovered because the file changed after they were made.',
+  'The unsaved changes could not be recovered because the file could not be opened.',
 ];
 const pagedSelectionMessageSource = 'This selection is too large to edit in the current bounded source window. Reduce the selection and try again.';
 

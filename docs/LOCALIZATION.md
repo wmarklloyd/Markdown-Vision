@@ -528,6 +528,12 @@ Each JSON array contains the language name, the language label, the restart noti
 | `renderer_stopped_unexpectedly_7ea192` | Markdown Vision restarted after the document view stopped unexpectedly. The original file remains on disk; unsaved edits could not be recovered. | `src/web/app.js` | Recovery notice after a native renderer process exits. Clarify that the disk file remains and unsaved renderer state was lost. |
 
 | `markdown_source_context_uncertain` | Formatting is disabled because Markdown structure is uncertain in this source range. | `src/web/editor-ui.js`, `src/web/app.js` | Accessible explanation when source formatting is disabled because parser context is unknown or stale. |
+| `recover_unsaved_changes_97f578` | Recover unsaved changes? | `src/web/app.js` | Title of the prompt shown at startup when the app or its document view stopped before edits were saved. |
+| `markdown_vision_closed_before_your_changes_to_name_were_75bcef` | Markdown Vision closed before your changes to {name} were saved. | `src/web/app.js` | Message in the recovery prompt. {name} is the document's file name; keep the placeholder. |
+| `recover_0c5327` | Recover | `src/web/app.js` | Button in the recovery prompt that restores the unsaved edits. |
+| `the_unsaved_changes_could_not_be_recovered_8d62d9` | The unsaved changes could not be recovered. | `src/web/app.js` | Error after the user chose to recover unsaved edits. |
+| `the_unsaved_changes_could_not_be_recovered_because_the_0a7490` | The unsaved changes could not be recovered because the file changed after they were made. | `src/web/app.js` | Error when the file on disk was changed by something else after the unsaved edits were made. |
+| `the_unsaved_changes_could_not_be_recovered_because_the_cdca42` | The unsaved changes could not be recovered because the file could not be opened. | `src/web/app.js` | Error when the document's file was moved, deleted or is unreadable. |
 ## Locale ar
 
 Arabic
@@ -899,6 +905,12 @@ Arabic
 | `back_to_footnote_reference` | العودة إلى موضع الحاشية |
 | `large_document_loading` | جارٍ تحميل المستند… |
 | `renderer_stopped_unexpectedly_7ea192` | أُعيد تشغيل Markdown Vision بعد توقف عرض المستند بشكل غير متوقع. لا يزال الملف الأصلي على القرص؛ وتعذر استرداد التعديلات غير المحفوظة. |
+| `recover_unsaved_changes_97f578` | هل تريد استرداد التغييرات غير المحفوظة؟ |
+| `markdown_vision_closed_before_your_changes_to_name_were_75bcef` | أُغلق Markdown Vision قبل حفظ تغييراتك على {name}. |
+| `recover_0c5327` | استرداد |
+| `the_unsaved_changes_could_not_be_recovered_8d62d9` | تعذّر استرداد التغييرات غير المحفوظة. |
+| `the_unsaved_changes_could_not_be_recovered_because_the_0a7490` | تعذّر استرداد التغييرات غير المحفوظة لأن الملف تغيّر بعد إجرائها. |
+| `the_unsaved_changes_could_not_be_recovered_because_the_cdca42` | تعذّر استرداد التغييرات غير المحفوظة لأنه تعذّر فتح الملف. |
 
 ## Locale zh-hans
 
@@ -1271,6 +1283,12 @@ Chinese (Simplified)
 | `back_to_footnote_reference` | 返回脚注引用处 |
 | `large_document_loading` | 正在加载文档… |
 | `renderer_stopped_unexpectedly_7ea192` | 文档视图意外停止后，Markdown Vision 已重新启动。原文件仍保存在磁盘上；无法恢复未保存的编辑。 |
+| `recover_unsaved_changes_97f578` | 恢复未保存的更改吗？ |
+| `markdown_vision_closed_before_your_changes_to_name_were_75bcef` | Markdown Vision 在保存您对 {name} 的更改之前已关闭。 |
+| `recover_0c5327` | 恢复 |
+| `the_unsaved_changes_could_not_be_recovered_8d62d9` | 无法恢复未保存的更改。 |
+| `the_unsaved_changes_could_not_be_recovered_because_the_0a7490` | 无法恢复未保存的更改，因为文件在进行这些更改后已被修改。 |
+| `the_unsaved_changes_could_not_be_recovered_because_the_cdca42` | 无法恢复未保存的更改，因为无法打开该文件。 |
 
 ## Locale zh-hant
 
@@ -1643,6 +1661,12 @@ Chinese (Traditional)
 | `back_to_footnote_reference` | 返回註腳引用處 |
 | `large_document_loading` | 正在載入文件… |
 | `renderer_stopped_unexpectedly_7ea192` | 文件檢視意外停止後，Markdown Vision 已重新啟動。原始檔案仍保存在磁碟上；無法復原未儲存的編輯。 |
+| `recover_unsaved_changes_97f578` | 要復原未儲存的變更嗎？ |
+| `markdown_vision_closed_before_your_changes_to_name_were_75bcef` | Markdown Vision 在儲存您對 {name} 的變更之前已關閉。 |
+| `recover_0c5327` | 復原 |
+| `the_unsaved_changes_could_not_be_recovered_8d62d9` | 無法復原未儲存的變更。 |
+| `the_unsaved_changes_could_not_be_recovered_because_the_0a7490` | 無法復原未儲存的變更，因為檔案在進行這些變更後已被修改。 |
+| `the_unsaved_changes_could_not_be_recovered_because_the_cdca42` | 無法復原未儲存的變更，因為無法開啟該檔案。 |
 
 ## Locale cs
 
@@ -2015,6 +2039,12 @@ Czech
 | `back_to_footnote_reference` | Zpět na odkaz na poznámku |
 | `large_document_loading` | Načítání dokumentu… |
 | `renderer_stopped_unexpectedly_7ea192` | Markdown Vision se restartoval po neočekávaném zastavení zobrazení dokumentu. Původní soubor zůstává na disku; neuložené úpravy se nepodařilo obnovit. |
+| `recover_unsaved_changes_97f578` | Obnovit neuložené změny? |
+| `markdown_vision_closed_before_your_changes_to_name_were_75bcef` | Markdown Vision se zavřel dříve, než se uložily vaše změny v souboru {name}. |
+| `recover_0c5327` | Obnovit |
+| `the_unsaved_changes_could_not_be_recovered_8d62d9` | Neuložené změny se nepodařilo obnovit. |
+| `the_unsaved_changes_could_not_be_recovered_because_the_0a7490` | Neuložené změny se nepodařilo obnovit, protože se soubor po jejich provedení změnil. |
+| `the_unsaved_changes_could_not_be_recovered_because_the_cdca42` | Neuložené změny se nepodařilo obnovit, protože soubor nelze otevřít. |
 
 ## Locale nl
 
@@ -2387,6 +2417,12 @@ Dutch
 | `back_to_footnote_reference` | Terug naar de voetnootverwijzing |
 | `large_document_loading` | Document laden… |
 | `renderer_stopped_unexpectedly_7ea192` | Markdown Vision is opnieuw gestart nadat de documentweergave onverwacht stopte. Het oorspronkelijke bestand staat nog op schijf; niet-opgeslagen bewerkingen konden niet worden hersteld. |
+| `recover_unsaved_changes_97f578` | Niet-opgeslagen wijzigingen herstellen? |
+| `markdown_vision_closed_before_your_changes_to_name_were_75bcef` | Markdown Vision is gesloten voordat uw wijzigingen in {name} waren opgeslagen. |
+| `recover_0c5327` | Herstellen |
+| `the_unsaved_changes_could_not_be_recovered_8d62d9` | De niet-opgeslagen wijzigingen konden niet worden hersteld. |
+| `the_unsaved_changes_could_not_be_recovered_because_the_0a7490` | De niet-opgeslagen wijzigingen konden niet worden hersteld omdat het bestand daarna is gewijzigd. |
+| `the_unsaved_changes_could_not_be_recovered_because_the_cdca42` | De niet-opgeslagen wijzigingen konden niet worden hersteld omdat het bestand niet kon worden geopend. |
 
 ## Locale fr
 
@@ -2759,6 +2795,12 @@ French
 | `back_to_footnote_reference` | Retour à l’appel de note |
 | `large_document_loading` | Chargement du document… |
 | `renderer_stopped_unexpectedly_7ea192` | Markdown Vision a redémarré après l’arrêt inattendu de l’affichage du document. Le fichier d’origine est toujours sur le disque ; les modifications non enregistrées n’ont pas pu être récupérées. |
+| `recover_unsaved_changes_97f578` | Récupérer les modifications non enregistrées ? |
+| `markdown_vision_closed_before_your_changes_to_name_were_75bcef` | Markdown Vision s’est fermé avant l’enregistrement de vos modifications de {name}. |
+| `recover_0c5327` | Récupérer |
+| `the_unsaved_changes_could_not_be_recovered_8d62d9` | Les modifications non enregistrées n’ont pas pu être récupérées. |
+| `the_unsaved_changes_could_not_be_recovered_because_the_0a7490` | Les modifications non enregistrées n’ont pas pu être récupérées, car le fichier a changé depuis. |
+| `the_unsaved_changes_could_not_be_recovered_because_the_cdca42` | Les modifications non enregistrées n’ont pas pu être récupérées, car le fichier n’a pas pu être ouvert. |
 
 ## Locale de
 
@@ -3131,6 +3173,12 @@ German
 | `back_to_footnote_reference` | Zurück zum Fußnotenverweis |
 | `large_document_loading` | Dokument wird geladen… |
 | `renderer_stopped_unexpectedly_7ea192` | Markdown Vision wurde neu gestartet, nachdem die Dokumentansicht unerwartet beendet wurde. Die Originaldatei ist weiterhin auf dem Datenträger; nicht gespeicherte Änderungen konnten nicht wiederhergestellt werden. |
+| `recover_unsaved_changes_97f578` | Nicht gespeicherte Änderungen wiederherstellen? |
+| `markdown_vision_closed_before_your_changes_to_name_were_75bcef` | Markdown Vision wurde beendet, bevor Ihre Änderungen an {name} gespeichert wurden. |
+| `recover_0c5327` | Wiederherstellen |
+| `the_unsaved_changes_could_not_be_recovered_8d62d9` | Die nicht gespeicherten Änderungen konnten nicht wiederhergestellt werden. |
+| `the_unsaved_changes_could_not_be_recovered_because_the_0a7490` | Die nicht gespeicherten Änderungen konnten nicht wiederhergestellt werden, weil sich die Datei danach geändert hat. |
+| `the_unsaved_changes_could_not_be_recovered_because_the_cdca42` | Die nicht gespeicherten Änderungen konnten nicht wiederhergestellt werden, weil die Datei nicht geöffnet werden konnte. |
 
 ## Locale hi
 
@@ -3503,6 +3551,12 @@ Hindi
 | `back_to_footnote_reference` | पाद-टिप्पणी के संदर्भ पर वापस जाएँ |
 | `large_document_loading` | दस्तावेज़ लोड हो रहा है… |
 | `renderer_stopped_unexpectedly_7ea192` | दस्तावेज़ दृश्य अप्रत्याशित रूप से रुकने के बाद Markdown Vision पुनः शुरू हुआ। मूल फ़ाइल डिस्क पर बनी हुई है; सहेजे नहीं गए बदलाव वापस नहीं लाए जा सके। |
+| `recover_unsaved_changes_97f578` | सहेजे न गए परिवर्तन पुनर्प्राप्त करें? |
+| `markdown_vision_closed_before_your_changes_to_name_were_75bcef` | {name} में आपके परिवर्तन सहेजे जाने से पहले Markdown Vision बंद हो गया। |
+| `recover_0c5327` | पुनर्प्राप्त करें |
+| `the_unsaved_changes_could_not_be_recovered_8d62d9` | सहेजे न गए परिवर्तन पुनर्प्राप्त नहीं किए जा सके। |
+| `the_unsaved_changes_could_not_be_recovered_because_the_0a7490` | सहेजे न गए परिवर्तन पुनर्प्राप्त नहीं किए जा सके, क्योंकि उनके बाद फ़ाइल बदल गई। |
+| `the_unsaved_changes_could_not_be_recovered_because_the_cdca42` | सहेजे न गए परिवर्तन पुनर्प्राप्त नहीं किए जा सके, क्योंकि फ़ाइल खोली नहीं जा सकी। |
 
 ## Locale id
 
@@ -3875,6 +3929,12 @@ Indonesian
 | `back_to_footnote_reference` | Kembali ke rujukan catatan kaki |
 | `large_document_loading` | Memuat dokumen… |
 | `renderer_stopped_unexpectedly_7ea192` | Markdown Vision dimulai ulang setelah tampilan dokumen berhenti secara tak terduga. File asli tetap ada di disk; perubahan yang belum disimpan tidak dapat dipulihkan. |
+| `recover_unsaved_changes_97f578` | Pulihkan perubahan yang belum disimpan? |
+| `markdown_vision_closed_before_your_changes_to_name_were_75bcef` | Markdown Vision tertutup sebelum perubahan Anda pada {name} disimpan. |
+| `recover_0c5327` | Pulihkan |
+| `the_unsaved_changes_could_not_be_recovered_8d62d9` | Perubahan yang belum disimpan tidak dapat dipulihkan. |
+| `the_unsaved_changes_could_not_be_recovered_because_the_0a7490` | Perubahan yang belum disimpan tidak dapat dipulihkan karena file telah berubah setelahnya. |
+| `the_unsaved_changes_could_not_be_recovered_because_the_cdca42` | Perubahan yang belum disimpan tidak dapat dipulihkan karena file tidak dapat dibuka. |
 
 ## Locale it
 
@@ -4247,6 +4307,12 @@ Italian
 | `back_to_footnote_reference` | Torna al riferimento della nota |
 | `large_document_loading` | Caricamento del documento… |
 | `renderer_stopped_unexpectedly_7ea192` | Markdown Vision è stato riavviato dopo l'arresto imprevisto della visualizzazione del documento. Il file originale è ancora sul disco; non è stato possibile recuperare le modifiche non salvate. |
+| `recover_unsaved_changes_97f578` | Vuoi recuperare le modifiche non salvate? |
+| `markdown_vision_closed_before_your_changes_to_name_were_75bcef` | Markdown Vision si è chiuso prima che le modifiche a {name} fossero salvate. |
+| `recover_0c5327` | Recupera |
+| `the_unsaved_changes_could_not_be_recovered_8d62d9` | Non è stato possibile recuperare le modifiche non salvate. |
+| `the_unsaved_changes_could_not_be_recovered_because_the_0a7490` | Non è stato possibile recuperare le modifiche non salvate perché il file è cambiato in seguito. |
+| `the_unsaved_changes_could_not_be_recovered_because_the_cdca42` | Non è stato possibile recuperare le modifiche non salvate perché non è stato possibile aprire il file. |
 
 ## Locale ja
 
@@ -4619,6 +4685,12 @@ Japanese
 | `back_to_footnote_reference` | 脚注の参照元に戻る |
 | `large_document_loading` | 文書を読み込み中… |
 | `renderer_stopped_unexpectedly_7ea192` | ドキュメントの表示が予期せず停止したため、Markdown Vision を再起動しました。元のファイルはディスク上に残っていますが、未保存の編集内容は復元できませんでした。 |
+| `recover_unsaved_changes_97f578` | 未保存の変更を復元しますか? |
+| `markdown_vision_closed_before_your_changes_to_name_were_75bcef` | {name} への変更が保存される前に Markdown Vision が終了しました。 |
+| `recover_0c5327` | 復元する |
+| `the_unsaved_changes_could_not_be_recovered_8d62d9` | 未保存の変更を復元できませんでした。 |
+| `the_unsaved_changes_could_not_be_recovered_because_the_0a7490` | 変更後にファイルが更新されたため、未保存の変更を復元できませんでした。 |
+| `the_unsaved_changes_could_not_be_recovered_because_the_cdca42` | ファイルを開けなかったため、未保存の変更を復元できませんでした。 |
 
 ## Locale ko
 
@@ -4991,6 +5063,12 @@ Korean
 | `back_to_footnote_reference` | 각주 참조로 돌아가기 |
 | `large_document_loading` | 문서를 불러오는 중… |
 | `renderer_stopped_unexpectedly_7ea192` | 문서 보기가 예기치 않게 중지되어 Markdown Vision이 다시 시작되었습니다. 원본 파일은 디스크에 남아 있지만 저장하지 않은 편집 내용은 복구할 수 없습니다. |
+| `recover_unsaved_changes_97f578` | 저장하지 않은 변경 사항을 복구하시겠습니까? |
+| `markdown_vision_closed_before_your_changes_to_name_were_75bcef` | {name}의 변경 사항이 저장되기 전에 Markdown Vision이 종료되었습니다. |
+| `recover_0c5327` | 복구 |
+| `the_unsaved_changes_could_not_be_recovered_8d62d9` | 저장하지 않은 변경 사항을 복구할 수 없습니다. |
+| `the_unsaved_changes_could_not_be_recovered_because_the_0a7490` | 변경 후 파일이 바뀌어 저장하지 않은 변경 사항을 복구할 수 없습니다. |
+| `the_unsaved_changes_could_not_be_recovered_because_the_cdca42` | 파일을 열 수 없어 저장하지 않은 변경 사항을 복구할 수 없습니다. |
 
 ## Locale pl
 
@@ -5363,6 +5441,12 @@ Polish
 | `back_to_footnote_reference` | Wróć do odwołania do przypisu |
 | `large_document_loading` | Wczytywanie dokumentu… |
 | `renderer_stopped_unexpectedly_7ea192` | Markdown Vision uruchomiono ponownie po nieoczekiwanym zatrzymaniu widoku dokumentu. Oryginalny plik nadal znajduje się na dysku; nie można było odzyskać niezapisanych zmian. |
+| `recover_unsaved_changes_97f578` | Odzyskać niezapisane zmiany? |
+| `markdown_vision_closed_before_your_changes_to_name_were_75bcef` | Markdown Vision został zamknięty przed zapisaniem zmian w pliku {name}. |
+| `recover_0c5327` | Odzyskaj |
+| `the_unsaved_changes_could_not_be_recovered_8d62d9` | Nie można było odzyskać niezapisanych zmian. |
+| `the_unsaved_changes_could_not_be_recovered_because_the_0a7490` | Nie można było odzyskać niezapisanych zmian, ponieważ plik zmienił się później. |
+| `the_unsaved_changes_could_not_be_recovered_because_the_cdca42` | Nie można było odzyskać niezapisanych zmian, ponieważ nie udało się otworzyć pliku. |
 
 ## Locale pt-br
 
@@ -5735,6 +5819,12 @@ Portuguese (Brazil)
 | `back_to_footnote_reference` | Voltar à referência da nota de rodapé |
 | `large_document_loading` | Carregando documento… |
 | `renderer_stopped_unexpectedly_7ea192` | O Markdown Vision foi reiniciado após a exibição do documento parar inesperadamente. O arquivo original continua no disco; não foi possível recuperar as edições não salvas. |
+| `recover_unsaved_changes_97f578` | Recuperar alterações não salvas? |
+| `markdown_vision_closed_before_your_changes_to_name_were_75bcef` | O Markdown Vision foi fechado antes que suas alterações em {name} fossem salvas. |
+| `recover_0c5327` | Recuperar |
+| `the_unsaved_changes_could_not_be_recovered_8d62d9` | Não foi possível recuperar as alterações não salvas. |
+| `the_unsaved_changes_could_not_be_recovered_because_the_0a7490` | Não foi possível recuperar as alterações não salvas porque o arquivo mudou depois delas. |
+| `the_unsaved_changes_could_not_be_recovered_because_the_cdca42` | Não foi possível recuperar as alterações não salvas porque o arquivo não pôde ser aberto. |
 
 ## Locale ru
 
@@ -6107,6 +6197,12 @@ Russian
 | `back_to_footnote_reference` | Вернуться к ссылке на сноску |
 | `large_document_loading` | Загрузка документа… |
 | `renderer_stopped_unexpectedly_7ea192` | Markdown Vision перезапустился после неожиданной остановки отображения документа. Исходный файл остался на диске; несохранённые изменения восстановить не удалось. |
+| `recover_unsaved_changes_97f578` | Восстановить несохранённые изменения? |
+| `markdown_vision_closed_before_your_changes_to_name_were_75bcef` | Markdown Vision закрылся до сохранения ваших изменений в {name}. |
+| `recover_0c5327` | Восстановить |
+| `the_unsaved_changes_could_not_be_recovered_8d62d9` | Не удалось восстановить несохранённые изменения. |
+| `the_unsaved_changes_could_not_be_recovered_because_the_0a7490` | Не удалось восстановить несохранённые изменения, так как файл после них изменился. |
+| `the_unsaved_changes_could_not_be_recovered_because_the_cdca42` | Не удалось восстановить несохранённые изменения, так как файл не удалось открыть. |
 
 ## Locale es
 
@@ -6479,6 +6575,12 @@ Spanish
 | `back_to_footnote_reference` | Volver a la referencia de la nota al pie |
 | `large_document_loading` | Cargando documento… |
 | `renderer_stopped_unexpectedly_7ea192` | Markdown Vision se reinició después de que la vista del documento se detuviera inesperadamente. El archivo original sigue en el disco; no se pudieron recuperar los cambios sin guardar. |
+| `recover_unsaved_changes_97f578` | ¿Recuperar los cambios sin guardar? |
+| `markdown_vision_closed_before_your_changes_to_name_were_75bcef` | Markdown Vision se cerró antes de guardar los cambios en {name}. |
+| `recover_0c5327` | Recuperar |
+| `the_unsaved_changes_could_not_be_recovered_8d62d9` | No se pudieron recuperar los cambios sin guardar. |
+| `the_unsaved_changes_could_not_be_recovered_because_the_0a7490` | No se pudieron recuperar los cambios sin guardar porque el archivo cambió después. |
+| `the_unsaved_changes_could_not_be_recovered_because_the_cdca42` | No se pudieron recuperar los cambios sin guardar porque no se pudo abrir el archivo. |
 
 ## Locale sv
 
@@ -6851,6 +6953,12 @@ Swedish
 | `back_to_footnote_reference` | Tillbaka till fotnotshänvisningen |
 | `large_document_loading` | Läser in dokumentet… |
 | `renderer_stopped_unexpectedly_7ea192` | Markdown Vision startades om efter att dokumentvyn oväntat slutade fungera. Originalfilen finns kvar på disken; ändringar som inte sparats kunde inte återställas. |
+| `recover_unsaved_changes_97f578` | Återställa ändringar som inte sparats? |
+| `markdown_vision_closed_before_your_changes_to_name_were_75bcef` | Markdown Vision stängdes innan dina ändringar i {name} sparades. |
+| `recover_0c5327` | Återställ |
+| `the_unsaved_changes_could_not_be_recovered_8d62d9` | Ändringarna som inte sparats kunde inte återställas. |
+| `the_unsaved_changes_could_not_be_recovered_because_the_0a7490` | Ändringarna som inte sparats kunde inte återställas eftersom filen har ändrats sedan dess. |
+| `the_unsaved_changes_could_not_be_recovered_because_the_cdca42` | Ändringarna som inte sparats kunde inte återställas eftersom filen inte kunde öppnas. |
 
 ## Locale th
 
@@ -7223,6 +7331,12 @@ Thai
 | `back_to_footnote_reference` | กลับไปยังจุดอ้างอิงเชิงอรรถ |
 | `large_document_loading` | กำลังโหลดเอกสาร… |
 | `renderer_stopped_unexpectedly_7ea192` | Markdown Vision เริ่มต้นใหม่หลังจากมุมมองเอกสารหยุดทำงานโดยไม่คาดคิด ไฟล์ต้นฉบับยังคงอยู่บนดิสก์ แต่ไม่สามารถกู้คืนการแก้ไขที่ยังไม่ได้บันทึกได้ |
+| `recover_unsaved_changes_97f578` | กู้คืนการเปลี่ยนแปลงที่ยังไม่ได้บันทึกหรือไม่ |
+| `markdown_vision_closed_before_your_changes_to_name_were_75bcef` | Markdown Vision ปิดลงก่อนที่จะบันทึกการเปลี่ยนแปลงของคุณใน {name} |
+| `recover_0c5327` | กู้คืน |
+| `the_unsaved_changes_could_not_be_recovered_8d62d9` | ไม่สามารถกู้คืนการเปลี่ยนแปลงที่ยังไม่ได้บันทึกได้ |
+| `the_unsaved_changes_could_not_be_recovered_because_the_0a7490` | ไม่สามารถกู้คืนการเปลี่ยนแปลงที่ยังไม่ได้บันทึกได้ เนื่องจากไฟล์มีการเปลี่ยนแปลงในภายหลัง |
+| `the_unsaved_changes_could_not_be_recovered_because_the_cdca42` | ไม่สามารถกู้คืนการเปลี่ยนแปลงที่ยังไม่ได้บันทึกได้ เนื่องจากไม่สามารถเปิดไฟล์ได้ |
 
 ## Locale tr
 
@@ -7595,6 +7709,12 @@ Turkish
 | `back_to_footnote_reference` | Dipnot başvurusuna dön |
 | `large_document_loading` | Belge yükleniyor… |
 | `renderer_stopped_unexpectedly_7ea192` | Belge görünümü beklenmedik biçimde durduktan sonra Markdown Vision yeniden başlatıldı. Özgün dosya diskte duruyor; kaydedilmemiş düzenlemeler kurtarılamadı. |
+| `recover_unsaved_changes_97f578` | Kaydedilmemiş değişiklikler kurtarılsın mı? |
+| `markdown_vision_closed_before_your_changes_to_name_were_75bcef` | Markdown Vision, {name} üzerindeki değişiklikleriniz kaydedilmeden kapandı. |
+| `recover_0c5327` | Kurtar |
+| `the_unsaved_changes_could_not_be_recovered_8d62d9` | Kaydedilmemiş değişiklikler kurtarılamadı. |
+| `the_unsaved_changes_could_not_be_recovered_because_the_0a7490` | Dosya sonradan değiştiği için kaydedilmemiş değişiklikler kurtarılamadı. |
+| `the_unsaved_changes_could_not_be_recovered_because_the_cdca42` | Dosya açılamadığı için kaydedilmemiş değişiklikler kurtarılamadı. |
 
 ## Locale uk
 
@@ -7967,6 +8087,12 @@ Ukrainian
 | `back_to_footnote_reference` | Повернутися до посилання на виноску |
 | `large_document_loading` | Завантаження документа… |
 | `renderer_stopped_unexpectedly_7ea192` | Markdown Vision перезапущено після неочікуваної зупинки перегляду документа. Оригінальний файл залишився на диску; незбережені зміни не вдалося відновити. |
+| `recover_unsaved_changes_97f578` | Відновити незбережені зміни? |
+| `markdown_vision_closed_before_your_changes_to_name_were_75bcef` | Markdown Vision закрився до збереження ваших змін у {name}. |
+| `recover_0c5327` | Відновити |
+| `the_unsaved_changes_could_not_be_recovered_8d62d9` | Не вдалося відновити незбережені зміни. |
+| `the_unsaved_changes_could_not_be_recovered_because_the_0a7490` | Не вдалося відновити незбережені зміни, бо файл після них змінився. |
+| `the_unsaved_changes_could_not_be_recovered_because_the_cdca42` | Не вдалося відновити незбережені зміни, бо файл не вдалося відкрити. |
 
 ## Locale vi
 
@@ -8339,3 +8465,9 @@ Vietnamese
 | `back_to_footnote_reference` | Quay lại vị trí tham chiếu chú thích |
 | `large_document_loading` | Đang tải tài liệu… |
 | `renderer_stopped_unexpectedly_7ea192` | Markdown Vision đã khởi động lại sau khi chế độ xem tài liệu dừng đột ngột. Tệp gốc vẫn còn trên đĩa; không thể khôi phục các chỉnh sửa chưa lưu. |
+| `recover_unsaved_changes_97f578` | Khôi phục các thay đổi chưa lưu? |
+| `markdown_vision_closed_before_your_changes_to_name_were_75bcef` | Markdown Vision đã đóng trước khi các thay đổi của bạn trong {name} được lưu. |
+| `recover_0c5327` | Khôi phục |
+| `the_unsaved_changes_could_not_be_recovered_8d62d9` | Không thể khôi phục các thay đổi chưa lưu. |
+| `the_unsaved_changes_could_not_be_recovered_because_the_0a7490` | Không thể khôi phục các thay đổi chưa lưu vì tệp đã thay đổi sau đó. |
+| `the_unsaved_changes_could_not_be_recovered_because_the_cdca42` | Không thể khôi phục các thay đổi chưa lưu vì không thể mở tệp. |
