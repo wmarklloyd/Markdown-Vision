@@ -11,6 +11,11 @@
 // Options:       --bytes N  --exe PATH  --fixture-dir DIR  --out FILE.json  --port N
 //                --timeout-minutes N  --no-guard
 //                --smoke   open and Find must succeed; timing budgets are reported, not enforced
+//
+// The DevTools port reaches WebView2 through WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS. An elevated
+// host ignores that variable; there, set the machine policy instead (see core-engine-check.yml):
+// HKLM\SOFTWARE\Policies\Microsoft\Edge\WebView2\AdditionalBrowserArguments
+//   "Markdown-Vision.exe" = "--remote-debugging-port=<port>"
 'use strict';
 const { spawn, spawnSync, execFileSync } = require('node:child_process');
 const fs = require('node:fs');

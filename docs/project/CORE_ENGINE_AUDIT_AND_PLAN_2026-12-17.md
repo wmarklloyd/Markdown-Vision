@@ -157,7 +157,7 @@ Each phase ends with a measured result on the **shipping** Windows host, and a c
 
 | Phase | Status |
 | --- | --- |
-| 0 Stabilize | Done 17 Dec, except one CI item (below). Snapshot pushed; C++ host compiles; native acceptance commands, asset-list guard and CI workflow added; oracle report-only; docs archived. |
+| 0 Stabilize | Done 17 Dec. Snapshot pushed; C++ host compiles; native acceptance commands, asset-list guard and CI workflow added; oracle report-only; docs archived. |
 | 1 Core API + Reader | Not started. Root cause of the 100 MB failure identified (state-node eviction gate). Baseline below. |
 | 2–6 | Not started |
 
@@ -167,7 +167,7 @@ Each phase ends with a measured result on the **shipping** Windows host, and a c
 - **Baseline, 100 MB:** FAIL. The safety stop ended the run at 36% open: 2.37 million DOM nodes, 4.6 GiB private memory. First content had appeared. Find and Save were not reached. 1 GB is not run until 100 MB passes.
 - **Small documents:** a 20 KB file passes every budget. A 2 MB file opens and finds correctly but misses the responsive budgets: 2.6 s to first content and 1.8 GiB peak. Phase 1 has to cover both, not just very large files.
 - **Packaging.** `tools/check-web-asset-lists.cjs` compares the six packaging lists with the scripts the page and worker load. It found `build.bat` missing 3 scripts and `installer.nsi` missing 8. Releases were unaffected only because the host rewrites its embedded assets at startup. Both lists are fixed, and the check now runs in `build.bat`, `predist` and CI.
-- **CI** (`.github/workflows/core-engine-check.yml`). On Ubuntu: asset check and the 15 core component suites, plus the semantic oracle as a non-gating report. On Windows: builds the x64 host and runs `--markdown-vision-test-document-sessions`; both are gates. `build.bat` now finds Visual Studio through vswhere.
-- **Open item.** In CI, the small-document open step is report-only. On the hosted runner the host and WebView2 start, but the DevTools port refuses connections. The step logs the WebView2 command line and Edge policies so the cause can be identified. Locally the same step passes.
+- **CI** (`.github/workflows/core-engine-check.yml`). On Ubuntu: asset check and the 15 core component suites, plus the semantic oracle as a non-gating report. On Windows: builds the x64 host, runs `--markdown-vision-test-document-sessions` and opens a 20 KB document with Find through the QA driver (`--smoke`: timings reported, not enforced). All three are gates. `build.bat` now finds Visual Studio through vswhere.
+- **CI DevTools on the hosted runner:** resolved. The runner is elevated, and an elevated WebView2 host ignores `WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS` and the per-user policy. CI passes the port through the machine `AdditionalBrowserArguments` policy, and the small-document open is now a gate. The note at the top of the driver explains how to do the same locally when the host runs elevated.
 - **Semantic oracle:** still failing in 6 configurations (an oversized nested item with Unicode boundaries). It is tracked by `npm run report:semantic-oracle` and becomes a gate in Phase 3.
 - **Documents.** This folder now holds this plan, `PROJECT_DESCRIPTION.md` (updated to 2.8.92 and the shipping hosts), the capacity review and the unrelated editor plans. The 33 earlier handoffs are in `history/`.
