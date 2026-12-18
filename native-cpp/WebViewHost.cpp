@@ -52,6 +52,10 @@ constexpr UINT_PTR kDocumentOpenTimer = 1;
 constexpr UINT_PTR kDocumentReadTimer = 2;
 constexpr UINT_PTR kDocumentSaveTimer = 3;
 constexpr size_t kMaximumSaveChunkBytes = 256 * 1024;
+// A batched read returns up to 4 MiB of raw bytes through a WebView2 shared
+// buffer, instead of one base64 JSON message per 256 KiB.
+constexpr size_t kDocumentReadChunkBytes = 256 * 1024;
+constexpr size_t kMaximumDocumentReadBatchBytes = 16 * kDocumentReadChunkBytes;
 
 HWND g_window = nullptr;
 ComPtr<ICoreWebView2Controller> g_controller;
@@ -110,6 +114,9 @@ struct PendingDocumentRead {
     std::wstring requestId;
     std::shared_ptr<DocumentReadSession> session;
     std::wstring response;
+    // A batched read keeps raw bytes; the UI thread posts them as a shared buffer.
+    bool batch = false;
+    std::string bytes;
     std::atomic<bool> succeeded{false};
     std::atomic<bool> ready{false};
 };
@@ -504,7 +511,7 @@ std::wstring NewDocumentReadSessionId() {
     return value;
 }
 
-bool ReadFileRange(const DocumentReadSession& session, uint64_t offset, std::string& bytes) {
+bool ReadFileSpan(const DocumentReadSession& session, uint64_t offset, size_t maximum, std::string& bytes) {
     if (session.cancelled.load(std::memory_order_acquire) || offset > session.byteLength
         || offset > 9007199254740991ULL) return false;
     const HANDLE file = CreateFileW(session.path.c_str(), GENERIC_READ,
@@ -515,7 +522,7 @@ bool ReadFileRange(const DocumentReadSession& session, uint64_t offset, std::str
     bool ok = GetFileInformationByHandle(file, &before.identity)
         && GetFileInformationByHandleEx(file, FileBasicInfo, &before.basic, sizeof(before.basic))
         && SameFileSnapshot(session.snapshot, before);
-    const size_t length = static_cast<size_t>(std::min<uint64_t>(session.byteLength - offset, 256 * 1024));
+    const size_t length = static_cast<size_t>(std::min<uint64_t>(session.byteLength - offset, maximum));
     bytes.assign(length, '\0');
     LARGE_INTEGER position{};
     position.QuadPart = static_cast<LONGLONG>(offset);
@@ -536,6 +543,10 @@ bool ReadFileRange(const DocumentReadSession& session, uint64_t offset, std::str
     CloseHandle(file);
     if (!ok) bytes.clear();
     return ok;
+}
+
+bool ReadFileRange(const DocumentReadSession& session, uint64_t offset, std::string& bytes) {
+    return ReadFileSpan(session, offset, kDocumentReadChunkBytes, bytes);
 }
 
 enum class FileWriteResult { saved, changed, error, recovery };
@@ -641,6 +652,8 @@ int RunDocumentReadSessionTests() {
     if (!ReadFileRange(session, 0, bytes) || bytes != "abc") { DeleteFileW(path); return 4; }
     if (!ReadFileRange(session, 3, bytes) || !bytes.empty()) { DeleteFileW(path); return 5; }
     if (ReadFileRange(session, 4, bytes)) { DeleteFileW(path); return 6; }
+    // A batched read stops at the end of the file.
+    if (!ReadFileSpan(session, 1, kMaximumDocumentReadBatchBytes, bytes) || bytes != "bc") { DeleteFileW(path); return 64; }
 
     const HANDLE changedFile = CreateFileW(path, GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
         nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
@@ -2098,7 +2111,10 @@ void FinishDocumentOpen() {
     if (g_webView) g_webView->PostWebMessageAsJson(pending->response.c_str());
 }
 
-void BeginDocumentRead(const std::wstring& requestId, const std::wstring& sessionId, const std::wstring& offsetText) {
+// batchBytes 0 reads one 256 KiB range and answers with base64 JSON. A
+// batch reads up to batchBytes and posts them as a shared buffer.
+void BeginDocumentRead(const std::wstring& requestId, const std::wstring& sessionId, const std::wstring& offsetText,
+    size_t batchBytes = 0) {
     if (g_pendingDocumentRead || offsetText.empty()
         || offsetText.find_first_not_of(L"0123456789") != std::wstring::npos) {
         Resolve(requestId, L"null");
@@ -2116,17 +2132,24 @@ void BeginDocumentRead(const std::wstring& requestId, const std::wstring& sessio
         auto pending = std::make_shared<PendingDocumentRead>();
         pending->requestId = requestId;
         pending->session = found->second;
+        pending->batch = batchBytes > 0;
         if (!SetTimer(g_window, kDocumentReadTimer, 20, nullptr)) {
             Resolve(requestId, L"null");
             return;
         }
         g_pendingDocumentRead = pending;
         const HWND window = g_window;
-        std::thread([pending, offset, window]() {
-            std::string bytes;
-            if (ReadFileRange(*pending->session, offset, bytes)) {
-                pending->response = JsonString(Base64String(bytes));
-                pending->succeeded.store(true, std::memory_order_relaxed);
+        std::thread([pending, offset, window, batchBytes]() {
+            if (pending->batch) {
+                if (ReadFileSpan(*pending->session, offset, batchBytes, pending->bytes) && !pending->bytes.empty()) {
+                    pending->succeeded.store(true, std::memory_order_relaxed);
+                }
+            } else {
+                std::string bytes;
+                if (ReadFileRange(*pending->session, offset, bytes)) {
+                    pending->response = JsonString(Base64String(bytes));
+                    pending->succeeded.store(true, std::memory_order_relaxed);
+                }
             }
             pending->ready.store(true, std::memory_order_release);
             // The timer set above remains as a backstop if this post fails.
@@ -2139,10 +2162,46 @@ void BeginDocumentRead(const std::wstring& requestId, const std::wstring& sessio
     }
 }
 
+// Shared buffers need WebView2 runtime support. Without it the bridge falls
+// back to single base64 reads.
+bool SharedBufferReadsSupported() {
+    ComPtr<ICoreWebView2Environment12> environment;
+    ComPtr<ICoreWebView2_17> view;
+    return g_environment && g_webView && SUCCEEDED(g_environment.As(&environment)) && environment
+        && SUCCEEDED(g_webView.As(&view)) && view;
+}
+
+// The page resolves the request when the buffer arrives; a failure answers
+// through the ordinary message so the request never hangs.
+void PostDocumentReadBatch(const PendingDocumentRead& pending) {
+    ComPtr<ICoreWebView2Environment12> environment;
+    ComPtr<ICoreWebView2_17> view;
+    ComPtr<ICoreWebView2SharedBuffer> buffer;
+    BYTE* target = nullptr;
+    bool posted = g_environment && g_webView && SUCCEEDED(g_environment.As(&environment)) && environment
+        && SUCCEEDED(g_webView.As(&view)) && view
+        && SUCCEEDED(environment->CreateSharedBuffer(pending.bytes.size(), &buffer)) && buffer
+        && SUCCEEDED(buffer->get_Buffer(&target)) && target;
+    if (posted) {
+        std::memcpy(target, pending.bytes.data(), pending.bytes.size());
+        const std::wstring data = L"{\"mvReadBatch\":" + JsonString(pending.requestId) + L"}";
+        posted = SUCCEEDED(view->PostSharedBufferToScript(buffer.Get(), COREWEBVIEW2_SHARED_BUFFER_ACCESS_READ_ONLY,
+            data.c_str()));
+    }
+    // The page keeps its own mapping until it releases the buffer.
+    if (buffer) buffer->Close();
+    if (!posted) Resolve(pending.requestId, L"null");
+}
+
 void FinishDocumentRead() {
     if (!g_pendingDocumentRead || !g_pendingDocumentRead->ready.load(std::memory_order_acquire)) return;
     KillTimer(g_window, kDocumentReadTimer);
     auto pending = std::move(g_pendingDocumentRead);
+    if (pending->batch) {
+        if (pending->succeeded.load(std::memory_order_relaxed)) PostDocumentReadBatch(*pending);
+        else Resolve(pending->requestId, L"null");
+        return;
+    }
     Resolve(pending->requestId,
         pending->succeeded.load(std::memory_order_relaxed) ? pending->response : L"null");
 }
@@ -2307,6 +2366,20 @@ void HandleMessage(ICoreWebView2WebMessageReceivedEventArgs* args) {
         const size_t split = argument == std::wstring::npos ? argument : message.find(L'|', argument + 1);
         if (split == std::wstring::npos || !IsLocalAppMessage(args)) { Resolve(id, L"null"); return; }
         BeginDocumentRead(id, message.substr(argument + 1, split - argument - 1), message.substr(split + 1));
+    } else if (method == L"document.readBatch") {
+        // document.readBatch|session|offset|bytes. false: use readRange instead.
+        const size_t split = argument == std::wstring::npos ? argument : message.find(L'|', argument + 1);
+        const size_t lengthSplit = split == std::wstring::npos ? split : message.find(L'|', split + 1);
+        if (lengthSplit == std::wstring::npos || !IsLocalAppMessage(args)) { Resolve(id, L"null"); return; }
+        if (!SharedBufferReadsSupported()) { Resolve(id, L"false"); return; }
+        const std::wstring lengthText = message.substr(lengthSplit + 1);
+        size_t length = 0;
+        if (!lengthText.empty() && lengthText.size() <= 9 && lengthText.find_first_not_of(L"0123456789") == std::wstring::npos) {
+            length = static_cast<size_t>(std::stoull(lengthText));
+        }
+        if (length < 1 || length > kMaximumDocumentReadBatchBytes) { Resolve(id, L"null"); return; }
+        BeginDocumentRead(id, message.substr(argument + 1, split - argument - 1),
+            message.substr(split + 1, lengthSplit - split - 1), length);
     } else if (method == L"document.closeReadSession") {
         if (argument != std::wstring::npos && IsLocalAppMessage(args)) CloseDocumentReadSession(message.substr(argument + 1));
         Resolve(id, L"true");
@@ -2603,6 +2676,54 @@ void InitializeWebView() {
     pending.set(id, resolve);
     chrome.webview.postMessage(id + '|' + method + payload);
   });
+  // A batched read arrives as a shared buffer named by its request.
+  chrome.webview.addEventListener('sharedbufferreceived', (event) => {
+    const id = event.additionalData?.mvReadBatch;
+    const buffer = event.getBuffer();
+    let bytes = null;
+    try { bytes = new Uint8Array(buffer).slice(); }
+    finally { chrome.webview.releaseBuffer(buffer); }
+    const resolve = pending.get(id);
+    if (resolve) { pending.delete(id); resolve(bytes); }
+  });
+  // The store reads 256 KiB ranges (its hash unit). While reads are
+  // sequential the bridge fetches up to 16 of them at once and serves the
+  // rest from memory; a jump fetches one.
+  const READ_SLICE = 256 * 1024;
+  const READ_BATCH_SLICES = 16;
+  const readAhead = new Map();
+  let batchedReads = true;
+  const readSingleRange = async (sessionId, offset) => {
+    const encoded = await request('document.readRange', '|' + sessionId + '|' + offset);
+    if (typeof encoded !== 'string') return null;
+    if (typeof Uint8Array.fromBase64 === 'function') return Uint8Array.fromBase64(encoded);
+    const binary = atob(encoded);
+    const bytes = new Uint8Array(binary.length);
+    for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
+    return bytes;
+  };
+  const readDocumentRange = async (sessionId, offset) => {
+    let state = readAhead.get(sessionId);
+    if (!state) { state = { start: 0, bytes: null, atEnd: false, next: -1, slices: 1 }; readAhead.set(sessionId, state); }
+    if (state.bytes && offset >= state.start) {
+      const end = state.start + state.bytes.length;
+      if (offset < end && (offset + READ_SLICE <= end || state.atEnd)) {
+        state.next = Math.min(end, offset + READ_SLICE);
+        return state.bytes.subarray(offset - state.start, state.next - state.start);
+      }
+    }
+    if (!batchedReads) return readSingleRange(sessionId, offset);
+    state.slices = offset === state.next ? Math.min(READ_BATCH_SLICES, state.slices * 2) : 1;
+    const wanted = state.slices * READ_SLICE;
+    const bytes = await request('document.readBatch', '|' + sessionId + '|' + offset + '|' + wanted);
+    if (bytes === false) { batchedReads = false; return readSingleRange(sessionId, offset); }
+    if (!(bytes instanceof Uint8Array) || !bytes.length) { readAhead.delete(sessionId); return null; }
+    state.start = offset;
+    state.bytes = bytes;
+    state.atEnd = bytes.length < wanted;
+    state.next = offset + Math.min(READ_SLICE, bytes.length);
+    return bytes.subarray(0, state.next - offset);
+  };
   const updateFileDialogLabels = () => {
     const translate = window.markdownVisionReader?.interfaceText;
     if (!translate) return Promise.resolve();
@@ -2624,16 +2745,11 @@ void InitializeWebView() {
       await updateFileDialogLabels();
       return request('document.open');
     },
-    readDocumentRange: async (sessionId, offset) => {
-      const encoded = await request('document.readRange', '|' + sessionId + '|' + offset);
-      if (typeof encoded !== 'string') return null;
-      if (typeof Uint8Array.fromBase64 === 'function') return Uint8Array.fromBase64(encoded);
-      const binary = atob(encoded);
-      const bytes = new Uint8Array(binary.length);
-      for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
-      return bytes;
+    readDocumentRange,
+    closeDocumentReadSession: (sessionId) => {
+      readAhead.delete(sessionId);
+      return request('document.closeReadSession', '|' + sessionId);
     },
-    closeDocumentReadSession: (sessionId) => request('document.closeReadSession', '|' + sessionId),
     setDocumentEncoding: (documentId, encoding) => {
       const ending = encoding.lineEnding === '\r\n' ? '1' : encoding.lineEnding === '\r' ? '2' : '0';
       return request('document.setEncoding', '|' + documentId + '|' + (encoding.bom ? '1' : '0')

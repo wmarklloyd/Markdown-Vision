@@ -146,6 +146,42 @@ Each phase ends with a measured result on the **shipping** Windows host, and a c
 - The Tauri host already speaks the byte contract. Run `qa:*` against Tauri builds in the existing Linux and macOS workflows.
 - **Exit:** the Phase 1–4 exits pass on Tauri for Ubuntu, Fedora and macOS.
 
+## Core file handling audit (17 December 2026, after Phase 1)
+
+Checked against the standards: one engine for every size, 1 GB works, 100 MB is responsive, and features on the core are close to trivial. Measured on the native Windows host with the 100 MB mixed-GFM fixture unless noted.
+
+### The open pipeline
+
+| Stage | Unit | Measured | Limit it sets |
+| --- | --- | --- | --- |
+| Host read, native | 256 KiB per request. The host reopens the file, checks its identity, reads, closes, base64-encodes and sends a JSON message. | 38.6 MB/s. A round trip without payload is 0.45 ms; page-side base64 decode is 0.07 ms and JSON 0.25 ms per chunk. That leaves about 6 ms per chunk inside the host. | About 28 s of the 31 s open at 1 GB. Find over the source and reopening after Save inherit it. |
+| Host read, Tauri | Same 256 KiB base64 strings, decoded in JavaScript one byte at a time. | Not measured here (no macOS or Linux machine). Same shape, slower decode. | Same as native or worse. |
+| Store index pass, page thread | Decode, normalize line endings, line index, SHA-256 chain per 256 KiB. | 168 MB/s when fed from memory. | About 6 s per GB once reads are fast. |
+| Scan index, worker | Overlaps the store by two pages. | 77 MiB/s on the fixture. | About 13 s per GB once reads are fast. |
+| Reader page | One 256 KiB store page, then a markdown-it parse of 64 KiB. | 0.26 s for a jump to the end at 100 MB and at 1 GB. | None found. |
+| Store memory | Page metadata, 8 MiB decoded-page cache, 1 MiB default read limit. | 1 GB peak 1,175 MiB in total. | Bounded. |
+
+### Findings, most serious first
+
+1. **The fallback open path breaks the standards.** A document the scan index rejects opens through the old full render pass. One footnote added to the 100 MB fixture: open 51 s, peak 2,211 MiB, failing both Responsive budgets; at 1 GB that path does not finish. Triggers:
+   - footnotes;
+   - any single block over 1 MiB, such as a large table or code block;
+   - a `[text](#anchor)` link after the heading it renames;
+   - a heading that uses a reference defined later;
+   - reference definitions that point inside the document;
+   - the reference and heading-id budgets.
+
+   It also means every consumer must handle two shapes of open document (indexed pages and streamed render records), which is the opposite of trivial features.
+2. **Host transport bounds every large operation.** See the table. Fixing it moves the 1 GB open limit to the scan index and the store pass.
+3. **Save reopens the whole file on the native host.** `OpenDocumentStore` uses a saved index only when the session has no content hash, and the native session always has one. Saving a 1 GB document therefore costs a full reread. Phase 2 has to compute the chain while writing.
+4. **One host read at a time.** Index reads, Reader restores and Find share one queue. A background whole-file pass (Find in Phase 4, reindexing) delays visible pages unless restores get priority.
+5. **Store memory is bounded.** No change needed.
+
+### Decisions
+
+7. **Hosts deliver raw bytes in batches.** Native posts up to 4 MiB through a WebView2 shared buffer; Tauri returns binary IPC responses. Each bridge reads ahead while access is sequential and hands the store 256 KiB slices, so the store contract and the hash unit do not change.
+8. **One open path.** Extend the scan index to footnotes and oversized blocks, then delete the render-pass open path (decision 5). Until then, the fallback is a known gap against the 1 GB standard.
+
 ## Working rules to prevent another drift
 
 1. Measure on the shipping host. An Electron-only result does not close a phase.
