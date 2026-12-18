@@ -94,8 +94,13 @@ jobs:
           if (-not $version) { Write-Output '::error::The WebView2 Runtime could not be installed.'; exit 1 }
           Write-Output "WebView2 Runtime $version"
       - name: Open a small document in the built host
+        # Report-only until the runner's WebView2 accepts a DevTools port (see the core engine plan, Status).
+        continue-on-error: true
         shell: pwsh
         run: |
+          $runtime = (Get-ItemProperty 'HKLM:\SOFTWARE\WOW6432Node\Microsoft\EdgeUpdate\Clients\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}' -ErrorAction SilentlyContinue).pv
+          $elevated = ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
+          Write-Output "::warning title=Runner WebView2::runtime $runtime, elevated $elevated, session $((Get-Process -Id $PID).SessionId)"
           # The runner's WebView2 ignores WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS, so pass the
           # DevTools port through the WebView2 AdditionalBrowserArguments policy for this exe.
           $policy = 'HKCU:\SOFTWARE\Policies\Microsoft\Edge\WebView2\AdditionalBrowserArguments'

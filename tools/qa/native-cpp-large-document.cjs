@@ -105,8 +105,10 @@ async function connect(result) {
   const listed = hostProcesses();
   const withSwitch = listed.filter((item) => item.command.includes('--remote-debugging-port')).length;
   const processes = `${listed.length}, ${withSwitch} with --remote-debugging-port`;
+  const browser = listed.find((item) => /msedgewebview2/i.test(item.command) && !/--type=/.test(item.command));
+  const browserCommand = browser ? browser.command.slice(0, 700) : 'no browser process';
   throw new Error(`The host did not expose a DevTools page within 60 s. Last ${last}. `
-    + `Host exit: ${JSON.stringify(result.hostExit ?? 'still running')}. Host processes: ${processes}.`);
+    + `Host exit: ${JSON.stringify(result.hostExit ?? 'still running')}. Host processes: ${processes}. Browser command line: ${browserCommand}`);
 }
 
 async function main() {
