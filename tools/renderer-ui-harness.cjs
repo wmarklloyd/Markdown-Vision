@@ -97,6 +97,31 @@ async function waitFor(window, expression, label, timeoutMs = 3000) {
   throw new Error(`Timed out waiting for ${label}`);
 }
 
+// Waits for work whose duration scales with the runner's CPU speed. It fails when the observed
+// progress value stops changing for stallMs, or when maxMs passes, so a stalled or failed open is
+// still reported while a slower runner that keeps making progress is not.
+async function waitForProgress(window, expression, progressExpression, label, { stallMs, maxMs }) {
+  const start = Date.now();
+  let lastChange = start;
+  let lastProgress = await evaluate(window, progressExpression);
+  while (true) {
+    if (await evaluate(window, expression)) return Date.now() - start;
+    const now = Date.now();
+    const progress = await evaluate(window, progressExpression);
+    if (JSON.stringify(progress) !== JSON.stringify(lastProgress)) {
+      lastProgress = progress;
+      lastChange = now;
+    }
+    if (now - lastChange >= stallMs) {
+      throw new Error(`Timed out waiting for ${label}: no progress for ${stallMs} ms (progress=${JSON.stringify(progress)})`);
+    }
+    if (now - start >= maxMs) {
+      throw new Error(`Timed out waiting for ${label} after ${maxMs} ms (progress=${JSON.stringify(progress)})`);
+    }
+    await wait(100);
+  }
+}
+
 async function checkLargeMultilineTableCell(window) {
   harnessStage = 'GFM large multiline table cell';
   const snapshot = async () => {
@@ -8095,7 +8120,14 @@ async function run() {
     })()`);
     await click('#openButton');
     try {
-      await waitFor(window, 'window.__largeStoreFixture.firstBatch', 'store-backed 256 MiB file open and first rendered page', 60000);
+      // Every 1 MiB read waits for the context worker to parse the previous page, and this fixture is
+      // 9.6 million one-line paragraphs, so the open takes about 50 s on a fast desktop and longer on a
+      // hosted runner. Progress is the read count and the open status, so a stalled open still fails.
+      const largeStoreMs = await waitForProgress(window, 'window.__largeStoreFixture.firstBatch',
+        `[window.__largeStoreFixture.reads.length, document.querySelector('#documentOpenProgress').value,
+          document.querySelector('#documentOpenStatus').dataset.phase]`,
+        'store-backed 256 MiB file open and first rendered page', { stallMs: 20000, maxMs: 180000 });
+      safeLog('log', `Store-backed 256 MiB open rendered its first page in ${largeStoreMs} ms.`);
     } catch (error) {
       const state = await evaluate(window, `({ title: document.title, reads: window.__largeStoreFixture.reads.length,
         closed: window.__largeStoreFixture.closed, label: document.querySelector('#documentOpenLabel').textContent,
