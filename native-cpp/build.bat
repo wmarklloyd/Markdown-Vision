@@ -43,6 +43,13 @@ if /I "%ARCH%"=="x64" (
   if errorlevel 1 exit /b 1
   del "%OUT%\test-startup-translations.obj" "%OUT%\test-startup-translations.exe"
 )
+rem The PDF joiner's test tool, for tools/qa/test-pdf-join.cjs.
+if /I "%~3"=="isolated-test" if /I "%ARCH%"=="x64" (
+  if not exist "%ROOT%\dist\tools" mkdir "%ROOT%\dist\tools"
+  cl /nologo /std:c++17 /O2 /EHsc /W4 /DUNICODE /D_UNICODE /DNOMINMAX "%ROOT%\tools\test-pdf-join.cpp" ^
+    /Fo:"%ROOT%\dist\tools\test-pdf-join.obj" /Fe:"%ROOT%\dist\tools\test-pdf-join.exe"
+  if errorlevel 1 exit /b 1
+)
 
 if exist "%OUT%\MarkdownVisionNative.exe" del "%OUT%\MarkdownVisionNative.exe"
 if exist "%OUT%\Markdown-Vision.exe" del "%OUT%\Markdown-Vision.exe"

@@ -323,6 +323,7 @@ body.is-editing :is(.search-panel, .settings, .about-panel) { top: 74px; max-hei
 .print-scope legend { margin-bottom: 8px; padding: 0; font-size: 13px; color: var(--muted); }
 .print-dialog label.print-choice { display: flex; align-items: baseline; gap: 8px; margin-bottom: 8px; }
 .print-dialog label.print-choice input { flex: none; width: auto; }
+.print-dialog label.print-choice[hidden] { display: none; }
 .print-dialog .print-heading { font-weight: 600; overflow-wrap: anywhere; }
 .print-dialog .print-estimate { color: var(--muted); white-space: nowrap; }
 .print-dialog #printRangeEnd { width: calc(100% - 24px); margin: 0 0 8px 24px; }

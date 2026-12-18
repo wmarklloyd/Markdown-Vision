@@ -93,7 +93,17 @@ async function allocatorDump(port) {
 // The edit step types at the start, middle and end, checks Undo and Redo,
 // saves, and compares the saved file with the original. It works on a copy.
 const until = argument('until', 'print');
-const STEPS = ['open', 'scroll', 'edit', 'recover', 'saveas', 'find', 'print'];
+// Writes each printed PDF there, as <scope>.pdf.
+const savePdfDirectory = argument('save-pdf', null);
+// Extra Page.printToPDF parameters, as JSON.
+const pdfOptions = JSON.parse(argument('pdf-options', '{}'));
+// Keeps the saved PDF of the 'pdf' step beside the fixture.
+const keepPdf = process.argv.includes('--keep-pdf');
+// Pages per PDF batch, in place of the app's (to measure the batch size).
+const pdfBatchPages = Number(argument('pdf-batch-pages', '0')) || 0;
+// 'pdf' (the whole document to a PDF file) runs only when asked for, with
+// --until pdf: at 1 GB it writes about a million pages.
+const STEPS = ['open', 'scroll', 'edit', 'recover', 'saveas', 'find', 'print', 'pdf'];
 // --skip edit,recover,saveas runs the later steps without these.
 const skipped = new Set(argument('skip', '').split(',').filter(Boolean));
 const runs = (step) => STEPS.indexOf(step) <= STEPS.indexOf(until) && !skipped.has(step);
@@ -793,9 +803,12 @@ async function main() {
   // The isolated test build takes the Save As and Open paths from these.
   const saveAsPath = path.join(path.dirname(fixture), `saved-as-${path.basename(fixture)}`);
   if (fs.existsSync(saveAsPath)) fs.rmSync(saveAsPath);
+  const pdfPath = path.join(path.dirname(fixture), `saved-${path.basename(fixture, '.md')}.pdf`);
+  for (const file of [pdfPath, `${pdfPath}.partial`, `${pdfPath}.partial.dests`]) if (fs.existsSync(file)) fs.rmSync(file);
   const host = spawn(exe, ['--markdown-vision-detached', fixture], { stdio: 'ignore',
     env: { ...process.env, WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS: `--remote-debugging-port=${port}`,
-      MARKDOWN_VISION_TEST_SAVE_AS_PATH: saveAsPath, MARKDOWN_VISION_TEST_OPEN_PATH: saveAsPath } });
+      MARKDOWN_VISION_TEST_SAVE_AS_PATH: saveAsPath, MARKDOWN_VISION_TEST_OPEN_PATH: saveAsPath,
+      MARKDOWN_VISION_TEST_PDF_PATH: pdfPath } });
   host.on('exit', (code) => { result.hostExit = { code, afterMs: Date.now() - started }; });
 
   let socket = await connect(result);
@@ -1169,17 +1182,19 @@ async function main() {
           try { sample('print paginate'); } catch (error) { guardError ||= error; }
         }, 1000);
         const pdf = await command('Page.printToPDF', { printBackground: true, transferMode: 'ReturnAsStream',
-          preferCSSPageSize: true }, timeoutMs).finally(() => clearInterval(sampler));
+          preferCSSPageSize: true, ...pdfOptions }, timeoutMs).finally(() => clearInterval(sampler));
         if (guardError) throw guardError;
         if (pdf.error) result.failures.push(`print ${scope}: Chromium could not paginate (${pdf.error})`);
         else {
           let bytesRead = 0;
           let pages = 0;
           let carry = '';
+          const saved = savePdfDirectory ? fs.openSync(path.join(savePdfDirectory, `${scope.replace(/\W+/g, '-')}.pdf`), 'w') : null;
           for (;;) {
             const chunk = await command('IO.read', { handle: pdf.stream, size: 8 << 20 }, 120000);
             if (chunk.error) { result.failures.push(`print ${scope}: reading the PDF failed (${chunk.error})`); break; }
             const data = chunk.base64Encoded ? Buffer.from(chunk.data, 'base64').toString('latin1') : chunk.data;
+            if (saved !== null) fs.writeSync(saved, Buffer.from(data, 'latin1'));
             bytesRead += data.length;
             const text = carry + data;
             pages += (text.match(/\/Type\s*\/Page(?![s\w])/g) || []).length;
@@ -1188,6 +1203,7 @@ async function main() {
             if (chunk.eof) break;
           }
           await command('IO.close', { handle: pdf.stream });
+          if (saved !== null) fs.closeSync(saved);
           check.paginateMs = Date.now() - paginateStarted;
           check.pdfBytes = bytesRead;
           check.pages = pages;
@@ -1259,6 +1275,109 @@ async function main() {
         }
       }
       await evaluate(`(() => { if (document.body.classList.contains('is-editing')) document.querySelector('#editorToggle').click(); return true; })()`);
+    }
+
+    // The whole document to a PDF file, as a person would: Print, then the
+    // PDF choice. The test build saves to MARKDOWN_VISION_TEST_PDF_PATH.
+    if (result.checks.open && runs('pdf')) {
+      const check = {};
+      result.checks.pdf = check;
+      await evaluate(`(() => { document.querySelector('#printButton').click(); return true; })()`);
+      const planned = Date.now();
+      let dialog = null;
+      while (Date.now() - planned < 120000) {
+        await sleep(200);
+        dialog = await evaluate(`(() => { const dialog = document.querySelector('#printDialog');
+          const input = dialog.querySelector('input[value="pdf"]');
+          return { open: dialog.open, shown: !document.querySelector('#printPdfChoice').hidden, disabled: input.disabled,
+            ready: [...dialog.querySelectorAll('input[name="printScope"]')].some((item) => !item.disabled),
+            estimate: Number(document.querySelector('#printPdfEstimate').textContent.replace(/[^0-9]/g, '')) || null,
+            note: document.querySelector('#printDialogNote').textContent }; })()`, 60000);
+        if (dialog?.unresponsive || (dialog.open && dialog.ready)) break;
+      }
+      check.planMs = Date.now() - planned;
+      check.dialog = dialog;
+      if (!dialog?.open || !dialog.ready || !dialog.shown || dialog.disabled) {
+        result.failures.push(`pdf: the PDF choice is unavailable (${JSON.stringify(dialog)})`);
+      } else {
+        check.estimatedPages = dialog.estimate;
+        check.batchPages = pdfBatchPages || null;
+        const button = await evaluate(`(() => { ${pdfBatchPages ? `window.__markdownVisionPdfBatchPages = ${pdfBatchPages};` : ''}
+          document.querySelector('#printDialog input[value="pdf"]').click();
+          const label = document.querySelector('#printDialogPrint').textContent;
+          document.querySelector('#printDialogPrint').click(); return label; })()`);
+        check.button = button;
+        const started = Date.now();
+        let state = null;
+        let lastLog = 0;
+        // Seconds, total private MiB, renderer private MiB, JS heap MiB.
+        check.series = [];
+        for (;;) {
+          await sleep(1000);
+          sample('pdf');
+          state = await evaluate(`(() => ({ status: document.querySelector('#printStatus').hidden ? null
+              : document.querySelector('#printStatusLabel').textContent,
+            busy: Boolean(document.querySelector('#printButton')?.disabled),
+            heap: performance.memory?.usedJSHeapSize ?? 0 }))()`, 120000);
+          if (check.series.length < 4000 && !state?.unresponsive) {
+            const processes = hostProcesses();
+            const renderer = processes.filter((item) => /--type=renderer/.test(item.command))
+              .reduce((largest, item) => Math.max(largest, item.privateBytes), 0);
+            check.series.push([Math.round((Date.now() - started) / 1000), mib(processes.reduce((sum, item) => sum + item.privateBytes, 0)),
+              mib(renderer), mib(state.heap)]);
+          }
+          if (state?.unresponsive) { result.failures.push(`pdf: renderer unresponsive (${state.unresponsive})`); break; }
+          if (/could not/i.test(state.status || '')) { result.failures.push(`pdf: ${state.status}`); break; }
+          if (!state.busy && state.status === null && fs.existsSync(pdfPath)) break;
+          if (Date.now() - lastLog > 60000) {
+            lastLog = Date.now();
+            const partial = fs.existsSync(`${pdfPath}.partial`) ? fs.statSync(`${pdfPath}.partial`).size : 0;
+            log('pdf', `${state.status} after ${Math.round((Date.now() - started) / 1000)} s, ${(partial / 1048576).toFixed(0)} MiB written`);
+          }
+          if (Date.now() - started > timeoutMs) { result.failures.push(`pdf: not written in time (${state.status})`); break; }
+        }
+        check.ms = Date.now() - started;
+        sample('pdf written', true);
+        if (fs.existsSync(pdfPath)) {
+          const { checkPdf } = require('./pdf-structure.cjs');
+          const checkedAt = Date.now();
+          const structure = checkPdf(pdfPath);
+          check.checkMs = Date.now() - checkedAt;
+          check.bytes = structure.bytes;
+          check.pages = structure.pages;
+          check.objects = structure.objects;
+          check.links = { ...structure.links, unresolved: structure.links.unresolved.slice(0, 10),
+            unresolvedCount: structure.links.unresolved.length };
+          check.destinations = Object.keys(structure.destinations).length;
+          if (structure.problems.length) result.failures.push(`pdf: ${structure.problems.length} structure problems: ${structure.problems.slice(0, 5).join('; ')}`);
+          if (structure.links.unresolved.length) result.failures.push(`pdf: ${structure.links.unresolved.length} links do not resolve`);
+          if (check.estimatedPages && (check.pages > check.estimatedPages * 2 || check.pages < check.estimatedPages / 2)) {
+            result.failures.push(`pdf: ${check.pages} pages, estimated ${check.estimatedPages}`);
+          }
+          // Windows' own PDF reader opens it and draws the first and last pages.
+          const windowsAt = Date.now();
+          const windows = require('child_process').spawnSync('powershell.exe', ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File',
+            path.join(__dirname, 'windows-pdf-pages.ps1'), '-Path', pdfPath, '-Render', `1,${check.pages}`],
+          { encoding: 'utf8', timeout: 30 * 60000 });
+          check.windowsMs = Date.now() - windowsAt;
+          try { check.windows = JSON.parse(windows.stdout.trim()); } catch { check.windows = { error: (windows.stderr || windows.stdout || '').slice(0, 300) }; }
+          if (check.windows.pages !== check.pages) result.failures.push(`pdf: Windows reads ${check.windows.pages ?? check.windows.error} pages of ${check.pages}`);
+          else if ((check.windows.rendered || []).length !== 2 || check.windows.rendered.some((page) => page.pngBytes < 1000)) {
+            result.failures.push('pdf: Windows could not draw the first and last pages');
+          }
+          if (!keepPdf) fs.rmSync(pdfPath);
+        } else if (!result.failures.some((failure) => failure.startsWith('pdf'))) result.failures.push('pdf: no file was written');
+        for (const file of [`${pdfPath}.partial`, `${pdfPath}.partial.dests`]) {
+          if (fs.existsSync(file)) { result.failures.push(`pdf: ${path.basename(file)} was left behind`); fs.rmSync(file); }
+        }
+        const after = await evaluate(`(() => ({ printChildren: document.querySelector('#printDocument')?.childElementCount ?? -1,
+          readerPages: document.querySelector('#markdownOutput')?.childNodes.length ?? 0 }))()`, 60000);
+        check.after = after;
+        if (after?.unresponsive) result.failures.push('pdf: renderer unresponsive afterwards');
+        else if (after.printChildren !== 0 || !after.readerPages) result.failures.push(`pdf: not cleaned up afterwards (${JSON.stringify(after)})`);
+        log('pdf', JSON.stringify({ ms: check.ms, pages: check.pages, estimate: check.estimatedPages, bytes: check.bytes,
+          objects: check.objects, links: check.links?.internal, windows: check.windows?.pages }));
+      }
     }
   } catch (error) {
     if (!error.guard) throw error;

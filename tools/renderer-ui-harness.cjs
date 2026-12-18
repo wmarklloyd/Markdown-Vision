@@ -8863,6 +8863,131 @@ async function run() {
     assert.equal(await evaluate(window, 'window.__storePrintFixture.store.disposed'), true,
       'replacing the document disposes its old byte session');
 
+    // Save as PDF, in batches: each batch must carry what Chromium needs for
+    // links that cross batches (addPdfLinkTargets). Modelled as Chromium and
+    // the host's joiner treat it: a link is kept when its target is in the
+    // batch, a destination is written for a target linked in the batch, and
+    // the joiner merges destinations except the batch's placeholders.
+    const pdfSource = (links) => {
+      const parts = [`# PDF intro\n\n${links ? `[To the end](#${links.end}) and a note.[^first]` : 'Intro.'}\n\n`];
+      for (let i = 0; i < 24; i += 1) {
+        parts.push(`## PDF section ${i}\n\n${'PDF filler paragraph for batching. '.repeat(500)}\n\n`
+          + (links && i % 8 === 5 ? `Back to [the intro](#${links.intro}), a note.[^n${i}]\n\n` : ''));
+      }
+      parts.push(`# PDF end\n\n${links ? `[Section three](#${links.three})\n\n[^first]: The first note.\n` : ''}`);
+      if (links) for (let i = 5; i < 24; i += 8) parts.push(`[^n${i}]: Note ${i}.\n`);
+      return parts.join('');
+    };
+    const showPdfSource = async (source) => {
+      await evaluate(window, `(() => {
+        if (document.body.classList.contains('is-editing')) document.querySelector('#editorToggle').click();
+        const source = ${JSON.stringify(source)};
+        const store = { length: source.length, revision: 0, needsDocumentContext: true, disposed: false,
+          lengthAtRevision() { return source.length; }, retainRevision() { return () => true; },
+          async readTextRange(start, end) { return source.slice(start, end); }, async dispose() { this.disposed = true; } };
+        window.markdownVisionReader.showDocument('', 'pdf-links.md', 'pdf-links-' + source.length, '', false, { documentStore: store });
+        return true;
+      })()`);
+      await waitFor(window, `document.title === 'pdf-links.md' && currentDocument?.documentStore?.length === ${source.length}
+        && [...document.querySelectorAll('#markdownOutput h1')].some((heading) => heading.textContent.includes('PDF intro'))
+        && Boolean(readerPrintVirtualizer(printableDocument()))`, 'PDF link document rendered', 30000);
+    };
+    await showPdfSource(pdfSource(null));
+    const pdfIds = await evaluate(window, `(() => {
+      const id = (text) => [...document.querySelectorAll('#markdownOutput h1, #markdownOutput h2')]
+        .find((heading) => heading.textContent.trim().startsWith(text))?.id;
+      // The Reader mounts only the pages near the view; the ids are slugs.
+      return { intro: id('PDF intro'), end: id('PDF end'), three: id('PDF section 3') || 'pdf-section-3' };
+    })()`);
+    assert.ok(pdfIds.intro && pdfIds.end && pdfIds.three, `headings have ids: ${JSON.stringify(pdfIds)}`);
+    await showPdfSource(pdfSource(pdfIds));
+    const startPdf = async (cancelAfterFirstBatch) => {
+      await evaluate(window, `(() => {
+        window.__printDialogManual = true;
+        window.__markdownVisionPdfBatchPages = 1;
+        // The native hosts have no isolated print window (Electron only).
+        if (window.desktop.printInIsolatedWindow) {
+          window.__pdfIsolatedPrint = window.desktop.printInIsolatedWindow;
+          delete window.desktop.printInIsolatedWindow;
+        }
+        const fixture = window.__pdfFixture = { batches: [], finished: null, cancelled: 0, begun: null };
+        window.desktop.savePdfBegin = async (name) => { fixture.begun = name; return true; };
+        window.desktop.savePdfBatch = async (placeholders) => {
+          const target = document.querySelector('#printDocument');
+          const name = (id) => new URL('#' + id, 'https://markdownvision.invalid/').hash.slice(1);
+          const links = [...target.querySelectorAll('a[href^="#"]')].map((anchor) => ({ name: anchor.hash.slice(1),
+            hidden: Boolean(anchor.closest('[style*="display: none"]')) }));
+          fixture.batches.push({ placeholders, links, ids: [...target.querySelectorAll('[id]')].map((element) => name(element.id)),
+            sections: target.querySelectorAll('section').length });
+          if (${cancelAfterFirstBatch}) document.querySelector('#cancelPrint').click();
+          return { pages: 1, totalPages: fixture.batches.length };
+        };
+        window.desktop.savePdfFinish = async (title) => { fixture.finished = title; return { pages: fixture.batches.length }; };
+        window.desktop.savePdfCancel = async () => { fixture.cancelled += 1; return true; };
+        document.querySelector('#printButton').click();
+        return true;
+      })()`);
+      try {
+        await waitFor(window, `document.querySelector('#printDialog').open && !document.querySelector('#printPdfChoice').hidden
+          && !document.querySelector('#printDialog input[value="pdf"]').disabled`, 'the PDF choice is offered', 15000);
+      } catch (error) {
+        console.error('Print dialog:', await evaluate(window, `JSON.stringify({ open: document.querySelector('#printDialog').open,
+          note: document.querySelector('#printDialogNote').textContent, pdfHidden: document.querySelector('#printPdfChoice').hidden,
+          radios: [...document.querySelectorAll('#printDialog input[name="printScope"]')].map((input) => input.value + ':' + input.disabled),
+          status: document.querySelector('#printStatusLabel').textContent, printing: document.querySelector('#printButton').disabled,
+          savePdf: typeof window.desktop.savePdfBegin, prints: window.__desktopFixture.calls.filter(([name]) => name === 'printMarkdown').length,
+          reader: (() => { const v = readerPageVirtualizer; const d = printableDocument();
+            return { exists: Boolean(v), disposed: v?.disposed, enabled: v?.enabled, current: v?.isSourceCurrent?.(),
+              sameStore: currentDocument?.documentStore === d?.documentStore, hasStore: Boolean(d?.documentStore),
+              revision: d?.documentStore?.revision, draftRevision: d?.storeRevision, pages: elements.markdownOutput.childNodes.length,
+              usable: Boolean(readerPrintVirtualizer(d)) }; })() })`));
+        throw error;
+      }
+      await evaluate(window, `(() => {
+        document.querySelector('#printDialog input[value="pdf"]').click();
+        const label = document.querySelector('#printDialogPrint').textContent;
+        document.querySelector('#printDialogPrint').click();
+        return label;
+      })()`);
+    };
+    await startPdf(false);
+    await waitFor(window, 'window.__pdfFixture.finished !== null', 'Save as PDF finishes', 60000);
+    const pdfRun = await evaluate(window, `(() => ({ ...window.__pdfFixture,
+      printChildren: document.querySelector('#printDocument').childElementCount,
+      statusHidden: document.querySelector('#printStatus').hidden }))()`);
+    assert.equal(pdfRun.begun, 'pdf-links.pdf', 'the suggested file name');
+    assert.equal(pdfRun.finished, 'pdf-links.md', 'the PDF title is the document name');
+    assert.equal(pdfRun.cancelled, 0);
+    assert.ok(pdfRun.batches.length >= 3, `the document goes in several batches (${pdfRun.batches.length})`);
+    assert.equal(pdfRun.printChildren, 0, 'the print document is cleared afterwards');
+    const destinations = new Set();
+    for (const batch of pdfRun.batches) {
+      const ids = new Set(batch.ids);
+      const placeholders = new Set(batch.placeholders);
+      for (const link of batch.links) if (ids.has(link.name) && !placeholders.has(link.name)) destinations.add(link.name);
+    }
+    let crossing = 0;
+    for (const [index, batch] of pdfRun.batches.entries()) {
+      const ids = new Set(batch.ids);
+      for (const link of batch.links.filter((item) => !item.hidden)) {
+        assert.ok(ids.has(link.name), `batch ${index}: the link to #${link.name} has a target in its batch`);
+        assert.ok(destinations.has(link.name), `batch ${index}: the link to #${link.name} resolves in the joined PDF`);
+        if (batch.placeholders.includes(link.name)) crossing += 1;
+      }
+    }
+    // The end link, three back links, four footnote references and their notes'
+    // links back.
+    assert.ok(crossing >= 10, `links cross batches (${crossing})`);
+    await startPdf(true);
+    await waitFor(window, 'window.__pdfFixture.cancelled > 0 && document.querySelector("#printStatus").hidden',
+      'cancelling Save as PDF', 30000);
+    assert.equal(await evaluate(window, 'window.__pdfFixture.finished'), null, 'a cancelled PDF is not finished');
+    assert.equal(await evaluate(window, 'document.querySelector("#printDocument").childElementCount'), 0);
+    await evaluate(window, `(() => { window.__printDialogManual = false; delete window.__markdownVisionPdfBatchPages;
+      delete window.desktop.savePdfBegin;
+      if (window.__pdfIsolatedPrint) window.desktop.printInIsolatedWindow = window.__pdfIsolatedPrint;
+      return true; })()`);
+
     await evaluate(window, `(() => {
       const source = '# Editor store print\\n\\n' + ('editor print body\\n\\n').repeat(300)
         + '\\n\\n~~~text\\n' + 'z'.repeat(400_000) + 'MV-EDITOR-PRINT-END\\n~~~\\n';

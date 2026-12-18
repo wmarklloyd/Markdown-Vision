@@ -30,6 +30,7 @@
 #include "EmbeddedWebAssets.h"
 #include "StartupTranslations.h"
 #include "LastOpenDirectory.h"
+#include "PdfJoin.h"
 
 using Microsoft::WRL::Callback;
 using Microsoft::WRL::ComPtr;
@@ -51,6 +52,8 @@ constexpr UINT kRendererExited = WM_APP + 40;
 // Posted by a document read thread when its range is ready, so each 256 KiB
 // read returns at once instead of at the next timer tick.
 constexpr UINT kDocumentReadReady = WM_APP + 5;
+// Posted when a PDF export thread has joined a batch or finished the file.
+constexpr UINT kPdfStepDone = WM_APP + 6;
 constexpr UINT_PTR kDocumentOpenTimer = 1;
 constexpr UINT_PTR kDocumentReadTimer = 2;
 constexpr UINT_PTR kDocumentSaveTimer = 3;
@@ -2230,6 +2233,204 @@ void Resolve(const std::wstring& id, const std::wstring& result) {
     g_webView->PostWebMessageAsJson(message.c_str());
 }
 
+// Whole document to a PDF file. The page renders the document a batch at a
+// time into its print document; for each batch Chromium writes a PDF
+// (Page.printToPDF, read back in 8 MiB pieces), which a worker thread joins
+// into the output file (PdfJoin.h). The file is written beside the chosen
+// path and moved there when complete, then opened in the PDF viewer.
+struct PdfExport {
+    pdfjoin::Joiner joiner;
+    std::wstring target;
+    std::wstring partial;
+    std::wstring requestId;
+    std::string batch;
+    std::unordered_set<std::string> placeholders;
+    std::wstring stream;
+    bool busy = false;
+    bool cancelled = false;
+};
+std::unique_ptr<PdfExport> g_pdf;
+
+struct PdfStepResult {
+    std::wstring id;
+    bool ok = false;
+    bool finished = false;
+    uint32_t pages = 0;
+    std::string error;
+};
+
+constexpr size_t kMaximumPdfBatchBytes = size_t{1} << 30;
+
+std::wstring PickPdfPath(const std::wstring& suggested) {
+#ifdef MARKDOWN_VISION_ISOLATED_TEST
+    if (auto test = TestDialogPath(L"MARKDOWN_VISION_TEST_PDF_PATH"); !test.empty()) return test;
+#endif
+    wchar_t path[32768]{};
+    std::wstring name = suggested;
+    name.erase(std::remove_if(name.begin(), name.end(), [](wchar_t c) {
+        return c < 32 || std::wcschr(L"<>:\"/\\|?*", c) != nullptr; }), name.end());
+    if (name.empty()) name = L"document.pdf";
+    wcsncpy_s(path, name.c_str(), _TRUNCATE);
+    std::wstring directory = g_document ? std::filesystem::path(g_document->path).parent_path().wstring() : L"";
+    if (directory.empty()) directory = LastSelectedDirectory();
+    OPENFILENAMEW dialog{sizeof(dialog)};
+    dialog.hwndOwner = g_window;
+    dialog.lpstrFile = path;
+    dialog.nMaxFile = static_cast<DWORD>(std::size(path));
+    static const wchar_t filter[] = L"PDF (*.pdf)\0*.pdf\0";
+    dialog.lpstrFilter = filter;
+    dialog.lpstrTitle = g_fileDialogLabels.save.c_str();
+    dialog.lpstrInitialDir = directory.empty() ? nullptr : directory.c_str();
+    dialog.lpstrDefExt = L"pdf";
+    dialog.Flags = OFN_OVERWRITEPROMPT | OFN_PATHMUSTEXIST | OFN_NOCHANGEDIR;
+    return GetSaveFileNameW(&dialog) ? std::wstring(path) : L"";
+}
+
+std::string Utf8(const std::wstring& text) {
+    if (text.empty()) return {};
+    const int size = WideCharToMultiByte(CP_UTF8, 0, text.data(), static_cast<int>(text.size()), nullptr, 0, nullptr, nullptr);
+    std::string bytes(size > 0 ? size : 0, '\0');
+    if (size > 0) WideCharToMultiByte(CP_UTF8, 0, text.data(), static_cast<int>(text.size()), bytes.data(), size, nullptr, nullptr);
+    return bytes;
+}
+
+// The raw text of a string field in a DevTools result (handles and base64
+// carry no escapes).
+std::wstring_view JsonStringField(std::wstring_view json, std::wstring_view key) {
+    const std::wstring pattern = L"\"" + std::wstring(key) + L"\":\"";
+    const size_t start = json.find(pattern);
+    if (start == std::wstring_view::npos) return {};
+    const size_t from = start + pattern.size();
+    const size_t end = json.find(L'"', from);
+    return end == std::wstring_view::npos ? std::wstring_view{} : json.substr(from, end - from);
+}
+
+void EndPdfExport() {
+    if (!g_pdf) return;
+    g_pdf->joiner.Abort();
+    DeleteFileW(g_pdf->partial.c_str());
+    g_pdf.reset();
+}
+
+// A batch could not be written: the request answers null and the export ends.
+void FailPdfBatch(const std::wstring& id) {
+    EndPdfExport();
+    Resolve(id, L"null");
+}
+
+// The paper of the user's region: A4, or US Letter (also Legal and A3).
+std::wstring PdfPaperJson() {
+    DWORD paper = 0;
+    GetLocaleInfoEx(LOCALE_NAME_USER_DEFAULT, LOCALE_IPAPERSIZE | LOCALE_RETURN_NUMBER,
+        reinterpret_cast<LPWSTR>(&paper), sizeof(paper) / sizeof(wchar_t));
+    switch (paper) {
+    case 5: return L"\"paperWidth\":8.5,\"paperHeight\":14";
+    case 8: return L"\"paperWidth\":11.69,\"paperHeight\":16.54";
+    case 9: return L"\"paperWidth\":8.27,\"paperHeight\":11.69";
+    default: return L"\"paperWidth\":8.5,\"paperHeight\":11";
+    }
+}
+
+void ReadPdfBatch(const std::wstring& id);
+
+void JoinPdfBatch(const std::wstring& id) {
+    g_webView->CallDevToolsProtocolMethod(L"IO.close", (L"{\"handle\":\"" + g_pdf->stream + L"\"}").c_str(),
+        Callback<ICoreWebView2CallDevToolsProtocolMethodCompletedHandler>([](HRESULT, LPCWSTR) -> HRESULT { return S_OK; }).Get());
+    g_pdf->stream.clear();
+    PdfExport* pdf = g_pdf.get();
+    std::thread([pdf, id, window = g_window] {
+        auto result = std::make_unique<PdfStepResult>();
+        result->id = id;
+        result->ok = pdf->joiner.AddBatch(pdf->batch, pdf->placeholders, result->pages, result->error);
+        if (!PostMessageW(window, kPdfStepDone, 0, reinterpret_cast<LPARAM>(result.get()))) return;
+        result.release();
+    }).detach();
+}
+
+void ReadPdfBatch(const std::wstring& id) {
+    const std::wstring parameters = L"{\"handle\":\"" + g_pdf->stream + L"\",\"size\":8388608}";
+    const HRESULT started = g_webView->CallDevToolsProtocolMethod(L"IO.read", parameters.c_str(),
+        Callback<ICoreWebView2CallDevToolsProtocolMethodCompletedHandler>(
+            [id](HRESULT result, LPCWSTR json) -> HRESULT {
+                if (!g_pdf || g_pdf->requestId != id) return S_OK;
+                if (g_pdf->cancelled || FAILED(result) || !json) { FailPdfBatch(id); return S_OK; }
+                const std::wstring_view text(json);
+                const std::wstring_view data = JsonStringField(text, L"data");
+                if (!data.empty()) {
+                    DWORD size = 0;
+                    if (!CryptStringToBinaryW(data.data(), static_cast<DWORD>(data.size()), CRYPT_STRING_BASE64,
+                            nullptr, &size, nullptr, nullptr)
+                        || g_pdf->batch.size() + size > kMaximumPdfBatchBytes) { FailPdfBatch(id); return S_OK; }
+                    const size_t at = g_pdf->batch.size();
+                    g_pdf->batch.resize(at + size);
+                    if (!CryptStringToBinaryW(data.data(), static_cast<DWORD>(data.size()), CRYPT_STRING_BASE64,
+                            reinterpret_cast<BYTE*>(g_pdf->batch.data() + at), &size, nullptr, nullptr)) {
+                        FailPdfBatch(id);
+                        return S_OK;
+                    }
+                    g_pdf->batch.resize(at + size);
+                }
+                if (text.find(L"\"eof\":true") != std::wstring_view::npos) JoinPdfBatch(id);
+                else ReadPdfBatch(id);
+                return S_OK;
+            }).Get());
+    if (FAILED(started)) FailPdfBatch(id);
+}
+
+void BeginPdfBatch(const std::wstring& id, const std::wstring& placeholders) {
+    g_pdf->busy = true;
+    g_pdf->requestId = id;
+    g_pdf->batch.clear();
+    g_pdf->placeholders.clear();
+    size_t start = 0;
+    while (start <= placeholders.size()) {
+        const size_t end = std::min(placeholders.find(L'\n', start), placeholders.size());
+        if (end > start) g_pdf->placeholders.insert(Utf8(placeholders.substr(start, end - start)));
+        start = end + 1;
+    }
+    const std::wstring parameters = L"{\"printBackground\":true,\"preferCSSPageSize\":true,"
+        L"\"generateTaggedPDF\":false,\"transferMode\":\"ReturnAsStream\"," + PdfPaperJson() + L"}";
+    const HRESULT started = g_webView->CallDevToolsProtocolMethod(L"Page.printToPDF", parameters.c_str(),
+        Callback<ICoreWebView2CallDevToolsProtocolMethodCompletedHandler>(
+            [id](HRESULT result, LPCWSTR json) -> HRESULT {
+                if (!g_pdf || g_pdf->requestId != id) return S_OK;
+                const std::wstring_view stream = SUCCEEDED(result) && json ? JsonStringField(json, L"stream") : std::wstring_view{};
+                if (g_pdf->cancelled || stream.empty()) { FailPdfBatch(id); return S_OK; }
+                g_pdf->stream = std::wstring(stream);
+                ReadPdfBatch(id);
+                return S_OK;
+            }).Get());
+    if (FAILED(started)) FailPdfBatch(id);
+}
+
+void FinishPdfStep(std::unique_ptr<PdfStepResult> result) {
+    if (!g_pdf) { Resolve(result->id, L"null"); return; }
+    g_pdf->busy = false;
+    g_pdf->batch.clear();
+    g_pdf->batch.shrink_to_fit();
+    if (g_pdf->cancelled || !result->ok) {
+        if (!result->ok) OutputDebugStringA(("Markdown Vision PDF: " + result->error + "\n").c_str());
+        FailPdfBatch(result->id);
+        return;
+    }
+    if (!result->finished) {
+        Resolve(result->id, L"{\"pages\":" + std::to_wstring(result->pages) + L",\"totalPages\":"
+            + std::to_wstring(g_pdf->joiner.Pages()) + L"}");
+        return;
+    }
+    const std::wstring target = g_pdf->target;
+    const bool moved = MoveFileExW(g_pdf->partial.c_str(), target.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_COPY_ALLOWED);
+    if (!moved) { FailPdfBatch(result->id); return; }
+    const uint64_t pages = g_pdf->joiner.Pages();
+    g_pdf.reset();
+    bool open = true;
+#ifdef MARKDOWN_VISION_ISOLATED_TEST
+    open = TestDialogPath(L"MARKDOWN_VISION_TEST_PDF_PATH").empty();
+#endif
+    if (open) ShellExecuteW(g_window, L"open", target.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
+    Resolve(result->id, L"{\"pages\":" + std::to_wstring(pages) + L"}");
+}
+
 void ReportDocumentReadFailure(const std::wstring& requestId) {
     MessageBoxW(g_window, g_fileDialogLabels.readError.c_str(), kAppName, MB_OK | MB_ICONERROR |
         (g_fileDialogLabels.rightToLeft ? MB_RTLREADING | MB_RIGHT : 0));
@@ -2739,6 +2940,39 @@ void HandleMessage(ICoreWebView2WebMessageReceivedEventArgs* args) {
             opened = SUCCEEDED(printResult);
         }
         Resolve(id, opened ? L"true" : L"false");
+    } else if (method == L"pdf.begin") {
+        if (!IsLocalAppMessage(args) || g_saving || (g_pdf && g_pdf->busy)) { Resolve(id, L"false"); return; }
+        EndPdfExport();
+        const auto path = PickPdfPath(argument == std::wstring::npos ? L"" : message.substr(argument + 1));
+        if (path.empty()) { Resolve(id, L"false"); return; }
+        auto pdf = std::make_unique<PdfExport>();
+        pdf->target = path;
+        pdf->partial = path + L".partial";
+        std::string error;
+        if (!pdf->joiner.Begin(pdf->partial, error)) { Resolve(id, L"false"); return; }
+        g_pdf = std::move(pdf);
+        Resolve(id, L"true");
+    } else if (method == L"pdf.batch") {
+        if (!IsLocalAppMessage(args) || !g_pdf || g_pdf->busy || g_pdf->cancelled) { Resolve(id, L"null"); return; }
+        BeginPdfBatch(id, argument == std::wstring::npos ? L"" : message.substr(argument + 1));
+    } else if (method == L"pdf.finish") {
+        if (!IsLocalAppMessage(args) || !g_pdf || g_pdf->busy || g_pdf->cancelled) { Resolve(id, L"null"); return; }
+        g_pdf->busy = true;
+        g_pdf->requestId = id;
+        PdfExport* pdf = g_pdf.get();
+        const std::string title = Utf8(argument == std::wstring::npos ? L"" : message.substr(argument + 1));
+        std::thread([pdf, id, title, window = g_window] {
+            auto result = std::make_unique<PdfStepResult>();
+            result->id = id;
+            result->finished = true;
+            result->ok = pdf->joiner.Finish(title, result->error);
+            if (!PostMessageW(window, kPdfStepDone, 0, reinterpret_cast<LPARAM>(result.get()))) return;
+            result.release();
+        }).detach();
+    } else if (method == L"pdf.cancel") {
+        if (g_pdf && g_pdf->busy) g_pdf->cancelled = true;
+        else EndPdfExport();
+        Resolve(id, L"true");
     } else if (method == L"window.close.resolve") {
         if (argument == std::wstring::npos || !IsLocalAppMessage(args)) {
             g_closePending = false;
@@ -3094,6 +3328,11 @@ void InitializeWebView() {
     installUpdate: (version, digest) => request('update.install', '|' + version + '|' + digest),
     updateArchitecture: () => request('update.architecture'),
     printMarkdown: () => request('document.print'),
+    // Whole document to a PDF file, a batch at a time (see PdfExport).
+    savePdfBegin: (name) => request('pdf.begin', '|' + String(name || '')),
+    savePdfBatch: (placeholders = []) => request('pdf.batch', '|' + placeholders.join('\n')),
+    savePdfFinish: (title) => request('pdf.finish', '|' + String(title || '')),
+    savePdfCancel: () => request('pdf.cancel'),
     requestWindowClose: async () => {
       let allowClose = true;
       try {
@@ -3236,6 +3475,9 @@ LRESULT CALLBACK WindowProcedure(HWND window, UINT message, WPARAM wParam, LPARA
     case kDocumentReadReady:
         FinishDocumentRead();
         return 0;
+    case kPdfStepDone:
+        FinishPdfStep(std::unique_ptr<PdfStepResult>(reinterpret_cast<PdfStepResult*>(lParam)));
+        return 0;
     case WM_TIMER:
         if (wParam == kDocumentOpenTimer) {
             FinishDocumentOpen();
@@ -3310,6 +3552,9 @@ LRESULT CALLBACK WindowProcedure(HWND window, UINT message, WPARAM wParam, LPARA
         reinterpret_cast<MINMAXINFO*>(lParam)->ptMinTrackSize = {680, 520};
         return 0;
     case WM_DESTROY:
+        // A PDF export thread may still hold its joiner; leave it to exit.
+        if (g_pdf && g_pdf->busy) (void)g_pdf.release();
+        else EndPdfExport();
         KillTimer(window, kDocumentOpenTimer);
         KillTimer(window, kDocumentReadTimer);
         KillTimer(window, kDocumentSaveTimer);
