@@ -568,9 +568,12 @@
       // Beyond maxBytes, a page's assignments move to IndexedDB and only its
       // range stays resident. load() reads them back for a page render.
       this.spillStorage = null;
+      // Spilled pages are stored under a key fixed when they were added, so
+      // a later revision's list (deriveBefore, appendShifted) can move them.
       this.pendingSpill = new Map();
       this.spillWrite = Promise.resolve();
       this.spillScheduled = false;
+      this.keyPrefix = 'render-page:';
     }
 
     add({ sourceStart: start, sourceEnd: end, headingAssignments = [], footnoteAssignments = [],
@@ -587,17 +590,20 @@
       for (const entry of footnotes) weight += 2 * (entry.label?.length || 0);
       if (this.bytes + weight > this.maxBytes) {
         if (typeof this.spillStorage !== 'function' || this.bytes + 128 > this.maxBytes * 2) return null;
-        const record = { end, headings: null, footnotes: null, spilled: true, verified: false, proof: null, html: null };
+        const spillKey = this.keyPrefix + start;
+        const record = { end, headings: null, footnotes: null, spilled: true, spillKey, weight: 128,
+          verified: false, proof: null, html: null };
         this.entries.set(start, record);
         this.bytes += 128;
-        this.pendingSpill.set(start, { headings, footnotes });
+        this.pendingSpill.set(spillKey, { headings, footnotes });
         this._scheduleSpill();
         return record;
       }
       const keepHtml = reusableProse && typeof html === 'string' && this.bytes + weight + html.length * 2 <= this.maxBytes;
-      const record = { end, headings, footnotes, verified: false, proof: null, html: keepHtml ? html : null };
+      const record = { end, headings, footnotes, weight: weight + (keepHtml ? html.length * 2 : 0),
+        verified: false, proof: null, html: keepHtml ? html : null };
       this.entries.set(start, record);
-      this.bytes += weight + (keepHtml ? html.length * 2 : 0);
+      this.bytes += record.weight;
       return record;
     }
 
@@ -647,16 +653,60 @@
     async _load(start, end) {
       const record = this.get(start, end);
       if (!record?.spilled) return record;
-      const pending = this.pendingSpill.get(start);
-      if (pending) return { ...record, ...pending };
+      const value = await this._readSpilled(record);
+      return this.get(start, end) ? { ...record, headings: value.headings, footnotes: value.footnotes } : null;
+    }
+
+    async _readSpilled(record) {
+      const pending = this.pendingSpill.get(record.spillKey);
+      if (pending) return pending;
       await this.spillWrite;
       const storage = await this.spillStorage();
-      const bytes = await storage.readCompressedPage(`render-page:${start}`);
+      const bytes = await storage.readCompressedPage(record.spillKey);
       const value = JSON.parse(new TextDecoder().decode(bytes));
       if (!Array.isArray(value?.headings) || !Array.isArray(value?.footnotes)) {
         throw new Error('The stored Markdown page metadata is invalid');
       }
-      return this.get(start, end) ? { ...record, headings: value.headings, footnotes: value.footnotes } : null;
+      return value;
+    }
+
+    // The heading assignments a page had at this list's revision, even
+    // after the store has moved on (for a region scan, see app.js).
+    async headingsAt(start, end) {
+      const record = this.entries.get(start);
+      if (!record || record.end !== end) return null;
+      return record.spilled ? (await this._readSpilled(record)).headings : record.headings;
+    }
+
+    // A list for a later revision. It starts with this list's pages that
+    // end at or before regionStart; the caller adds the region's new pages,
+    // then appendShifted adds the pages from oldStart on, moved by delta.
+    // Both lists share the spill storage, whose pages keep their keys.
+    deriveBefore(regionStart) {
+      const next = new MarkdownRenderPages(null, null);
+      next.maxBytes = this.maxBytes;
+      next.spillStorage = this.spillStorage;
+      next.pendingSpill = this.pendingSpill;
+      next.spillWrite = this.spillWrite;
+      next.generation = (this.generation || 0) + 1;
+      next.keyPrefix = `render-page:${next.generation}:`;
+      for (const [start, record] of this.entries) {
+        if (record.end > regionStart) break;
+        next.entries.set(start, { ...record, verified: false, proof: null });
+        next.bytes += record.weight || 128;
+      }
+      return next;
+    }
+
+    appendShifted(previous, oldStart, delta) {
+      for (const [start, record] of previous.entries) {
+        if (start < oldStart) continue;
+        // Kept HTML carries source offsets; a moved page renders again.
+        const weight = (record.weight || 128) - (record.html ? record.html.length * 2 : 0);
+        this.entries.set(start + delta, { ...record, end: record.end + delta, html: null, weight,
+          verified: false, proof: null });
+        this.bytes += weight;
+      }
     }
 
     _scheduleSpill() {
@@ -668,10 +718,9 @@
         if (!batch.length) return;
         const encoder = new TextEncoder();
         const storage = await this.spillStorage();
-        await storage.writeCompressedPages(batch.map(([start, value]) => [`render-page:${start}`,
-          encoder.encode(JSON.stringify(value))]));
-        for (const [start, value] of batch) {
-          if (this.pendingSpill.get(start) === value) this.pendingSpill.delete(start);
+        await storage.writeCompressedPages(batch.map(([key, value]) => [key, encoder.encode(JSON.stringify(value))]));
+        for (const [key, value] of batch) {
+          if (this.pendingSpill.get(key) === value) this.pendingSpill.delete(key);
         }
       }).catch((error) => {
         // Pages whose assignments could not be stored stay unavailable to

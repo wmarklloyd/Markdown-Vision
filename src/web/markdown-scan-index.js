@@ -246,8 +246,13 @@
   }
 
   class MarkdownScanIndex {
+    // A region scan (after an edit) starts at a page boundary, startOffset,
+    // with the document's references, and may stop at the first offset where
+    // cutAt(offset) is true and a page can be cut there: from that line on,
+    // the document parses as it did before the edit (converged).
     constructor({ parser, headingText, pageChars, maxPageChars, maxReferenceBytes = 64 * 1024 * 1024,
-      maxHeadingIdBytes = 256 * 1024 * 1024, maxFootnoteBytes = 64 * 1024 * 1024, onPage }) {
+      maxHeadingIdBytes = 256 * 1024 * 1024, maxFootnoteBytes = 64 * 1024 * 1024, onPage,
+      startOffset = 0, references = null, cutAt = null }) {
       mapFootnoteDefinitions(parser);
       this.parser = parser;
       this.maxFootnoteBytes = maxFootnoteBytes;
@@ -267,7 +272,9 @@
       this.onPage = onPage;
       this.eligible = true;
       this.reason = '';
-      this.references = Object.create(null);
+      this.references = Object.assign(Object.create(null), references || {});
+      this.cutAt = cutAt;
+      this.converged = null;
       this.referenceCount = 0;
       this.referenceBytes = 0;
       this.aliases = new Map();
@@ -277,9 +284,9 @@
       this.missedHeadingKeys = new Set();
       this.fastText = new Map();
       this.carry = '';
-      this.offset = 0;
+      this.offset = startOffset;
       this.pages = 0;
-      this.pageStart = 0;
+      this.pageStart = startOffset;
       this.lineNumber = 0;
       this.page = this._newPage();
       this.group = this._newGroup();
@@ -289,7 +296,7 @@
 
     _newPage() {
       return { firstLine: this.lineNumber, headings: [], anchors: [], ranges: [], footnotes: [], overflow: false,
-        accessibility: null, label: '' };
+        accessibility: null, label: '', referenceDefinitions: 0 };
     }
 
     _newGroup() {
@@ -308,7 +315,7 @@
     }
 
     push(text) {
-      if (!this.eligible) return;
+      if (!this.eligible || this.converged !== null) return;
       let source = this.carry + text;
       let position = 0;
       for (;;) {
@@ -316,6 +323,7 @@
         if (newline < 0) break;
         this._line(source.slice(position, newline), true);
         if (!this.eligible) return;
+        if (this.converged !== null) { this.carry = ''; return; }
         position = newline + 1;
       }
       this.carry = source.slice(position);
@@ -325,11 +333,15 @@
 
     finish() {
       if (!this.eligible) return null;
-      if (this.carry || this.offset === 0) this._line(this.carry, false);
-      this.carry = '';
-      if (!this.eligible) return null;
-      this._closeGroup();
-      if (this.eligible) this._emitPage(this.offset);
+      if (this.converged === null) {
+        if (this.carry || this.offset === 0) this._line(this.carry, false);
+        this.carry = '';
+        if (!this.eligible) return null;
+        if (this.converged === null) {
+          this._closeGroup();
+          if (this.eligible) this._emitPage(this.offset);
+        }
+      }
       if (!this.eligible) return null;
       for (const key of this.missedHeadingKeys) {
         if (this.references[key] !== undefined) {
@@ -345,7 +357,8 @@
       }
       const footnotes = this._numberFootnotes();
       if (!this.eligible) return null;
-      return { pages: this.pages, references: this.references, length: this.offset, footnotes };
+      return { pages: this.pages, references: this.references, length: this.offset, footnotes,
+        converged: this.converged, aliases: this.aliases.size + (this.noteAliases?.length || 0) };
     }
 
     // Numbers every ordinal whose label is defined; inline notes always
@@ -400,6 +413,16 @@
       // span tracker can be wrong, so cut only where a page cut is due and
       // markdown-it confirms that a new top-level block starts here.
       if (this.prevBlank && first === 0 && !blank && listMarkerEnd(body, 0) < 0 && this.group.lines.length) {
+        // A region scan converges at an old page start where a page can be
+        // cut: the rest of the document is unchanged and parses as before.
+        if (this.cutAt && !this.group.uncertain && !this.span && this.cutAt(lineStart)) {
+          this._closeGroup();
+          if (!this.eligible) return;
+          this._emitPage(lineStart);
+          if (!this.eligible) return;
+          this.converged = lineStart;
+          return;
+        }
         const pageDue = lineStart - this.pageStart >= this.pageChars;
         let cut = !this.group.uncertain && !this.span;
         if (this.group.uncertain && pageDue && lineStart >= this.group.verifyAfter) {
@@ -576,7 +599,14 @@
       const parser = this.parser;
       const source = group.lines.join('\n') + '\n';
       const scan = this;
+      const page = this.page;
       const references = new Proxy(this.references, {
+        // markdown-it's reference rule looks a label up before it defines
+        // it, so a lookup here counts a definition, new or repeated.
+        get(target, label) {
+          if (typeof label === 'string') page.referenceDefinitions += 1;
+          return target[label];
+        },
         set(target, label, value) {
           if (target[label] === undefined) {
             scan.referenceCount += 1;
@@ -832,7 +862,9 @@
         return;
       }
       const page = this.page;
-      page.headings.push({ line: line - page.firstLine, id, section: sectionAnchor });
+      // base and shortId let renumberHeadings() assign the IDs again after
+      // an edit without the source.
+      page.headings.push({ line: line - page.firstLine, id, section: sectionAnchor, base, shortId });
       page.anchors.push(id);
       if (sectionAnchor) page.anchors.push(sectionAnchor);
       page.accessibility ||= { headingTag: 'h' + level, headingId: id, label };
@@ -850,11 +882,163 @@
         contextOverflow: page.overflow,
         anchors: page.anchors,
         accessibility: page.accessibility || { headingTag: '', headingId: '', label: page.label },
+        referenceDefinitions: page.referenceDefinitions,
       });
       this.pages += 1;
       this.pageStart = end;
       this.page = this._newPage();
     }
+  }
+
+  // After an edit that replaced old source [start, end) with insertedLength
+  // characters, plans the region scan over a document's page records
+  // ({ sourceStart, sourceEnd } in old offsets). The scan starts one page
+  // before the edit, since an edit at a page's first line can change how
+  // the previous page ends (a list item continued by indented text, say).
+  // It may stop at any old page start after the edit, in new offsets.
+  function planRegionScan(pages, start, end, insertedLength) {
+    if (!pages.length || !(start >= 0) || end < start || !(insertedLength >= 0)) return null;
+    const delta = insertedLength - (end - start);
+    let low = 0;
+    let high = pages.length - 1;
+    while (low < high) {
+      const middle = (low + high + 1) >> 1;
+      if (pages[middle].sourceStart <= start) low = middle;
+      else high = middle - 1;
+    }
+    const first = Math.max(0, low - 1);
+    const starts = new Map();
+    for (let index = low + 1; index < pages.length; index += 1) {
+      if (pages[index].sourceStart > end) starts.set(pages[index].sourceStart, index);
+    }
+    return {
+      first, delta, regionStart: pages[first].sourceStart,
+      cutAt: (offset) => starts.has(offset - delta),
+      oldIndexAt: (offset) => starts.get(offset - delta) ?? -1,
+    };
+  }
+
+  // The page records after a region scan: the pages before the region, the
+  // region's new pages, and the old pages from where the scan converged,
+  // shifted by the edit's length change. Heading IDs still need
+  // renumberHeadings(). Returns null when the region does not join up.
+  function mergeRegionScan(pages, plan, regionPages, convergedAt) {
+    const rest = convergedAt === null ? pages.length : plan.oldIndexAt(convergedAt);
+    if (rest < 0) return null;
+    const merged = pages.slice(0, plan.first);
+    let cursor = plan.regionStart;
+    for (const page of regionPages) {
+      if (page.sourceStart !== cursor) return null;
+      merged.push(page);
+      cursor = page.sourceEnd;
+    }
+    if (convergedAt !== null && cursor !== convergedAt) return null;
+    const delta = plan.delta;
+    for (let index = rest; index < pages.length; index += 1) {
+      const page = pages[index];
+      merged.push({ ...page, sourceStart: page.sourceStart + delta, sourceEnd: page.sourceEnd + delta,
+        contextRanges: (page.contextRanges || []).map((range) => ({ ...range, start: range.start + delta, end: range.end + delta })),
+        headingAssignments: (page.headingAssignments || []).map((entry) => ({ ...entry })) });
+    }
+    return merged;
+  }
+
+  // Assigns heading IDs again across page records, in order, as the scan
+  // does, from each heading's base and shortId. Updates each changed page's
+  // assignments, anchors and accessibility ID, and returns the indices of
+  // the pages that changed, or null when a record lacks the fold data.
+  // Valid for documents without link aliases, whose bases do not depend on
+  // later text.
+  function renumberHeadings(pages) {
+    const used = new HeadingIdSet();
+    const nextSuffix = new Map();
+    const changed = [];
+    for (let index = 0; index < pages.length; index += 1) {
+      const page = pages[index];
+      const headings = page.headingAssignments || [];
+      let previous = null;
+      for (const heading of headings) {
+        const base = heading.base;
+        if (typeof base !== 'string' || !base) return null;
+        let id = base;
+        if (used.has(id)) {
+          let suffix = nextSuffix.get(base) ?? 1;
+          do { id = base + '-' + suffix++; } while (used.has(id));
+          nextSuffix.set(base, suffix);
+        }
+        used.add(id);
+        const section = heading.shortId && !used.has(heading.shortId) ? heading.shortId : null;
+        if (section) used.add(section);
+        if (id !== heading.id || section !== heading.section) {
+          (previous ||= []).push(heading.id, heading.section);
+          heading.id = id;
+          heading.section = section;
+        }
+      }
+      if (!previous) continue;
+      const anchors = Array.isArray(page.anchors) ? page.anchors.slice() : [];
+      for (const value of previous) {
+        if (!value) continue;
+        const position = anchors.indexOf(value);
+        if (position >= 0) anchors.splice(position, 1);
+      }
+      for (const heading of headings) {
+        anchors.push(heading.id);
+        if (heading.section) anchors.push(heading.section);
+      }
+      page.anchors = anchors;
+      if (page.accessibility?.headingTag && headings.length) {
+        page.accessibility = { ...page.accessibility, headingId: headings[0].id };
+      }
+      changed.push(index);
+    }
+    return changed;
+  }
+
+  // Gives a region scan's pages the heading IDs of the pages they replace.
+  // The scan assigned IDs as if the region began the document; the whole
+  // document's IDs depend only on the order of heading bases and short IDs,
+  // so when the region has the same sequence of them as before, every ID,
+  // there and after, is unchanged. oldHeadings lists the replaced pages'
+  // assignments in order. Returns false, changing nothing, when the
+  // sequences differ (the caller then numbers or scans everything).
+  function adoptHeadingIds(oldHeadings, regionPages) {
+    let position = 0;
+    for (const page of regionPages) {
+      for (const heading of page.headingAssignments || []) {
+        const old = oldHeadings[position++];
+        if (!old || typeof heading.base !== 'string' || old.base !== heading.base
+            || (old.shortId || null) !== (heading.shortId || null)) return false;
+      }
+    }
+    if (position !== oldHeadings.length) return false;
+    position = 0;
+    for (const page of regionPages) {
+      const headings = page.headingAssignments || [];
+      if (!headings.length) continue;
+      const previous = [];
+      for (const heading of headings) {
+        const old = oldHeadings[position++];
+        if (old.id === heading.id && (old.section || null) === (heading.section || null)) continue;
+        previous.push(heading.id, heading.section);
+        heading.id = old.id;
+        heading.section = old.section || null;
+      }
+      if (!previous.length) continue;
+      const anchors = Array.isArray(page.anchors) ? page.anchors.slice() : [];
+      for (const value of previous) {
+        if (!value) continue;
+        const at = anchors.indexOf(value);
+        if (at >= 0) anchors.splice(at, 1);
+      }
+      for (const heading of headings) {
+        anchors.push(heading.id);
+        if (heading.section) anchors.push(heading.section);
+      }
+      page.anchors = anchors;
+      if (page.accessibility?.headingTag) page.accessibility = { ...page.accessibility, headingId: headings[0].id };
+    }
+    return true;
   }
 
   // Page entries carry ordinals until finish() numbers them.
@@ -923,6 +1107,7 @@
     return { html: parser.renderer.render(body, parser.options, env), endsParagraph: body.at(-1)?.type === 'paragraph_close' };
   }
 
-  root.MarkdownVisionScanIndex = { MarkdownScanIndex, HeadingIdSet, atxHeading, listMarkerEnd,
+  root.MarkdownVisionScanIndex = { MarkdownScanIndex, HeadingIdSet, atxHeading, listMarkerEnd, renumberHeadings, adoptHeadingIds,
+    planRegionScan, mergeRegionScan,
     resolveFootnoteAssignments, renderFootnoteBody };
 })(typeof self === 'undefined' ? globalThis : self);

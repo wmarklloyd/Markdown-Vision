@@ -1779,14 +1779,20 @@
 
   function largeReaderSectionAtViewport(output, viewportTop) {
     const sections = syncLargeReaderSectionIndex(output);
+    // A windowed Reader keeps only a run of pages laid out; the others have
+    // no box (a top of 0), so search within that run.
     let low = 0;
     let high = sections.length;
+    while (low < high && sections[low].node.dataset.readerOutsideWindow === 'true') low += 1;
+    while (high > low && sections[high - 1].node.dataset.readerOutsideWindow === 'true') high -= 1;
+    const first = low;
+    if (low === high) return sections[0] || null;
     while (low < high) {
       const middle = (low + high) >>> 1;
       if (sections[middle].node.getBoundingClientRect().top <= viewportTop) low = middle + 1;
       else high = middle;
     }
-    return sections[Math.max(0, low - 1)] || sections[0] || null;
+    return sections[Math.max(first, low - 1)] || sections[0] || null;
   }
 
   function streamedCodeOffsetAtViewport(section, viewportTop) {

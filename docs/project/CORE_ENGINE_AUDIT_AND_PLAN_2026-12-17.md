@@ -225,7 +225,7 @@ Still open from this audit:
 | 0 Stabilize | Done 17 Dec. Snapshot pushed; C++ host compiles; native acceptance commands, asset-list guard and CI workflow added; oracle report-only; docs archived. |
 | 1 Core API + Reader | Done 17 Dec. Both exit commands pass on the native host. Results below. |
 | Core file handling audit | Done 17 Dec. Native batched reads and footnote indexing landed; Phase 1 exits and the footnote fixture pass. See "Results of the improvements". |
-| 2 Edit, Undo, Save | In progress. Edit step in the native driver; edits, Undo/Redo and Save are byte-correct at 20 KB, 100 MB and 1 GB. 100 MB edit exit passes. 1 GB is over its memory budget after an edit (see "Phase 2 progress"). Journal and Save As not done. |
+| 2 Edit, Undo, Save | In progress. Edit step in the native driver; edits at the start, middle and end, Undo/Redo and Save are byte-correct at 20 KB, 2 MB, 100 MB and 1 GB. The 100 MB edit exit passes. After an edit the Reader rescans only the changed pages. 1 GB is over its memory budget during Save and after a heading edit (see "Phase 2 progress"). Journal and Save As not done. |
 | 3–7 | Not started |
 
 ### Phase 2 progress (17 December 2026)
@@ -239,8 +239,14 @@ Still open from this audit:
   - The editor's context rebuild waits while the Reader scans, so two full passes never run at once.
   - Batched reads copy each 256 KiB slice out of the shared buffer and release the buffer, so cached slices no longer pin 4 MiB batches.
   - Returning from the editor fills the selected Reader pages before restoring the selection, because the Reader mounts pages near the viewport.
+- **Incremental page index (later the same day).**
+  - The Reader keeps its scan's page list with the edits made since, composed into one changed span per revision (Undo and Redo included). On the next refresh it rescans from the page before the span until the scan reaches an old page start at a neutral cut. It keeps the pages before, shifts the pages after, and moves their page metadata (including pages spilled to IndexedDB) instead of copying it. At 1 GB a typing edit rescans 2–3 pages instead of 15,069.
+  - The region takes the heading IDs of the pages it replaces when its sequence of heading bases and short IDs is unchanged (`adoptHeadingIds`): duplicate-heading suffixes depend only on that sequence. A region that changes a heading, holds a reference or footnote definition, or a document with link aliases or footnotes, scans everything as before. `test-markdown-scan-index.cjs` checks 3,337 random edits on two seeds against whole-document renders.
+  - Reader pages read from the source wait as placeholders while the source is newer than the Reader, instead of failing with "Could not recover the source". A search running then stops and runs again when the Reader is refreshed.
+  - The editor opened at the wrong place in a windowed Reader: pages outside the window report a top of 0, which broke its binary search for the page in view. It now searches only the laid-out pages.
+  - The driver had been typing all three markers in one place: its middle caret expression never ran (an escaped newline), a closed toggle was sometimes ignored, and a restored Reader selection decided where the editor opened. It now checks that the markers land at the start (≤ 2%), middle (20–80%) and end (≥ 98%) of the saved file.
 - **Still open.**
-  - At 1 GB, an edit re-indexes the whole document (about 15 s), and the garbage from that pass and from Save lifts the peak over 2 GiB. Collected garbage brings the renderer back to about 700 MiB. The fix is Phase 3's: update the page index from the edit point to the next matching block, rather than rescanning everything.
+  - At 1 GB the peak is still over 2 GiB in two places: Save (2.3 GiB), which passes the whole text through JavaScript, and the full rescan after a heading edit (2.6 GiB). Both are mostly garbage: a forced GC brings the renderer to about 1.1 GiB. Save should send the host a recipe (copy unchanged ranges from the original file, write only edited text).
   - The editor's context index (`MarkdownContextIndex`) is still built by a separate full pass after the first edit. Phase 3 builds it from the scan.
   - Edit journal with crash recovery, and an automated Save As.
 

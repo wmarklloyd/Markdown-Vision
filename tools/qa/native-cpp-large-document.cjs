@@ -233,18 +233,75 @@ async function runEditStep({ evaluate, command, sample, stopIfHidden, result, fi
   // at the start, middle or end of the editor's window.
   const editAt = async (where, marker) => {
     await evaluate(`(() => { if (document.body.classList.contains('is-editing')) document.querySelector('#editorToggle').click();
-      const shell = document.querySelector('#readerShell') || document.scrollingElement;
-      shell.scrollTop = ${where === 'start' ? '0' : where === 'end' ? 'shell.scrollHeight' : 'shell.scrollHeight / 2'};
       return true; })()`);
-    await sleep(1000);
+    // Leaving the editor refreshes the Reader, which restores its own
+    // position; scroll only once that is done, and again if it moved.
+    // The toggle is briefly disabled while an edit is being stored; click
+    // again until the editor closes.
+    const settledExpression = `(() => { let editing = document.body.classList.contains('is-editing');
+      const toggle = document.querySelector('#editorToggle');
+      if (editing && !toggle.disabled) { toggle.click(); editing = document.body.classList.contains('is-editing'); }
+      const rendering = window.markdownVisionReader.isLargeDocumentRendering();
+      const opening = window.markdownVisionReader.isOpeningDocument();
+      return { ready: !editing && !rendering && !opening, editing, rendering, opening }; })()`;
+    const readerSettled = async () => (await evaluate(settledExpression))?.ready === true;
+    if (!await waitFor(`the Reader after leaving the editor`, settledExpression, 120000)) return false;
+    // The windowed Reader maps a deep scroll to a page and remounts there, so
+    // scroll until the page in view is at the start, middle or end.
+    const wanted = where === 'start' ? 0 : where === 'end' ? 1 : 0.5;
+    let fraction = null;
+    for (let attempt = 0; attempt < 12; attempt += 1) {
+      // A Reader selection (the caret put back after the last edit) would
+      // place the editor there; the step edits where the Reader is.
+      const view = await evaluate(`(() => { const shell = document.querySelector('#readerShell') || document.scrollingElement;
+        const length = window.markdownVisionReader.getDocument()?.documentStore?.length || 1;
+        const box = shell.getBoundingClientRect();
+        const middle = (box.top + box.bottom) / 2;
+        const page = [...document.querySelectorAll('#markdownOutput [data-source-start]')].find((node) => {
+          const rect = node.getBoundingClientRect(); return rect.top <= middle && rect.bottom >= middle; });
+        return page ? { start: Number(page.dataset.sourceStart), end: Number(page.dataset.sourceEnd), length } : null; })()`);
+      fraction = view ? view.start / view.length : null;
+      // The page in view holds the start, the middle or the end.
+      const close = Boolean(view) && (where === 'start' ? view.start === 0 : where === 'end' ? view.end >= view.length
+        : view.start <= view.length / 2 && view.length / 2 < view.end);
+      if (close && attempt > 0 && await readerSettled()) break;
+      // The middle has no scroll position of its own in a windowed Reader:
+      // go there as a jump (an outline link, say) does.
+      await evaluate(`(async () => { const shell = document.querySelector('#readerShell') || document.scrollingElement;
+        window.getSelection().removeAllRanges();
+        if (${where === 'middle'}) {
+          const length = window.markdownVisionReader.getDocument()?.documentStore?.length || 0;
+          if (length) await window.markdownVisionReader.mountReaderSourceRange(length >> 1, (length >> 1) + 1);
+          const page = [...document.querySelectorAll('#markdownOutput [data-source-start]')].find((node) =>
+            Number(node.dataset.sourceStart) <= (length >> 1) && (length >> 1) < Number(node.dataset.sourceEnd));
+          if (page) page.scrollIntoView({ block: 'start' });
+          else shell.scrollTop = shell.scrollHeight / 2;
+        } else shell.scrollTop = ${where === 'start' ? '0' : 'shell.scrollHeight'};
+        return true; })()`);
+      await sleep(1000);
+    }
+    await evaluate(`(() => { window.getSelection().removeAllRanges(); return true; })()`);
+    log(`edit: the Reader is at ${fraction === null ? 'an unknown place' : `${(fraction * 100).toFixed(1)}%`}`);
     log(`edit: open the editor at the ${where}`);
     if (!await waitFor(`open the editor at the ${where}`, editorState, 120000)) return false;
     log(`edit: type at the ${where}`);
     await evaluate(`(() => { const source = document.querySelector('#markdownSource'); source.focus();
-      const at = ${where === 'start' ? '0' : where === 'end' ? 'source.value.length' : "source.value.indexOf('\n', Math.floor(source.value.length / 2)) + 1"};
-      source.setSelectionRange(at, at); return true; })()`);
+      const at = ${where === 'start' ? '0' : where === 'end' ? 'source.value.length' : "source.value.indexOf(String.fromCharCode(10), Math.floor(source.value.length / 2)) + 1"};
+      source.setSelectionRange(at, at); return { at, length: source.value.length }; })()`).then((placed) => {
+        if (!Number.isSafeInteger(placed?.at)) throw new Error(`the caret could not be placed at the ${where}`);
+        log(`edit: caret at ${placed.at} of ${placed.length} in the editor`); });
     await typeText(marker);
-    if (!await sourceHas(marker)) return fail(`the ${where} marker is not in the editor`) ?? false;
+    if (!await sourceHas(marker)) {
+      const detail = await evaluate(`(async () => { const source = document.querySelector('#markdownSource');
+        const store = window.markdownVisionReader.getDocument()?.documentStore;
+        const length = store?.length ?? 0;
+        const tail = store ? await store.readTextRange(Math.max(0, length - 80), length) : '';
+        return JSON.stringify({ value: source.value.length, readOnly: source.readOnly, disabled: source.disabled,
+          active: document.activeElement?.id, selection: [source.selectionStart, source.selectionEnd],
+          valueTail: source.value.slice(-60), storeLength: length, storeTail: tail,
+          storeRevision: store?.revision, editing: document.body.classList.contains('is-editing') }); })()`);
+      return fail(`the ${where} marker is not in the editor: ${detail}`) ?? false;
+    }
     return true;
   };
 
@@ -287,7 +344,7 @@ async function runEditStep({ evaluate, command, sample, stopIfHidden, result, fi
   const verify = await verifySavedFile(fixture, original);
   if (verify.error) { fail(verify.error); return; }
   result.checks.edit = { typingP95Ms, typedCharacters: sorted.length, saveMs, totalMs: Date.now() - begun,
-    savedBytes: verify.savedBytes, markers: verify.markers };
+    savedBytes: verify.savedBytes, markers: verify.markers, positions: verify.positions };
   log('edit complete', JSON.stringify(result.checks.edit));
 }
 
@@ -306,11 +363,16 @@ async function verifySavedFile(saved, original) {
   const hash = async (file, strip) => {
     const digest = crypto.createHash('sha256');
     const counts = Object.fromEntries(Object.keys(expectedMarkers).map((marker) => [marker, 0]));
+    const offsets = {};
     let carry = '';
+    let consumed = 0;
     for await (const chunk of fs.createReadStream(file, { encoding: 'latin1', highWaterMark: 4 * 1024 * 1024 })) {
       let text = carry + chunk;
       if (strip) {
         for (const marker of Object.keys(expectedMarkers)) {
+          // The offset in the original file, give or take another marker.
+          const at = text.indexOf(marker);
+          if (at >= 0 && offsets[marker] === undefined) offsets[marker] = consumed + at;
           const parts = text.split(marker);
           counts[marker] += parts.length - 1;
           if (parts.length > 1) text = parts.join('');
@@ -318,16 +380,25 @@ async function verifySavedFile(saved, original) {
       }
       carry = text.slice(Math.max(0, text.length - keep));
       digest.update(Buffer.from(text.slice(0, text.length - carry.length), 'latin1'));
+      consumed += text.length - carry.length;
     }
     digest.update(Buffer.from(carry, 'latin1'));
-    return { hex: digest.digest('hex'), counts };
+    return { hex: digest.digest('hex'), counts, offsets };
   };
   const [savedHash, originalHash] = await Promise.all([hash(saved, true), hash(original, false)]);
   for (const [marker, count] of Object.entries(expectedMarkers)) {
     if (savedHash.counts[marker] !== count) return { error: `${marker} appears ${savedHash.counts[marker]} times, expected ${count}`, savedBytes };
   }
   if (savedHash.hex !== originalHash.hex) return { error: 'the saved file without the markers differs from the original', savedBytes };
-  return { savedBytes, markers: savedHash.counts };
+  // Each edit must land in its part of the document: the step covers the
+  // start, the middle and the end, not one window.
+  const length = fs.statSync(original).size;
+  const at = Object.fromEntries([['start', MARKERS.start], ['middle', MARKERS.middle], ['end', MARKERS.end]]
+    .map(([where, marker]) => [where, savedHash.offsets[marker] / length]));
+  const placed = at.start <= 0.02 && at.middle >= 0.2 && at.middle <= 0.8 && at.end >= 0.98;
+  const positions = Object.fromEntries(Object.entries(at).map(([where, fraction]) => [where, Number(fraction.toFixed(4))]));
+  if (!placed) return { error: `the edits did not land at the start, middle and end (${JSON.stringify(positions)})`, savedBytes };
+  return { savedBytes, markers: savedHash.counts, positions };
 }
 
 async function connect(result) {

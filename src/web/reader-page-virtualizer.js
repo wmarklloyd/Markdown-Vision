@@ -262,6 +262,11 @@
         ? Math.max(1, options.windowMaxSections) : READER_WINDOW_MAX_SECTIONS;
       this.onRestore = typeof options.onRestore === 'function' ? options.onRestore : () => {};
       this.onRestoreFailure = typeof options.onRestoreFailure === 'function' ? options.onRestoreFailure : null;
+      // False once the document's source has moved past the revision these
+      // pages were made from (an edit, until the Reader is rebound or
+      // replaced). Pages read from the source then stay placeholders rather
+      // than fail; sourceChanged() fills the ones in view.
+      this.isSourceCurrent = typeof options.isSourceCurrent === 'function' ? options.isSourceCurrent : () => true;
       this.readSourceBackedPage = typeof options.readSourceBackedPage === 'function'
         ? options.readSourceBackedPage : null;
       this.restoreSourceBackedPage = typeof options.restoreSourceBackedPage === 'function'
@@ -785,6 +790,17 @@
       if (!this.paused) this._scheduleTrim();
     }
 
+    // Fills the placeholders in view once the source is current again.
+    sourceChanged() {
+      if (this.disposed || !this.scrollRoot || !this.isSourceCurrent()) return;
+      const viewport = this.scrollRoot.getBoundingClientRect();
+      for (const record of this.byPageIndex.values()) {
+        if (!record.virtual || record.restoreFailed || !this.root.contains(record.section)) continue;
+        const box = record.section.getBoundingClientRect();
+        if (box.bottom >= viewport.top && box.top <= viewport.bottom) void this._restore(record).catch(() => {});
+      }
+    }
+
     setHoldAll(value) {
       this.holdAll = Boolean(value);
       if (!this.holdAll) this._scheduleTrim();
@@ -916,9 +932,18 @@
       const section = this.root.childNodes[pageIndex] || null;
       const record = this.byPageIndex.get(pageIndex);
       if (!record?.virtual) return section;
+      // A search of an older revision stops, also when an edit lands while
+      // it reads a page; the refreshed Reader runs it again.
+      const staleSource = () => new DOMException('The Reader is refreshing after an edit', 'AbortError');
+      if ((record.sourceBacked || record.sourceFallback) && !this.isSourceCurrent()) throw staleSource();
       if (record.sourceFallback && this.restoreSourceFallbackPage) {
         try { const page = await this.restoreSourceFallbackPage(record, { signal }); checkCanceled(); return page; }
-        catch (error) { if (signal?.aborted || error?.name === 'AbortError') throw error; this.onError(error); return section; }
+        catch (error) {
+          if (signal?.aborted || error?.name === 'AbortError') throw error;
+          if (!this.isSourceCurrent()) throw staleSource();
+          this.onError(error);
+          return section;
+        }
       }
       if (record.sourceBacked && this.readSourceBackedPage) {
         try {
@@ -927,6 +952,7 @@
           return page;
         } catch (error) {
           if (signal?.aborted || error?.name === 'AbortError') throw error;
+          if (!this.isSourceCurrent()) throw staleSource();
           this.onError(error);
           try { await this._restore(record); } catch {}
           return this.root.contains(record.section) ? record.section : null;
@@ -1393,6 +1419,7 @@
       if (this.disposed || !record.virtual || (!record.payload && record.deferredHtml == null
           && !record.sourceBacked && !record.sourceFallback)) return;
       if (record.restoreFailed) return;
+      if ((record.sourceBacked || record.sourceFallback) && !this.isSourceCurrent()) return;
       if (record.pending === 'restore') return record.pendingPromise;
       record.pending = 'restore';
       record.section.setAttribute('aria-busy', 'true');
@@ -1436,6 +1463,9 @@
         } catch (error) {
           record.section.removeAttribute('aria-busy');
           if (this.disposed || !this.root.contains(record.section)) throw error;
+          // An edit landed while the page was being read: it stays a
+          // placeholder until the Reader is refreshed (see isSourceCurrent).
+          if ((record.sourceBacked || record.sourceFallback) && !this.isSourceCurrent()) return;
           record.restoreFailed = true;
           try {
             const fallback = await this.onRestoreFailure?.(record, error);

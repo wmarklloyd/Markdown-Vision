@@ -20,7 +20,8 @@ for (const script of ['vendor/markdown-it.js', 'vendor/markdown-it-footnote.js',
   vm.runInContext(fs.readFileSync(filename, 'utf8'), context, { filename });
 }
 const { decorateMarkdown, applyHeadingAssignments, applyFootnoteAssignments, headingText, configureGfmLinks } = context.markdownVisionRendering;
-const { MarkdownScanIndex, HeadingIdSet, resolveFootnoteAssignments, renderFootnoteBody } = context.MarkdownVisionScanIndex;
+const { MarkdownScanIndex, HeadingIdSet, resolveFootnoteAssignments, renderFootnoteBody, planRegionScan,
+  mergeRegionScan, renumberHeadings, adoptHeadingIds } = context.MarkdownVisionScanIndex;
 const parser = context.markdownit({ html: true, linkify: true, maxNesting: 100 }).use(context.markdownitFootnote);
 configureGfmLinks(parser);
 parser.renderer.rules.softbreak = () => '\n';
@@ -60,6 +61,13 @@ function renderWhole(source) {
 function check(source, pageChars, label, next) {
   const { index, pages, result } = scan(source, pageChars, next);
   if (!result) return index.reason;
+  verifyPages(source, pages, result, label);
+  return null;
+}
+
+// Renders each page as the Reader does and compares the result, the heading
+// IDs and the references with the whole document's.
+function verifyPages(source, pages, result, label) {
   const whole = renderWhole(source);
   assert.deepEqual(plain(result.references), plain(whole.env.references || {}), `${label}: references`);
   let cursor = 0;
@@ -97,7 +105,71 @@ function check(source, pageChars, label, next) {
     .map((t) => [t.attrGet('id'), t.attrGet('data-section-anchor')]);
   assert.deepEqual(plain(ids), plain(wholeIds), `${label}: heading IDs`);
   assert.equal(html, whole.html, `${label}: pages render as the whole document`);
-  return null;
+}
+
+// After an edit, a region scan from the page before the edit to the first
+// old page start where it converges, merged with the shifted old pages and
+// renumbered, must render as the whole edited document. Documents with link
+// aliases or footnotes, and edits that touch reference definitions, take a
+// full scan in the Reader; so they do here.
+function regionEditsMatchTheWholeDocument() {
+  const next = random(Number(process.env.SCAN_INDEX_SEED || 20261218));
+  const count = Number(process.env.SCAN_INDEX_EDITS || 3000);
+  const touchesDefinitions = (list) => list.some((page) => page.referenceDefinitions > 0
+    || (page.contextRanges || []).some((range) => range.kind === 'footnote-definition'));
+  const outcomes = { merged: 0, adopted: 0, converged: 0, fallback: 0, ineligible: 0 };
+  for (let documentIndex = 0; documentIndex < count; documentIndex += 1) {
+    const parts = [];
+    const length = 4 + Math.floor(next() * 30);
+    for (let index = 0; index < length; index += 1) {
+      parts.push(SNIPPETS[Math.floor(next() * SNIPPETS.length)]);
+      parts.push(next() < 0.7 ? '\n\n' : next() < 0.8 ? '\n' : '\n\n\n');
+    }
+    const source = parts.join('');
+    const pageChars = 8 + Math.floor(next() * 200);
+    const old = scan(source, pageChars, next);
+    if (!old.result || old.result.aliases || old.result.footnotes) { outcomes.ineligible += 1; continue; }
+    // An edit: replace a random span with text, a snippet, a line break or nothing.
+    const start = Math.floor(next() * (source.length + 1));
+    const end = Math.min(source.length, start + (next() < 0.5 ? 0 : Math.floor(next() * 40)));
+    const roll = next();
+    const inserted = roll < 0.25 ? '' : roll < 0.5 ? 'x' : roll < 0.65 ? '\n' : roll < 0.8 ? '\n\n'
+      : SNIPPETS[Math.floor(next() * SNIPPETS.length)] + (next() < 0.5 ? '\n\n' : '');
+    const edited = source.slice(0, start) + inserted + source.slice(end);
+    const label = `region edit ${documentIndex} (pageChars ${pageChars}) [${start}, ${end}) -> ${JSON.stringify(inserted)} `
+      + `in ${JSON.stringify(source)}`;
+    const plan = planRegionScan(old.pages, start, end, inserted.length);
+    const regionPages = [];
+    const region = new MarkdownScanIndex({ parser, headingText, pageChars, maxPageChars: 1024 * 1024,
+      startOffset: plan.regionStart, references: old.result.references, cutAt: plan.cutAt,
+      onPage: (page) => regionPages.push(page) });
+    for (let position = plan.regionStart; position < edited.length && region.converged === null;) {
+      const size = 1 + Math.floor(next() * 97);
+      region.push(edited.slice(position, position + size));
+      position += size;
+    }
+    const result = region.finish();
+    const oldRegion = old.pages.slice(plan.first, result?.converged === null || !result
+      ? old.pages.length : plan.oldIndexAt(result.converged));
+    if (!result || result.aliases || result.footnotes || touchesDefinitions(regionPages) || touchesDefinitions(oldRegion)) {
+      outcomes.fallback += 1;
+      continue;
+    }
+    // The Reader's path: the region takes the replaced pages' heading IDs
+    // when its heading sequence is unchanged, and nothing else is numbered.
+    const adopted = adoptHeadingIds(oldRegion.flatMap((page) => page.headingAssignments), regionPages);
+    const merged = mergeRegionScan(old.pages, plan, regionPages, result.converged);
+    assert.ok(merged, `${label}: the region joins the old pages`);
+    if (adopted) outcomes.adopted += 1;
+    else assert.ok(renumberHeadings(merged), `${label}: headings renumber`);
+    verifyPages(edited, merged, { references: old.result.references, footnotes: null }, label);
+    outcomes.merged += 1;
+    if (result.converged !== null) outcomes.converged += 1;
+  }
+  assert.ok(outcomes.merged > count * 0.4, `most edits merge: ${JSON.stringify(outcomes)}`);
+  assert.ok(outcomes.adopted > outcomes.merged * 0.5, `most merges keep their heading IDs: ${JSON.stringify(outcomes)}`);
+  assert.ok(outcomes.converged > outcomes.merged * 0.15, `many region scans converge early: ${JSON.stringify(outcomes)}`);
+  return outcomes;
 }
 
 // The footer as the Reader builds it from the scan: each note's body, its
@@ -263,7 +335,8 @@ function largeDocumentScansQuickly() {
 headingIdSetIsExact();
 ineligibleDocumentsAreReported();
 const generated = generatedDocumentsMatchTheWholeDocument();
+const regionEdits = regionEditsMatchTheWholeDocument();
 const fixtures = fixturesMatchTheWholeDocument();
 const speed = largeDocumentScansQuickly();
-console.log(JSON.stringify({ generated, fixtures, speed }, null, 1));
+console.log(JSON.stringify({ generated, regionEdits, fixtures, speed }, null, 1));
 console.log('Markdown scan index tests passed.');

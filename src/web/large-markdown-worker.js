@@ -1631,11 +1631,21 @@ function startScanStream(data) {
     throw new TypeError('Invalid Markdown scan stream');
   }
   const { MarkdownScanIndex } = self.MarkdownVisionScanIndex;
-  const state = { mode: 'scan', receivedChars: 0, sourceLength: data.sourceLength,
+  // A region scan (after an edit) starts at regionStart with the document's
+  // references and may stop at any of cutOffsets (see markdown-scan-index.js).
+  const region = data.region || null;
+  if (region && (!Number.isSafeInteger(region.start) || region.start < 0
+      || !(region.cutOffsets instanceof Float64Array))) {
+    throw new TypeError('Invalid Markdown region scan');
+  }
+  const cutOffsets = region ? new Set(region.cutOffsets) : null;
+  const state = { mode: 'scan', receivedChars: region?.start || 0, sourceLength: data.sourceLength,
     sourceLengthUpperBound: data.sourceLengthUpperBound === true, chunkChars: data.maxCarryChars, abandoned: false };
   state.scan = new MarkdownScanIndex({
     parser, headingText, pageChars: data.pageChars, maxPageChars: data.maxCarryChars,
     maxReferenceBytes: semanticCacheBudget(data.options?.semanticCacheBytes),
+    ...(region ? { startOffset: region.start, references: region.references || null,
+      cutAt: (offset) => cutOffsets.has(offset) } : {}),
     onPage: (page) => self.postMessage({ type: 'stream-index-page', ...page,
       progress: state.sourceLength ? Math.min(1, page.sourceEnd / state.sourceLength) : 1 }),
   });
@@ -1663,7 +1673,8 @@ function appendScanStream(data) {
   state.receivedChars += data.source.length;
   state.scan.push(data.source);
   reportScanAbandoned(state);
-  self.postMessage({ type: 'stream-ack', id: data.id });
+  // A converged region scan needs no more source.
+  self.postMessage({ type: 'stream-ack', id: data.id, converged: state.scan.converged !== null });
 }
 
 function finishScanStream() {
@@ -1683,7 +1694,8 @@ function finishScanStream() {
   scanFootnotes = footnotes?.items.length
     ? { items: footnotes.items, ids: footnotes.ids, references: result.references, sourceLength: result.length } : null;
   self.postMessage({ type: 'stream-indexed', pages: result.pages, references: cloneContextRecord(result.references),
-    referenceGeneration: null, footnoteIds: footnotes?.ids ?? null, footnoteCount: footnotes?.items.length || 0 });
+    referenceGeneration: null, footnoteIds: footnotes?.ids ?? null, footnoteCount: footnotes?.items.length || 0,
+    aliases: result.aliases, converged: result.converged });
 }
 
 // The scan's footnotes, kept for the footer pass that follows it.
