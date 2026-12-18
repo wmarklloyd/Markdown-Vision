@@ -22,6 +22,7 @@ const files = [
   'markdown-scan-index.js',
   'markdown-context-index.js',
   'markdown-page-reconstruction.js',
+  'rendered-search.js',
   'open-document-store.js',
   'document-core.js',
   'streaming-inline-format.js',

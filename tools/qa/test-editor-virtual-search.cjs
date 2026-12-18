@@ -7,15 +7,12 @@ const { performance } = require('node:perf_hooks');
 
 const root = path.resolve(__dirname, '..', '..');
 const editorSource = fs.readFileSync(path.join(root, 'src/web/editor-ui.js'), 'utf8');
-const appSource = fs.readFileSync(path.join(root, 'src/web/app.js'), 'utf8');
 const start = editorSource.indexOf('  const virtualSearchThreshold =');
 const end = editorSource.indexOf('  function clearVirtualSearch(', start);
 assert(start >= 0 && end > start, 'virtual search implementation is present');
 const implementation = editorSource.slice(start, end);
-const foldStart = appSource.indexOf('function searchFold(text)');
-const foldEnd = appSource.indexOf('\nconst readerSearchExcluded', foldStart);
-assert(foldStart >= 0 && foldEnd > foldStart, 'the shipping Unicode search matcher is present');
-const matcher = appSource.slice(foldStart, foldEnd);
+// The shipping Unicode search matcher.
+const { caseInsensitivePositions } = require(path.join(root, 'src/web/rendered-search.js'));
 
 const state = {
   source: { value: '' },
@@ -33,8 +30,7 @@ const context = vm.createContext({
   clearTimeout,
   isSplit: view => view === 'split' || view === 'split-vertical',
 });
-vm.runInContext(`${matcher}\nglobalThis.__caseInsensitivePositions = caseInsensitivePositions;`, context);
-context.occurrences = (text, query) => context.__caseInsensitivePositions(text, query);
+context.occurrences = (text, query) => caseInsensitivePositions(text, query, context.counterLocale);
 const buildVirtualSearchIndex = vm.runInContext(`(() => { ${implementation}\n return buildVirtualSearchIndex; })()`, context);
 
 async function build(text, query) {

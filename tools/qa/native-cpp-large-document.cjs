@@ -94,7 +94,9 @@ async function allocatorDump(port) {
 // saves, and compares the saved file with the original. It works on a copy.
 const until = argument('until', 'find');
 const STEPS = ['open', 'scroll', 'edit', 'recover', 'saveas', 'find'];
-const runs = (step) => STEPS.indexOf(step) <= STEPS.indexOf(until);
+// --skip edit,recover,saveas runs the later steps without these.
+const skipped = new Set(argument('skip', '').split(',').filter(Boolean));
+const runs = (step) => STEPS.indexOf(step) <= STEPS.indexOf(until) && !skipped.has(step);
 
 function validateArguments() {
 if (process.platform !== 'win32') throw new Error('The native C++ host check runs on Windows only.');
@@ -109,7 +111,7 @@ if (!fs.existsSync(path.join(path.dirname(exe), 'web', 'index.html'))) {
 // Standards. The responsive budget applies up to 100 MB, the working budget above it.
 const responsive = bytes <= 100_000_000;
 const budget = responsive
-  ? { firstContentMs: 1000, openMs: 15000, peakBytes: 1.5 * GiB, findMs: 10000, typingP95Ms: 50 }
+  ? { firstContentMs: 1000, openMs: 15000, peakBytes: 1.5 * GiB, findMs: 10000, firstMatchMs: 1000, typingP95Ms: 50 }
   : { firstContentMs: 2000, openMs: null, peakBytes: 2 * GiB, findMs: null, typingP95Ms: null };
 // Stop a run that is far over budget before it destabilizes the machine.
 const guardBytes = budget.peakBytes * 3;
@@ -553,6 +555,30 @@ async function strippedHash(file, marker = null) {
 }
 
 // The store's content hash: SHA-256 chained over 256 KiB chunks.
+// Occurrences of an ASCII word in a file, read in 16 MiB chunks.
+function countInFile(file, word) {
+  const needle = Buffer.from(word);
+  const handle = fs.openSync(file, 'r');
+  const chunk = Buffer.alloc(16 * 1024 * 1024 + needle.length);
+  let carried = 0;
+  let count = 0;
+  try {
+    for (;;) {
+      const read = fs.readSync(handle, chunk, carried, chunk.length - carried, null);
+      const length = carried + read;
+      let at = chunk.indexOf(needle, 0);
+      while (at !== -1 && at + needle.length <= length) { count += 1; at = chunk.indexOf(needle, at + needle.length); }
+      if (!read) break;
+      const keep = Math.min(length, needle.length - 1);
+      chunk.copy(chunk, 0, length - keep, length);
+      carried = keep;
+    }
+  } finally {
+    fs.closeSync(handle);
+  }
+  return count;
+}
+
 async function chainHash(file) {
   const crypto = require('node:crypto');
   let hash = Buffer.alloc(32);
@@ -952,26 +978,86 @@ async function main() {
       sample('after saveas', true);
     }
 
-    // Reader Find for the marker in the final section.
+    // Reader Find. Every repeated fixture section renders "Arboryx",
+    // "café" and the "example" in its code once ("example.invalid" is in a
+    // reference definition, which is not rendered), so their counts equal
+    // the number of sections; the end marker is found once.
     if (result.checks.open && runs('find')) {
-      const findStarted = Date.now();
-      await evaluate(`(() => { document.querySelector('#searchButton').click(); const input = document.querySelector('#searchInput');
-        input.value = 'MV-FIXTURE-LAST'; input.dispatchEvent(new Event('input', { bubbles: true })); return true; })()`);
-      for (;;) {
-        await sleep(500);
-        const state = await evaluate(`(() => { const count = document.querySelector('#searchCount');
-          return { text: count.textContent.trim(), busy: count.getAttribute('aria-busy') === 'true',
-            hidden: document.visibilityState === 'hidden' }; })()`, 60000);
-        if (state.unresponsive) { result.failures.push(`find: renderer unresponsive (${state.unresponsive})`); break; }
-        stopIfHidden(state, 'find');
-        if (!state.busy && /^[1-9][\d,]*\b/.test(state.text)) {
-          result.checks.find = { ms: Date.now() - findStarted, count: state.text };
-          break;
+      const sections = countInFile(fixture, 'Arboryx');
+      const queries = [
+        { query: 'Arboryx', expected: sections, navigate: true },
+        { query: 'MV-FIXTURE-LAST', expected: 1 },
+        ...(bytes <= 200_000_000 ? [{ query: 'CAFÉ', expected: sections }, { query: 'example', expected: sections }] : []),
+      ];
+      const state = `window.markdownVisionReader.searchState()`;
+      const runFind = async ({ query, expected, navigate }, engine) => {
+        const started = Date.now();
+        await evaluate(`(() => { window.markdownVisionDomFind = ${engine === 'dom'};
+          if (!document.querySelector('#searchPanel')?.offsetParent) document.querySelector('#searchButton').click();
+          const input = document.querySelector('#searchInput');
+          input.value = ${JSON.stringify(query)}; input.dispatchEvent(new Event('input', { bubbles: true })); return true; })()`);
+        const check = { query, expected, engine };
+        let navigated = 0;
+        for (;;) {
+          await sleep(100);
+          const now = await evaluate(state, 60000);
+          if (now?.unresponsive) { result.failures.push(`find ${query}: renderer unresponsive (${now.unresponsive})`); return null; }
+          if (check.firstMatchMs === undefined && now.active >= 0 && now.count > 0) check.firstMatchMs = Date.now() - started;
+          // Go to the next match while the count is still running.
+          if (navigate && now.pending && now.active >= 0 && navigated < 3) {
+            const before = now.active;
+            const clicked = Date.now();
+            await evaluate(`(() => { document.querySelector('#nextSearchMatch').click(); return true; })()`);
+            let after = await evaluate(state);
+            while (after.active === before && Date.now() - clicked < 10000) { await sleep(20); after = await evaluate(state); }
+            for (let wait = 0; wait < 100 && !after.highlighted; wait += 1) { await sleep(20); after = await evaluate(state); }
+            check.navigation = [...(check.navigation || []), { ms: Date.now() - clicked, to: after.active, highlighted: after.highlighted,
+              whileCounting: after.pending }];
+            navigated += 1;
+          }
+          if (!now.pending && (now.count > 0 || Date.now() - started > 5000)) {
+            check.ms = Date.now() - started;
+            check.count = now.count;
+            check.mismatches = now.mismatches;
+            if (engine === 'rendered') { check.stats = now.stats; check.skips = now.skips; }
+            break;
+          }
+          if (Date.now() - started > timeoutMs) { result.failures.push(`find ${query}: not complete in time`); return null; }
+          sample('find');
         }
-        sample('find');
-        if (Date.now() - findStarted > timeoutMs) { result.failures.push('find: tail marker not found in time'); break; }
+        log('find', JSON.stringify(check));
+        return check;
+      };
+      result.checks.find = [];
+      for (const query of queries) {
+        const check = await runFind(query, 'rendered');
+        if (!check) break;
+        result.checks.find.push(check);
+        if (check.count !== check.expected) result.failures.push(`find ${check.query}: ${check.count} matches, expected ${check.expected}`);
+        if (check.mismatches) result.failures.push(`find ${check.query}: ${check.mismatches} pages differ from their worker text`);
+        for (const step of check.navigation || []) {
+          if (!step.highlighted) result.failures.push(`find ${check.query}: the next match is not shown`);
+        }
+        // The DOM engine is the reference at small sizes.
+        if (bytes <= 2_000_000) {
+          const reference = await runFind(query, 'dom');
+          if (reference && reference.count !== check.count) {
+            result.failures.push(`find ${check.query}: ${check.count} matches, the DOM search finds ${reference.count}`);
+          }
+        }
       }
-      if (result.checks.find) log('find complete', JSON.stringify(result.checks.find));
+      await evaluate(`(() => { window.markdownVisionDomFind = false; return true; })()`);
+      // Pages whose DOM search text differs from the worker's.
+      const pageCount = await evaluate(`document.querySelector('#markdownOutput').childNodes.length`);
+      const differing = [];
+      for (const pageIndex of [0, 1, 2, 3, Math.floor(pageCount / 2), pageCount - 2, pageCount - 1]) {
+        if (!(pageIndex >= 0 && pageIndex < pageCount)) continue;
+        const compared = await evaluate(`window.markdownVisionReader.compareRenderedSearchText(${pageIndex})`, 60000);
+        if (compared && compared.same === false) differing.push(compared);
+      }
+      result.checks.findText = { compared: 7, differing };
+      for (const page of differing) log('find: page text differs', JSON.stringify(page));
+      if (differing.length) result.failures.push(`find: ${differing.length} pages' DOM text differs from the worker text`);
     }
   } catch (error) {
     if (!error.guard) throw error;
@@ -999,7 +1085,15 @@ async function main() {
   const firstContent = open?.pageFirstContentMs ?? open?.firstContentMs;
   if (open && firstContent > budget.firstContentMs) result.failures.push(`first content ${firstContent} ms > ${budget.firstContentMs} ms`);
   if (open && budget.openMs && open.openMs > budget.openMs) result.failures.push(`open ${open.openMs} ms > ${budget.openMs} ms`);
-  if (!smoke && result.checks.find && budget.findMs && result.checks.find.ms > budget.findMs) result.failures.push(`find ${result.checks.find.ms} ms > ${budget.findMs} ms`);
+  // Phase 4 exit: the first match under 1 s and the full count under the
+  // find budget (10 s at 100 MB); at 1 GB the count is exact and navigation
+  // works while counting.
+  for (const check of (!smoke && Array.isArray(result.checks.find) ? result.checks.find : [])) {
+    if (budget.findMs && check.ms > budget.findMs) result.failures.push(`find ${check.query} ${check.ms} ms > ${budget.findMs} ms`);
+    if (budget.firstMatchMs && check.query === 'Arboryx' && check.firstMatchMs > budget.firstMatchMs) {
+      result.failures.push(`find ${check.query}: first match ${check.firstMatchMs} ms > ${budget.firstMatchMs} ms`);
+    }
+  }
   if (peak.privateBytes > budget.peakBytes) result.failures.push(`peak private memory ${mib(peak.privateBytes)} MiB > ${mib(budget.peakBytes)} MiB`);
   result.passed = result.failures.length === 0;
 

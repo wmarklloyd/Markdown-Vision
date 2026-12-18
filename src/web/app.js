@@ -2120,68 +2120,13 @@ function moveSearchMatch(delta) {
   setActiveSearchMatch(startIndex + delta);
 }
 
+// Shared with the search workers (rendered-search.js).
 function searchFold(text) {
-  // Fold Greek sigma variants and German sharp s while preserving offsets
-  // through the segment mapping in caseInsensitivePositions.
-  return text.toLocaleLowerCase(counterLocale).normalize('NFD').replace(/ς/g, 'σ').replace(/ß/g, 'ss');
+  return window.MarkdownVisionRenderedSearch.searchFold(text, counterLocale);
 }
 
-let searchSegmenterConstructor = null;
-let searchSegmenter = null;
 function caseInsensitivePositions(text, query) {
-  if (!query) return [];
-  const lowerText = searchFold(text);
-  const lowerQuery = searchFold(query);
-  const directOffsets = /^[\x00-\x7f]*$/.test(text) || (text === lowerText && !/\p{M}/u.test(text));
-  const starts = [];
-  const ends = [];
-  let offset = 0;
-  if (!directOffsets) {
-    // Keep combining marks with their base so canonical reordering does not
-    // detach a highlight from the text the user sees.
-    let segments = text;
-    if (/\p{M}/u.test(text)) {
-      if (typeof Intl.Segmenter === 'function') {
-        if (searchSegmenterConstructor !== Intl.Segmenter) {
-          searchSegmenterConstructor = Intl.Segmenter;
-          searchSegmenter = new Intl.Segmenter(undefined, { granularity: 'grapheme' });
-        }
-        segments = searchSegmenter.segment(text);
-      } else {
-        segments = text.match(/\P{M}\p{M}*|\p{M}+/gu) || [];
-      }
-    }
-    for (const part of segments) {
-      const segment = typeof part === 'string' ? part : part.segment;
-      const end = offset + segment.length;
-      const length = searchFold(segment).length;
-      for (let i = 0; i < length; i += 1) {
-        starts.push(offset);
-        ends.push(end);
-      }
-      offset = end;
-    }
-  }
-  // Context-sensitive casing can change expansion lengths in some locales.
-  // In that case, use Unicode case-insensitive matching with native offsets.
-  if (!directOffsets && starts.length !== lowerText.length) {
-    const pattern = query.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-    return [...text.matchAll(new RegExp(pattern, 'giu'))]
-      .map(match => ({ start: match.index, end: match.index + match[0].length }));
-  }
-  const positions = [];
-  let cursor = 0;
-  let index = lowerText.indexOf(lowerQuery);
-
-  while (index !== -1) {
-    const start = directOffsets ? index : starts[index];
-    const end = directOffsets ? index + lowerQuery.length : ends[index + lowerQuery.length - 1];
-    if (start < cursor) { index = lowerText.indexOf(lowerQuery, index + 1); continue; }
-    positions.push({ start, end });
-    cursor = end;
-    index = lowerText.indexOf(lowerQuery, index + lowerQuery.length);
-  }
-  return positions;
+  return window.MarkdownVisionRenderedSearch.caseInsensitivePositions(text, query, counterLocale);
 }
 
 const readerSearchExcluded = 'button,input,select,textarea,script,style,[hidden],[role="status"],.code-block-controls';
@@ -2453,6 +2398,227 @@ async function searchVirtualizedReader(query, options, generation) {
   }
 }
 
+// A page's search text as rendered-search.js defines it, with the text
+// nodes that make it up.
+function readerSearchTextInfo(root) {
+  const segments = [];
+  const parts = [];
+  let length = 0;
+  let last = '';
+  let boundary = false;
+  let leading = false;
+  let seen = false;
+  for (const node of readerSearchEvents(root)) {
+    if (node === null) {
+      boundary = true;
+      if (!seen) leading = true;
+    } else if (node) {
+      if (boundary && length && last !== '\n') {
+        parts.push('\n');
+        length += 1;
+      }
+      boundary = false;
+      seen = true;
+      const data = node.data;
+      segments.push({ node, start: length, end: length + data.length });
+      parts.push(data);
+      length += data.length;
+      last = data[data.length - 1];
+    }
+  }
+  return { text: parts.join(''), leading: seen ? leading : boundary, trailing: boundary, segments };
+}
+
+function renderedSearchNodeAt(segments, offset, isEnd) {
+  for (const segment of segments) {
+    if (isEnd ? offset > segment.start && offset <= segment.end : offset >= segment.start && offset < segment.end) {
+      return { node: segment.node, offset: offset - segment.start };
+    }
+  }
+  return null;
+}
+
+// Pages whose DOM text differed from a worker's text for the same page
+// (QA reads this; it must stay 0).
+let renderedSearchMismatches = 0;
+// How the last search read its pages, and where its time went (QA).
+let renderedSearchStats = null;
+
+// Reader Find over rendered text: workers count each source page's matches
+// (rendered-search.js) and the merger settles the matches near page joins;
+// pages a worker cannot search (HTML from the document, footnotes) are read
+// from their DOM. Navigation mounts the match's page and finds the match in
+// its DOM text.
+async function searchRenderedReader(query, options, generation) {
+  const root = elements.markdownOutput;
+  const virtualizer = readerPageVirtualizer;
+  const Search = window.MarkdownVisionRenderedSearch;
+  if (!virtualizer || !Search) return;
+  readerSearchAbort?.abort();
+  const searchController = new AbortController();
+  readerSearchAbort = searchController;
+  const signal = searchController.signal;
+  const needle = query.trim();
+  const locale = counterLocale;
+  const merger = new Search.RenderedFindMerger(needle, locale);
+  const pageCount = root.childNodes.length;
+  const allowedTags = [...allowedHtmlTags];
+  readerSearchPending = true;
+  readerSearchProgressPercent = 0;
+  elements.searchCount.setAttribute('aria-busy', 'true');
+  elements.previousSearchMatch.disabled = true;
+  elements.nextSearchMatch.disabled = true;
+
+  const mountedText = async (first, last, isCurrent) => {
+    const pins = [];
+    for (let pageIndex = first; pageIndex <= last; pageIndex += 1) {
+      const pin = virtualizer.pinPageIndex(pageIndex);
+      if (pin) pins.push(pin);
+    }
+    try {
+      const mounted = await virtualizer.mountPageRange(first, last, { alignPage: first });
+      if (!mounted) throw new Error('The selected match does not fit in the bounded Reader window');
+      if (isCurrent?.() === false) return null;
+      const texts = new Map();
+      for (let pageIndex = first; pageIndex <= last; pageIndex += 1) {
+        texts.set(pageIndex, readerSearchTextInfo(root.childNodes[pageIndex]));
+      }
+      return texts;
+    } finally {
+      for (const pin of pins) virtualizer.releasePagePin(pin);
+    }
+  };
+  largeSearchMatches = {
+    async find(index, isCurrent) {
+      const place = merger.locate(index);
+      if (!place) return null;
+      if (place.pageIndex !== undefined) {
+        const texts = await mountedText(place.pageIndex, place.pageIndex, isCurrent);
+        const info = texts?.get(place.pageIndex);
+        if (!info) return null;
+        if (place.length !== undefined && info.text.length !== place.length) renderedSearchMismatches += 1;
+        const match = Search.pageMatchAt(info.text, needle, locale, place.from, place.ordinal);
+        const first = match && renderedSearchNodeAt(info.segments, match.start, false);
+        const last = match && renderedSearchNodeAt(info.segments, match.end, true);
+        if (!first || !last) { renderedSearchMismatches += 1; return null; }
+        return { firstNode: first.node, start: first.offset, lastNode: last.node, end: last.offset };
+      }
+      if (!place.start || !place.end) return null;
+      const texts = await mountedText(place.start.pageIndex, place.end.pageIndex, isCurrent);
+      if (!texts) return null;
+      const first = renderedSearchNodeAt(texts.get(place.start.pageIndex).segments, place.start.offset, false);
+      const last = renderedSearchNodeAt(texts.get(place.end.pageIndex).segments, place.end.offset, true);
+      if (!first || !last) return null;
+      return { firstNode: first.node, start: first.offset, lastNode: last.node, end: last.offset };
+    },
+  };
+
+  let lastProgressTime = 0;
+  const publishProgress = (pageIndex) => {
+    const now = performance.now();
+    if (lastProgressTime && now - lastProgressTime < 200 && (activeSearchMatchIndex >= 0 || merger.count === 0)) return false;
+    lastProgressTime = now;
+    const pageEnd = Number(root.childNodes[pageIndex]?.dataset?.sourceEnd);
+    const sourceLength = currentDocument?.sourceLength;
+    readerSearchProgressPercent = Number.isSafeInteger(pageEnd) && Number.isSafeInteger(sourceLength) && sourceLength > 0
+      ? Math.min(99, Math.floor(pageEnd / sourceLength * 100))
+      : Math.min(99, Math.floor((pageIndex + 1) / Math.max(1, pageCount) * 100));
+    searchMatchCount = merger.count;
+    if (merger.count && activeSearchMatchIndex < 0) return setActiveSearchMatch(0, options) || false;
+    updateSearchCount();
+    return false;
+  };
+
+  const ask = (pageIndex, from = 0) => {
+    const pending = virtualizer.searchSourcePage?.(pageIndex, { query: needle, locale, from, allowedTags }, { signal });
+    return pending ? pending.catch((error) => ({ error })) : Promise.resolve(null);
+  };
+  const ahead = Math.max(4, 2 * (virtualizer.searchWorkerCount?.() || 1));
+  const stats = { pages: pageCount, counted: 0, text: 0, dom: 0, errors: 0, firstError: null, waitMs: 0, domMs: 0, started: performance.now() };
+  renderedSearchStats = stats;
+  const requests = new Map();
+  let requested = 0;
+  try {
+    for (let pageIndex = 0; pageIndex < pageCount; pageIndex += 1) {
+      while (requested < pageCount && requested < pageIndex + ahead) {
+        requests.set(requested, ask(requested));
+        requested += 1;
+      }
+      const waited = performance.now();
+      let result = await requests.get(pageIndex);
+      stats.waitMs += performance.now() - waited;
+      if (result?.timing) {
+        const timing = stats.worker ||= { read: 0, references: 0, render: 0, text: 0, count: 0 };
+        for (const key of Object.keys(timing)) timing[key] += result.timing[key] || 0;
+      }
+      requests.delete(pageIndex);
+      if (generation !== largeSearchGeneration) return;
+      if (result?.error) {
+        if (signal.aborted || result.error?.name === 'AbortError') throw result.error;
+        stats.errors += 1;
+        stats.firstError ||= String(result.error?.message || result.error);
+        result = null;
+      }
+      if (!result || result.needsDom) {
+        stats.dom += 1;
+        if (result?.reason) (stats.reasons ||= {})[result.reason] = ((stats.reasons ||= {})[result.reason] || 0) + 1;
+        const domStarted = performance.now();
+        const page = await virtualizer.getSearchPageContent(pageIndex, { signal });
+        if (generation !== largeSearchGeneration) return;
+        const pagePin = page ? virtualizer.pinPageIndex(pageIndex) : null;
+        try {
+          if (page) merger.addText(pageIndex, readerSearchTextInfo(page));
+        } finally {
+          if (pagePin) virtualizer.releasePagePin(pagePin);
+        }
+        stats.domMs += performance.now() - domStarted;
+      } else if (typeof result.text === 'string') {
+        stats.text += 1;
+        merger.addText(pageIndex, result);
+      } else {
+        stats.counted += 1;
+        let retry = merger.addCounted(pageIndex, result);
+        if (retry) {
+          const again = await ask(pageIndex, retry.rescanFrom);
+          if (generation !== largeSearchGeneration) return;
+          if (!again || again.error || again.needsDom || typeof again.text === 'string') {
+            throw again?.error || new Error('The page could not be searched again');
+          }
+          retry = merger.addCounted(pageIndex, again);
+          if (retry) throw new Error('The page search did not settle');
+        }
+      }
+      const firstNavigation = publishProgress(pageIndex);
+      if (firstNavigation) await firstNavigation;
+      if ((pageIndex & 7) === 7) {
+        if (generation !== largeSearchGeneration) return;
+        await new Promise((resolve) => setTimeout(resolve, 0));
+      }
+    }
+    if (generation !== largeSearchGeneration) return;
+    merger.finish();
+    searchMatchCount = merger.count;
+    readerSearchPending = false;
+    if (readerSearchAbort === searchController) readerSearchAbort = null;
+    elements.searchCount.removeAttribute('aria-busy');
+    updateSearchCount();
+    if (activeSearchMatchIndex < 0) setActiveSearchMatch(0, options);
+  } catch (error) {
+    if (generation !== largeSearchGeneration) return;
+    // The Reader is refreshing after an edit and searches again when done.
+    if (error?.name === 'AbortError' && !signal.aborted && virtualizer.isSourceCurrent?.() === false) return;
+    readerSearchPending = false;
+    if (readerSearchAbort === searchController) readerSearchAbort = null;
+    elements.searchCount.removeAttribute('aria-busy');
+    elements.searchCount.textContent = interfaceText('Search could not be completed.');
+    elements.previousSearchMatch.disabled = true;
+    elements.nextSearchMatch.disabled = true;
+    console.error('Could not search the Reader pages:', error);
+  } finally {
+    if (readerSearchAbort !== searchController) searchController.abort();
+  }
+}
+
 function searchLargeReader(query, options, generation) {
   const needle = query.trim();
   if (!needle || needle.length > 32_000) {
@@ -2464,7 +2630,12 @@ function searchLargeReader(query, options, generation) {
   }
   if (readerPageVirtualizer && (readerPageVirtualizer.hasVirtualizedPages
       || readerPageVirtualizer.records.length > readerPageVirtualizer.maxResidentPages)) {
-    void searchVirtualizedReader(query, options, generation);
+    // QA compares the two engines (window.markdownVisionDomFind).
+    if (readerPageVirtualizer.searchSourcePage && window.MarkdownVisionRenderedSearch && !window.markdownVisionDomFind) {
+      void searchRenderedReader(query, options, generation);
+    } else {
+      void searchVirtualizedReader(query, options, generation);
+    }
     return;
   }
   const root = elements.markdownOutput;
@@ -3357,6 +3528,33 @@ function createReaderPageVirtualizer(store, revision, readSourceRange = null, re
     }
     return reconstruction;
   };
+  // Reader Find: a few page workers count matches in rendered pages.
+  let searchPool = null;
+  const disposeSearchPool = () => {
+    for (const service of searchPool || []) service.dispose();
+    searchPool = null;
+  };
+  const searchServices = () => {
+    if (searchPool) return searchPool;
+    searchPool = [];
+    const Service = window.MarkdownVisionPageReconstruction?.MarkdownPageReconstruction;
+    if (!Service || !store) return searchPool;
+    const size = Math.max(1, Math.min(4, (navigator.hardwareConcurrency || 2) - 2));
+    for (let index = 0; index < size; index += 1) {
+      const worker = new Worker('large-markdown-worker.js');
+      try {
+        searchPool.push(new Service({
+          store, revision, documentId: String(currentDocument.documentId || 'reader'), references, referenceStorageName,
+          worker, options: renderOptions || { locale: counterLocale, taskLabel: interfaceText('Task'),
+            backReferenceLabel: interfaceText('Back to footnote reference'), alertLabels: alertLabels() },
+        }));
+      } catch {
+        worker.terminate();
+        break;
+      }
+    }
+    return searchPool;
+  };
   const makeReconstructedPage = async (record, { signal } = {}) => {
     const metadata = await renderPages?.load(record.sourceStart, record.sourceEnd);
     if (!metadata) throw new Error('The Markdown page metadata is unavailable');
@@ -3471,6 +3669,7 @@ function createReaderPageVirtualizer(store, revision, readSourceRange = null, re
     uiState: documentCoreFor(store)?.uiState,
     compressedStorage: store && typeof indexedDB !== 'undefined' ? openReaderStorage : null,
     onDispose: () => {
+      disposeSearchPool();
       reconstruction?.dispose();
       void readerStorage?.then(storage => storage.dispose()).catch(() => {});
       sharedStorage?.dispose();
@@ -3593,8 +3792,36 @@ function createReaderPageVirtualizer(store, revision, readSourceRange = null, re
       }
     }).catch(() => {}).finally(() => { pendingProofs -= 1; metadata.proof = null; });
   };
+  // Resolves to a worker's search result for a source page, or null where
+  // the page is searched in its DOM.
+  virtualizer.searchSourcePage = async (pageIndex, request, { signal } = {}) => {
+    // A page with scan metadata for exactly its source range renders alone;
+    // a streamed code page holds a slice of one code block and does not.
+    const record = virtualizer.byPageIndex?.get(pageIndex);
+    const skip = (reason) => {
+      const skips = virtualizer.searchSkips ||= {};
+      skips[reason] = (skips[reason] || 0) + 1;
+      return null;
+    };
+    if (!record) return skip('no record');
+    if (record.footerPage !== null) return skip('footer');
+    if (record.sourceFallback) return skip('fallback');
+    if (!renderPages) return skip('no render pages');
+    if (record.section?.classList?.contains('large-code-page')) return skip('code page');
+    if (!Number.isSafeInteger(record.sourceStart) || !(record.sourceEnd > record.sourceStart)) return skip('no range');
+    if (virtualizer.disposed || currentDocument?.documentStore !== store || store.revision !== revision) return skip('stale');
+    const metadata = await renderPages.load(record.sourceStart, record.sourceEnd);
+    if (!metadata) return skip('no metadata');
+    const pool = searchServices();
+    if (!pool.length) return null;
+    const service = pool.reduce((best, candidate) => candidate.pendingCount < best.pendingCount ? candidate : best);
+    return service.search({ start: record.sourceStart, end: record.sourceEnd, headings: metadata.headings,
+      footnotes: metadata.footnotes, signal, ...request });
+  };
+  virtualizer.searchWorkerCount = () => searchPool?.length || Math.max(1, Math.min(4, (navigator.hardwareConcurrency || 2) - 2));
   virtualizer.rebindIdenticalSource = nextRevision => {
     if (virtualizer.disposed || store.revision !== nextRevision) return false;
+    disposeSearchPool();
     reconstruction?.dispose();
     reconstruction = null;
     reconstructionUnavailable = false;
@@ -5415,6 +5642,34 @@ window.markdownVisionReader = {
   cursorLabel: (line, column) => counterText('cursor', { line, column }),
   saveStatusLabel: (status) => counterText(status),
   getDocument: () => currentDocument ? { ...currentDocument } : null,
+  // QA: a page's DOM search text against the worker's for the same page.
+  async compareRenderedSearchText(pageIndex) {
+    const virtualizer = readerPageVirtualizer;
+    if (!virtualizer?.searchSourcePage) return null;
+    const worker = await virtualizer.searchSourcePage(pageIndex, { query: 'x', locale: counterLocale, from: 0,
+      allowedTags: [...allowedHtmlTags], returnText: true });
+    const pin = virtualizer.pinPageIndex(pageIndex);
+    try {
+      await virtualizer.mountPageRange(pageIndex, pageIndex, { alignPage: pageIndex });
+      const dom = readerSearchTextInfo(elements.markdownOutput.childNodes[pageIndex]).text;
+      const text = worker?.fullText ?? worker?.text;
+      if (typeof text !== 'string') return { pageIndex, worker: worker?.reason || 'none' };
+      let at = 0;
+      while (at < dom.length && dom[at] === text[at]) at += 1;
+      return { pageIndex, same: dom === text, domLength: dom.length, workerLength: text.length, at,
+        dom: JSON.stringify(dom.slice(Math.max(0, at - 60), at + 80)), worker: JSON.stringify(text.slice(Math.max(0, at - 60), at + 80)) };
+    } finally {
+      if (pin) virtualizer.releasePagePin(pin);
+    }
+  },
+  searchState() {
+    return { count: searchMatchCount, active: activeSearchMatchIndex, pending: readerSearchPending,
+      progress: readerSearchProgressPercent, mismatches: renderedSearchMismatches,
+      skips: readerPageVirtualizer?.searchSkips || null,
+      stats: renderedSearchStats && { ...renderedSearchStats, waitMs: Math.round(renderedSearchStats.waitMs),
+        domMs: Math.round(renderedSearchStats.domMs), elapsedMs: Math.round(performance.now() - renderedSearchStats.started) },
+      highlighted: Boolean(window.CSS?.highlights?.get('markdown-search-active')?.size) };
+  },
   fileReadStats() {
     const text = window.MarkdownVisionOpenDocumentStore?.textReadStats;
     return { ...fileReadStats, textChars: text?.chars ?? null, textReads: text?.reads ?? null };

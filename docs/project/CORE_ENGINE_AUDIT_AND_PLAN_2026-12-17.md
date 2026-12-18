@@ -226,8 +226,9 @@ Still open from this audit:
 | 1 Core API + Reader | Done 17 Dec. Both exit commands pass on the native host. Results below. |
 | Core file handling audit | Done 17 Dec. Native batched reads and footnote indexing landed; Phase 1 exits and the footnote fixture pass. See "Results of the improvements". |
 | 2 Edit, Undo, Save | Exit passes on Windows (Tauri in Phase 6). Edit step in the native driver; edits at the start, middle and end, Undo/Redo and Save are byte-correct at 20 KB, 2 MB, 100 MB and 1 GB. The 100 MB and 1 GB edit exits pass (1 GB peak 1,775 MiB). After an edit the Reader rescans only the changed pages, heading edits included. Save copies unchanged pages from the open file on the native host. Edits are journaled, and killing the renderer recovers them on Windows. Save As and reopen are checked by hash. `--until saveas` passes at 20 KB, 2 MB, 100 MB and 1 GB. Open risk: the 1 GB reopen peaks at 1.7–2.6 GiB (one run in six over budget). Tauri recovery waits for Phase 6. |
-| 3 One semantic index | In progress. Semantic oracle passes and gates again. The editor's formatting context comes from the scan, one page at a time: exact at every size, ready 0.9 s after a structural edit at 100 MB and 1 GB; classified pages carry across edits; large selections are checked in the background. **Exit passes on Windows:** an edit near the start reads the same 328 K characters at 100 MB and 1 GB, and no file bytes. The module merge behind `rev.blocks` moves to Phases 4–5, driven by Find and Print. |
-| 4–7 | Not started |
+| 3 One semantic index | Exit passes on Windows. Semantic oracle passes and gates again. The editor's formatting context comes from the scan, one page at a time: exact at every size, ready 0.9 s after a structural edit at 100 MB and 1 GB; classified pages carry across edits; large selections are checked in the background. **Exit passes on Windows:** an edit near the start reads the same 328 K characters at 100 MB and 1 GB, and no file bytes. The module merge behind `rev.blocks` moves to Phases 4–5, driven by Find and Print. |
+| 4 Find | Exit passes on Windows. Reader Find renders and searches pages in up to four workers and settles matches that span pages on the main thread; it reads the same text as the page on screen. At 100 MB: first match 110 ms, full count 4.0–4.2 s (was 87 s). At 1 GB: exact counts (3,048,779), first match 116 ms, navigation while counting, count 51–58 s, peak 1,821 MiB. Results below. |
+| 5–7 | Not started |
 
 ### Phase 2 progress (17 December 2026)
 
@@ -264,6 +265,29 @@ Still open from this audit:
 - **Still open.**
   - Tauri has no recovery ticket yet, so it keeps no recoverable journal (Phase 6).
   - The 1 GB reopen (Open of a 1 GB file while a 1 GB document is open) peaks at 1.72, 1.82, 1.92, 2.03, 2.60 and 2.15 GiB across six runs; the high one is a transient renderer spike (2,375 MiB in the renderer) between samples, in the run with the fastest reopen. The old document stays whole until the new one shows, so Cancel can return to it. Releasing it when the read starts would bound this, at the cost of what Cancel restores.
+
+### Phase 4 progress (18 December 2026)
+
+- **Before.** Reader Find mounted every page in the DOM, sanitized it and walked its text nodes on the main thread: 2 MB in 1.6 s, 100 MB in 87 s. A 10 s profile at 100 MB: matching 2.6 s, sanitizing and building the DOM 2.6 s, walking text nodes 1.1 s, idle 1.7 s.
+- **What changed.**
+  - `rendered-search.js` (new, shared by the page and the workers) holds the Unicode matcher that used to be in `app.js`. It also derives a page's search text straight from the worker's HTML: the text the page shows, without controls, with a line break where a block starts or ends, and with the fragment's edges trimmed as the sanitizer trims them. Where it cannot be sure (HTML from the document, an unknown entity, unbalanced tags) it says so, and that page is searched in the DOM as before.
+  - The worker's `search-page` renders one page with plain code fences, derives its text, and counts only the matches that cannot reach the next page. The page side keeps a pool of `max(1, min(4, cores − 2))` workers and asks for pages ahead of the merge.
+  - `RenderedFindMerger` joins the pages in order and settles the matches near each page boundary as one left-to-right scan of the whole text would. If a match across a boundary covers the start of the next page's count, it asks for that page again from the right offset. It keeps checkpoints, so the n-th match maps to its page and offset without holding the text.
+  - Navigation works while counting: the next match mounts its page and locates the match in the page's DOM text. The driver checks that this DOM text equals the worker's text on sample pages, and the app counts any page where the two disagree (`searchState().mismatches`).
+  - The old DOM Find stays as the reference (`window.markdownVisionDomFind`). The driver compares the two at 2 MB and below. It goes in Phase 7.
+- **Faults found on the way.** Every page went to the DOM: the worker reported HTML from the document because the task-list checkboxes, which the renderer adds after parsing, were counted as document HTML. Now the check runs on the parser's output, before decoration. Then a growing string flattened on every text node, which cost 37 ms per page. Now the text is joined once (2 ms per page). Last, the text's end differed by the whitespace the sanitizer trims.
+- **Measured (native host, mixed fixture).** Per 64 KiB page in a worker: render 7.5–8.8 ms, text 1.5 ms, count 1.9 ms, read 0.3 ms.
+
+  | Size | Query | First match | Full count | Matches |
+  | --- | --- | --- | --- | --- |
+  | 2 MB | Arboryx | 111 ms | 242 ms | 6,096 (DOM Find agrees) |
+  | 100 MB | Arboryx, CAFÉ, example | 107–112 ms | 4.0–4.2 s | 304,876 each |
+  | 100 MB | MV-FIXTURE-LAST | 4.2 s (last page) | 4.2 s | 1 |
+  | 1 GB | Arboryx | 116 ms | 51 s | 3,048,779 |
+  | 1 GB | MV-FIXTURE-LAST | 58 s (last page) | 58 s | 1 |
+
+  No page disagreed with its DOM text, and no page fell back to the DOM. **The Phase 4 exit passes on Windows.** Peak private memory at 1 GB: 1,821 MiB.
+- **Not done.** Source-mode Find (the editor's search) still has its own index in `editor-ui.js`; it shares the matcher but has not been measured at 1 GB. Merging both behind one `rev.find` waits for Phase 7, together with removing the DOM Find.
 
 ### Phase 3 progress (18 December 2026)
 

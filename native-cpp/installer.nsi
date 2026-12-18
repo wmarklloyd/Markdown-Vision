@@ -257,6 +257,7 @@ Section "Markdown Vision" SEC_APP
   File "${SOURCE_DIR}\web\markdown-page-stream.js"
   File "${SOURCE_DIR}\web\markdown-scan-index.js"
   File "${SOURCE_DIR}\web\markdown-page-reconstruction.js"
+  File "${SOURCE_DIR}\web\rendered-search.js"
   File "${SOURCE_DIR}\web\reader-page-virtualizer.js"
   File "${SOURCE_DIR}\web\paged-source-editor.js"
   File /r "${SOURCE_DIR}\web\vendor"

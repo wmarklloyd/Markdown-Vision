@@ -69,7 +69,25 @@
       this.dispose();
     }
 
-    reconstruct({ start, end, headings = [], footnotes = [], source: suppliedSource = null, signal = null }) {
+    reconstruct(request) {
+      return this._page(request, (message) => this._send({ ...message, type: 'reconstruct-page' }, 'page-reconstructed'))
+        .then((result) => {
+          if (typeof result.html !== 'string') throw new Error('The reconstructed Markdown page does not match its source');
+          return result.html;
+        });
+    }
+
+    // Counts query's matches in the page's rendered text (see
+    // rendered-search.js); resolves to the worker's result.
+    search({ query, locale, from = 0, allowedTags = null, returnText = false, ...request }) {
+      if (typeof query !== 'string' || !query || !Number.isSafeInteger(from) || from < 0) {
+        return Promise.reject(new RangeError('Invalid Markdown page search'));
+      }
+      return this._page(request, (message) => this._send({ ...message, type: 'search-page', query, locale, from,
+        allowedTags, returnText }, 'page-searched'));
+    }
+
+    _page({ start, end, headings = [], footnotes = [], source: suppliedSource = null, signal = null }, send) {
       if (!Number.isSafeInteger(start) || !Number.isSafeInteger(end) || start < 0 || end <= start
           || end - start > MAX_PAGE_CHARS || !Array.isArray(headings) || !Array.isArray(footnotes)
           || (suppliedSource !== null && (typeof suppliedSource !== 'string' || suppliedSource.length !== end - start))) {
@@ -97,20 +115,24 @@
             throw new Error('The Markdown page revision could not be retained');
           }
           // Source from the pinned render can be verified without a reread.
+          const readStarted = performance.now();
           const source = suppliedSource ?? await this.store.readTextRange(start, end, {
             revision: this.revision, maxChars: end - start, signal: combined?.signal || this.abort.signal,
           });
           this._current();
           if (signal?.aborted) throw abortError();
           if (typeof source !== 'string' || source.length !== end - start) throw new Error('The Markdown page source is incomplete');
-          const result = await this._send({ type: 'reconstruct-page', documentId: this.documentId,
-            revision: this.revision, sourceStart: start, source, headings, footnotes, options: this.options }, 'page-reconstructed');
+          const reply = send({ documentId: this.documentId, revision: this.revision, sourceStart: start, source,
+            headings, footnotes, options: this.options });
+          const readMs = performance.now() - readStarted;
+          const result = await reply;
+          if (result.timing) result.timing.read = readMs;
           this._current();
           if (signal?.aborted) throw abortError();
-          if (result.sourceStart !== start || result.sourceEnd !== end || typeof result.html !== 'string') {
+          if (result.sourceStart !== start || result.sourceEnd !== end) {
             throw new Error('The reconstructed Markdown page does not match its source');
           }
-          return result.html;
+          return result;
         } finally {
           if (typeof release === 'function') release();
         }

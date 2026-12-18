@@ -53,6 +53,7 @@ const copyFiles = [
   'streaming-inline-format.js',
   'indexeddb-insert-buffer.js',
   'markdown-page-reconstruction.js',
+  'rendered-search.js',
   'reader-page-virtualizer.js',
   'paged-source-editor.js',
   'markdown-rendering.js',

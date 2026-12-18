@@ -1,5 +1,5 @@
 'use strict';
-importScripts('vendor/markdown-it.js', 'vendor/markdown-it-footnote.js', 'vendor/highlight.min.js', 'vendor/highlight-powershell.min.js', 'code-highlighting.js', 'markdown-rendering.js', 'markdown-page-stream.js', 'markdown-scan-index.js');
+importScripts('vendor/markdown-it.js', 'vendor/markdown-it-footnote.js', 'vendor/highlight.min.js', 'vendor/highlight-powershell.min.js', 'code-highlighting.js', 'markdown-rendering.js', 'markdown-page-stream.js', 'markdown-scan-index.js', 'rendered-search.js');
 const { renderFence, decorateMarkdown, captureHeadingAssignments, captureFootnoteAssignments,
   applyHeadingAssignments, applyFootnoteAssignments, allocateResidentHeadings, setHeadingId,
   headingText } = self.markdownVisionRendering;
@@ -2102,6 +2102,43 @@ function referenceOverlay(base) {
 }
 
 async function reconstructPage(data) {
+  const { references } = await pageRequestReferences(data);
+  const html = buildReconstructedHtml(data, references);
+  self.postMessage({ type: 'page-reconstructed', id: data.id, documentId: data.documentId, revision: data.revision,
+    sourceStart: data.sourceStart, sourceEnd: data.sourceStart + data.source.length, html });
+}
+
+// Find in a page's rendered text: the page is rendered as for the Reader
+// (code without highlighting, which changes no text), its search text is
+// taken from the HTML, and the matches that the page alone decides are
+// counted. A page with HTML from the document is left to the Reader's DOM.
+async function searchPage(data) {
+  const { query, locale = 'en', from = 0, allowedTags = null } = data;
+  if (typeof query !== 'string' || !query || query.length > 4096 || !Number.isSafeInteger(from) || from < 0
+      || typeof locale !== 'string' || (allowedTags !== null && !Array.isArray(allowedTags))) {
+    throw new TypeError('Invalid Markdown page search request');
+  }
+  const began = performance.now();
+  const { references } = await pageRequestReferences(data);
+  const referencesDone = performance.now();
+  const rendered = buildReconstructedHtml({ ...data, options: { ...(data.options || {}), plainCodeFences: true } },
+    references, { inspect: true });
+  const renderDone = performance.now();
+  const { htmlSearchText, countPageMatches, matchReach } = self.MarkdownVisionRenderedSearch;
+  const text = rendered.rawHtml ? null : htmlSearchText(rendered.html, { allowedTags: allowedTags ? new Set(allowedTags) : null });
+  const textDone = performance.now();
+  let result;
+  if (!text) result = { needsDom: true, reason: rendered.rawHtml ? 'document html' : htmlSearchText.lastFailure };
+  else if (text.text.length <= 2 * matchReach(query)) result = { text: text.text, leading: text.leading, trailing: text.trailing };
+  else result = { ...countPageMatches(text.text, query, locale, Math.min(from, text.text.length)), leading: text.leading, trailing: text.trailing };
+  if (data.returnText && text) result.fullText = text.text;
+  result.timing = { references: referencesDone - began, render: renderDone - referencesDone, text: textDone - renderDone,
+    count: performance.now() - textDone };
+  self.postMessage({ type: 'page-searched', id: data.id, documentId: data.documentId, revision: data.revision,
+    sourceStart: data.sourceStart, sourceEnd: data.sourceStart + data.source.length, ...result });
+}
+
+async function pageRequestReferences(data) {
   if (streamState || tokens || collectedStreamContext) throw new Error('The Markdown worker is busy');
   if (typeof data.source !== 'string' || data.source.length > MAX_CARRY_CHARS || data.source.includes('\r')
       || !Number.isSafeInteger(data.sourceStart) || data.sourceStart < 0
@@ -2118,9 +2155,15 @@ async function reconstructPage(data) {
       env: { footnotes: { refs: noteRefsForAssignments(data.footnotes) } } }, data.source,
     () => pageReconstructionContext === context) : context.references;
   if (pageReconstructionContext !== context) throw new Error('The reconstructed Markdown revision changed');
-  const html = buildReconstructedHtml(data, references);
-  self.postMessage({ type: 'page-reconstructed', id: data.id, documentId: data.documentId, revision: data.revision,
-    sourceStart: data.sourceStart, sourceEnd: data.sourceStart + data.source.length, html });
+  return { references };
+}
+
+function hasDocumentHtml(tokens) {
+  for (const token of tokens) {
+    if (token.type === 'html_block' || token.type === 'html_inline') return true;
+    if (token.children && hasDocumentHtml(token.children)) return true;
+  }
+  return false;
 }
 
 function noteRefsForAssignments(footnotes) {
@@ -2150,7 +2193,7 @@ function annotateSourcePositions(tokens, source, offsets, base) {
   }
 }
 
-function buildReconstructedHtml(data, references) {
+function buildReconstructedHtml(data, references, { inspect = false } = {}) {
   const pageEnv = { references: referenceOverlay(references), footnotes: { refs: noteRefsForAssignments(data.footnotes), list: [] } };
   const lines = data.source.split('\n');
   const offsets = new Array(lines.length + 1);
@@ -2172,13 +2215,17 @@ function buildReconstructedHtml(data, references) {
     streamState = { mode: 'render', options: data.options || {}, footnoteDefinitions: new Map() };
     activeStreamPageSource = { sourceStart: data.sourceStart, source: data.source, lines, lineOffsets: offsets };
     const pageTokens = parser.parse(data.source, pageEnv);
+    // HTML from the document, before decoration adds the renderer's own
+    // (task checkboxes, for one).
+    const rawHtml = inspect && hasDocumentHtml(pageTokens);
     decorateMarkdown(pageTokens, lines, locale, taskLabel, data.options?.alertLabels || {});
     if (!applyHeadingAssignments(pageTokens, data.headings)
         || !applyFootnoteAssignments(pageTokens, data.footnotes)) {
       throw new Error('Markdown page assignments do not match the source');
     }
     annotateSourcePositions(pageTokens, data.source, offsets, data.sourceStart);
-    return parser.renderer.render(pageTokens, parser.options, pageEnv);
+    const html = parser.renderer.render(pageTokens, parser.options, pageEnv);
+    return inspect ? { html, rawHtml } : html;
   } finally {
     streamState = previousStreamState;
     activeStreamPageSource = previousPageSource;
@@ -2237,6 +2284,8 @@ self.onmessage = async (event) => {
       self.postMessage({ type: 'page-context-closed', id: event.data.id });
     } else if (event.data.type === 'reconstruct-page') {
       await reconstructPage(event.data);
+    } else if (event.data.type === 'search-page') {
+      await searchPage(event.data);
     } else if (event.data.type === 'reference-query') {
       await queryRetainedReferences(event.data);
     } else if (event.data.type === 'stream-start') {

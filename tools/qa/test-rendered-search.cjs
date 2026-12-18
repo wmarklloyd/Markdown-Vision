@@ -1,0 +1,209 @@
+'use strict';
+
+// Rendered Find: page-by-page counting with the joins settled by the merger
+// must equal one left-to-right scan of the whole joined text, in count and
+// in where every match is.
+const assert = require('node:assert/strict');
+const path = require('node:path');
+const { caseInsensitivePositions, htmlSearchText, RenderedFindMerger, countPageMatches, pageMatchAt, matchReach } =
+  require(path.join(__dirname, '../../src/web/rendered-search.js'));
+
+function random(seed) {
+  let state = seed >>> 0;
+  return () => {
+    state = (state + 0x6d2b79f5) >>> 0;
+    let value = state;
+    value = Math.imul(value ^ (value >>> 15), value | 1);
+    value ^= value + Math.imul(value ^ (value >>> 7), value | 61);
+    return ((value ^ (value >>> 14)) >>> 0) / 4294967296;
+  };
+}
+
+const seed = Number(process.env.RENDERED_SEARCH_SEED || 20261218);
+const next = random(seed);
+const pick = (items) => items[Math.floor(next() * items.length)];
+const locale = 'en';
+
+// The join the Reader applies: "\n" between text where a block starts or
+// ends, unless the text already ends with "\n".
+function joinPages(pages) {
+  let text = '';
+  let pending = false;
+  const starts = [];
+  for (const page of pages) {
+    if (!page.text.length) {
+      starts.push(text.length);
+      pending = pending || page.leading || page.trailing;
+      continue;
+    }
+    if ((pending || page.leading) && text && !text.endsWith('\n')) text += '\n';
+    starts.push(text.length);
+    text += page.text;
+    pending = page.trailing;
+  }
+  return { text, starts };
+}
+
+function mergerMatchesWholeScan() {
+  const atoms = ['a', 'a', 'b', 'A', 'ab', 'aab', ' ', '\n', 'ß', 'ss', 'SS', 'e\u0301', 'é', 'x', 'σ', 'ς', 'Σ'];
+  const queries = ['a', 'aa', 'aba', 'ab', 'ss', 'ß', 'é', 'e', 'σ', 'a a', 'xx', 'abab', 'baa'];
+  let totalMatches = 0;
+  let countedPages = 0;
+  let rescans = 0;
+  for (let round = 0; round < 1600; round += 1) {
+    // Half the rounds use two letters and self-overlapping queries with few
+    // newlines at page joins, so matches cross pages and pages are recounted.
+    const narrow = round % 2 === 1;
+    const query = narrow ? pick(['aa', 'aba', 'aaa', 'abab']) : pick(queries);
+    const reach = matchReach(query);
+    const pageCount = 1 + Math.floor(next() * 7);
+    const pages = [];
+    for (let index = 0; index < pageCount; index += 1) {
+      const long = next() < 0.5;
+      const length = long ? 2 * reach + 1 + Math.floor(next() * 120) : Math.floor(next() * (2 * reach + 1));
+      let text = '';
+      while (text.length < length) text += narrow ? pick(['a', 'a', 'b']) : pick(atoms);
+      if (next() < 0.1) text = '';
+      pages.push({ text, leading: next() < (narrow ? 0.2 : 0.6), trailing: next() < (narrow ? 0.2 : 0.6) });
+    }
+    const { text: whole, starts } = joinPages(pages);
+    const expected = caseInsensitivePositions(whole, query, locale);
+    const merger = new RenderedFindMerger(query, locale);
+    pages.forEach((page, pageIndex) => {
+      if (page.text.length <= 2 * reach) {
+        merger.addText(pageIndex, page);
+        return;
+      }
+      countedPages += 1;
+      let result = countPageMatches(page.text, query, locale, 0);
+      let retry = merger.addCounted(pageIndex, { ...result, leading: page.leading, trailing: page.trailing });
+      if (retry) {
+        rescans += 1;
+        result = countPageMatches(page.text, query, locale, retry.rescanFrom);
+        retry = merger.addCounted(pageIndex, { ...result, leading: page.leading, trailing: page.trailing });
+        assert.equal(retry, null, 'a page counted from where the merger asked is accepted');
+      }
+    });
+    merger.finish();
+    const context = `round ${round}: query ${JSON.stringify(query)} in ${JSON.stringify(pages.map((page) => page.text))}`;
+    assert.equal(merger.count, expected.length, `${context}: count`);
+    for (let index = 0; index < expected.length; index += 1) {
+      const place = merger.locate(index);
+      assert.ok(place, `${context}: match ${index} is located`);
+      let actual;
+      if (place.pageIndex !== undefined) {
+        const match = pageMatchAt(pages[place.pageIndex].text, query, locale, place.from, place.ordinal);
+        assert.ok(match, `${context}: match ${index} is in page ${place.pageIndex}`);
+        actual = { start: starts[place.pageIndex] + match.start, end: starts[place.pageIndex] + match.end };
+      } else {
+        actual = { start: starts[place.start.pageIndex] + place.start.offset, end: starts[place.end.pageIndex] + place.end.offset };
+      }
+      assert.deepEqual(actual, expected[index], `${context}: match ${index}`);
+    }
+    assert.equal(merger.locate(expected.length), null, `${context}: no match past the count`);
+    totalMatches += expected.length;
+  }
+  assert.ok(totalMatches > 2000 && countedPages > 500 && rescans > 0,
+    `the rounds cover counted pages, joins and rescans (${totalMatches} matches, ${countedPages} counted pages, ${rescans} rescans)`);
+}
+
+function htmlTextRules() {
+  const cases = [
+    // A whitespace text node after a block gets the inserted "\n" and its own;
+    // the sanitizer trims the fragment's edges.
+    ['<p>One <strong>two</strong></p>\n<p>three</p>\n', 'One two\n\nthree', true, true],
+    ['<ul>\n<li>a</li>\n<li>b</li>\n</ul>\n', '\na\n\nb\n\n', true, true],
+    ['\n  <p>x</p>\u00a0\n', 'x\n\u00a0', true, false],
+    ['<p>x &amp; y &lt;z&gt; &quot;q&quot; &#39;s&#x27;</p>', 'x & y <z> "q" \'s\'', true, true],
+    ['<pre><code>let a = 1;\nlet b;\n</code></pre>\n<div class="code-block-controls"><button>Copy</button></div>',
+      'let a = 1;\nlet b;\n\n', true, false],
+    ['<pre><code>let a;\n</code></pre>\n', 'let a;\n', true, true],
+    ['<p>a<span hidden>secret</span>b</p>', 'ab', true, true],
+    ['<p class="large-paragraph-fragment">one</p><p class="large-paragraph-fragment">two</p>', 'onetwo', false, false],
+    ['<li><input type="checkbox" disabled> task</li>', ' task', true, true],
+    ['<table>\n<thead>\n<tr>\n<th>H</th>\n</tr>\n</thead>\n</table>', '\n\n\nH\n\n\n\n', true, true],
+    ['text only', 'text only', false, false],
+    ['  spaced  ', 'spaced', false, false],
+    ['<p>a<br>b</p>', 'a\nb', true, true],
+  ];
+  for (const [html, text, leading, trailing] of cases) {
+    const result = htmlSearchText(html);
+    assert.ok(result, `${JSON.stringify(html)} has search text`);
+    assert.equal(result.text, text, JSON.stringify(html));
+    assert.equal(result.leading, leading, `${JSON.stringify(html)} leading`);
+    assert.equal(result.trailing, trailing, `${JSON.stringify(html)} trailing`);
+  }
+  assert.deepEqual(htmlSearchText('<hr>'), { text: '', leading: true, trailing: true });
+  for (const html of ['<p>a<!-- c -->b</p>', '<p>a &copy; b</p>', '<p>a & b</p>', '<p>a</div>', '<p>open', '<p>a < b</p>']) {
+    assert.equal(htmlSearchText(html), null, `${JSON.stringify(html)} is left to the DOM`);
+  }
+  assert.equal(htmlSearchText('<p>a</p><marquee>b</marquee>', { allowedTags: new Set(['p']) }), null,
+    'a tag the sanitizer replaces is left to the DOM');
+}
+
+// The worker's page search: rendered pages of real documents give search
+// text, count as the shared counter does, and leave document HTML to the DOM.
+async function workerSearchesPages() {
+  const fs = require('node:fs');
+  const vm = require('node:vm');
+  const root = path.resolve(__dirname, '../..');
+  const messages = [];
+  const context = vm.createContext({ Blob, TextEncoder, TextDecoder, Uint8Array, Uint32Array, Int32Array, Intl, performance });
+  context.self = context;
+  context.globalThis = context;
+  context.importScripts = (...scripts) => {
+    for (const script of scripts) vm.runInContext(fs.readFileSync(path.join(root, 'src/web', script), 'utf8'), context, { filename: script });
+  };
+  context.postMessage = (message) => messages.push(message);
+  vm.runInContext(fs.readFileSync(path.join(root, 'src/web/large-markdown-worker.js'), 'utf8'), context, { filename: 'worker' });
+  await context.onmessage({ data: { type: 'page-context-start', id: 1, documentId: 'doc', revision: 0, references: {} } });
+  assert.equal(messages.at(-1).type, 'page-context-ready');
+  const { MarkdownScanIndex } = context.MarkdownVisionScanIndex;
+  const { headingText } = context.markdownVisionRendering;
+  let searched = 0;
+  let leftToDom = 0;
+  let unassigned = 0;
+  for (const fixture of ['tests/fixtures/Markdown-total-torture-test.md', 'README.md']) {
+    const file = path.join(root, fixture);
+    if (!fs.existsSync(file)) continue;
+    const source = fs.readFileSync(file, 'utf8').replace(/\r\n?/g, '\n');
+    const pages = [];
+    const parser = context.markdownit({ html: true, linkify: true, maxNesting: 100 }).use(context.markdownitFootnote);
+    context.markdownVisionRendering.configureGfmLinks(parser);
+    const scan = new MarkdownScanIndex({ parser, headingText, pageChars: 4096, maxPageChars: 1 << 20, onPage: (page) => pages.push(page) });
+    scan.push(source);
+    scan.finish();
+    for (const page of pages) {
+      for (const query of ['the', 'a', 'Markdown', '|', 'é']) {
+        messages.length = 0;
+        await context.onmessage({ data: { type: 'search-page', id: 2, documentId: 'doc', revision: 0,
+          sourceStart: page.sourceStart, source: source.slice(page.sourceStart, page.sourceEnd),
+          headings: page.headingAssignments || [], footnotes: page.footnoteAssignments || [],
+          options: { locale: 'en' }, query, locale: 'en', from: 0, returnText: true } });
+        const result = messages.at(-1);
+        // This test's scan does not allocate heading IDs across the document
+        // as the Reader does; the app searches such a page in its DOM.
+        if (result.type === 'error' && /assignments/.test(result.message)) { unassigned += 1; continue; }
+        assert.equal(result.type, 'page-searched', `${fixture} page ${page.sourceStart}: ${result.message || ''}`);
+        if (result.needsDom) { leftToDom += 1; continue; }
+        searched += 1;
+        if (typeof result.text === 'string') {
+          assert.equal(result.text, result.fullText);
+          continue;
+        }
+        const expected = countPageMatches(result.fullText, query, 'en', 0);
+        assert.equal(result.count, expected.count, `${fixture} page ${page.sourceStart} ${JSON.stringify(query)}`);
+        assert.equal(result.length, result.fullText.length);
+      }
+    }
+  }
+  assert.ok(searched > 50 && leftToDom > 0 && unassigned < searched / 4,
+    `worker pages searched (${searched}), left to the DOM (${leftToDom}), without heading assignments (${unassigned})`);
+}
+
+htmlTextRules();
+mergerMatchesWholeScan();
+workerSearchesPages().then(() => console.log('Rendered search tests passed.'), (error) => {
+  console.error(error);
+  process.exitCode = 1;
+});
