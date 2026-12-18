@@ -183,7 +183,8 @@
       this.governor = governor || new Governor();
       this._listeners = new Map();
       this._disposed = false;
-      this.ready = store.ready.then(() => this);
+      // An adopted store may already be open and carry no ready promise.
+      this.ready = Promise.resolve(store.ready).then(() => this);
     }
 
     // A host byte session, or a string for an untitled or pasted document.

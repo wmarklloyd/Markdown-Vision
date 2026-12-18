@@ -1,9 +1,9 @@
 'use strict';
 
-// The context pass can index every page (Reader fast path). An indexed page
-// must render, from its source and the collected context, exactly as the
-// render pass streams it; any document where that cannot be guaranteed must
-// leave index mode and take the render pass.
+// The worker's scan stream indexes every page when a document opens. Pages
+// rendered on demand from their source and the scanned context must equal
+// what the render pass streams for the whole document; any document where
+// that cannot be guaranteed must be reported, so it takes the render pass.
 const assert = require('node:assert/strict');
 const vm = require('node:vm');
 const { createWorker, sendSource } = require('./test-markdown-page-worker.cjs');
@@ -22,7 +22,7 @@ function filler(count) {
 
 async function indexMessages(source) {
   const worker = await createWorker();
-  const messages = await sendSource(worker, source, {}, 'collect', {}, { indexPages: true, returnContext: false });
+  const messages = await sendSource(worker, source, {}, 'scan');
   return { worker, messages };
 }
 
@@ -62,17 +62,18 @@ async function indexedPagesRenderLikeTheRenderPass() {
   const context = collected.find(message => message.type === 'stream-context').context;
   const rendered = (await sendSource(renderWorker, source, {}, 'render', context))
     .filter(message => message.type === 'stream-page');
-  assert.deepEqual(pages.map(page => [page.sourceStart, page.sourceEnd]),
-    rendered.map(page => [page.sourceStart, page.sourceEnd]), 'both passes cut the same pages');
-  for (let index = 0; index < pages.length; index += 1) {
-    assert.deepEqual(plain(pages[index].headingAssignments), plain(rendered[index].headingAssignments ?? []),
-      `page ${index} heading IDs match the render pass: ${JSON.stringify(rendered[index].headingAssignments)}`);
-    const html = vm.runInContext('buildReconstructedHtml', worker.context)({
-      source: source.slice(pages[index].sourceStart, pages[index].sourceEnd), sourceStart: pages[index].sourceStart,
-      headings: pages[index].headingAssignments, footnotes: [], options: renderOptions,
-    }, done.references);
-    assert.equal(html, rendered[index].html, `page ${index} renders on demand exactly as streamed`);
-  }
+  assert.deepEqual(plain(pages.flatMap(page => page.headingAssignments.map(entry => [entry.id, entry.section]))),
+    plain(rendered.flatMap(page => (page.headingAssignments ?? []).map(entry => [entry.id, entry.section]))),
+    'heading IDs match the render pass');
+  const build = vm.runInContext('buildReconstructedHtml', worker.context);
+  const html = pages.map(page => build({
+    source: source.slice(page.sourceStart, page.sourceEnd), sourceStart: page.sourceStart,
+    headings: page.headingAssignments, footnotes: [], options: renderOptions,
+  }, done.references)).join('');
+  // Source positions differ only where the two passes cut pages differently.
+  const withoutPositions = text => text.replace(/ data-source-(?:start|end)="\d+"/g, '');
+  assert.equal(withoutPositions(html), withoutPositions(rendered.map(page => page.html).join('')),
+    'pages render on demand exactly as the render pass streams them');
   const ids = pages.flatMap(page => page.headingAssignments.map(entry => entry.id));
   assert.ok(ids.includes('chosen-id'), 'an alias defined before its heading is applied');
   assert.ok(ids.includes('repeated') && ids.includes('repeated-1') && ids.includes('repeated-2'));
@@ -87,8 +88,8 @@ async function assertAbandoned(source, reason) {
   const abandoned = messages.find(message => message.type === 'stream-index-abandoned');
   assert.equal(abandoned?.reason, reason, `index mode stops: ${reason}`);
   assert.ok(!messages.some(message => message.type === 'stream-indexed'), 'the document is not reported indexed');
-  assert.ok(messages.some(message => message.type === 'stream-context-ready' || message.type === 'stream-context'),
-    'the context pass still completes for the render pass');
+  assert.ok(messages.some(message => message.type === 'stream-scan-abandoned'),
+    'the scan finishes without context, so the render pass collects its own');
 }
 
 async function ineligibleDocumentsTakeTheRenderPass() {
@@ -100,7 +101,7 @@ async function ineligibleDocumentsTakeTheRenderPass() {
   const fence = '`'.repeat(3);
   const worker = await createWorker();
   const messages = await sendSource(worker, `# Code\n\n${fence}\n${'x'.repeat(5000)}\n${fence}\n`,
-    { maxCarryChars: 1024 }, 'collect', {}, { indexPages: true, returnContext: false });
+    { maxCarryChars: 1024 }, 'scan');
   assert.equal(messages.find(message => message.type === 'stream-index-abandoned')?.reason, 'oversized block');
 }
 

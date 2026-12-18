@@ -12,6 +12,7 @@ $assets = @(
     @{ RelativePath = 'indexeddb-insert-buffer.js'; SourcePath = Join-Path (Join-Path $rootPath 'src/web') 'indexeddb-insert-buffer.js' },
     @{ RelativePath = 'large-markdown-worker.js'; SourcePath = Join-Path (Join-Path $rootPath 'src/web') 'large-markdown-worker.js' },
     @{ RelativePath = 'markdown-page-stream.js'; SourcePath = Join-Path (Join-Path $rootPath 'src/web') 'markdown-page-stream.js' },
+    @{ RelativePath = 'markdown-scan-index.js'; SourcePath = Join-Path (Join-Path $rootPath 'src/web') 'markdown-scan-index.js' },
     @{ RelativePath = 'markdown-context-index.js'; SourcePath = Join-Path (Join-Path $rootPath 'src/web') 'markdown-context-index.js' },
     @{ RelativePath = 'markdown-page-reconstruction.js'; SourcePath = Join-Path (Join-Path $rootPath 'src/web') 'markdown-page-reconstruction.js' },
     @{ RelativePath = 'open-document-store.js'; SourcePath = Join-Path (Join-Path $rootPath 'src/web') 'open-document-store.js' },

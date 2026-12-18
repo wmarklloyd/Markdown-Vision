@@ -48,6 +48,10 @@ const copyFiles = [
   'open-document-store.js',
   'remote-document-store.js',
   'markdown-context-index.js',
+  'markdown-scan-index.js',
+  'document-core.js',
+  'streaming-inline-format.js',
+  'indexeddb-insert-buffer.js',
   'markdown-page-reconstruction.js',
   'reader-page-virtualizer.js',
   'paged-source-editor.js',
@@ -3714,7 +3718,12 @@ async function run() {
     webPreferences: { contextIsolation: false, nodeIntegration: false, sandbox: true, partition: `font-test-${process.pid}` },
   });
   window.webContents.on('console-message', (event) => {
-    if (event.level >= 2) safeLog('error', `Renderer console (${event.sourceId}:${event.lineNumber}): ${event.message}`);
+    // Electron reports the level as a name; older releases used 0-3. The
+    // fixture page has no Content-Security-Policy, so Electron's warning about
+    // that is expected here.
+    const serious = (event.level === 'warning' || event.level === 'error' || event.level >= 2)
+      && !String(event.message).includes('Electron Security Warning');
+    if (serious) safeLog('error', `Renderer console (${event.sourceId}:${event.lineNumber}): ${event.message}`);
     else if (event.message.startsWith('MV_LARGE_TABLE_STAGE:')
       || event.message.startsWith('MV_SOURCE_LIST_STAGE:')
       || event.message.startsWith('MV_SOURCE_QUOTE_STAGE:')) safeLog('log', event.message);
@@ -8052,6 +8061,8 @@ async function run() {
           if (event.detail?.name === 'large-store.md' && event.detail.preview && fixture.firstPreviewMs === null) {
             fixture.firstPreviewMs = performance.now() - fixture.startedAt;
             fixture.previewProgress = document.querySelector('#documentOpenProgress').value;
+            fixture.cancelAtPreview = { hidden: document.querySelector('#cancelDocumentRead').hidden,
+              disabled: document.querySelector('#cancelDocumentRead').disabled };
             const search = document.querySelector('#searchInput');
             fixture.searchEnabledAtPreview = !search.disabled;
             search.value = 'Large document paragraph';
@@ -8110,13 +8121,19 @@ async function run() {
         output: document.querySelector('#markdownOutput').textContent.slice(0, 80) })`);
       throw new Error(`${error.message}; state=${JSON.stringify(state)}`);
     }
-    const cancelAvailability = await evaluate(window, `({ hidden: document.querySelector('#cancelDocumentRead').hidden,
-      disabled: document.querySelector('#cancelDocumentRead').disabled })`);
-    assert.deepEqual(cancelAvailability, { hidden: false, disabled: false }, 'Cancel remains available while paged rendering is active');
-    await click('#cancelDocumentRead');
+    // The scan index reads the whole file before the first page renders, so
+    // Cancel belongs to the read and index phase. Once a page shows, the
+    // document is open; pages mount from the store as the reader scrolls.
+    assert.deepEqual(await evaluate(window, 'window.__largeStoreFixture.cancelAtPreview'), { hidden: false, disabled: false },
+      'Cancel is available while the store-backed file is read and indexed');
+    await waitFor(window, `document.querySelector('#cancelDocumentRead').hidden
+      && document.querySelector('#markdownOutput .large-markdown-section:not([data-reader-virtualized="true"])')`,
+    'the indexed document opens with its first page mounted', 10000);
+    await evaluate(window, `window.__largeStoreFixture.openText = document.querySelector('#markdownOutput').textContent.slice(0, 40);
+      window.markdownVisionReader.showDocument('# Replaced large document', 'replaced.md')`);
     try {
-      await waitFor(window, 'window.__largeStoreFixture.closed.includes("large-store-session") && document.querySelector("#documentOpenStatus").dataset.phase === "partial"',
-        'cancelling the large render releases its file session', 10000);
+      await waitFor(window, 'window.__largeStoreFixture.closed.includes("large-store-session")',
+        'replacing the indexed document releases its file session', 10000);
     } catch (error) {
       const state = await evaluate(window, `({ closed: window.__largeStoreFixture.closed,
         phase: document.querySelector('#documentOpenStatus').dataset.phase,
@@ -8140,13 +8157,13 @@ async function run() {
       firstRenderedProgress: window.__largeStoreFixture.firstRenderedProgress,
       searchEnabledAtPreview: window.__largeStoreFixture.searchEnabledAtPreview,
       previewSearchCount: window.__largeStoreFixture.previewSearchCount,
-      editorDisabled: window.__largeStoreFixture.editorDisabled, previewText: document.querySelector('#markdownOutput').textContent.slice(0, 40) })`);
-    assert.equal(largeStoreOpen.title, 'large-store.md');
-    assert.equal(largeStoreOpen.reads, 257, 'the 256 MiB index and first streamed page use bounded 1 MiB reads');
+      editorDisabled: window.__largeStoreFixture.editorDisabled, previewText: window.__largeStoreFixture.openText })`);
+    assert.equal(largeStoreOpen.title, 'replaced.md');
+    assert.ok(largeStoreOpen.reads >= 256, 'the 256 MiB file is read in bounded 1 MiB ranges');
     assert.equal(largeStoreOpen.firstOffset, 0);
-    assert.equal(largeStoreOpen.lastOffset, 0, 'rendering restarts at the first indexed page after cache eviction');
+    assert.equal(largeStoreOpen.lastOffset, 0, 'the first page is read again from the store when it mounts');
     assert.equal(largeStoreOpen.closed.filter((id) => id === 'large-store-session').length, 1,
-      'cancelling the current store-backed document closes its native session exactly once');
+      'replacing the store-backed document closes its native session exactly once');
     assert.equal(largeStoreOpen.closed.filter((id) => id === 'ranged-context-session').length, 1,
       'replacing the prior range-backed document also closes its native session exactly once');
     assert.equal(largeStoreOpen.firstBatch, true);
@@ -10304,7 +10321,10 @@ async function run() {
       const start = source.value.lastIndexOf('Needled');
       source.setRangeText('Needled twice', start, start + 7, 'end');
       source.dispatchEvent(new Event('input', { bubbles: true })); })()`);
-    await waitFor(window, 'window.markdownVisionReader.hasUnsavedChanges()', 'post-rebind edit');
+    // Save stays disabled until the edit reaches the store; a click before
+    // then does nothing.
+    await waitFor(window, `window.markdownVisionReader.hasUnsavedChanges() && !document.querySelector('#editorSave').disabled`,
+      'post-rebind edit');
     await click('#editorSave');
     try {
       await waitFor(window, '!window.markdownVisionReader.hasUnsavedChanges() && window.markdownVisionReader.getDocument().documentStore.revision === 0 && window.__pagedEditorHarness.lastSavedSession === "paged-saved-2"',

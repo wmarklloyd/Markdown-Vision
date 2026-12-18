@@ -98,6 +98,7 @@ With this API, the features become close to trivial:
 3. **The UI holds no state.** Interactive state is keyed by source offset in `doc.uiState`. This removes `MAX_RESTORABLE_STATE_NODES` and the capture/restore code.
 4. **There is one semantic index, owned by the parser.** Merge `markdown-page-stream`, `large-markdown-worker`, `markdown-context-index`, `markdown-page-reconstruction` and `streaming-inline-format` behind `rev.blocks` and `rev.render`. Delete the edit classifiers and invalidation heuristics in `paged-source-editor.js` and `editor-ui.js`, and replace them with index invalidation from the edited range forward until state converges.
 5. **There is one code path for every size.** Delete the string paths (`usesBatchedMarkdown`, `renderPrintDocument` for strings, `MAX_LEGACY_MARKDOWN_FALLBACK_CHARS`, `virtualSearchThreshold`, the `sourceLength > 1_000_000` gates). A small document is a one-page core document.
+6. **Open indexes with a line scanner, not a full parse** (added in Phase 1). `markdown-scan-index.js` cuts the source into pages at safe block boundaries and collects only the facts that cross pages: heading ids, reference definitions, link aliases and raw-HTML anchors. Groups of lines that can hold one of those facts are block-parsed by markdown-it; the rest are only scanned. A page is rendered from its source only when it is shown. A document the scanner cannot index exactly (footnotes, `^[` notes, local reference targets, late aliases, carriage returns, blocks over 1 MiB) reports why and opens through the full render pass. `test-markdown-scan-index` checks the scanned pages against a whole-document render on thousands of generated documents.
 
 ## Path to finish
 
@@ -158,8 +159,21 @@ Each phase ends with a measured result on the **shipping** Windows host, and a c
 | Phase | Status |
 | --- | --- |
 | 0 Stabilize | Done 17 Dec. Snapshot pushed; C++ host compiles; native acceptance commands, asset-list guard and CI workflow added; oracle report-only; docs archived. |
-| 1 Core API + Reader | Not started. Root cause of the 100 MB failure identified (state-node eviction gate). Baseline below. |
+| 1 Core API + Reader | Done 17 Dec. Both exit commands pass on the native host. Results below. |
 | 2–6 | Not started |
+
+### Phase 1 results (17 December 2026)
+
+- **Exit, 100 MB** (`qa:native-100mb -- --until scroll`): PASS. First content 187 ms after page load (490 ms including host start). Open complete in 3.4 s. Scroll to the end 259 ms and back 260 ms. Peak 578 MiB private (budget 1.5 GB). The Phase 0 baseline stopped at 36% open with 4.6 GiB.
+- **Exit, 1 GB** (`qa:native-1gb -- --until scroll`): PASS. First content 164 ms after page load. Open complete in 31 s. Scroll to the end 272 ms and back 279 ms. Peak 1,175 MiB private (budget 2 GB).
+- **Small files:** 20 KB and 2 MB pass every budget, including Find. The 2 MB first content went from 2.6 s to 0.5 s and its peak from 1.8 GiB to 318 MiB.
+- **What changed.** `document-core.js` holds the store, `uiState` and the Governor. Every Reader page can be dropped and rebuilt from source. Open uses the scan index (decision 6), not the markdown-it context pass; at 100 MB it went from 54 s to 3.4 s. Indexed pages are 64 KiB of source, not 256 KiB. Dragging the scroll bar deep into a spacer now jumps straight to the matching page, instead of mounting every page on the way. That jump is what removed 600,000 retained DOM nodes and the 2.2 GB peak at 1 GB.
+- **Find is not done.** The full `qa:native-100mb` still fails on Find: 78 s against 10 s, peak 999 MiB. That is Phase 4's exit.
+- **Known slow paths.** Documents with footnotes are not indexed and open through the full render pass. The host reads files at about 37 MB/s, which is most of the 31 s open at 1 GB; WebView2 shared buffers are the fix.
+- **Harness and tools.**
+  - The renderer UI harness copied its own asset list. That list lacked `markdown-scan-index.js`, `document-core.js`, `streaming-inline-format.js` and `indexeddb-insert-buffer.js`, so it had been testing the Reader without DocumentCore. `check-web-asset-lists.cjs` now covers that list too.
+  - The harness never printed renderer errors, because Electron 42 reports the console level as a name. Printing them found that opening Settings threw (`refreshLanguageSelection`, left over from 2.8.27) before installed fonts could load. That is fixed.
+  - The native driver now stops with a clear failure when its window is hidden (minimized, or the session locked), instead of waiting forever.
 
 ### Phase 0 results (17 December 2026)
 

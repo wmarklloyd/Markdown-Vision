@@ -109,8 +109,19 @@ function governorSharesOneBudget() {
   assert.equal(governor.limitFor('editor'), 1000);
 }
 
+// The Reader adopts stores that a host adapter opened, some already open and
+// without a ready promise.
+async function adoptsAnAlreadyOpenStore() {
+  const store = { length: 5, revision: 0, readTextRange: async (start, end) => 'hello'.slice(start, end) };
+  const core = DocumentCore.fromStore(store);
+  assert.equal(await core.ready, core);
+  assert.equal(core.length, 5);
+  assert.throws(() => DocumentCore.fromStore({}), TypeError);
+}
+
 (async () => {
   await sameCallsForTextAndSessions();
+  await adoptsAnAlreadyOpenStore();
   await editsMakeNewRevisionsAndOldLeasesStayReadable();
   await saveStreamsThroughTheHostContract();
   uiStateIsSparseAndKeyedByOffset();

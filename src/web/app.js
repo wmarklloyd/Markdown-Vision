@@ -10,6 +10,10 @@ if (window.markdownVisionNativeCheck?.largeDocumentQaHarness === true) {
     computedStyleMs: 0, widthReads: 0, widthReadMs: 0, nodesVisited: 0 };
 }
 const BROWSER_FILE_CHUNK_BYTES = 256 * 1024;
+// Source characters per Reader page when the scan index cuts pages. A page is
+// the unit the Reader mounts, rebuilds and drops while scrolling, so it is
+// sized to a few screens rather than to the transport chunk.
+const READER_PAGE_CHARS = 64 * 1024;
 const BROWSER_SAVE_FALLBACK_LIMIT_BYTES = 32 * 1024 * 1024;
 const MAX_LEGACY_MARKDOWN_FALLBACK_CHARS = 16 * 1024 * 1024;
 
@@ -3984,9 +3988,6 @@ function renderLargeMarkdown(markdown, renderOptions = {}) {
     readerPageVirtualizer = createReaderPageVirtualizer(documentStore, revision, null, workerOptions, renderPages,
       referenceStorageName, { open: indexedPages.openStorage, dispose: () => indexedPages.dispose() });
     if (!readerPageVirtualizer?.enabled) throw new Error('The Reader cannot render indexed pages');
-    setDocumentOpenPhase('rendering');
-    onFirstBatch?.();
-    document.dispatchEvent(new Event('markdownvision:largefirstbatch'));
     sectionHeightMetrics ||= markdownSectionHeightMetrics();
     for (const page of indexedPages.pages) {
       const section = document.createElement('section');
@@ -4002,9 +4003,26 @@ function renderLargeMarkdown(markdown, renderOptions = {}) {
     }
     streamedAnyPage = indexedPages.pages.length > 0;
     indexedPages.release();
+    // The first page mounts now rather than on its first intersection report,
+    // which a hidden or occluded window may not deliver until it is shown.
+    // When the Reader is showing, the render completes once it has, so a
+    // finished render shows content. Behind the editor the Reader is paused
+    // and its pages mount when it is shown again.
+    const readerShowing = !largeMarkdownPaused && !document.body.classList.contains('is-editing');
+    const firstPage = readerShowing && streamedAnyPage && elements.readerShell.scrollTop === 0
+      ? readerPageVirtualizer.restorePageIndex(0).catch(() => {}) : Promise.resolve();
     updateDocumentSearchAvailability();
-    renderBatch({ type: 'batch', sourceStart: sourceLength, sourceEnd: sourceLength, progress: 1, done: true,
-      referenceGeneration: collectedContext.referenceGeneration });
+    // Every page is in place before the first batch is announced, as the
+    // streamed path's first batch has content.
+    setDocumentOpenPhase('rendering');
+    onFirstBatch?.();
+    document.dispatchEvent(new Event('markdownvision:largefirstbatch'));
+    const referenceGeneration = collectedContext.referenceGeneration;
+    void firstPage.then(() => {
+      if (largeMarkdownWorker !== worker) return;
+      renderBatch({ type: 'batch', sourceStart: sourceLength, sourceEnd: sourceLength, progress: 1, done: true,
+        referenceGeneration });
+    });
   };
   try {
     if (indexedPages) completeIndexedRender();
@@ -5576,11 +5594,14 @@ function createIndexingContextCollector(byteLength, { onIndexPage = null, onInde
     pending = { type, id, resolve, reject, timer };
     try { worker.postMessage(message); } catch (error) { fail(error); }
   });
+  // Indexing scans the source for the few document-wide facts instead of
+  // parsing it (markdown-scan-index.js). A document the scan cannot index
+  // exactly takes the full context pass when it renders.
   try {
-    worker.postMessage({ type: 'stream-start', mode: 'collect', sourceLength: byteLength,
-      sourceLengthUpperBound: true, pageChars: LARGE_MARKDOWN_STREAM_CHARS, maxCarryChars: 1024 * 1024,
-      options: { returnContext: false, shareSemanticSnapshot: true, semanticCacheBytes: READER_SEMANTIC_CACHE_BYTES,
-        ...(onIndexPage ? { indexPages: true } : {}) } });
+    worker.postMessage({ type: 'stream-start', mode: onIndexPage ? 'scan' : 'collect', sourceLength: byteLength,
+      sourceLengthUpperBound: true, pageChars: onIndexPage ? READER_PAGE_CHARS : LARGE_MARKDOWN_STREAM_CHARS,
+      maxCarryChars: 1024 * 1024,
+      options: { returnContext: false, shareSemanticSnapshot: true, semanticCacheBytes: READER_SEMANTIC_CACHE_BYTES } });
   } catch (error) { worker.terminate(); throw error; }
   return {
     async append(text, start) {
@@ -5597,9 +5618,13 @@ function createIndexingContextCollector(byteLength, { onIndexPage = null, onInde
     },
     async finish(length) {
       if (offset !== length) throw new Error('Markdown context source length changed');
-      const result = await send({ type: 'stream-finish' }, ['stream-context-ready', 'stream-indexed']);
+      const result = await send({ type: 'stream-finish' }, ['stream-context-ready', 'stream-indexed', 'stream-scan-abandoned']);
       closed = true;
       worker.onmessage = worker.onerror = worker.onmessageerror = null;
+      if (result.type === 'stream-scan-abandoned') {
+        worker.terminate();
+        return null;
+      }
       if (result.type === 'stream-indexed') {
         return { worker, indexed: true, references: result.references ?? null,
           referenceStorageName: result.referenceStorageName, referenceGeneration: result.referenceGeneration ?? null };
@@ -6253,7 +6278,6 @@ elements.settingsButton.addEventListener('click', () => {
   if (!elements.settingsPanel.hidden) {
     elements.searchPanel.hidden = true;
     elements.searchButton.setAttribute('aria-expanded', 'false');
-    refreshLanguageSelection();
     void loadSystemFonts().then(updateAllFontSuggestions);
   }
   else closeFontSuggestions();

@@ -1,5 +1,5 @@
 'use strict';
-importScripts('vendor/markdown-it.js', 'vendor/markdown-it-footnote.js', 'vendor/highlight.min.js', 'vendor/highlight-powershell.min.js', 'code-highlighting.js', 'markdown-rendering.js', 'markdown-page-stream.js');
+importScripts('vendor/markdown-it.js', 'vendor/markdown-it-footnote.js', 'vendor/highlight.min.js', 'vendor/highlight-powershell.min.js', 'code-highlighting.js', 'markdown-rendering.js', 'markdown-page-stream.js', 'markdown-scan-index.js');
 const { renderFence, decorateMarkdown, captureHeadingAssignments, captureFootnoteAssignments,
   applyHeadingAssignments, applyFootnoteAssignments, allocateResidentHeadings, setHeadingId,
   headingText } = self.markdownVisionRendering;
@@ -1177,10 +1177,7 @@ async function streamPages(pages) {
   for (const page of pages) {
     if (streamState !== state) return;
     if (page.code?.replay) {
-      if (state.mode !== 'render') {
-        markIndexIneligible(state, 'oversized block');
-        continue;
-      }
+      if (state.mode !== 'render') continue;
       for await (const { start, next, text } of readReplayWindows(state, page.code.sourceStart, page.code.sourceEnd)) {
         if (streamState !== state) return;
         const first = start === page.code.sourceStart;
@@ -1234,138 +1231,6 @@ function parseContainerPage(page, env) {
     tokens[0].attrSet('start', String(page.container.ordinal));
   }
   return tokens;
-}
-
-// Page index (Reader fast path). The context pass parses every page once.
-// When nothing in the document can change a page's heading IDs after that
-// page is parsed, the pass also records the page's heading assignments and
-// source range, and the Reader renders pages on demand from source plus the
-// collected context instead of rendering the whole document a second time.
-// Anything that breaks that condition makes the document ineligible, and the
-// existing render pass runs as before.
-const MAX_INDEX_ALIASES = 65536;
-const MAX_INDEX_HEADING_TEXTS = 65536;
-
-function createPageIndex() {
-  return { eligible: true, reason: '', pages: 0, aliases: new Map(), usedIds: new Set(), nextSuffix: new Map(),
-    headingBases: new Map(), headingBasesTracked: true, missedHeadingKeys: new Set() };
-}
-
-function markIndexIneligible(state, reason) {
-  const index = state?.index;
-  if (!index?.eligible) return;
-  index.eligible = false;
-  index.reason = reason;
-  // Release what the index held. The render pass rebuilds its own state.
-  index.aliases = index.usedIds = index.nextSuffix = index.headingBases = index.missedHeadingKeys = null;
-  self.postMessage({ type: 'stream-index-abandoned', reason });
-}
-
-function pageIndexSummary(tokens, assignments) {
-  const anchors = [];
-  for (const entry of assignments) {
-    if (entry.id) anchors.push(entry.id);
-    if (entry.section) anchors.push(entry.section);
-  }
-  for (const token of tokens) {
-    const html = token.type === 'html_block' ? [token.content]
-      : token.type === 'inline' ? token.children.filter(child => child.type === 'html_inline').map(child => child.content) : [];
-    for (const content of html) {
-      for (const match of content.matchAll(/\s(?:id|data-section-anchor)="([^"]+)"/g)) anchors.push(match[1]);
-    }
-  }
-  const plain = text => text.replace(/\s+/g, ' ').trim().slice(0, 160);
-  const headingIndex = tokens.findIndex(token => token.type === 'heading_open');
-  if (headingIndex >= 0) {
-    const inline = tokens[headingIndex + 1];
-    return { anchors, accessibility: { headingTag: tokens[headingIndex].tag, headingId: assignments[0]?.id || '',
-      label: plain(inline?.children?.map(({ type, content }) => type === 'text' || type === 'code_inline' ? content : ' ')
-        .join('') || inline?.content || '') } };
-  }
-  const first = tokens.find(token => token.type === 'inline');
-  return { anchors, accessibility: { headingTag: '', headingId: '', label: plain(first?.content || '') } };
-}
-
-async function indexCollectedPage(state, page, tokens, lines, lineOffsets, pageSourceContext, references) {
-  const index = state.index;
-  for (const token of tokens) {
-    if (token.type === 'footnote_reference_open' || token.type === 'footnote_block_open') {
-      markIndexIneligible(state, 'footnotes');
-      return;
-    }
-    if (token.type === 'inline' && token.children?.some(child => child.type === 'footnote_ref')) {
-      markIndexIneligible(state, 'footnotes');
-      return;
-    }
-  }
-  // A heading's text can change if it contains a reference label that a
-  // later page defines. Record the labels its inline parse looked up and
-  // did not find; finishStream checks them against the final references.
-  for (let position = 0; position < tokens.length; position += 1) {
-    if (tokens[position].type !== 'heading_open') continue;
-    const inline = tokens[position + 1];
-    if (!inline?.content?.includes('[')) continue;
-    const missed = index.missedHeadingKeys;
-    const lookup = new Proxy(Object.create(null), {
-      get(_target, key) {
-        const value = references?.[key];
-        if (value === undefined && typeof key === 'string') missed.add(key);
-        return value;
-      },
-    });
-    parser.inline.parse(inline.content, parser, { references: lookup, footnotes: { refs: Object.create(null), list: [] } }, []);
-    if (missed.size > MAX_INDEX_ALIASES) {
-      markIndexIneligible(state, 'heading references');
-      return;
-    }
-  }
-  // An alias defined on this page for a heading text already allocated on an
-  // earlier page would change that heading's ID in the render pass.
-  const pageAliases = Object.create(null);
-  collectAnchorAliases(tokens, pageAliases);
-  for (const label in pageAliases) {
-    if (index.headingBasesTracked ? index.headingBases.has(label) && index.headingBases.get(label) !== pageAliases[label]
-      : true) {
-      markIndexIneligible(state, 'heading aliases');
-      return;
-    }
-  }
-  if (index.aliases.size > MAX_INDEX_ALIASES) {
-    markIndexIneligible(state, 'heading aliases');
-    return;
-  }
-  const decoration = { aliases: index.aliases, aliasesComplete: false, usedIds: index.usedIds, nextSuffix: index.nextSuffix };
-  const allocateHeadings = referenceStorageName && self.indexedDB
-    ? (headings, ids, suffixes) => allocateStreamHeadings(state, headings, ids, suffixes) : null;
-  await decorateMarkdown(tokens, lines, locale, taskLabel, state.options.alertLabels, decoration, allocateHeadings);
-  if (streamState !== state || !index.eligible) return;
-  const headingAssignments = captureHeadingAssignments(tokens);
-  for (let position = 0; position < tokens.length; position += 1) {
-    if (tokens[position].type !== 'heading_open') continue;
-    const text = headingText(tokens[position + 1]);
-    if (!index.headingBasesTracked) break;
-    if (!index.headingBases.has(text)) {
-      if (index.headingBases.size >= MAX_INDEX_HEADING_TEXTS) {
-        index.headingBasesTracked = false;
-        index.headingBases.clear();
-        break;
-      }
-      index.headingBases.set(text, index.aliases.get(text));
-    }
-  }
-  if (headingAssignments.some(entry => typeof entry.id !== 'string' || !entry.id)) {
-    markIndexIneligible(state, 'heading allocation');
-    return;
-  }
-  const { contextRanges, contextOverflow } = pageContextRanges(page, tokens, lines, lineOffsets, pageSourceContext);
-  const summary = pageIndexSummary(tokens, headingAssignments);
-  index.pages += 1;
-  self.postMessage({
-    type: 'stream-index-page', pageDescriptor: describeMarkdownPage(page),
-    sourceStart: page.start, sourceEnd: page.end, headingAssignments, footnoteAssignments: [],
-    contextRanges, contextOverflow, anchors: summary.anchors, accessibility: summary.accessibility,
-    progress: state.sourceLength ? Math.min(1, page.end / state.sourceLength) : 1,
-  });
 }
 
 function pageContextRanges(page, tokens, lines, lineOffsets, pageSourceContext) {
@@ -1476,11 +1341,7 @@ async function streamPage(page) {
     // MarkdownPageStream. Its contents cannot contain Markdown references,
     // footnotes, or heading aliases, so the context pass can skip the code.
     if (streamState) {
-      if (page.code || page.paragraph || page.sourceBlock) {
-        markIndexIneligible(streamState, 'oversized block');
-        return;
-      }
-      if (page.container) markIndexIneligible(streamState, 'container page');
+      if (page.code || page.paragraph || page.sourceBlock) return;
       if (streamState.mode === 'collect' && page.source.includes('[') && streamState.candidateRanges) {
         if (!page.container && streamState.candidateRanges.length < 16384) {
           streamState.candidateRanges.push([page.start, page.end]);
@@ -1503,29 +1364,7 @@ async function streamPage(page) {
         references: collectPersistently || state.externalReferences ? referenceOverlay(references) : references || {},
         footnotes,
       };
-      const indexing = state.mode === 'collect' && state.index?.eligible;
-      let indexLines = null;
-      let indexLineOffsets = null;
-      let indexSourceContext = null;
-      if (indexing) {
-        indexLines = page.source.split('\n');
-        indexLineOffsets = new Array(indexLines.length + 1);
-        let lineOffset = 0;
-        for (let line = 0; line < indexLines.length; line += 1) {
-          indexLineOffsets[line] = lineOffset;
-          lineOffset += indexLines[line].length + (line + 1 < indexLines.length ? 1 : 0);
-        }
-        indexLineOffsets[indexLines.length] = page.source.length;
-        indexSourceContext = { sourceStart: page.start, source: page.source, lines: indexLines,
-          lineOffsets: indexLineOffsets, referenceMaps: [], footnoteMaps: [] };
-        activeStreamPageSource = indexSourceContext;
-      }
-      let tokens;
-      try {
-        tokens = parseContainerPage(page, env);
-      } finally {
-        if (indexing) activeStreamPageSource = null;
-      }
+      const tokens = parseContainerPage(page, env);
       if (definitions) await saveFootnoteLabels(state, definitions);
       if (streamState !== state) return;
       if (state.persistAliases) {
@@ -1542,9 +1381,6 @@ async function streamPage(page) {
       // token bodies or numbering list. Discard those page-local objects so a
       // long document cannot retain every inline note while indexing context.
       if (Array.isArray(streamState.env.footnotes.list)) streamState.env.footnotes.list.length = 0;
-      if (indexing && state.index?.eligible) {
-        await indexCollectedPage(state, page, tokens, indexLines, indexLineOffsets, indexSourceContext, env.references);
-      }
     }
     return;
   }
@@ -1659,6 +1495,10 @@ function startStream(data) {
   rejectPendingFootnoteSourceRequests(streamState, new Error('The Markdown footnote stream was replaced'));
   releaseRenderRecord(streamState);
   streamState = null;
+  if (data.mode === 'scan') {
+    startScanStream(data);
+    return;
+  }
   if (!['collect', 'resolve', 'render'].includes(data.mode)) throw new TypeError('Unknown Markdown stream mode');
   if (!Number.isSafeInteger(data.sourceLength) || data.sourceLength < 0) {
     throw new TypeError('A valid Markdown source length is required');
@@ -1703,7 +1543,6 @@ function startStream(data) {
   streamState = {
     mode: data.mode,
     candidateRanges: data.mode === 'collect' ? [] : null,
-    index: data.mode === 'collect' && data.options?.indexPages === true ? createPageIndex() : null,
     resolutionRanges: Array.isArray(data.resolutionRanges) ? data.resolutionRanges : null,
     resolutionPosition: 0,
     env: streamEnvironment,
@@ -1780,7 +1619,67 @@ function startStream(data) {
   }
 }
 
+// Scan index stream: the Reader's open path. See markdown-scan-index.js.
+function startScanStream(data) {
+  if (!Number.isSafeInteger(data.sourceLength) || data.sourceLength < 0
+      || !Number.isSafeInteger(data.pageChars) || data.pageChars <= 0
+      || !Number.isSafeInteger(data.maxCarryChars) || data.maxCarryChars < data.pageChars) {
+    throw new TypeError('Invalid Markdown scan stream');
+  }
+  const { MarkdownScanIndex } = self.MarkdownVisionScanIndex;
+  const state = { mode: 'scan', receivedChars: 0, sourceLength: data.sourceLength,
+    sourceLengthUpperBound: data.sourceLengthUpperBound === true, chunkChars: data.maxCarryChars, abandoned: false };
+  state.scan = new MarkdownScanIndex({
+    parser, headingText, pageChars: data.pageChars, maxPageChars: data.maxCarryChars,
+    maxReferenceBytes: semanticCacheBudget(data.options?.semanticCacheBytes),
+    onPage: (page) => self.postMessage({ type: 'stream-index-page', ...page,
+      progress: state.sourceLength ? Math.min(1, page.sourceEnd / state.sourceLength) : 1 }),
+  });
+  streamState = state;
+}
+
+function reportScanAbandoned(state) {
+  if (state.abandoned || state.scan.eligible) return;
+  state.abandoned = true;
+  self.postMessage({ type: 'stream-index-abandoned', reason: state.scan.reason });
+}
+
+function appendScanStream(data) {
+  const state = streamState;
+  // Source arrives in transport chunks, independent of the page size.
+  if (typeof data.source !== 'string' || data.source.length > state.chunkChars) {
+    throw new RangeError('A Markdown source range exceeds the configured chunk limit');
+  }
+  if (!Number.isSafeInteger(data.sourceStart) || data.sourceStart !== state.receivedChars) {
+    throw new Error('Markdown source ranges arrived out of order');
+  }
+  if (!state.sourceLengthUpperBound && data.source.length > state.sourceLength - state.receivedChars) {
+    throw new RangeError('A Markdown source range exceeds the document length');
+  }
+  state.receivedChars += data.source.length;
+  state.scan.push(data.source);
+  reportScanAbandoned(state);
+  self.postMessage({ type: 'stream-ack', id: data.id });
+}
+
+function finishScanStream() {
+  const state = streamState;
+  if (!state.sourceLengthUpperBound && state.receivedChars !== state.sourceLength) {
+    throw new Error('The Markdown source stream ended before the document was complete');
+  }
+  const result = state.scan.finish();
+  streamState = null;
+  if (!result) {
+    reportScanAbandoned(state);
+    self.postMessage({ type: 'stream-scan-abandoned', reason: state.scan.reason });
+    return;
+  }
+  self.postMessage({ type: 'stream-indexed', pages: result.pages, references: cloneContextRecord(result.references),
+    referenceGeneration: null });
+}
+
 async function appendStream(data) {
+  if (streamState?.mode === 'scan') return appendScanStream(data);
   if (!streamState) throw new Error('The Markdown page stream has not started');
   const state = streamState;
   if (typeof data.source !== 'string' || data.source.length > streamState.pages.pageChars) {
@@ -1862,6 +1761,7 @@ async function reuseSourcePage(data) {
 }
 
 async function finishStream() {
+  if (streamState?.mode === 'scan') return finishScanStream();
   if (!streamState) throw new Error('The Markdown page stream has not started');
   const state = streamState;
   if (state.resolutionRanges ? state.resolutionPosition !== state.resolutionRanges.length
@@ -1925,35 +1825,6 @@ async function finishStream() {
           break;
         }
       }
-    }
-    if (state.index?.eligible) {
-      if (needsResolution || state.hasLocalReference === true) markIndexIneligible(state, 'local references');
-      else if (Object.keys(state.env.footnotes?.refs || {}).length) markIndexIneligible(state, 'footnotes');
-      else if (state.index.missedHeadingKeys.size) {
-        const keys = [...state.index.missedHeadingKeys];
-        let defined = false;
-        if (state.referenceStorage && !state.externalReferences) {
-          for (let cursor = 0; cursor < keys.length && !defined; cursor += REFERENCE_LOOKUP_KEYS) {
-            const entries = await state.referenceStorage.get(keys.slice(cursor, cursor + REFERENCE_LOOKUP_KEYS));
-            defined = entries.some(([, definition]) => Boolean(definition));
-          }
-          if (streamState !== state) return;
-        } else defined = keys.some(key => Object.hasOwn(context.references, key));
-        if (defined) markIndexIneligible(state, 'heading references');
-      }
-    }
-    if (state.index?.eligible) {
-      // Every page is indexed: the Reader renders pages on demand. Keep the
-      // spilled references for those renders exactly as the render pass does.
-      const spilledReferences = Boolean(state.referenceStorage && !state.externalReferences);
-      const referenceGeneration = await completeReferenceGeneration(state);
-      if (streamState !== state) return;
-      self.postMessage({ type: 'stream-indexed', pages: state.index.pages,
-        ...(spilledReferences ? { referenceStorageName } : { references: cloneContextRecord(context.references) }),
-        referenceGeneration });
-      streamState = null;
-      collectedStreamContext = null;
-      return;
     }
     if (state.referenceStorage || state.semanticStorage) {
       const spilledReferences = Boolean(state.referenceStorage && !state.externalReferences);

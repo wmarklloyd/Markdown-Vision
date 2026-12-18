@@ -19,6 +19,7 @@ const files = [
   'app.js',
   'large-markdown-worker.js',
   'markdown-page-stream.js',
+  'markdown-scan-index.js',
   'markdown-context-index.js',
   'markdown-page-reconstruction.js',
   'open-document-store.js',

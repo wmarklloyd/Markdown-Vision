@@ -1,5 +1,6 @@
-// Every host packages the web renderer from its own hand-written file list.
-// Fail when any list omits a script the page or the Markdown worker loads.
+// Every host packages the web renderer from its own hand-written file list,
+// and the renderer UI harness copies it from another. Fail when any list
+// omits a script the page or the Markdown worker loads.
 const fs = require('node:fs');
 const path = require('node:path');
 
@@ -21,6 +22,10 @@ const lists = {
   'native-cpp/installer.nsi': (text) => [...text.matchAll(/File "\$\{SOURCE_DIR\}\\web\\([^"]+)"/g)].map((m) => normalize(m[1])),
   'tools/stage-tauri.cjs': (text) => [...text.matchAll(/^\s*'([^']+)',$/gm)].map((m) => m[1]),
   'tools/electron-builder.json': (text) => JSON.parse(text).files.filter((f) => f.startsWith('src/web/')).map((f) => f.slice(8)),
+  'tools/renderer-ui-harness.cjs': (text) => {
+    const list = /const copyFiles = \[([\s\S]*?)\];/.exec(text)?.[1] || '';
+    return [...list.matchAll(/'([^']+)'/g)].map((m) => m[1]);
+  },
   'package.json (build.files)': () => JSON.parse(read('package.json')).build.files.filter((f) => f.startsWith('src/web/')).map((f) => f.slice(8)),
 };
 

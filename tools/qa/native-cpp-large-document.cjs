@@ -36,10 +36,16 @@ const port = Number(argument('port', '9361'));
 const timeoutMs = Number(argument('timeout-minutes', bytes > 500e6 ? '40' : '10')) * 60000;
 const useGuard = !process.argv.includes('--no-guard');
 const smoke = process.argv.includes('--smoke');
+// The last step to run: open, scroll or find (default). Each plan phase's exit
+// names the steps it covers; later steps belong to later phases.
+const until = argument('until', 'find');
+const STEPS = ['open', 'scroll', 'find'];
+const runs = (step) => STEPS.indexOf(step) <= STEPS.indexOf(until);
 
 function validateArguments() {
 if (process.platform !== 'win32') throw new Error('The native C++ host check runs on Windows only.');
 if (!Number.isSafeInteger(bytes) || bytes < 4096) throw new Error('--bytes must be an integer of at least 4096.');
+if (!STEPS.includes(until)) throw new Error(`--until must be one of ${STEPS.join(', ')}.`);
 if (!fs.existsSync(exe)) throw new Error(`Build the isolated test host first (npm run qa:native-build). Missing: ${exe}`);
 if (!fs.existsSync(path.join(path.dirname(exe), 'web', 'index.html'))) {
   throw new Error('The isolated test host needs its adjacent web folder. Rebuild with npm run qa:native-build.');
@@ -168,6 +174,16 @@ async function main() {
     return total;
   };
 
+  // A hidden page (host window minimized, or the Windows session locked) gets
+  // no animation frames or intersection reports, so the Reader stops moving
+  // and every timing taken from then on is meaningless. Stop instead of waiting.
+  const stopIfHidden = (state, phase) => {
+    if (state?.hidden) {
+      throw Object.assign(new Error(`${phase}: the host window is hidden (minimized or the session is locked); `
+        + 'the Reader does not render a hidden window, so this run is not valid'), { guard: true });
+    }
+  };
+
   try {
     // Open.
     const openState = `(() => { const reader = window.markdownVisionReader; const status = document.querySelector('#documentOpenStatus');
@@ -175,13 +191,14 @@ async function main() {
         name: reader?.getDocument?.()?.name || null, failed: reader?.getDocument?.()?.renderFailed === true,
         progress: status && !status.hidden ? document.querySelector('#documentOpenProgress')?.value ?? null : null,
         text: document.querySelector('#markdownOutput')?.textContent.length || 0,
-        nodes: document.getElementsByTagName('*').length }; })()`;
+        nodes: document.getElementsByTagName('*').length, hidden: document.visibilityState === 'hidden' }; })()`;
     let firstContentMs = null;
     let lastLog = 0;
     for (;;) {
       const state = await evaluate(openState, 60000);
       const elapsed = Date.now() - started;
       if (state.unresponsive) { result.failures.push(`open: renderer unresponsive (${state.unresponsive})`); break; }
+      stopIfHidden(state, 'open');
       if (firstContentMs === null && state.text > 0) firstContentMs = elapsed;
       if (state.failed) { result.failures.push('open: the document reported a render failure'); break; }
       if (state.name && state.text > 0 && !state.opening && !state.rendering) {
@@ -205,7 +222,7 @@ async function main() {
 
     // Scroll to the end and back, as a reader dragging the scroll bar would.
     // Each end counts only when its marker is on screen in a rendered page.
-    if (result.checks.open) {
+    if (result.checks.open && runs('scroll')) {
       const scrollTo = async (where, marker) => {
         const begun = Date.now();
         for (let step = 0; ; step += 1) {
@@ -217,8 +234,10 @@ async function main() {
               const rect = section.getBoundingClientRect();
               return rect.bottom > box.top && rect.top < box.bottom;
             });
-            return { found: Boolean(visible), nodes: document.getElementsByTagName('*').length }; })()`, 60000);
+            return { found: Boolean(visible), nodes: document.getElementsByTagName('*').length,
+              hidden: document.visibilityState === 'hidden' }; })()`, 60000);
           if (state.unresponsive) { result.failures.push(`scroll ${where}: renderer unresponsive (${state.unresponsive})`); return null; }
+          stopIfHidden(state, `scroll ${where}`);
           if (state.found) return { ms: Date.now() - begun, steps: step + 1, nodes: state.nodes };
           sample(`scroll ${where}`);
           if (Date.now() - begun > timeoutMs) { result.failures.push(`scroll ${where}: ${marker} never came into view`); return null; }
@@ -235,15 +254,17 @@ async function main() {
     }
 
     // Reader Find for the marker in the final section.
-    if (result.checks.open) {
+    if (result.checks.open && runs('find')) {
       const findStarted = Date.now();
       await evaluate(`(() => { document.querySelector('#searchButton').click(); const input = document.querySelector('#searchInput');
         input.value = 'MV-FIXTURE-LAST'; input.dispatchEvent(new Event('input', { bubbles: true })); return true; })()`);
       for (;;) {
         await sleep(500);
         const state = await evaluate(`(() => { const count = document.querySelector('#searchCount');
-          return { text: count.textContent.trim(), busy: count.getAttribute('aria-busy') === 'true' }; })()`, 60000);
+          return { text: count.textContent.trim(), busy: count.getAttribute('aria-busy') === 'true',
+            hidden: document.visibilityState === 'hidden' }; })()`, 60000);
         if (state.unresponsive) { result.failures.push(`find: renderer unresponsive (${state.unresponsive})`); break; }
+        stopIfHidden(state, 'find');
         if (!state.busy && /^[1-9][\d,]*\b/.test(state.text)) {
           result.checks.find = { ms: Date.now() - findStarted, count: state.text };
           break;
@@ -266,9 +287,10 @@ async function main() {
   // Compare against the standard.
   const open = smoke ? null : result.checks.open;
   if (smoke) result.standard += ' (smoke: timing not enforced)';
+  if (until !== 'find') result.standard += ` (through ${until})`;
   if (!result.checks.open) result.failures.push('open did not complete');
-  else if (!result.checks.scroll) result.failures.push('scroll to the end and back did not complete');
-  else if (!result.checks.find) result.failures.push('find did not complete');
+  else if (runs('scroll') && !result.checks.scroll) result.failures.push('scroll to the end and back did not complete');
+  else if (runs('find') && !result.checks.find) result.failures.push('find did not complete');
   const firstContent = open?.pageFirstContentMs ?? open?.firstContentMs;
   if (open && firstContent > budget.firstContentMs) result.failures.push(`first content ${firstContent} ms > ${budget.firstContentMs} ms`);
   if (open && budget.openMs && open.openMs > budget.openMs) result.failures.push(`open ${open.openMs} ms > ${budget.openMs} ms`);

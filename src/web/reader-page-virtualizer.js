@@ -700,26 +700,50 @@
       const first = this.windowSections[this.windowStartSection];
       const last = this.windowSections[this.windowEndSection - 1];
       const margin = Math.max(240, this.scrollRoot.clientHeight * 0.6);
+      // Each spacer stands for the rest of the document on its side. Close to
+      // the window the window steps along with the reader; deeper in a spacer
+      // (a scroll bar drag or a jump) the position maps proportionally to a
+      // page, so the reader lands there in one move instead of mounting pages
+      // at every step on the way.
+      const deep = Math.max(this.scrollRoot.clientHeight * 3, 2400);
+      const middle = (viewport.top + viewport.bottom) / 2;
+      const step = Math.floor(this.windowMaxSections / 3);
       let centerPage = null;
+      let alignPage = null;
       let visible = null;
-      if (this.windowStartSection > 0 && first.section.getBoundingClientRect().top > viewport.top + margin) {
-        centerPage = this.windowSections[Math.max(0, this.windowStartSection - Math.floor(this.windowMaxSections / 3))].pageIndex;
-      } else if (this.windowEndSection < this.windowSections.length
-          && last.section.getBoundingClientRect().bottom < viewport.bottom - margin) {
-        centerPage = this.windowSections[Math.min(this.windowSections.length - 1,
-          this.windowEndSection + Math.floor(this.windowMaxSections / 3))].pageIndex;
+      const firstTop = first.section.getBoundingClientRect().top;
+      const lastBottom = last.section.getBoundingClientRect().bottom;
+      if (this.windowStartSection > 0 && firstTop > viewport.top + margin) {
+        const depth = firstTop - middle;
+        let index = Math.max(0, this.windowStartSection - step);
+        if (depth > deep && this.windowSpacerHeight > 0) {
+          const fraction = Math.min(1, Math.max(0, 1 - depth / this.windowSpacerHeight));
+          index = Math.min(this.windowStartSection - 1, Math.round(fraction * (this.windowStartSection - 1)));
+          alignPage = this.windowSections[index].pageIndex;
+        }
+        centerPage = this.windowSections[index].pageIndex;
+      } else if (this.windowEndSection < this.windowSections.length && lastBottom < viewport.bottom - margin) {
+        const depth = middle - lastBottom;
+        const remaining = this.windowSections.length - this.windowEndSection;
+        let index = Math.min(this.windowSections.length - 1, this.windowEndSection + step);
+        if (depth > deep && this.windowSpacerHeight > 0) {
+          const fraction = Math.min(1, Math.max(0, depth / this.windowSpacerHeight));
+          index = this.windowEndSection + Math.round(fraction * (remaining - 1));
+          alignPage = this.windowSections[index].pageIndex;
+        }
+        centerPage = this.windowSections[index].pageIndex;
       }
       if (centerPage === null) return;
       this.windowRefreshScheduled = true;
-      visible = this._visibleWindowSection();
+      visible = alignPage === null ? this._visibleWindowSection() : null;
       const view = this.root.ownerDocument.defaultView;
       const run = () => {
         this.windowRefreshScheduled = false;
         if (!this.disposed && this.windowed) {
-          const anchorPage = visible?.pageIndex ?? centerPage;
+          const anchorPage = alignPage ?? visible?.pageIndex ?? centerPage;
           void this._applyWindow(centerPage, anchorPage, anchorPage, {
             anchor: visible,
-            alignPage: visible ? null : centerPage,
+            alignPage: alignPage ?? (visible ? null : centerPage),
           });
         }
       };

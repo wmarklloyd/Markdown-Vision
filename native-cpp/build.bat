@@ -83,6 +83,7 @@ copy /y "%ROOT%\src\web\styles.css" "%OUT%\web\styles.css" >nul
 copy /y "%ROOT%\src\web\app.js" "%OUT%\web\app.js" >nul
 copy /y "%ROOT%\src\web\large-markdown-worker.js" "%OUT%\web\large-markdown-worker.js" >nul
 copy /y "%ROOT%\src\web\markdown-page-stream.js" "%OUT%\web\markdown-page-stream.js" >nul
+copy /y "%ROOT%\src\web\markdown-scan-index.js" "%OUT%\web\markdown-scan-index.js" >nul
 copy /y "%ROOT%\src\web\markdown-context-index.js" "%OUT%\web\markdown-context-index.js" >nul
 copy /y "%ROOT%\src\web\open-document-store.js" "%OUT%\web\open-document-store.js" >nul
 copy /y "%ROOT%\src\web\document-core.js" "%OUT%\web\document-core.js" >nul
