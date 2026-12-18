@@ -144,7 +144,15 @@ Each phase ends with a measured result on the **shipping** Windows host, and a c
 ### Phase 6: macOS and Linux
 
 - The Tauri host already speaks the byte contract. Run `qa:*` against Tauri builds in the existing Linux and macOS workflows.
+- Return binary IPC responses for document reads, with the bridge read-ahead the native host uses (decision 7).
 - **Exit:** the Phase 1–4 exits pass on Tauri for Ubuntu, Fedora and macOS.
+
+### Phase 7: Feature equivalence and one mode (finishing gate)
+
+- Inventory every user-facing feature of the release before large-file handling (`master`, 2.8.16): Reader rendering of every GFM construct, footnotes, alerts, task lists, code highlighting and copy buttons, outline and heading links, word count, Find in both modes, the source and visual editors with their toolbar and shortcuts, Undo/Redo, Open, Save, Save As, Close/Quit prompts, recent files, pictures, Print, themes and fonts, localization, updates and About. The list goes in this plan.
+- Check each one on the core at 2 KB, 100 MB and 1 GB, on the native host and on Tauri. Record pass, or the bug.
+- Remove the remaining small-file paths (decision 9) and add the test that a small note goes through the store and the scan index.
+- **Exit:** every inventoried feature passes at every size on every shipping host; no code branches on document size outside the core's budgets.
 
 ## Core file handling audit (17 December 2026, after Phase 1)
 
@@ -164,7 +172,7 @@ Checked against the standards: one engine for every size, 1 GB works, 100 MB is 
 ### Findings, most serious first
 
 1. **The fallback open path breaks the standards.** A document the scan index rejects opens through the old full render pass. One footnote added to the 100 MB fixture: open 51 s, peak 2,211 MiB, failing both Responsive budgets; at 1 GB that path does not finish. Triggers:
-   - footnotes;
+   - footnotes (now indexed, except the cases listed under the results below);
    - any single block over 1 MiB, such as a large table or code block;
    - a `[text](#anchor)` link after the heading it renames;
    - a heading that uses a reference defined later;
@@ -181,6 +189,26 @@ Checked against the standards: one engine for every size, 1 GB works, 100 MB is 
 
 7. **Hosts deliver raw bytes in batches.** Native posts up to 4 MiB through a WebView2 shared buffer; Tauri returns binary IPC responses. Each bridge reads ahead while access is sequential and hands the store 256 KiB slices, so the store contract and the hash unit do not change.
 8. **One open path.** Extend the scan index to footnotes and oversized blocks, then delete the render-pass open path (decision 5). Until then, the fallback is a known gap against the 1 GB standard.
+9. **One file-handling mode, with no size threshold** (the owner's direction, 17 December). The large-file engine is the only engine. A 2 KB note opens, renders, edits, finds, saves and prints through the same store, scan index and Reader pages as a 1 GB file. Every small-file path is removed, not kept beside it: the string paths in decision 5 and any branch on document size in a consumer. A test opens a small note and asserts that it went through the store and the scan index.
+10. **Feature equivalence is a finishing gate** (the owner's direction, 17 December). The finished app does everything the release before large-file handling did (`master`, Markdown Vision 2.8.16), at every size. Large files are an addition, never a reason to drop or weaken a feature. See Phase 7.
+
+### Results of the improvements (17 December 2026)
+
+| Change | Before | After |
+| --- | --- | --- |
+| Native reads in shared-buffer batches of up to 4 MiB, with bridge read-ahead (decision 7) | 38.6 MB/s sequential | 919 MB/s sequential; a random 256 KiB read takes 0.6 ms. A hash chain over the whole 100 MB fixture read through the bridge matches Node. |
+| Native 100 MB exit (open, scroll to the end and back) | Open 3.4 s, peak 578 MiB | Open 1.9 s, peak 505 MiB, scroll 269/265 ms |
+| Native 1 GB exit | Open 31.4 s, peak 1,175 MiB | Open 17.2 s, peak 1,092 MiB, scroll 267/301 ms |
+| Scan index: one pass per line for the characters its checks need | 55 MiB/s on this machine | 70 MiB/s (same machine and run) |
+| Footnotes indexed by the scan (part of decision 8) | 100 MB with one footnote: open 51 s, peak 2,211 MiB; 1 GB did not finish | 100 MB: open 2.1 s, peak 501 MiB. 1 GB: open 12.4 s, peak 957 MiB, scroll 263/262 ms. The footer is rendered by the worker after the scan, from each shown definition read again in bounded batches. |
+
+How footnotes are indexed: each new label or inline note takes the next ordinal in source order, including references inside definitions, which is how markdown-it numbers them. Pages carry ordinals. At the end of the scan, ordinals whose labels are defined get numbers, and a page's ordinals are resolved when it loads. Cases the scan still sends to the render pass: a note nested inside an inline note (markdown-it gives it the outer note's number), a definition that refers to itself, a heading inside a definition, an undefined label inside a heading or link, and a definition indented under a container marker on an earlier line.
+
+Still open from this audit:
+
+- **Tauri binary reads (decision 7) are not done.** This machine has no Rust toolchain, so the change cannot be compiled or tested here. It belongs with Phase 6.
+- **The remaining render-pass triggers** (decision 8): blocks over 1 MiB, a heading alias after its heading, a heading that uses a later reference, references that point inside the document (`markdown-torture-test-2.md` hits this one), and the budgets.
+- **A footnote backlink has no space before it** in the Reader's footer, where a whole-document render has one. Both the render pass and the scan footer build the footer with the same Reader code, so this predates the change. Add it to the Phase 7 inventory.
 
 ## Working rules to prevent another drift
 
@@ -196,7 +224,8 @@ Checked against the standards: one engine for every size, 1 GB works, 100 MB is 
 | --- | --- |
 | 0 Stabilize | Done 17 Dec. Snapshot pushed; C++ host compiles; native acceptance commands, asset-list guard and CI workflow added; oracle report-only; docs archived. |
 | 1 Core API + Reader | Done 17 Dec. Both exit commands pass on the native host. Results below. |
-| 2–6 | Not started |
+| Core file handling audit | Done 17 Dec. Native batched reads and footnote indexing landed; Phase 1 exits and the footnote fixture pass. See "Results of the improvements". |
+| 2–7 | Not started |
 
 ### Phase 1 results (17 December 2026)
 
