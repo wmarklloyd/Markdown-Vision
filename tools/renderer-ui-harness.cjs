@@ -3734,10 +3734,18 @@ async function run() {
 
   const window = new BrowserWindow({
     show: false,
+    skipTaskbar: true,
     width: 1000,
     height: 750,
     webPreferences: { contextIsolation: false, nodeIntegration: false, sandbox: true, partition: `font-test-${process.pid}` },
   });
+  // A window that is never shown does not reliably keep producing frames: under CPU load its
+  // requestAnimationFrame callbacks can stop for good while timers still run, and checks that wait
+  // for a frame (such as the narrow toolbar's scrollIntoView) then hang. A shown window that is fully
+  // transparent, inactive and ignores the mouse keeps frames coming without disturbing the desktop.
+  window.setOpacity(0);
+  window.setIgnoreMouseEvents(true);
+  window.showInactive();
   window.webContents.on('console-message', (event) => {
     if (event.level >= 2) safeLog('error', `Renderer console (${event.sourceId}:${event.lineNumber}): ${event.message}`);
     else if (event.message.startsWith('MV_LARGE_TABLE_STAGE:')
@@ -11143,6 +11151,9 @@ async function run() {
   }
 }
 
+// The harness window sits behind other windows on a desktop; native occlusion tracking would mark it
+// hidden and stop its frames, so it is turned off for this process.
+app.commandLine.appendSwitch('disable-features', 'CalculateNativeWinOcclusion');
 app.whenReady().then(run).then(() => app.quit()).catch((error) => {
   safeLog('error', error);
   app.exit(1);
