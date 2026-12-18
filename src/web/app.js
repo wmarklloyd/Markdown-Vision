@@ -805,9 +805,176 @@ function cancelMarkdownContextRebuild() {
   job.release();
 }
 
+// Rebuilds the editor's context index from the Reader's scan record without
+// a markdown-it pass: the pages before the changed span keep their ranges,
+// the scan worker rescans from the page before the span until it meets an
+// old page start, and the pages after are shifted. The record is only read
+// (the Reader's next refresh still uses it). Returns false whenever the
+// region could change document-wide context, and the caller runs the full
+// pass.
+// Classifies one scan page for the editor: the scan cuts pages where parsing
+// restarts exactly, so the page's own source gives its context ranges.
+let scanContextParser = null;
+async function classifyScanPage(store, start, end, revision, references) {
+  const Scan = window.MarkdownVisionScanIndex;
+  const rendering = window.markdownVisionRendering;
+  if (!Scan?.MarkdownScanIndex || !rendering?.headingText || typeof window.markdownit !== 'function') return null;
+  const text = await store.readTextRange(start, end, { revision, maxChars: end - start });
+  if (typeof text !== 'string' || text.length !== end - start) return null;
+  if (!scanContextParser) {
+    scanContextParser = window.markdownit({ html: true, linkify: true, maxNesting: 100 }).use(window.markdownitFootnote);
+    rendering.configureGfmLinks(scanContextParser);
+  }
+  const ranges = [];
+  let complete = true;
+  const scan = new Scan.MarkdownScanIndex({ parser: scanContextParser, headingText: rendering.headingText,
+    pageChars: text.length + 1, maxPageChars: Math.max(text.length + 1, 1024 * 1024), startOffset: start,
+    references: references || null, maxContextRanges: Number.MAX_SAFE_INTEGER,
+    onPage: (page) => {
+      if (page.contextOverflow || !Array.isArray(page.contextRanges)) complete = false;
+      else for (const range of page.contextRanges) ranges.push(range);
+    } });
+  scan.push(text);
+  scan.finish();
+  return complete && scan.eligible ? ranges : null;
+}
+
+function createScanContextIndex(store, revision, pageStarts, length, references) {
+  const Index = window.MarkdownVisionMarkdownContext?.ScanContextIndex;
+  if (!Index || !pageStarts.length) return null;
+  let notifyTimer = null;
+  try {
+    return new Index(store, revision, { pageStarts, length,
+      classify: (start, end, pageRevision) => classifyScanPage(store, start, end, pageRevision, references),
+      // Pages classified for a query: let the toolbar ask again. This is not
+      // a new document context, so the preview does not re-render.
+      onPageReady: (index) => {
+        if (notifyTimer !== null) return;
+        notifyTimer = setTimeout(() => {
+          notifyTimer = null;
+          if (readerMarkdownContextIndex !== index || currentDocument?.documentStore !== store) return;
+          document.dispatchEvent(new CustomEvent('markdownvision:markdowncontextready', {
+            detail: { documentId: currentDocument.documentId, revision: store.revision, complete: false },
+          }));
+        }, 16);
+      } });
+  } catch {
+    return null;
+  }
+}
+
+async function rebuildContextFromScanRecord(store, revision, generation) {
+  const record = readerScanRecord;
+  const Scan = window.MarkdownVisionScanIndex;
+  const Index = window.MarkdownVisionMarkdownContext?.ScanContextIndex;
+  if (record?.store !== store || !record.spans.has(revision) || !Scan?.planRegionScan || !Index
+      || /\.json$/i.test(currentDocument?.name || '')) return false;
+  const span = record.spans.get(revision);
+  const length = store.length;
+  let release = null;
+  try { release = await store.retainRevision(revision); } catch { release = null; }
+  if (typeof release !== 'function') return false;
+  let collector = null;
+  const job = { store, revision, mode: 'scan', abort: new AbortController(), timer: null, progressTimer: null,
+    worker: { terminate: () => collector?.dispose() }, release };
+  const current = () => markdownContextRebuild === job && generation === markdownContextRebuildGeneration
+    && currentDocument?.documentStore === store && store.revision === revision && !job.abort.signal.aborted;
+  if (generation !== markdownContextRebuildGeneration || currentDocument?.documentStore !== store
+      || store.revision !== revision) {
+    release();
+    return true;
+  }
+  markdownContextRebuild = job;
+  const started = performance.now();
+  try {
+    const light = record.pages.map((page) => ({ sourceStart: page.start, sourceEnd: page.end }));
+    let plan = { first: light.length, delta: 0 };
+    let rest = light.length;
+    const regionPages = [];
+    if (span) {
+      const oldEnd = span.end - span.delta;
+      plan = Scan.planRegionScan(light, span.start, oldEnd, span.end - span.start);
+      if (!plan) return false;
+      const cuts = [];
+      for (const page of light) if (page.sourceStart > oldEnd) cuts.push(page.sourceStart + span.delta);
+      let abandoned = false;
+      collector = createIndexingContextCollector(length, {
+        onIndexPage: (message) => { regionPages.push(message); },
+        onIndexAbandoned: () => { abandoned = true; },
+        region: { start: plan.regionStart, references: record.references, cutOffsets: Float64Array.from(cuts) },
+      });
+      for (let start = plan.regionStart; start < length && !collector.converged && !abandoned;) {
+        const end = Math.min(length, start + 256 * 1024);
+        const text = await store.readTextRange(start, end, { revision, maxChars: end - start, signal: job.abort.signal });
+        if (!current()) return true;
+        await collector.append(text, start);
+        start = end;
+      }
+      if (abandoned || !current()) return !current();
+      const result = await collector.finish(collector.offset);
+      result?.worker?.terminate();
+      if (!current()) return true;
+      if (!result?.indexed || result.aliases || result.footnoteCount) return false;
+      rest = result.convergedAt === null ? light.length : plan.oldIndexAt(result.convergedAt);
+      if (rest < 0 || !Scan.mergeRegionScan(light, plan, regionPages, result.convergedAt)) return false;
+      for (let index = plan.first; index < rest; index += 1) if (record.definesSomething(index)) return false;
+      for (const page of regionPages) {
+        if (page.referenceDefinitions > 0 || page.footnoteAssignments?.length > 0
+            || page.contextRanges?.some((range) => range.kind === 'footnote-definition')) return false;
+      }
+    }
+    const pageStarts = new Float64Array(plan.first + regionPages.length + (light.length - rest));
+    let count = 0;
+    for (let pageIndex = 0; pageIndex < plan.first; pageIndex += 1) pageStarts[count++] = light[pageIndex].sourceStart;
+    for (const page of regionPages) pageStarts[count++] = page.sourceStart;
+    for (let pageIndex = rest; pageIndex < light.length; pageIndex += 1) pageStarts[count++] = light[pageIndex].sourceStart + plan.delta;
+    const index = createScanContextIndex(store, revision, pageStarts, length, record.references);
+    if (!index) return false;
+    index.setDocumentReferences(record.references || {});
+    if (!current()) return true;
+    if (referenceGenerationFor(store)) releaseDocumentReferenceGeneration();
+    rememberMarkdownContextIndex(readerMarkdownContextIndex);
+    readerMarkdownContextIndex = index;
+    sweepScanContextIndices();
+    console.debug('Markdown context rebuilt from the scan:', `${regionPages.length} pages rescanned in`,
+      `${Math.round(performance.now() - started)} ms`);
+    document.dispatchEvent(new CustomEvent('markdownvision:markdowncontextready', {
+      detail: { documentId: currentDocument.documentId, revision },
+    }));
+    return true;
+  } catch {
+    return !current();
+  } finally {
+    if (markdownContextRebuild === job) {
+      markdownContextRebuild = null;
+      collector?.dispose();
+      release();
+    }
+  }
+}
+
 function rememberMarkdownContextIndex(index) {
-  if (!index || index.invalid || !index.complete) return;
-  recentMarkdownContextIndices = [index, ...recentMarkdownContextIndices.filter((item) => item !== index)].slice(0, 2);
+  if (index && !index.invalid && index.complete) {
+    recentMarkdownContextIndices = [index, ...recentMarkdownContextIndices.filter((item) => item !== index)].slice(0, 2);
+  }
+  sweepScanContextIndices();
+}
+
+// A scan context index holds its revision; release the ones nothing uses.
+// Callers assign the new index right after remembering the old one, so the
+// sweep runs once the current task is done.
+let scanContextSweepTimer = null;
+function sweepScanContextIndices() {
+  if (scanContextSweepTimer !== null) return;
+  scanContextSweepTimer = setTimeout(() => {
+    scanContextSweepTimer = null;
+    const live = window.MarkdownVisionMarkdownContext?.ScanContextIndex?.live;
+    if (!live) return;
+    for (const index of [...live]) {
+      if (index !== readerMarkdownContextIndex && !recentMarkdownContextIndices.includes(index)
+          && markdownContextRebuild?.index !== index) index.dispose();
+    }
+  }, 0);
 }
 
 function scheduleMarkdownContextRebuild(store, edit = null) {
@@ -846,6 +1013,9 @@ function scheduleMarkdownContextRebuild(store, edit = null) {
         }));
         return;
       }
+      if (await rebuildContextFromScanRecord(store, revision, generation)) return;
+      if (generation !== markdownContextRebuildGeneration
+          || currentDocument?.documentStore !== store || store.revision !== revision) return;
       referencePages = await existing?.planDestinationEdit(edit).catch(() => null);
       release = await store.retainRevision(revision);
       if (typeof release !== 'function') throw new Error('The document revision could not be retained');
@@ -3664,12 +3834,17 @@ function renderLargeMarkdown(markdown, renderOptions = {}) {
   const renderSource = markdown.includes('\r') ? markdown.replace(/\r\n?/g, '\n') : markdown;
   renderedReaderStore = null;
   const sourceLength = documentStore?.length ?? renderSource.length;
+  const indexedPages = collectedContext?.indexed ? collectedContext.pageIndex : null;
+  // An indexed render knows every page: the editor's context comes from
+  // those pages, each classified when first needed.
   const renderContextIndex = savedContext ? previousIndex : documentStore && Number.isSafeInteger(revision)
     && window.MarkdownVisionMarkdownContext?.MarkdownContextIndex
-    ? new window.MarkdownVisionMarkdownContext.MarkdownContextIndex(documentStore, revision)
+    ? (indexedPages?.pages?.length && createScanContextIndex(documentStore, revision,
+      Float64Array.from(indexedPages.pages, (page) => page.start), sourceLength, collectedContext.references))
+      || new window.MarkdownVisionMarkdownContext.MarkdownContextIndex(documentStore, revision)
     : null;
   readerMarkdownContextIndex = renderContextIndex;
-  const indexedPages = collectedContext?.indexed ? collectedContext.pageIndex : null;
+  sweepScanContextIndices();
   const renderPages = indexedPages ? renderContextIndex?.adoptRenderPages(indexedPages.renderPages, revision)
     : renderContextIndex?.beginRenderPages(revision);
   if (renderPages && collectedContext?.indexed) renderPages.footnoteIds = collectedContext.footnoteIds;
@@ -4245,8 +4420,10 @@ function renderLargeMarkdown(markdown, renderOptions = {}) {
   const completeIndexedRender = () => {
     streamPass = 'indexed';
     console.debug('Reader pages indexed:', indexedPages.pages.length);
-    for (const page of indexedPages.pages) {
-      renderContextIndex.addPage(page.start, page.end, indexedPages.ranges(page), { overflow: page.overflow });
+    if (!(renderContextIndex instanceof (window.MarkdownVisionMarkdownContext.ScanContextIndex || Object))) {
+      for (const page of indexedPages.pages) {
+        renderContextIndex.addPage(page.start, page.end, indexedPages.ranges(page), { overflow: page.overflow });
+      }
     }
     if (preservedReader) {
       clearSearchHighlights();
@@ -4433,7 +4610,7 @@ function showDocument(markdown, name = interfaceText('Untitled.md'), documentId 
       && (printPreparing || printRequestPending)
       && currentDocument && currentDocument.documentId !== documentId) return false;
   cancelMarkdownContextRebuild();
-  recentMarkdownContextIndices = [];
+  recentMarkdownContextIndices = []; sweepScanContextIndices();
   readerPageVirtualizer?.dispose();
   readerPageVirtualizer = null;
   renderedReaderStore = null;
@@ -6466,7 +6643,7 @@ function replaceCurrentDocumentStore(documentId, store, metadata = {}) {
   if (rebuildReferences) releaseDocumentReferenceGeneration();
   const rebuildPending = Boolean(markdownContextRebuild || markdownContextRebuildTimer || markdownContextRebuildDeferred);
   cancelMarkdownContextRebuild();
-  recentMarkdownContextIndices = [];
+  recentMarkdownContextIndices = []; sweepScanContextIndices();
   let contextRebound = false;
   if (readerMarkdownContextIndex?.store === previous) {
     contextRebound = readerMarkdownContextIndex.rebind(previous, store);

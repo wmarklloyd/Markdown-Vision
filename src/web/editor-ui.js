@@ -8788,6 +8788,8 @@
     const inTable = tableCellAt(document.activeElement) || tableCellAt(range?.startContainer);
     const sourceMarkdownContext = editingSurface === source && pagedStoreMode
       ? sourceSelectionMarkdownContext() : null;
+    // Why the toolbar allows or blocks formatting at the caret (QA reads it).
+    tools.dataset.contextReason = sourceMarkdownContext?.reason || '';
     const sourceWindowEdgeBlocked = editingSurface === source && pagedStoreMode
       && sourceSelectionTouchesUnknownWindowEdge();
     for (const button of tools.querySelectorAll('[data-command]')) {

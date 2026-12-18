@@ -520,39 +520,190 @@
     }
 
     _findOverlap(start, end, caret, dependenciesOnly = false) {
+      return findOverlap(this.ranges, start, end, caret, dependenciesOnly, this.maxQueryChecks);
+    }
+  }
+
+  const OVERLAP_PRIORITY = { 'reference-definition': 110, unknown: 100, 'footnote-prefix': 95, 'fence-open': 94,
+    'fence-close': 94, code: 90, 'inline-code': 85, html: 80, link: 70, 'footnote-body': 25, table: 30, list: 20, quote: 10 };
+  const higherPriority = (kind, result) => !result
+    || (OVERLAP_PRIORITY[kind] || 50) > (OVERLAP_PRIORITY[result.kind] || 50);
+
+  // The highest-priority range kind that overlaps [start, end) (or touches a
+  // caret), from ranges sorted by start with running maximum ends.
+  function findOverlap(ranges, start, end, caret, dependenciesOnly, maxQueryChecks) {
+    let low = 0;
+    let high = ranges.length;
+    while (low < high) {
+      const middle = low + Math.floor((high - low) / 2);
+      const value = ranges.startAt(middle);
+      if (caret ? value <= start : value < end) low = middle + 1;
+      else high = middle;
+    }
+    let index = low - 1;
+    let checked = 0;
+    let result = null;
+    while (index >= 0 && (ranges.maxEndAt(index) > start || (caret && ranges.maxEndAt(index) >= start))) {
+      if (++checked > maxQueryChecks) return { kind: 'unknown' };
+      const kind = ranges.kindAt(index);
+      const isDefinition = kind === 'reference-definition' || kind === 'footnote-definition'
+        || kind === 'potential-reference-definition' || kind === 'html-block-dependency' || kind === 'unknown';
+      if (dependenciesOnly ? !isDefinition
+        : kind === 'footnote-definition' || kind === 'potential-reference-definition' || kind === 'html-block-dependency') {
+        index -= 1;
+        continue;
+      }
+      const rangeStart = ranges.startAt(index);
+      const rangeEnd = ranges.endAt(index);
+      if (caret ? rangeStart <= start && rangeEnd >= start : rangeStart < end && rangeEnd > start) {
+        if (higherPriority(kind, result)) result = { kind };
+      }
+      index -= 1;
+    }
+    if (checked > maxQueryChecks) return { kind: 'unknown' };
+    return result;
+  }
+
+  // A context index that keeps only the page starts of its revision. The
+  // scan cuts pages where parsing restarts exactly, so a page's ranges come
+  // from its own source: classify(start, end, revision) returns them (or
+  // null when it cannot), the first time a query needs that page. The most
+  // recent pages are cached; memory does not grow with the document. Until
+  // a needed page is classified, the query reports index-incomplete, and
+  // onPageReady(index) runs when it is.
+  const DEFAULT_MAX_CACHED_PAGES = 32;
+  const MAX_QUERY_PAGES = 64;
+  const MAX_CLASSIFYING_PAGES = 4;
+  class ScanContextIndex extends MarkdownContextIndex {
+    constructor(store, revision, { pageStarts, length, classify, onPageReady = null,
+      maxCachedPages = DEFAULT_MAX_CACHED_PAGES, ...options } = {}) {
+      super(store, revision, options);
+      if (Object.prototype.toString.call(pageStarts) !== '[object Float64Array]' || !pageStarts.length || pageStarts[0] !== 0
+          || !Number.isSafeInteger(length) || length < pageStarts[pageStarts.length - 1] || typeof classify !== 'function') {
+        throw new TypeError('Page starts from 0, a length and a classifier are required');
+      }
+      this.pageStarts = pageStarts;
+      this.classify = classify;
+      this.onPageReady = onPageReady;
+      this.maxCachedPages = Math.max(1, maxCachedPages);
+      this.pageRanges = new Map();
+      this.classifying = new Set();
+      this.unclassified = new Set();
+      this.pagePending = false;
+      this.coveredThrough = length;
+      this.complete = true;
+      // Pages are read at this revision, so it stays available until
+      // dispose(); ScanContextIndex.live lists the indices still holding one.
+      const release = typeof store.retainRevision === 'function' ? store.retainRevision(revision) : null;
+      this.releaseBase = typeof release === 'function' ? release : null;
+      ScanContextIndex.live.add(this);
+    }
+
+    dispose() {
+      ScanContextIndex.live.delete(this);
+      this.invalid = true;
+      this.pageRanges = new Map();
+      const release = this.releaseBase;
+      this.releaseBase = null;
+      release?.();
+    }
+
+    addPage() { return false; }
+
+    // The classifier reads one store; a new store gets a new index.
+    rebind() { return false; }
+
+    // Identical source has identical pages: share the page starts and the
+    // classified pages (they are in the same coordinates).
+    async reuseIdenticalSource(revision) {
+      const { store, baseRevision, coveredThrough } = this;
+      if (this.invalid || this.sourceIdentityRebound || store.revision !== revision
+          || store.length !== coveredThrough || typeof store.sameSourceRange !== 'function') return null;
+      const identical = await store.sameSourceRange(baseRevision, 0, revision, 0, coveredThrough);
+      if (!identical || this.invalid || this.store !== store || store.revision !== revision) return null;
+      const index = new ScanContextIndex(store, revision, { pageStarts: this.pageStarts, length: coveredThrough,
+        classify: this.classify, onPageReady: this.onPageReady, maxCachedPages: this.maxCachedPages,
+        maxEdits: this.maxEdits, maxQueryChecks: this.maxQueryChecks, maxRevisionAliases: this.maxRevisionAliases });
+      index.pageRanges = this.pageRanges;
+      index.unclassified = this.unclassified;
+      index.documentReferences = this.documentReferences;
+      index.semanticContext = this.semanticContext;
+      return index;
+    }
+
+    _pageAt(offset) {
+      const starts = this.pageStarts;
       let low = 0;
-      let high = this.ranges.length;
+      let high = starts.length;
       while (low < high) {
-        const middle = low + Math.floor((high - low) / 2);
-        const value = this.ranges.startAt(middle);
-        if (caret ? value <= start : value < end) low = middle + 1;
+        const middle = (low + high) >>> 1;
+        if (starts[middle] <= offset) low = middle + 1;
         else high = middle;
       }
-      let index = low - 1;
-      let checked = 0;
+      return Math.max(0, low - 1);
+    }
+
+    _pageEnd(page) {
+      return page + 1 < this.pageStarts.length ? this.pageStarts[page + 1] : this.coveredThrough;
+    }
+
+    _classifyPage(page) {
+      if (this.classifying.has(page) || this.classifying.size >= MAX_CLASSIFYING_PAGES) return;
+      this.classifying.add(page);
+      const start = this.pageStarts[page];
+      const end = this._pageEnd(page);
+      Promise.resolve().then(() => this.classify(start, end, this.baseRevision)).then((ranges) => {
+        if (this.invalid) return;
+        const compact = Array.isArray(ranges) ? new CompactRanges(Math.max(1, ranges.length)) : null;
+        if (compact) {
+          const sorted = ranges.filter((range) => Number.isSafeInteger(range?.start) && Number.isSafeInteger(range?.end)
+            && range.start >= start && range.end <= end && range.end > range.start && typeof range.kind === 'string' && range.kind)
+            .sort((left, right) => left.start - right.start || right.end - left.end);
+          if (sorted.length !== ranges.length) this.unclassified.add(page);
+          else for (const range of sorted) compact.push(range);
+        } else this.unclassified.add(page);
+        if (this.unclassified.has(page)) return;
+        this.pageRanges.set(page, compact);
+        while (this.pageRanges.size > this.maxCachedPages) this.pageRanges.delete(this.pageRanges.keys().next().value);
+      }).catch(() => { this.unclassified.add(page); }).finally(() => {
+        this.classifying.delete(page);
+        if (!this.invalid) this.onPageReady?.(this);
+      });
+    }
+
+    static live = new Set();
+
+    query(start, end = start, revision = this.store.revision, options = {}) {
+      this.pagePending = false;
+      const result = super.query(start, end, revision, options);
+      return this.pagePending && result.reason === 'markdown-context'
+        ? { safe: false, kind: 'unknown', reason: 'index-incomplete' } : result;
+    }
+
+    _findOverlap(start, end, caret, dependenciesOnly = false) {
+      // A caret at a page start also touches a range that ends there.
+      const first = Math.max(0, this._pageAt(start) - (caret && start > 0 && this.pageStarts[this._pageAt(start)] === start ? 1 : 0));
+      const last = this._pageAt(caret ? start : Math.max(start, end - 1));
+      // Every page a query spans must be cached at once.
+      if (last - first >= Math.min(MAX_QUERY_PAGES, this.maxCachedPages)) return { kind: 'unknown' };
       let result = null;
-      const priority = { 'reference-definition': 110, unknown: 100, 'footnote-prefix': 95, 'fence-open': 94, 'fence-close': 94,
-        code: 90, 'inline-code': 85,
-        html: 80, link: 70, 'footnote-body': 25, table: 30, list: 20, quote: 10 };
-      while (index >= 0 && (this.ranges.maxEndAt(index) > start || (caret && this.ranges.maxEndAt(index) >= start))) {
-        if (++checked > this.maxQueryChecks) return { kind: 'unknown' };
-        const kind = this.ranges.kindAt(index);
-        const isDefinition = kind === 'reference-definition' || kind === 'footnote-definition'
-          || kind === 'potential-reference-definition' || kind === 'html-block-dependency' || kind === 'unknown';
-        if (dependenciesOnly ? !isDefinition
-          : kind === 'footnote-definition' || kind === 'potential-reference-definition' || kind === 'html-block-dependency') {
-          index -= 1;
+      // From the last page, as findOverlap searches, so equal priorities
+      // resolve to the later range.
+      for (let page = last; page >= first; page -= 1) {
+        if (this.unclassified.has(page)) return { kind: 'unknown' };
+        const ranges = this.pageRanges.get(page);
+        if (!ranges) {
+          this.pagePending = true;
+          this._classifyPage(page);
           continue;
         }
-        const rangeStart = this.ranges.startAt(index);
-        const rangeEnd = this.ranges.endAt(index);
-        if (caret ? rangeStart <= start && rangeEnd >= start : rangeStart < end && rangeEnd > start) {
-          if (!result || (priority[kind] || 50) > (priority[result.kind] || 50)) result = { kind };
-        }
-        index -= 1;
+        // Most recently used last.
+        this.pageRanges.delete(page);
+        this.pageRanges.set(page, ranges);
+        const found = findOverlap(ranges, start, end, caret, dependenciesOnly, this.maxQueryChecks);
+        if (found && higherPriority(found.kind, result)) result = found;
       }
-      if (checked > this.maxQueryChecks) return { kind: 'unknown' };
-      return result;
+      return this.pagePending ? { kind: 'unknown' } : result;
     }
   }
 
@@ -1008,6 +1159,6 @@
     }
   }
 
-  return { MarkdownSession, MarkdownContextIndex, MarkdownRenderPages, MarkdownReferenceGeneration, DEFAULT_MAX_RANGES, DEFAULT_MAX_RANGE_BYTES, DEFAULT_MAX_UNCERTAIN_REGIONS,
+  return { MarkdownSession, MarkdownContextIndex, ScanContextIndex, MarkdownRenderPages, MarkdownReferenceGeneration, DEFAULT_MAX_RANGES, DEFAULT_MAX_RANGE_BYTES, DEFAULT_MAX_UNCERTAIN_REGIONS,
     DEFAULT_MAX_EDITS, DEFAULT_MAX_QUERY_CHECKS };
 });

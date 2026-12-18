@@ -207,6 +207,14 @@
     }
   }
 
+  // Inside a quote, "> - " may underline the paragraph above rather than
+  // start a list item (containerRemainder would take the "-" as a marker).
+  function quotedUnderline(text, start) {
+    let position = start;
+    while (position < text.length && (isSpace(text.charCodeAt(position)) || text.charCodeAt(position) === 62)) position += 1;
+    return mayUnderline(text.charCodeAt(position)) && SETEXT_UNDERLINE.test(text.slice(position));
+  }
+
   function fenceOpener(text, indent) {
     const code = text.charCodeAt(indent);
     if (code !== 96 && code !== 126) return null;
@@ -252,7 +260,10 @@
     // the document parses as it did before the edit (converged).
     constructor({ parser, headingText, pageChars, maxPageChars, maxReferenceBytes = 64 * 1024 * 1024,
       maxHeadingIdBytes = 256 * 1024 * 1024, maxFootnoteBytes = 64 * 1024 * 1024, onPage,
-      startOffset = 0, references = null, cutAt = null }) {
+      startOffset = 0, references = null, cutAt = null, maxContextRanges = MAX_CONTEXT_RANGES_PER_PAGE }) {
+      // A whole-document scan bounds the ranges it keeps per page; a caller
+      // that classifies one page on demand (the editor) keeps them all.
+      this.maxContextRanges = maxContextRanges;
       mapFootnoteDefinitions(parser);
       this.parser = parser;
       this.maxFootnoteBytes = maxFootnoteBytes;
@@ -547,7 +558,8 @@
       // starting an empty list item.
       if (!group.previousBlank && ((indent <= 3 && mayUnderline(body.charCodeAt(first))
           && SETEXT_UNDERLINE.test(body.slice(first)))
-          || (mayUnderline(lead) && SETEXT_UNDERLINE.test(remainder)))) {
+          || (mayUnderline(lead) && SETEXT_UNDERLINE.test(remainder))
+          || (body.charCodeAt(first) === 62 && quotedUnderline(body, first)))) {
         group.complex = true;
       }
       if ((flags & F_CLOSE) && (flags & F_PAREN) && body.indexOf('](') !== -1 && LOCAL_LINK.test(body)) group.complex = true;
@@ -572,7 +584,7 @@
           return;
         }
       }
-      if (ranges.length >= MAX_CONTEXT_RANGES_PER_PAGE) {
+      if (ranges.length >= this.maxContextRanges) {
         page.overflow = true;
         page.ranges = [];
         return;

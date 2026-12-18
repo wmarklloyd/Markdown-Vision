@@ -15,7 +15,7 @@ const context = vm.createContext({ TextEncoder, TextDecoder, Uint8Array, Uint32A
 context.self = context;
 context.globalThis = context;
 for (const script of ['vendor/markdown-it.js', 'vendor/markdown-it-footnote.js', 'vendor/highlight.min.js',
-  'code-highlighting.js', 'markdown-rendering.js', 'markdown-scan-index.js']) {
+  'code-highlighting.js', 'markdown-rendering.js', 'markdown-scan-index.js', 'markdown-context-index.js']) {
   const filename = path.join(root, 'src/web', script);
   vm.runInContext(fs.readFileSync(filename, 'utf8'), context, { filename });
 }
@@ -230,6 +230,7 @@ const fence = '```';
 const SNIPPETS = [
   '# Title', '## Repeated', '## Repeated', '### 3. Numbered', '## 3. Numbered', '#hashtag', '####### seven',
   '## Closing ##', '#', '## Trailing #  ', '  ## Indented heading', '    # code heading', '## Heading\twith tab',
+  '> quoted line\n> - ', '> - item\n>   - ', '> quoted\n> ===',
   'Plain paragraph text.', 'Paragraph with `code` and **bold** and *em*.', 'Text with [link](https://example.test/x).',
   'Uses [ref one][r1] and [r2].', 'Inline <span id="inline-anchor">html</span> here.', 'Go to [Custom Title](#chosen-id).',
   'Setext heading\n===', 'Setext two\n---', 'para line\n- - -',
@@ -352,11 +353,111 @@ function largeDocumentScansQuickly() {
     mibPerSecond: Math.round(source.length / 1048576 / seconds), pages: pages.length, headings };
 }
 
+// The editor's context classifies one scan page at a time from its own
+// source. Answers must equal those of an index built from the whole
+// document's scan, wherever the caret or selection is, and whichever pages
+// are cached.
+async function scanContextMatchesWholeScan() {
+  const { MarkdownContextIndex, ScanContextIndex } = context.MarkdownVisionMarkdownContext;
+  const next = random(Number(process.env.SCAN_INDEX_SEED || 20261218));
+  const outcomes = { documents: 0, queries: 0, blocked: 0, classified: 0, evicted: 0 };
+  for (let documentIndex = 0; documentIndex < 120; documentIndex += 1) {
+    const parts = [];
+    const length = 8 + Math.floor(next() * 60);
+    for (let index = 0; index < length; index += 1) {
+      parts.push(SNIPPETS[Math.floor(next() * SNIPPETS.length)]);
+      parts.push(next() < 0.7 ? '\n\n' : '\n');
+    }
+    const source = parts.join('');
+    const pageChars = 16 + Math.floor(next() * 400);
+    const pages = [];
+    const whole = new MarkdownScanIndex({ parser, headingText, pageChars, maxPageChars: 1024 * 1024,
+      maxContextRanges: Number.MAX_SAFE_INTEGER, onPage: (page) => pages.push(page) });
+    whole.push(source);
+    if (!whole.finish() || pages.some((page) => page.contextOverflow)) continue;
+    outcomes.documents += 1;
+    const pinned = new Map();
+    const store = { revision: 0, length: source.length,
+      retainRevision(revision) { pinned.set(revision, (pinned.get(revision) || 0) + 1);
+        return () => pinned.set(revision, pinned.get(revision) - 1); },
+      async sameSourceRange() { return true; } };
+    const reference = new MarkdownContextIndex(store, 0, { maxRanges: 1e7 });
+    for (const page of pages) reference.addPage(page.sourceStart, page.sourceEnd, page.contextRanges);
+    reference.markComplete();
+    const classify = async (start, end) => {
+      outcomes.classified += 1;
+      const ranges = [];
+      const one = new MarkdownScanIndex({ parser, headingText, pageChars: end - start + 1, maxPageChars: 1024 * 1024,
+        startOffset: start, maxContextRanges: Number.MAX_SAFE_INTEGER,
+        onPage: (page) => { for (const range of page.contextRanges) ranges.push(range); } });
+      one.push(source.slice(start, end));
+      one.finish();
+      return ranges;
+    };
+    let ready = 0;
+    const maxCachedPages = 1 + Math.floor(next() * 4);
+    const index = new ScanContextIndex(store, 0, { pageStarts: Float64Array.from(pages, (page) => page.sourceStart),
+      length: source.length, classify, onPageReady: () => { ready += 1; }, maxCachedPages });
+    assert.equal(pinned.get(0), 1, 'the index holds its revision');
+    const ask = async (start, end, options) => {
+      for (let attempt = 0; attempt < 70; attempt += 1) {
+        const result = index.query(start, end, 0, options);
+        if (result.reason !== 'index-incomplete') return result;
+        const before = ready;
+        while (ready === before) await new Promise((resolve) => setTimeout(resolve, 0));
+      }
+      throw new Error('a page was never classified');
+    };
+    for (let query = 0; query < 40; query += 1) {
+      const start = Math.floor(next() * (source.length + 1));
+      const end = next() < 0.5 ? start : Math.min(source.length, start + Math.floor(next() * 200));
+      const options = next() < 0.2 ? { dependenciesOnly: true } : {};
+      const actual = await ask(start, end, options);
+      // The first page a caret at a page start touches is the one before.
+      const firstPage = Math.max(0, index._pageAt(start) - (start === end && start > 0 && index.pageStarts[index._pageAt(start)] === start ? 1 : 0));
+      const spanned = index._pageAt(start === end ? start : Math.max(start, end - 1)) - firstPage + 1;
+      if (spanned > maxCachedPages) {
+        assert.equal(actual.safe, false, 'a query wider than the page cache is refused');
+        outcomes.wide = (outcomes.wide || 0) + 1;
+        continue;
+      }
+      const expected = reference.query(start, end, 0, options);
+      assert.deepEqual(plain(actual), plain(expected),
+        `document ${documentIndex}, pageChars ${pageChars}, [${start}, ${end}) ${JSON.stringify(options)}: ${JSON.stringify(source.slice(Math.max(0, start - 40), end + 40))}`);
+      outcomes.queries += 1;
+      if (!actual.safe) outcomes.blocked += 1;
+      assert.ok(index.pageRanges.size <= maxCachedPages, 'the page cache stays bounded');
+    }
+    // A plain edit maps through the edit log; identical source shares pages.
+    const atStart = reference.query(0, 0, 0);
+    store.revision = 1;
+    store.length += 1;
+    index.recordEdit({ previousRevision: 0, revision: 1, start: 0, removedText: '', insertedText: 'x' });
+    const mapped = await (async () => { for (;;) { const result = index.query(1, 1, 1);
+      if (result.reason !== 'index-incomplete') return result; await new Promise((resolve) => setTimeout(resolve, 0)); } })();
+    assert.deepEqual(plain(mapped), plain(atStart), 'an edit maps back to the classified revision');
+    store.revision = 2;
+    store.length -= 1;
+    const reused = await index.reuseIdenticalSource(2);
+    assert.ok(reused instanceof ScanContextIndex && reused.pageRanges === index.pageRanges, 'identical source shares pages');
+    assert.equal(index.rebind(store, { revision: 0 }), false, 'a new store needs a new index');
+    index.dispose();
+    reused.dispose();
+    assert.equal(pinned.get(0), 0, 'dispose releases the revision');
+    assert.equal(ScanContextIndex.live.size, 0, 'no index is left holding a revision');
+  }
+  assert.ok(outcomes.documents > 60 && outcomes.blocked > 0 && outcomes.blocked < outcomes.queries,
+    `scan context covers varied documents: ${JSON.stringify(outcomes)}`);
+  return outcomes;
+}
+
 headingIdSetIsExact();
 ineligibleDocumentsAreReported();
 const generated = generatedDocumentsMatchTheWholeDocument();
 const regionEdits = regionEditsMatchTheWholeDocument();
 const fixtures = fixturesMatchTheWholeDocument();
 const speed = largeDocumentScansQuickly();
-console.log(JSON.stringify({ generated, regionEdits, fixtures, speed }, null, 1));
-console.log('Markdown scan index tests passed.');
+scanContextMatchesWholeScan().then((scanContext) => {
+  console.log(JSON.stringify({ generated, regionEdits, fixtures, speed, scanContext }, null, 1));
+  console.log('Markdown scan index tests passed.');
+}).catch((error) => { console.error(error.stack || error.message); process.exitCode = 1; });

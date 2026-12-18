@@ -225,8 +225,9 @@ Still open from this audit:
 | 0 Stabilize | Done 17 Dec. Snapshot pushed; C++ host compiles; native acceptance commands, asset-list guard and CI workflow added; oracle report-only; docs archived. |
 | 1 Core API + Reader | Done 17 Dec. Both exit commands pass on the native host. Results below. |
 | Core file handling audit | Done 17 Dec. Native batched reads and footnote indexing landed; Phase 1 exits and the footnote fixture pass. See "Results of the improvements". |
-| 2 Edit, Undo, Save | Exit passes on Windows (Tauri in Phase 6). Edit step in the native driver; edits at the start, middle and end, Undo/Redo and Save are byte-correct at 20 KB, 2 MB, 100 MB and 1 GB. The 100 MB and 1 GB edit exits pass (1 GB peak 1,775 MiB). After an edit the Reader rescans only the changed pages, heading edits included. Save copies unchanged pages from the open file on the native host. Edits are journaled, and killing the renderer recovers them on Windows. Save As and reopen are checked by hash. `--until saveas` passes at 20 KB, 2 MB, 100 MB and 1 GB (1 GB peak 1.82–1.92 GiB, in the reopen). Tauri recovery waits for Phase 6. |
-| 3–7 | Not started |
+| 2 Edit, Undo, Save | Exit passes on Windows (Tauri in Phase 6). Edit step in the native driver; edits at the start, middle and end, Undo/Redo and Save are byte-correct at 20 KB, 2 MB, 100 MB and 1 GB. The 100 MB and 1 GB edit exits pass (1 GB peak 1,775 MiB). After an edit the Reader rescans only the changed pages, heading edits included. Save copies unchanged pages from the open file on the native host. Edits are journaled, and killing the renderer recovers them on Windows. Save As and reopen are checked by hash. `--until saveas` passes at 20 KB, 2 MB, 100 MB and 1 GB. Open risk: the 1 GB reopen peaks at 1.7–2.6 GiB (one run in six over budget). Tauri recovery waits for Phase 6. |
+| 3 One semantic index | In progress. Semantic oracle passes and gates again. The editor's formatting context comes from the scan, one page at a time: exact at every size, ready 0.9 s after a structural edit at 100 MB and 1 GB. Not done: merging the parser modules behind `rev.blocks` and `rev.render`. |
+| 4–7 | Not started |
 
 ### Phase 2 progress (17 December 2026)
 
@@ -262,7 +263,18 @@ Still open from this audit:
   - Watch: reopening a 1 GB file while a 1 GB document is open peaks at 1.82–1.92 GiB (three runs), the highest point of the exit. The old store is disposed when the new preview appears, so this is mostly uncollected garbage on top of the open.
 - **Still open.**
   - Tauri has no recovery ticket yet, so it keeps no recoverable journal (Phase 6).
-  - The editor's context index (`MarkdownContextIndex`) is still built by a separate full pass after the first edit. Phase 3 builds it from the scan.
+  - The 1 GB reopen (Open of a 1 GB file while a 1 GB document is open) peaks at 1.72, 1.82, 1.92, 2.03, 2.60 and 2.15 GiB across six runs; the high one is a transient renderer spike (2,375 MiB in the renderer) between samples, in the run with the fastest reopen. The old document stays whole until the new one shows, so Cancel can return to it. Releasing it when the read starts would bound this, at the cost of what Cancel restores.
+
+### Phase 3 progress (18 December 2026)
+
+- **Semantic oracle.** Passes in every configuration and gates `check:semantic-core` and CI (details under Harness and tools).
+- **Formatting context from the scan.** The toolbar blocks formatting wherever the context index cannot prove the caret is in prose. Two faults made it unusable on large documents:
+  - At open the index took the scan's line ranges, capped at 2,048 per page. The mixed fixture has about 2,170 per 64 KiB page, so 28 of 29 pages overflowed and formatting was blocked almost everywhere. Keeping every range would not scale: about 35 million at 1 GB, against a 32 MiB (1.3 million range) budget, which a full markdown-it pass also exceeds about 50 MB in.
+  - After a structural edit (Enter, say) the rebuild never ran: the region path threw on `retainRevision(...).catch` and the timer swallowed it. Before the region path, the fallback was a full markdown-it pass (about 54 s at 100 MB).
+- **What changed.** `ScanContextIndex` (in `markdown-context-index.js`) keeps only page starts. The scan cuts pages where parsing restarts exactly, so a page's ranges come from scanning that page alone (`classifyScanPage` in `app.js`, page side, about 1 ms per 64 KiB) the first time a query needs it; 32 pages are cached. It keeps the edit-log mapping of `MarkdownContextIndex`, pins its revision until disposed, and answers `index-incomplete` until a needed page is classified. After an edit, the rebuild rescans only the changed region from the Reader's scan record (read, not consumed) and makes a new page list; the full pass remains the fallback when the record is missing or the region changes definitions.
+- **Results.** At 20 KB, 100 MB and 1 GB the caret context after Enter and Backspace is exact (`known-prose` in prose) and ready 0.85–0.91 s later, most of it the 750 ms debounce; the rebuild itself takes about 30 ms. `scanContextMatchesWholeScan` checks page-by-page answers against an index of the whole document's scan (4,400 queries per seed, small caches with evictions, edit mapping, reuse, release).
+- **Scan fix.** A setext underline inside a quote (`> text` then `> - `) is a heading to markdown-it but the scan missed it, so heading IDs could be wrong after such an edit (seed 7 of the region-edit test). Such lines now go to the parser.
+- **Not done.** Merging the parser modules behind `rev.blocks` and `rev.render`; a selection wider than the 32 cached pages (about 2 MB) is refused rather than classified.
 
 ### Phase 1 results (17 December 2026)
 

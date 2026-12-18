@@ -320,6 +320,28 @@ async function runEditStep({ evaluate, command, sample, stopIfHidden, result, fi
   await key('z', 'KeyZ', 90);
   if (!await waitFor('Undo after Redo', `({ ready: !document.querySelector('#markdownSource').value.includes(${JSON.stringify(MARKERS.undo)}) })`, 10000)) return;
   if (!await editAt('middle', MARKERS.middle)) return;
+  // Enter then Backspace: two structural edits that leave the text as it
+  // was. The toolbar's context at the caret is unknown until the context
+  // index is rebuilt; time that.
+  {
+    const blocked = ['structural-edit', 'local-syntax-edit', 'global-syntax-edit', 'missing-index', 'index-incomplete',
+      'stale-revision', 'edit-log-limit', 'missing-editor'];
+    const reason = `document.querySelector('#editorTools, .editor-tools, [data-context-reason]')?.dataset.contextReason ?? null`;
+    // The reason before the edit, once the typing above has settled.
+    await sleep(1500);
+    const before = await evaluate(reason);
+    await command('Input.insertText', { text: '\n' });
+    await sleep(100);
+    await key('Backspace', 'Backspace', 8, 0);
+    const started = Date.now();
+    await sleep(200);
+    const ready = await waitFor('the formatting context after a structural edit', `(() => { const value = ${reason};
+      return { ready: value !== null && value !== '' && !${JSON.stringify(blocked)}.includes(value), reason: value }; })()`,
+    Math.max(120000, bytes / 1e6 * 2000));
+    if (!ready) return;
+    result.checks.context = { readyMs: Date.now() - started, reason: ready.reason, before };
+    log('edit: formatting context ready', JSON.stringify(result.checks.context));
+  }
   if (!await editAt('end', MARKERS.end)) return;
   const typing = await evaluate('window.__mvTyping.slice()');
   const sorted = Array.isArray(typing) ? typing.slice().sort((a, b) => a - b) : [];
