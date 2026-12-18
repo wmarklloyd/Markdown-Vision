@@ -6472,6 +6472,18 @@ function replaceCurrentDocumentStore(documentId, store, metadata = {}) {
     contextRebound = readerMarkdownContextIndex.rebind(previous, store);
   }
   currentDocument.documentStore = store;
+  // The saved file holds exactly the saved revision, so the Reader's page
+  // record carries over: the next refresh rescans only what changed since
+  // the Reader last rendered, instead of the whole document.
+  const record = readerScanRecord;
+  if (record?.store === previous) {
+    const span = Number.isSafeInteger(metadata.savedRevision) && store.revision === 0
+      ? record.spans.get(metadata.savedRevision) : undefined;
+    if (span !== undefined) {
+      record.store = store;
+      record.spans = new Map([[0, span]]);
+    } else setReaderScanRecord(null);
+  }
   if (rebuildReferences || rebuildPending || !contextRebound || readerMarkdownContextIndex?.invalid) {
     scheduleMarkdownContextRebuild(store);
   }

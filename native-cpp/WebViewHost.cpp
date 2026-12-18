@@ -1223,7 +1223,22 @@ void RememberLastSelectedDirectory(const std::wstring& selectedPath) {
 #endif
 }
 
+#ifdef MARKDOWN_VISION_ISOLATED_TEST
+// In the isolated test build only, the driver chooses the Open and Save As
+// paths through the environment instead of a dialog.
+std::wstring TestDialogPath(const wchar_t* name) {
+    std::wstring value(32768, L'\0');
+    const DWORD length = GetEnvironmentVariableW(name, value.data(), static_cast<DWORD>(value.size()));
+    if (!length || length >= value.size()) return {};
+    value.resize(length);
+    return value;
+}
+#endif
+
 std::wstring PickDocument() {
+#ifdef MARKDOWN_VISION_ISOLATED_TEST
+    if (auto test = TestDialogPath(L"MARKDOWN_VISION_TEST_OPEN_PATH"); !test.empty()) return test;
+#endif
     auto& lastSelectedDirectory = LastSelectedDirectory();
     ComPtr<IFileOpenDialog> dialog;
     if (FAILED(CoCreateInstance(CLSID_FileOpenDialog, nullptr, CLSCTX_INPROC_SERVER,
@@ -1278,6 +1293,9 @@ std::wstring PickDocument() {
 }
 
 std::wstring PickSavePath(const OpenDocument* document) {
+#ifdef MARKDOWN_VISION_ISOLATED_TEST
+    if (auto test = TestDialogPath(L"MARKDOWN_VISION_TEST_SAVE_AS_PATH"); !test.empty()) return test;
+#endif
     wchar_t path[32768]{};
     wcsncpy_s(path, g_fileDialogLabels.untitled.c_str(), _TRUNCATE);
     std::wstring directory = document ? std::filesystem::path(document->path).parent_path().wstring() : L"";

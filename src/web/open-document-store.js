@@ -125,6 +125,17 @@
       if (first && bom) await emit('');
       first = false;
       throwIfAborted(signal);
+      // A caller that reads the text (Save As collects image references)
+      // still sees the copied text, in order; it is only not encoded here.
+      if (onTextChunk && typeof copy.text === 'function') {
+        let seen = 0;
+        for await (const text of copy.text()) {
+          throwIfAborted(signal);
+          await onTextChunk(text, { revision, writtenChars: writtenChars + seen, totalChars });
+          seen += text.length;
+        }
+        if (seen !== copy.textLength) throw new Error('A copied save range did not read as its length');
+      }
       await copyBytes(copy, { revision, writtenChars, totalChars, writtenBytes, chunkChars: copy.textLength, signal });
       writtenBytes += copy.byteLength;
       writtenChars += copy.textLength;
@@ -1750,7 +1761,8 @@
             if (textStart > pending) yield* encoded(pending, textStart);
             let byteLength = 0;
             for (const page of run) byteLength += page.byteLength;
-            yield { copy: { byteStart: run[0].byteStart, byteLength, textLength: textEnd - textStart, pages: run } };
+            yield { copy: { byteStart: run[0].byteStart, byteLength, textLength: textEnd - textStart, pages: run,
+              text: () => encoded(textStart, textEnd) } };
             pending = textEnd;
             index = last + 1;
           }
@@ -1812,9 +1824,9 @@
       const chunkChars = Math.max(1, Math.min(this.maxMaterializedChars,
         Number.isSafeInteger(options.chunkChars) ? options.chunkChars
           : transferBytes > SAVE_TRANSFER_BYTES ? Math.floor((transferBytes - 3) / 3) : 64 * 1024));
-      // Text a caller reads (onTextChunk) must all pass through it, so such
-      // a save copies nothing.
-      const copyBytes = typeof options.copyBytes === 'function' && !options.onTextChunk
+      // Text a caller reads (onTextChunk) still passes through it in order;
+      // copied ranges are read for it but not encoded.
+      const copyBytes = typeof options.copyBytes === 'function'
         && this._canCopyOriginalBytes(bom, lineEnding) ? options.copyBytes : null;
       const ranges = copyBytes
         ? this._iterateSaveRecipe(root, { chunkChars, signal: options.signal, maxCopyBytes: SAVE_COPY_BYTES })

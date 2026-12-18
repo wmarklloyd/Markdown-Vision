@@ -93,7 +93,7 @@ async function allocatorDump(port) {
 // The edit step types at the start, middle and end, checks Undo and Redo,
 // saves, and compares the saved file with the original. It works on a copy.
 const until = argument('until', 'find');
-const STEPS = ['open', 'scroll', 'edit', 'recover', 'find'];
+const STEPS = ['open', 'scroll', 'edit', 'recover', 'saveas', 'find'];
 const runs = (step) => STEPS.indexOf(step) <= STEPS.indexOf(until);
 
 function validateArguments() {
@@ -163,7 +163,8 @@ function ensureFixture() {
 // Types markers at the start, middle and end of the document through the
 // source editor, checks Undo and Redo, saves, and verifies the saved file:
 // without the markers it must equal the original byte for byte.
-const MARKERS = { start: 'MVEDITSTART', middle: 'MVEDITMIDDLE', end: 'MVEDITEND', undo: 'MVEDITUNDO', recover: 'MVRECOVERED' };
+const MARKERS = { start: 'MVEDITSTART', middle: 'MVEDITMIDDLE', end: 'MVEDITEND', undo: 'MVEDITUNDO', recover: 'MVRECOVERED',
+  savedAs: 'MVSAVEDAS' };
 async function runEditStep({ evaluate, command, sample, stopIfHidden, result, fixture, original, workerHeaps, port }) {
   const begun = Date.now();
   // With --worker-heaps: collects garbage, then logs memory, so live data
@@ -435,6 +436,148 @@ async function runRecoverStep({ evaluate, command, sample, stopIfHidden, result,
   log('recover complete', JSON.stringify(result.checks.recover));
 }
 
+// SHA-256 of a file with every occurrence of an ASCII marker removed, and
+// how many there were.
+async function strippedHash(file, marker = null) {
+  const crypto = require('node:crypto');
+  const digest = crypto.createHash('sha256');
+  let count = 0;
+  let carry = '';
+  const keep = marker ? marker.length - 1 : 0;
+  for await (const chunk of fs.createReadStream(file, { encoding: 'latin1', highWaterMark: 4 * 1024 * 1024 })) {
+    let text = carry + chunk;
+    if (marker) {
+      const parts = text.split(marker);
+      count += parts.length - 1;
+      text = parts.join('');
+    }
+    carry = keep ? text.slice(Math.max(0, text.length - keep)) : '';
+    digest.update(Buffer.from(text.slice(0, text.length - carry.length), 'latin1'));
+  }
+  digest.update(Buffer.from(carry, 'latin1'));
+  return { hex: digest.digest('hex'), count };
+}
+
+// The store's content hash: SHA-256 chained over 256 KiB chunks.
+async function chainHash(file) {
+  const crypto = require('node:crypto');
+  let hash = Buffer.alloc(32);
+  const handle = await fs.promises.open(file, 'r');
+  try {
+    const buffer = Buffer.alloc(256 * 1024);
+    let any = false;
+    for (;;) {
+      let filled = 0;
+      while (filled < buffer.length) {
+        const { bytesRead } = await handle.read(buffer, filled, buffer.length - filled, null);
+        if (!bytesRead) break;
+        filled += bytesRead;
+      }
+      if (!filled) break;
+      any = true;
+      hash = crypto.createHash('sha256').update(hash).update(buffer.subarray(0, filled)).digest();
+      if (filled < buffer.length) break;
+    }
+    if (!any) hash = crypto.createHash('sha256').update(hash).digest();
+  } finally { await handle.close(); }
+  return hash.toString('hex');
+}
+
+// Save As to a new path (the test build skips the dialog), then an edit
+// saved there, then the new file reopened through Open. The Save As copy
+// must equal the document, the later save must go to the new file only,
+// and the reopened document must hash as the file on disk.
+async function runSaveAsStep({ evaluate, command, sample, stopIfHidden, result, fixture, saveAsPath }) {
+  const begun = Date.now();
+  const fail = (message) => { result.failures.push(`saveas: ${message}`); log(`saveas failed: ${message}`); return null; };
+  // Memory is reported by part: saveas-as, saveas-save, saveas-reopen.
+  let part = 'saveas-as';
+  const waitFor = async (label, expression, limitMs = timeoutMs) => {
+    const started = Date.now();
+    let lastLog = started;
+    for (;;) {
+      const state = await evaluate(expression, 60000);
+      if (Date.now() - lastLog > 5000) { lastLog = Date.now(); log(`saveas: waiting for ${label}  ${mib(sample(part, true))} MiB`, JSON.stringify(state)); }
+      if (state?.hidden) stopIfHidden(state, `saveas ${label}`);
+      if (state?.ready) return state;
+      sample(part);
+      if (Date.now() - started > limitMs) return fail(`${label}: not ready after ${Math.round(limitMs / 1000)} s (${JSON.stringify(state)})`);
+      await sleep(250);
+    }
+  };
+  const editing = `(() => { const toggle = document.querySelector('#editorToggle');
+    const editing = document.body.classList.contains('is-editing');
+    if (!editing && !toggle.disabled && performance.now() - (window.__mvToggleAt || 0) > 2000) {
+      window.__mvToggleAt = performance.now(); toggle.click(); }
+    const view = document.querySelector('.editor-views [data-view="source"]');
+    if (editing && view && view.getAttribute('aria-pressed') !== 'true' && !view.disabled) view.click();
+    const source = document.querySelector('#markdownSource');
+    return { ready: editing && source && !source.disabled && source.value.length > 0 && source.offsetParent !== null,
+      hidden: document.visibilityState === 'hidden' }; })()`;
+  const savedState = (name) => `(() => { const save = document.querySelector('#editorSave');
+    const error = document.querySelector('#editorSaveError');
+    const dirty = document.querySelector('#editorDirty').textContent.trim();
+    const current = window.markdownVisionReader.getDocument()?.name;
+    return { ready: save.disabled && document.querySelector('#editorCancelSave').hidden && error.hidden
+      && (!dirty || dirty === 'Saved') && current === ${JSON.stringify(name)},
+      error: error.hidden ? '' : error.textContent, dirty, name: current }; })()`;
+  const press = async (key, code, keyCode, modifiers) => {
+    for (const type of ['keyDown', 'keyUp']) {
+      await command('Input.dispatchKeyEvent', { type, key, code, windowsVirtualKeyCode: keyCode, modifiers });
+    }
+  };
+  const saveLimit = Math.max(60000, bytes / 1e6 * 1000);
+  const newName = path.basename(saveAsPath);
+  const fixtureBytes = fs.statSync(fixture).size;
+  if (!await waitFor('the editor', editing, 120000)) return;
+  const saveAsStarted = Date.now();
+  await press('S', 'KeyS', 83, 2 | 8);
+  if (!await waitFor('Save As', savedState(newName), saveLimit)) return;
+  const saveAsMs = Date.now() - saveAsStarted;
+  const [copy, source] = await Promise.all([strippedHash(saveAsPath), strippedHash(fixture)]);
+  if (copy.hex !== source.hex) return fail('the Save As copy differs from the document');
+  log(`saveas: saved as ${newName} in ${saveAsMs} ms`);
+  // An edit saved now goes to the new file.
+  if (!await waitFor('the editor after Save As', editing, 120000)) return;
+  await evaluate(`(() => { const source = document.querySelector('#markdownSource'); source.focus();
+    source.setSelectionRange(0, 0); return true; })()`);
+  for (const character of MARKERS.savedAs) await command('Input.insertText', { text: character });
+  await waitFor('the edit after Save As', `({ ready: document.querySelector('#markdownSource').value.includes(${JSON.stringify(MARKERS.savedAs)})
+    && !document.querySelector('#editorSave').disabled })`, 60000);
+  part = 'saveas-save';
+  await press('s', 'KeyS', 83, 2);
+  if (!await waitFor('Save after Save As', savedState(newName), saveLimit)) return;
+  const edited = await strippedHash(saveAsPath, MARKERS.savedAs);
+  if (edited.count !== 1 || edited.hex !== source.hex) return fail(`the save after Save As did not hold exactly the new edit (${edited.count})`);
+  if (fs.statSync(fixture).size !== fixtureBytes) return fail('the save after Save As changed the original file');
+  // Reopen the new file through Open.
+  part = 'saveas-reopen';
+  await evaluate(`(() => { if (document.body.classList.contains('is-editing')) document.querySelector('#editorToggle').click(); return true; })()`);
+  if (!await waitFor('the Reader', `(() => { const reader = window.markdownVisionReader;
+    const editing = document.body.classList.contains('is-editing');
+    if (editing && !document.querySelector('#editorToggle').disabled) document.querySelector('#editorToggle').click();
+    return { ready: !editing && !reader.isOpeningDocument() && !reader.isLargeDocumentRendering() }; })()`, 120000)) return;
+  const reopenStarted = Date.now();
+  const previousStore = await evaluate(`(() => { window.__mvPreviousStore = window.markdownVisionReader.getDocument()?.documentStore;
+    document.querySelector('#openButton').click(); return true; })()`);
+  if (previousStore !== true) return fail('Open could not be started');
+  const reopened = await waitFor('the reopened file', `(() => { const reader = window.markdownVisionReader;
+    const doc = reader.getDocument(); const store = doc?.documentStore;
+    const error = document.querySelector('#openErrorDialog');
+    return { ready: Boolean(store) && store !== window.__mvPreviousStore && doc.name === ${JSON.stringify(newName)}
+      && !reader.isOpeningDocument() && !reader.isLargeDocumentRendering(),
+      error: error?.open ? error.textContent.trim().slice(0, 200) : null, name: doc?.name,
+      contentHash: store?.contentHash ?? null, unsaved: reader.hasUnsavedChanges(), byteLength: store?.byteLength ?? null }; })()`);
+  if (!reopened) return;
+  if (reopened.error) return fail(`reopen reported: ${reopened.error}`);
+  const expected = await chainHash(saveAsPath);
+  if (reopened.contentHash !== expected) return fail(`the reopened document hashes ${reopened.contentHash}, the file ${expected}`);
+  if (reopened.unsaved) return fail('the reopened document shows unsaved changes');
+  result.checks.saveas = { saveAsMs, reopenMs: Date.now() - reopenStarted, totalMs: Date.now() - begun,
+    savedBytes: fs.statSync(saveAsPath).size };
+  log('saveas complete', JSON.stringify(result.checks.saveas));
+}
+
 async function verifySavedFile(saved, original, extraMarkers = []) {
   const crypto = require('node:crypto');
   const savedBytes = fs.statSync(saved).size;
@@ -527,8 +670,12 @@ async function main() {
   const result = { host: 'native-cpp', exe, fixture, bytes, standard: responsive ? 'responsive' : 'working',
     budget: { ...budget, peakMiB: mib(budget.peakBytes) }, checks: {}, failures: [] };
   const started = Date.now();
+  // The isolated test build takes the Save As and Open paths from these.
+  const saveAsPath = path.join(path.dirname(fixture), `saved-as-${path.basename(fixture)}`);
+  if (fs.existsSync(saveAsPath)) fs.rmSync(saveAsPath);
   const host = spawn(exe, ['--markdown-vision-detached', fixture], { stdio: 'ignore',
-    env: { ...process.env, WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS: `--remote-debugging-port=${port}` } });
+    env: { ...process.env, WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS: `--remote-debugging-port=${port}`,
+      MARKDOWN_VISION_TEST_SAVE_AS_PATH: saveAsPath, MARKDOWN_VISION_TEST_OPEN_PATH: saveAsPath } });
   host.on('exit', (code) => { result.hostExit = { code, afterMs: Date.now() - started }; });
 
   let socket = await connect(result);
@@ -706,6 +853,11 @@ async function main() {
       sample('after recover', true);
     }
 
+    if (result.checks.recover && runs('saveas')) {
+      await runSaveAsStep({ evaluate, command, sample, stopIfHidden, result, fixture, saveAsPath });
+      sample('after saveas', true);
+    }
+
     // Reader Find for the marker in the final section.
     if (result.checks.open && runs('find')) {
       const findStarted = Date.now();
@@ -745,6 +897,7 @@ async function main() {
   else if (runs('scroll') && !result.checks.scroll) result.failures.push('scroll to the end and back did not complete');
   else if (runs('edit') && !result.checks.edit) result.failures.push('edit, Undo, Redo and Save did not complete');
   else if (runs('recover') && !result.checks.recover) result.failures.push('recovery after the renderer was killed did not complete');
+  else if (runs('saveas') && !result.checks.saveas) result.failures.push('Save As and reopen did not complete');
   else if (runs('find') && !result.checks.find) result.failures.push('find did not complete');
   if (!smoke && result.checks.edit && budget.typingP95Ms && result.checks.edit.typingP95Ms > budget.typingP95Ms) {
     result.failures.push(`typing p95 ${result.checks.edit.typingP95Ms} ms > ${budget.typingP95Ms} ms`);

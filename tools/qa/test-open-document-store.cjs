@@ -194,8 +194,9 @@ async function saveCopiesUnchangedPagesFromTheOpenFile() {
           || /^[\udc00-\udfff]/.test(around.slice(end - Math.max(0, start - 1)))) continue;
       await store.replaceRange(start, end, inserted);
     }
-    const save = async (copying) => {
+    const save = async (copying, reading = false) => {
       const chunks = [];
+      const read = [];
       let expected = 0;
       let copies = 0;
       const host = {
@@ -219,13 +220,19 @@ async function saveCopiesUnchangedPagesFromTheOpenFile() {
           return true;
         };
       }
-      const saved = await store.saveRevision(host, { buildSavedIndex: true, chunkChars: 5 });
-      return { saved, written: Buffer.concat(chunks), copies };
+      const saved = await store.saveRevision(host, { buildSavedIndex: true, chunkChars: 5,
+        ...(reading ? { onTextChunk: (text) => { read.push(text); } } : {}) });
+      return { saved, written: Buffer.concat(chunks), copies, read: read.join('') };
     };
     const plain = await save(false);
     const recipe = await save(true);
+    // A save that reads its text (Save As) still copies, and sees all of it.
+    const reading = await save(true, true);
     const label = `round ${round} (${JSON.stringify(lineEnding)}, bom ${bom}, pageBytes ${pageBytes}, edits ${edits})`;
     assert.ok(recipe.written.equals(plain.written), `${label}: copied save writes the same bytes`);
+    assert.ok(reading.written.equals(plain.written), `${label}: a copied save that reads its text writes the same bytes`);
+    assert.equal(reading.copies, recipe.copies, `${label}: reading the text does not stop copying`);
+    assert.equal(reading.read, await store.readTextRange(0, store.length), `${label}: the reader sees the whole text in order`);
     assert.equal(recipe.saved.writtenBytes, plain.written.length, `${label}: written bytes include copies`);
     assert.equal(recipe.saved.writtenChars, store.length, `${label}: written text includes copies`);
     if (lineEnding === 'mixed' || lineEnding === '\r') assert.equal(recipe.copies, 0, `${label}: nothing is copied`);

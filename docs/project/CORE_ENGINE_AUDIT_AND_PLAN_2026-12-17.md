@@ -225,7 +225,7 @@ Still open from this audit:
 | 0 Stabilize | Done 17 Dec. Snapshot pushed; C++ host compiles; native acceptance commands, asset-list guard and CI workflow added; oracle report-only; docs archived. |
 | 1 Core API + Reader | Done 17 Dec. Both exit commands pass on the native host. Results below. |
 | Core file handling audit | Done 17 Dec. Native batched reads and footnote indexing landed; Phase 1 exits and the footnote fixture pass. See "Results of the improvements". |
-| 2 Edit, Undo, Save | In progress. Edit step in the native driver; edits at the start, middle and end, Undo/Redo and Save are byte-correct at 20 KB, 2 MB, 100 MB and 1 GB. The 100 MB and 1 GB edit exits pass (1 GB peak 1,775 MiB). After an edit the Reader rescans only the changed pages, heading edits included. Save copies unchanged pages from the open file on the native host. Edits are journaled, and killing the renderer recovers them on Windows (`--until recover` passes at 20 KB, 100 MB and 1 GB). Automated Save As not done; Tauri recovery waits for Phase 6. |
+| 2 Edit, Undo, Save | Exit passes on Windows (Tauri in Phase 6). Edit step in the native driver; edits at the start, middle and end, Undo/Redo and Save are byte-correct at 20 KB, 2 MB, 100 MB and 1 GB. The 100 MB and 1 GB edit exits pass (1 GB peak 1,775 MiB). After an edit the Reader rescans only the changed pages, heading edits included. Save copies unchanged pages from the open file on the native host. Edits are journaled, and killing the renderer recovers them on Windows. Save As and reopen are checked by hash. `--until saveas` passes at 20 KB, 2 MB, 100 MB and 1 GB (1 GB peak 1.82–1.92 GiB, in the reopen). Tauri recovery waits for Phase 6. |
 | 3–7 | Not started |
 
 ### Phase 2 progress (17 December 2026)
@@ -255,10 +255,14 @@ Still open from this audit:
   - The renderer never learns file paths, so the native host gives each file session a `recoveryTicket`: the path sealed with DPAPI for this Windows user. `document.openRecovery` unseals it and opens that file, so a compromised page can only reopen files it was given. The host now reloads the page after any unexpected renderer exit, not only out of memory; a second exit during that reload closes the window instead of looping.
   - The native driver's `recover` step types an edit, waits until it is stored, kills the renderer process, accepts the prompt after the reload and saves. Recovery takes 2.5 s at 20 KB, 4.8 s at 100 MB and 31 s at 1 GB (reopen, hash and Reader scan); peak 1,555 MiB at 1 GB through every step. Typing p95 with the journal is 31–37 ms. `test-edit-journal.cjs` checks random edits, multi-range edits and Undo moves through two crash-and-recover cycles each in real IndexedDB, and that a journal for another file is refused.
   - `check-native-dialog-labels.cjs` had been failing since the shared-buffer bridge (its mock refused the new event); fixed.
+- **Save As and reopen (18 December 2026).**
+  - The isolated test build takes the Save As and Open paths from `MARKDOWN_VISION_TEST_SAVE_AS_PATH` and `MARKDOWN_VISION_TEST_OPEN_PATH` instead of a dialog. The driver's `saveas` step saves as a new file (it must equal the document byte for byte), saves an edit there (only the new file changes), and reopens the new file through Open (the store's chain hash must equal the file's). The full Phase 2 exit is `--until saveas`.
+  - Save As now copies unchanged pages on the host too. The image-reference scan still reads every character in order, but copied text is no longer encoded and transferred: 1 GB Save As went from 12.2 s to 4.5 s.
+  - After a save the Reader keeps its page record: the saved file holds exactly the saved revision, so the record moves to the new store and the next refresh rescans only what changed since the Reader rendered. Before, leaving the editor after a save rescanned the whole document.
+  - Watch: reopening a 1 GB file while a 1 GB document is open peaks at 1.82–1.92 GiB (three runs), the highest point of the exit. The old store is disposed when the new preview appears, so this is mostly uncollected garbage on top of the open.
 - **Still open.**
   - Tauri has no recovery ticket yet, so it keeps no recoverable journal (Phase 6).
   - The editor's context index (`MarkdownContextIndex`) is still built by a separate full pass after the first edit. Phase 3 builds it from the scan.
-  - An automated Save As and reopen check.
 
 ### Phase 1 results (17 December 2026)
 

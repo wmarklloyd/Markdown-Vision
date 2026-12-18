@@ -2089,7 +2089,7 @@
       fileName = result.name || fileName;
       imageBase = result.imageBase || '';
       if (!window.markdownVisionReader.replaceCurrentDocumentStore(documentId, replacement, {
-        name: fileName, imageBase,
+        name: fileName, imageBase, savedRevision: streamed.revision,
       })) {
         await replacement.dispose();
         throw new Error('The open document changed while saving.');
@@ -2232,7 +2232,8 @@
           return;
         }
         await pagedEditor.rebind(replacement);
-        if (!window.markdownVisionReader.replaceCurrentDocumentStore(documentId, replacement)) {
+        if (!window.markdownVisionReader.replaceCurrentDocumentStore(documentId, replacement,
+          { savedRevision: result.revision })) {
           await replacement.dispose();
           throw new Error('The open document changed while saving.');
         }
