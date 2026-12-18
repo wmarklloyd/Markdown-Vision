@@ -960,6 +960,38 @@
       return this.mountPageRange(firstPageIndex, lastPageIndex);
     }
 
+    // The first and last page indices whose source covers [start, end], or
+    // null when no registered page does.
+    pagesForSourceRange(start, end) {
+      const sections = this.windowSections;
+      const bounds = (entry) => [Number(entry.section.dataset.sourceStart), Number(entry.section.dataset.sourceEnd)];
+      const find = (offset) => {
+        let low = 0;
+        let high = sections.length;
+        while (low < high) {
+          const middle = (low + high) >> 1;
+          if (bounds(sections[middle])[1] < offset) low = middle + 1;
+          else high = middle;
+        }
+        const entry = sections[low];
+        if (!entry) return null;
+        const [entryStart, entryEnd] = bounds(entry);
+        return offset >= entryStart && offset <= entryEnd ? entry.pageIndex : null;
+      };
+      const first = find(Math.min(start, end));
+      const last = find(Math.max(start, end));
+      return first === null || last === null ? null : [first, last];
+    }
+
+    // True when every page in the range is in the DOM with its content.
+    pageRangeResident(firstPageIndex, lastPageIndex) {
+      for (let pageIndex = firstPageIndex; pageIndex <= lastPageIndex; pageIndex += 1) {
+        const section = this.root.childNodes[pageIndex];
+        if (!section?.isConnected || this.byPageIndex.get(pageIndex)?.virtual) return false;
+      }
+      return true;
+    }
+
     async mountPageRange(firstPageIndex, lastPageIndex, { alignPage = firstPageIndex } = {}) {
       if (this.disposed || !Number.isSafeInteger(firstPageIndex) || !Number.isSafeInteger(lastPageIndex)) return false;
       const first = Math.min(firstPageIndex, lastPageIndex);

@@ -694,6 +694,9 @@ let markdownContextRebuildTimer = null;
 let markdownContextRebuildGeneration = 0;
 let markdownContextRebuildSuspended = false;
 let markdownContextRebuildDeferred = false;
+// While the Reader scans the store, a context rebuild waits: two full passes
+// over a large document at once would double its memory.
+let markdownContextScanHold = null;
 let printPreparing = false;
 let printRequestPending = false;
 let lastPrintBusyState = false;
@@ -773,6 +776,10 @@ function rememberMarkdownContextIndex(index) {
 
 function scheduleMarkdownContextRebuild(store, edit = null) {
   cancelMarkdownContextRebuild();
+  if (markdownContextScanHold) {
+    markdownContextScanHold.deferred = true;
+    return;
+  }
   if (markdownContextRebuildSuspended) {
     markdownContextRebuildDeferred = true;
     return;
@@ -3375,7 +3382,113 @@ function createReaderPageVirtualizer(store, revision, readSourceRange = null, re
 
 // The paged worker limits parser memory for normal blocks. It falls back to the
 // existing full parser for a block that exceeds the bounded carry window.
+// A stored document without a page index (after an edit, say) is scanned
+// from the store first, so it renders through the same indexed pages as an
+// opened one. A scan that stops sends it to the render pass.
+function needsStoreScan(documentStore, collectedContext, renderOptions) {
+  return Boolean(documentStore && !collectedContext && !renderOptions.storeScanned
+    && documentStore.scanIndexAbandonedRevision !== documentStore.revision
+    && !/\.json$/i.test(currentDocument?.name || '') && typeof documentStore.readTextRange === 'function');
+}
+
+async function renderAfterStoreScan(markdown, renderOptions) {
+  const store = renderOptions.documentStore;
+  const revision = store.revision;
+  const length = store.length;
+  const render = (collectedContext) => renderLargeMarkdown(markdown, { ...renderOptions, collectedContext, storeScanned: true });
+  const pageIndex = createDocumentPageIndex();
+  if (!pageIndex) return render(null);
+  let collector;
+  let abandoned = false;
+  try {
+    collector = createIndexingContextCollector(length, {
+      onIndexPage: (message) => pageIndex.add(message),
+      onIndexAbandoned: () => { abandoned = true; },
+    });
+  } catch {
+    pageIndex.dispose();
+    return render(null);
+  }
+  // The scan holds the render slot: a newer render stops it.
+  const hold = { deferred: Boolean(markdownContextRebuild || markdownContextRebuildTimer) };
+  const releaseHold = () => {
+    if (markdownContextScanHold !== hold) return;
+    markdownContextScanHold = null;
+    if (hold.deferred && currentDocument?.documentStore === store) scheduleMarkdownContextRebuild(store);
+  };
+  const slot = { terminate() { abandoned = true; collector.dispose(); releaseHold(); } };
+  stopLargeMarkdownRender();
+  cancelMarkdownContextRebuild();
+  markdownContextScanHold = hold;
+  largeMarkdownWorker = slot;
+  // Cancel stops the scan as it would stop a render: the store and any
+  // unsaved edits stay, and the Reader is marked incomplete.
+  if (currentDocument?.loading && !currentDocument?.preview) {
+    const cancelButton = $('#cancelDocumentRead');
+    const cancelScan = () => {
+      if (largeMarkdownWorker === slot) stopLargeMarkdownRender();
+      finishCurrentDocumentLoad(currentDocument?.documentId, false,
+        { editablePartial: renderOptions.keepStoreOnFailure === true });
+      if (renderOptions.disposeStoreOnCancel || renderOptions.keepStoreOnFailure !== true) {
+        void store.dispose();
+        if (currentDocument?.documentStore === store) delete currentDocument.documentStore;
+      }
+    };
+    cancelButton.textContent = interfaceText('Cancel');
+    cancelButton.hidden = false;
+    largeMarkdownCancelHandler = cancelScan;
+    cancelButton.addEventListener('click', cancelScan, { once: true });
+  }
+  setDocumentOpenPhase('indexing');
+  updateDocumentOpenStatus();
+  let collectedContext = null;
+  let scanError = null;
+  try {
+    // Text goes in pieces of the store's page size, as when a file opens,
+    // and the next read overlaps the worker's parse of the last piece.
+    const step = 256 * 1024;
+    let pending = Promise.resolve();
+    for (let start = 0; start < length && !abandoned; start += step) {
+      const end = Math.min(length, start + step);
+      let text;
+      // A read failure is the document's; a parse failure only ends the scan.
+      try { text = await store.readTextRange(start, end, { revision, maxChars: end - start }); }
+      catch (error) { scanError = error; break; }
+      if (largeMarkdownWorker !== slot) break;
+      await pending;
+      pending = collector.append(text, start);
+    }
+    await pending;
+    if (!abandoned && !scanError) collectedContext = await collector.finish(length);
+  } catch {
+    collectedContext = null;
+  }
+  if (largeMarkdownWorker !== slot) {
+    collectedContext?.worker?.terminate();
+    pageIndex.dispose();
+    releaseHold();
+    return false;
+  }
+  largeMarkdownWorker = null;
+  releaseHold();
+  if (collectedContext?.indexed && store.revision === revision) {
+    collectedContext.pageIndex = pageIndex;
+    return render(collectedContext);
+  }
+  collector.dispose();
+  collectedContext?.worker?.terminate();
+  pageIndex.dispose();
+  if (scanError && store.revision === revision) {
+    return renderLargeMarkdown(markdown, { ...renderOptions, collectedContext: null, storeScanned: true, scanError });
+  }
+  if (store.revision === revision) store.scanIndexAbandonedRevision = revision;
+  return render(null);
+}
+
 function renderLargeMarkdown(markdown, renderOptions = {}) {
+  if (needsStoreScan(renderOptions.documentStore, renderOptions.collectedContext, renderOptions)) {
+    return renderAfterStoreScan(markdown, renderOptions);
+  }
   const { preserveUntilFirstBatch = false, onFirstBatch, documentStore = null,
     sourceReadComplete = false, documentNeedsContext = null, keepStoreOnFailure = false,
     disposeStoreOnCancel = false, collectedContext = null } = renderOptions;
@@ -3410,7 +3523,7 @@ function renderLargeMarkdown(markdown, renderOptions = {}) {
     console.debug('Reader page index not used: it does not match the document revision');
     indexedPages?.dispose();
     collectedContext.worker?.terminate();
-    return renderLargeMarkdown(markdown, { ...renderOptions, collectedContext: null });
+    return renderLargeMarkdown(markdown, { ...renderOptions, collectedContext: null, storeScanned: true });
   }
   if (renderPages && documentStore) {
     const governor = documentCoreFor(documentStore)?.governor;
@@ -4033,6 +4146,11 @@ function renderLargeMarkdown(markdown, renderOptions = {}) {
     });
   };
   try {
+    // The store scan could not read the document: fail as a render would.
+    if (renderOptions.scanError) {
+      fail(renderOptions.scanError.message || 'document read failed');
+      return renderComplete;
+    }
     if (indexedPages) completeIndexedRender();
     else {
       streamPass = savedContext ? 'render' : collectedContext ? (needsDocumentContext && collectedContext.needsResolution ? 'resolve' : 'render')
@@ -5035,6 +5153,21 @@ window.markdownVisionReader = {
   replaceCurrentDocumentStore,
   refreshCurrentDocumentStore,
   referenceGenerationFor,
+  // True when the Reader pages that hold a source range are in the DOM with
+  // their content (always, for a Reader without paging).
+  readerSourceRangeResident(start, end) {
+    const virtualizer = readerPageVirtualizer;
+    if (!virtualizer?.pagesForSourceRange) return true;
+    const pages = virtualizer.pagesForSourceRange(start, end);
+    return Boolean(pages && virtualizer.pageRangeResident(pages[0], pages[1]));
+  },
+  // Brings the Reader pages that hold a source range into the DOM.
+  async mountReaderSourceRange(start, end) {
+    const virtualizer = readerPageVirtualizer;
+    const pages = virtualizer?.pagesForSourceRange?.(start, end);
+    if (!pages) return false;
+    return virtualizer.mountPageRange(pages[0], pages[1], { alignPage: pages[0] }).catch(() => false);
+  },
   documentReferencesFor: (source) => {
     if (largeMarkdownReferences?.source === source) return largeMarkdownReferences.values;
     const store = currentDocument?.documentStore;
@@ -5902,7 +6035,12 @@ async function loadOpenedDocumentIntoStore(entry, reportReadProgress, operation,
         collectedContext.worker.terminate();
         collectedContext = null;
       }
-    } else abandonPageIndex();
+    } else {
+      // The scan could not index this revision; the render pass need not
+      // try it again.
+      if (pageIndex) store.scanIndexAbandonedRevision = store.revision;
+      abandonPageIndex();
+    }
     pageIndex = null;
     if (cancelled || operation?.cancelled || !operation?.isCurrent()) {
       collectedContext?.pageIndex?.dispose();
@@ -5970,7 +6108,8 @@ async function openSavedDocumentStore(fileSession, documentId, options = {}) {
       ...(typeof fileSession.readRange !== 'function' && typeof window.desktop?.setDocumentEncoding === 'function'
         ? { setDocumentEncoding: (encoding) => window.desktop.setDocumentEncoding(documentId, encoding) } : {}),
     }, { cacheBytes: 8 * 1024 * 1024, insertTextBuffer, onProgress: options.onProgress,
-      savedIndex: fileSession.committedIndexEligible === true ? options.savedIndex : null });
+      savedIndex: fileSession.committedIndexEligible === true ? options.savedIndex : null,
+      savedContentHash: fileSession.committedIndexEligible === true ? fileSession.contentHash : null });
   } catch (error) {
     await insertTextBuffer?.dispose();
     throw error;

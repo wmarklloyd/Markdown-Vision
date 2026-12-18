@@ -86,7 +86,7 @@
   const MAX_CONTEXT_CANDIDATE_CHARS = 2048;
 
   async function writeEncodedTextRanges(ranges, writeBytes, { revision, totalChars, bom, lineEnding,
-    signal, onTextChunk }) {
+    signal, onTextChunk, transferBytes = SAVE_TRANSFER_BYTES }) {
     let writtenChars = 0;
     let writtenBytes = 0;
     let first = true;
@@ -102,9 +102,9 @@
         bytes.set(encoded, 3);
       }
       first = false;
-      for (let at = 0; at < bytes.length; at += SAVE_TRANSFER_BYTES) {
+      for (let at = 0; at < bytes.length; at += transferBytes) {
         throwIfAborted(signal);
-        const end = Math.min(bytes.length, at + SAVE_TRANSFER_BYTES);
+        const end = Math.min(bytes.length, at + transferBytes);
         await writeBytes(bytes.subarray(at, end), { revision, writtenChars, totalChars, writtenBytes,
           chunkChars: end === bytes.length ? text.length : 0, signal });
         writtenBytes += end - at;
@@ -606,7 +606,11 @@
         validUtf8: true,
         mixedLineEndings: false,
       };
-      this.ready = options.savedIndex && !this.contentHashAlgorithm
+      // A hashed session takes a saved index only with the hash of the file
+      // it describes, which the host computed when it committed the save.
+      this._savedContentHash = typeof options.savedContentHash === 'string'
+        && /^[\da-f]{64}$/.test(options.savedContentHash) ? options.savedContentHash : null;
+      this.ready = options.savedIndex && (!this.contentHashAlgorithm || this._savedContentHash)
         ? this._initializeSavedIndex(options.savedIndex) : this._initialize();
     }
 
@@ -800,6 +804,10 @@
           throw new Error('Saved index length mismatch');
         }
         this._throwIfAborted();
+        if (this.contentHashAlgorithm && typeof this.setDocumentEncoding === 'function') {
+          const accepted = await this.setDocumentEncoding({ ...index.encoding, contentHash: this._savedContentHash });
+          if (accepted === false) throw new Error('The saved file could not be confirmed');
+        }
         this.pages = index.pages;
         this.linePrefix = index.linePrefix;
         this.totalTextLength = text;
@@ -1560,10 +1568,16 @@
       const lineEnding = options.lineEnding ?? (canPreserve ? this._encoding.lineEnding : '\n');
       if (!['\n', '\r\n', '\r'].includes(lineEnding)) throw new TypeError('lineEnding must be LF, CRLF, or CR');
       const totalChars = root?.length || 0;
+      // A host that takes larger chunks gets text ranges that encode to at
+      // most that many bytes (three per UTF-16 unit, at worst).
+      const transferBytes = Number.isSafeInteger(options.transferBytes)
+        ? Math.max(SAVE_TRANSFER_BYTES, Math.min(MAX_READ_LIMIT, options.transferBytes)) : SAVE_TRANSFER_BYTES;
       const chunkChars = Math.max(1, Math.min(this.maxMaterializedChars,
-        Number.isSafeInteger(options.chunkChars) ? options.chunkChars : 64 * 1024));
+        Number.isSafeInteger(options.chunkChars) ? options.chunkChars
+          : transferBytes > SAVE_TRANSFER_BYTES ? Math.floor((transferBytes - 3) / 3) : 64 * 1024));
       return writeEncodedTextRanges(this._iterateTextRangesFromRoot(root, { chunkChars, signal: options.signal }),
-        writeBytes, { revision, totalChars, bom, lineEnding, signal: options.signal, onTextChunk: options.onTextChunk });
+        writeBytes, { revision, totalChars, bom, lineEnding, signal: options.signal, onTextChunk: options.onTextChunk,
+          transferBytes });
     }
 
     async saveRevision(host, options = {}) {
@@ -1616,6 +1630,7 @@
         catch { savedIndexBuilder = null; }
       }
       try {
+        const transferBytes = Number.isSafeInteger(host.saveChunkBytes) ? host.saveChunkBytes : undefined;
         const written = await this._writeEncodedRoot(root, revision, async (bytes, progress) => {
           throwIfAborted(options.signal);
           const accepted = await host.writeSaveChunk(saveId, sequence, bytes, progress);
@@ -1632,7 +1647,7 @@
             sequence,
             chunkBytes: bytes.byteLength,
           });
-        }, options);
+        }, { ...options, transferBytes });
         let savedIndex = null;
         if (savedIndexBuilder) {
           try {

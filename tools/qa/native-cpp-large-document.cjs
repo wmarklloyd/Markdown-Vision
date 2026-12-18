@@ -11,6 +11,7 @@
 // Options:       --bytes N  --exe PATH  --fixture-dir DIR  --out FILE.json  --port N
 //                --timeout-minutes N  --no-guard
 //                --smoke   open and Find must succeed; timing budgets are reported, not enforced
+//                --until open|scroll|edit|find   --console   print the page's console messages
 //
 // The DevTools port reaches WebView2 through WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS. An elevated
 // host ignores that variable; there, set the machine policy instead (see core-engine-check.yml):
@@ -36,10 +37,63 @@ const port = Number(argument('port', '9361'));
 const timeoutMs = Number(argument('timeout-minutes', bytes > 500e6 ? '40' : '10')) * 60000;
 const useGuard = !process.argv.includes('--no-guard');
 const smoke = process.argv.includes('--smoke');
-// The last step to run: open, scroll or find (default). Each plan phase's exit
-// names the steps it covers; later steps belong to later phases.
+// Prints the page's console messages, with seconds since launch.
+const showConsole = process.argv.includes('--console');
+// Adds each worker's JavaScript heap to the edit step's progress log.
+const showWorkerHeaps = process.argv.includes('--worker-heaps');
+// Adds the renderer's memory by allocator (a DevTools memory dump) to the log.
+const showAllocators = process.argv.includes('--allocators');
+
+// Takes a memory-infra dump through the browser's DevTools endpoint and
+// returns each renderer's top allocators in MiB.
+async function allocatorDump(port) {
+  const version = await (await fetch(`http://127.0.0.1:${port}/json/version`)).json();
+  const socket = new WebSocket(version.webSocketDebuggerUrl);
+  await new Promise((resolve, reject) => { socket.onopen = resolve; socket.onerror = reject; });
+  let nextId = 0;
+  const waiting = new Map();
+  const events = [];
+  let complete;
+  const done = new Promise((resolve) => { complete = resolve; });
+  socket.onmessage = ({ data }) => {
+    const message = JSON.parse(data);
+    if (message.id && waiting.has(message.id)) { waiting.get(message.id)(message); waiting.delete(message.id); }
+    if (message.method === 'Tracing.dataCollected') events.push(...message.params.value);
+    if (message.method === 'Tracing.tracingComplete') complete();
+  };
+  const send = (method, params = {}) => new Promise((resolve) => {
+    const id = ++nextId;
+    waiting.set(id, resolve);
+    socket.send(JSON.stringify({ id, method, params }));
+  });
+  await send('Tracing.start', { traceConfig: { includedCategories: ['disabled-by-default-memory-infra'],
+    memoryDumpConfig: { triggers: [] } } });
+  await send('Tracing.requestMemoryDump', { deterministic: false, levelOfDetail: 'detailed' });
+  await send('Tracing.end');
+  await done;
+  socket.close();
+  const lines = [];
+  for (const event of events) {
+    const allocators = event.args?.dumps?.allocators;
+    if (!allocators) continue;
+    const sizes = [];
+    for (const [name, value] of Object.entries(allocators)) {
+      if (name.split('/').length > 2) continue;
+      const size = value.attrs?.size?.value;
+      if (size) sizes.push([name, Math.round(parseInt(size, 16) / 1048576)]);
+    }
+    sizes.sort((left, right) => right[1] - left[1]);
+    const top = sizes.filter(([, size]) => size >= 20).slice(0, 12);
+    if (top.length) lines.push(`pid ${event.pid}: ` + top.map(([name, size]) => `${name} ${size}`).join(', '));
+  }
+  return lines.join(' | ');
+}
+// The last step to run: open, scroll, edit or find (default). Each plan
+// phase's exit names the steps it covers; later steps belong to later phases.
+// The edit step types at the start, middle and end, checks Undo and Redo,
+// saves, and compares the saved file with the original. It works on a copy.
 const until = argument('until', 'find');
-const STEPS = ['open', 'scroll', 'find'];
+const STEPS = ['open', 'scroll', 'edit', 'find'];
 const runs = (step) => STEPS.indexOf(step) <= STEPS.indexOf(until);
 
 function validateArguments() {
@@ -55,8 +109,8 @@ if (!fs.existsSync(path.join(path.dirname(exe), 'web', 'index.html'))) {
 // Standards. The responsive budget applies up to 100 MB, the working budget above it.
 const responsive = bytes <= 100_000_000;
 const budget = responsive
-  ? { firstContentMs: 1000, openMs: 15000, peakBytes: 1.5 * GiB, findMs: 10000 }
-  : { firstContentMs: 2000, openMs: null, peakBytes: 2 * GiB, findMs: null };
+  ? { firstContentMs: 1000, openMs: 15000, peakBytes: 1.5 * GiB, findMs: 10000, typingP95Ms: 50 }
+  : { firstContentMs: 2000, openMs: null, peakBytes: 2 * GiB, findMs: null, typingP95Ms: null };
 // Stop a run that is far over budget before it destabilizes the machine.
 const guardBytes = budget.peakBytes * 3;
 
@@ -80,6 +134,14 @@ function hostProcesses() {
   return processes;
 }
 
+// Private memory by process kind, largest first, for the progress log.
+function memoryDetail() {
+  return hostProcesses().map((item) => ({ kind: /--type=([\w-]+)/.exec(item.command)?.[1]
+    || (/markdown-vision\.exe/i.test(item.command) ? 'host' : 'browser'), bytes: item.privateBytes }))
+    .sort((left, right) => right.bytes - left.bytes).slice(0, 4)
+    .map((item) => `${item.kind} ${Math.round(item.bytes / 1048576)}`).join(', ');
+}
+
 function stopHost() {
   for (const { pid } of hostProcesses()) {
     try { process.kill(pid); } catch { /* already exited */ }
@@ -96,6 +158,176 @@ function ensureFixture() {
     { stdio: 'inherit' });
   if (result.status !== 0) throw new Error('Fixture generation failed.');
   return file;
+}
+
+// Types markers at the start, middle and end of the document through the
+// source editor, checks Undo and Redo, saves, and verifies the saved file:
+// without the markers it must equal the original byte for byte.
+const MARKERS = { start: 'MVEDITSTART', middle: 'MVEDITMIDDLE', end: 'MVEDITEND', undo: 'MVEDITUNDO' };
+async function runEditStep({ evaluate, command, sample, stopIfHidden, result, fixture, original, workerHeaps, port }) {
+  const begun = Date.now();
+  // With --worker-heaps: collects garbage, then logs memory, so live data
+  // can be told from garbage not yet collected.
+  const memorySnapshot = async (label) => {
+    await command('HeapProfiler.collectGarbage', {}, 60000);
+    const heap = await evaluate(`({ used: Math.round(performance.memory.usedJSHeapSize / 1048576),
+      total: Math.round(performance.memory.totalJSHeapSize / 1048576) })`);
+    log(`edit: ${label}: ${memoryDetail()}; main heap ${JSON.stringify(heap)}`);
+  };
+  await command('Page.enable');
+  if (showWorkerHeaps) await memorySnapshot('before editing');
+  const fail = (message) => { result.failures.push(`edit: ${message}`); log(`edit failed: ${message}`); return null; };
+  const waitFor = async (label, expression, limitMs = timeoutMs) => {
+    const started = Date.now();
+    let lastLog = started;
+    for (;;) {
+      const state = await evaluate(expression, 60000);
+      if (Date.now() - lastLog > 5000) { lastLog = Date.now(); log(`edit: waiting for ${label}  ${mib(sample('edit', true))} MiB (${memoryDetail()})`
+        + (showWorkerHeaps ? ` workers: ${await workerHeaps()}` : ''), JSON.stringify(state));
+        if (showAllocators) log(`edit: allocators: ${await allocatorDump(port).catch((error) => error.message)}`);
+        if (showWorkerHeaps) await memorySnapshot(`after GC, waiting for ${label}`); }
+      if (state?.unresponsive) return fail(`${label}: renderer unresponsive (${state.unresponsive})`);
+      if (state?.hidden) stopIfHidden(state, `edit ${label}`);
+      if (state?.ready) return state;
+      sample('edit');
+      if (Date.now() - started > limitMs) return fail(`${label}: not ready after ${Math.round(limitMs / 1000)} s (${JSON.stringify(state)})`);
+      await sleep(100);
+    }
+  };
+  // The editor opens in Visual view; the check asks for Markdown view.
+  const editorState = `(() => { const source = document.querySelector('#markdownSource');
+    const editing = document.body.classList.contains('is-editing');
+    const view = document.querySelector('.editor-views [data-view="source"]');
+    if (editing && view && view.getAttribute('aria-pressed') !== 'true' && !view.disabled) view.click();
+    // The toggle is disabled while the Reader settles; retry it then.
+    const toggle = document.querySelector('#editorToggle');
+    if (!editing && !toggle.disabled && performance.now() - (window.__mvToggleAt || 0) > 2000) {
+      window.__mvToggleAt = performance.now();
+      toggle.click();
+    }
+    const reader = window.markdownVisionReader;
+    return { ready: editing && source && !source.disabled && source.value.length > 0 && source.offsetParent !== null,
+      editing, length: source?.value.length || 0, toggleDisabled: toggle.disabled,
+      rendering: reader?.isLargeDocumentRendering?.() || false, opening: reader?.isOpeningDocument?.() || false,
+      heapMiB: Math.round((performance.memory?.usedJSHeapSize || 0) / 1048576),
+      heapTotalMiB: Math.round((performance.memory?.totalJSHeapSize || 0) / 1048576),
+      contextRebuild: typeof markdownContextRebuild === 'undefined' ? 'n/a' : markdownContextRebuild?.mode || null,
+      hidden: document.visibilityState === 'hidden' }; })()`;
+  const key = async (keyName, code, keyCode, modifiers = 2) => {
+    for (const type of ['keyDown', 'keyUp']) {
+      await command('Input.dispatchKeyEvent', { type, key: keyName, code, windowsVirtualKeyCode: keyCode, modifiers });
+    }
+  };
+  // Records, for each typed character, the time from the input event to the
+  // next frame.
+  await evaluate(`(() => { window.__mvTyping = []; const source = document.querySelector('#markdownSource');
+    if (!source.__mvTyping) { source.__mvTyping = true; source.addEventListener('input', (event) => {
+      const at = event.timeStamp; requestAnimationFrame(() => window.__mvTyping.push(performance.now() - at)); }); }
+    return true; })()`);
+  const typeText = async (text) => {
+    for (const character of text) await command('Input.insertText', { text: character });
+  };
+  const sourceHas = (text) => evaluate(`document.querySelector('#markdownSource').value.includes(${JSON.stringify(text)})`);
+
+  // Opens the editor where the Reader is, in Markdown view, with the caret
+  // at the start, middle or end of the editor's window.
+  const editAt = async (where, marker) => {
+    await evaluate(`(() => { if (document.body.classList.contains('is-editing')) document.querySelector('#editorToggle').click();
+      const shell = document.querySelector('#readerShell') || document.scrollingElement;
+      shell.scrollTop = ${where === 'start' ? '0' : where === 'end' ? 'shell.scrollHeight' : 'shell.scrollHeight / 2'};
+      return true; })()`);
+    await sleep(1000);
+    log(`edit: open the editor at the ${where}`);
+    if (!await waitFor(`open the editor at the ${where}`, editorState, 120000)) return false;
+    log(`edit: type at the ${where}`);
+    await evaluate(`(() => { const source = document.querySelector('#markdownSource'); source.focus();
+      const at = ${where === 'start' ? '0' : where === 'end' ? 'source.value.length' : "source.value.indexOf('\n', Math.floor(source.value.length / 2)) + 1"};
+      source.setSelectionRange(at, at); return true; })()`);
+    await typeText(marker);
+    if (!await sourceHas(marker)) return fail(`the ${where} marker is not in the editor`) ?? false;
+    return true;
+  };
+
+  if (!await editAt('start', MARKERS.start)) return;
+  // A separate burst that Undo removes and Redo restores.
+  await sleep(1200);
+  await typeText(MARKERS.undo);
+  await sleep(300);
+  log('edit: Undo and Redo');
+  await key('z', 'KeyZ', 90);
+  if (!await waitFor('Undo', `(() => { const value = document.querySelector('#markdownSource').value;
+    return { ready: !value.includes(${JSON.stringify(MARKERS.undo)}) && value.includes(${JSON.stringify(MARKERS.start)}) }; })()`, 10000)) return;
+  await key('y', 'KeyY', 89);
+  if (!await waitFor('Redo', `({ ready: document.querySelector('#markdownSource').value.includes(${JSON.stringify(MARKERS.undo)}) })`, 10000)) return;
+  await key('z', 'KeyZ', 90);
+  if (!await waitFor('Undo after Redo', `({ ready: !document.querySelector('#markdownSource').value.includes(${JSON.stringify(MARKERS.undo)}) })`, 10000)) return;
+  if (!await editAt('middle', MARKERS.middle)) return;
+  if (!await editAt('end', MARKERS.end)) return;
+  const typing = await evaluate('window.__mvTyping.slice()');
+  const sorted = Array.isArray(typing) ? typing.slice().sort((a, b) => a - b) : [];
+  const typingP95Ms = sorted.length ? Math.round(sorted[Math.floor(sorted.length * 0.95)]) : null;
+
+  log('edit: save');
+  // Save, and wait until the editor reports no unsaved changes.
+  const saveStarted = Date.now();
+  await key('s', 'KeyS', 83);
+  const saved = await waitFor('Save', `(() => { const save = document.querySelector('#editorSave');
+    const error = document.querySelector('#editorSaveError');
+    const dirty = document.querySelector('#editorDirty').textContent.trim();
+    // The test build's interface is English: the indicator reads "Saved".
+    return { ready: save.disabled && document.querySelector('#editorCancelSave').hidden && error.hidden
+      && (!dirty || dirty === 'Saved'), error: error.hidden ? '' : error.textContent,
+      dirty: document.querySelector('#editorDirty').textContent, saveDisabled: save.disabled,
+      cancelHidden: document.querySelector('#editorCancelSave').hidden, title: document.title }; })()`,
+    Math.max(60000, bytes / 1e6 * 1000));
+  if (!saved) return;
+  const saveMs = Date.now() - saveStarted;
+
+  // The saved file without the markers must equal the original.
+  const verify = await verifySavedFile(fixture, original);
+  if (verify.error) { fail(verify.error); return; }
+  result.checks.edit = { typingP95Ms, typedCharacters: sorted.length, saveMs, totalMs: Date.now() - begun,
+    savedBytes: verify.savedBytes, markers: verify.markers };
+  log('edit complete', JSON.stringify(result.checks.edit));
+}
+
+async function verifySavedFile(saved, original) {
+  const crypto = require('node:crypto');
+  const savedBytes = fs.statSync(saved).size;
+  const expectedMarkers = { [MARKERS.start]: 1, [MARKERS.middle]: 1, [MARKERS.end]: 1, [MARKERS.undo]: 0 };
+  const insertedBytes = MARKERS.start.length + MARKERS.middle.length + MARKERS.end.length;
+  if (savedBytes !== fs.statSync(original).size + insertedBytes) {
+    return { error: `saved size ${savedBytes} is not the original plus the typed markers (${insertedBytes} bytes)`, savedBytes };
+  }
+  // Markers are ASCII, so latin1 text maps one character to one byte. Each
+  // chunk drops whole markers and carries back a tail that may hold the
+  // start of one.
+  const keep = Math.max(...Object.keys(expectedMarkers).map((marker) => marker.length)) - 1;
+  const hash = async (file, strip) => {
+    const digest = crypto.createHash('sha256');
+    const counts = Object.fromEntries(Object.keys(expectedMarkers).map((marker) => [marker, 0]));
+    let carry = '';
+    for await (const chunk of fs.createReadStream(file, { encoding: 'latin1', highWaterMark: 4 * 1024 * 1024 })) {
+      let text = carry + chunk;
+      if (strip) {
+        for (const marker of Object.keys(expectedMarkers)) {
+          const parts = text.split(marker);
+          counts[marker] += parts.length - 1;
+          if (parts.length > 1) text = parts.join('');
+        }
+      }
+      carry = text.slice(Math.max(0, text.length - keep));
+      digest.update(Buffer.from(text.slice(0, text.length - carry.length), 'latin1'));
+    }
+    digest.update(Buffer.from(carry, 'latin1'));
+    return { hex: digest.digest('hex'), counts };
+  };
+  const [savedHash, originalHash] = await Promise.all([hash(saved, true), hash(original, false)]);
+  for (const [marker, count] of Object.entries(expectedMarkers)) {
+    if (savedHash.counts[marker] !== count) return { error: `${marker} appears ${savedHash.counts[marker]} times, expected ${count}`, savedBytes };
+  }
+  if (savedHash.hex !== originalHash.hex) return { error: 'the saved file without the markers differs from the original', savedBytes };
+  return { savedBytes, markers: savedHash.counts };
 }
 
 async function connect(result) {
@@ -125,7 +357,13 @@ async function connect(result) {
 async function main() {
   validateArguments();
   stopHost();
-  const fixture = ensureFixture();
+  const original = ensureFixture();
+  // Editing saves over the open file, so the edit step opens a copy.
+  const fixture = runs('edit') ? path.join(os.tmpdir(), 'markdown-vision-qa-edit', path.basename(original)) : original;
+  if (fixture !== original) {
+    fs.mkdirSync(path.dirname(fixture), { recursive: true });
+    fs.copyFileSync(original, fixture);
+  }
   const result = { host: 'native-cpp', exe, fixture, bytes, standard: responsive ? 'responsive' : 'working',
     budget: { ...budget, peakMiB: mib(budget.peakBytes) }, checks: {}, failures: [] };
   const started = Date.now();
@@ -137,10 +375,23 @@ async function main() {
   let nextId = 0;
   let closed = false;
   const pending = new Map();
+  const workerSessions = new Map();
   socket.onclose = () => { closed = true; };
   socket.onmessage = ({ data }) => {
     const message = JSON.parse(data);
     if (message.id && pending.has(message.id)) { pending.get(message.id)(message); pending.delete(message.id); }
+    if (message.method === 'Target.attachedToTarget') workerSessions.set(message.params.sessionId, message.params.targetInfo.url);
+    if (message.method === 'Target.detachedFromTarget') workerSessions.delete(message.params.sessionId);
+    if (showConsole && message.method === 'Runtime.consoleAPICalled') {
+      const text = (message.params.args || []).map((arg) => arg.value ?? arg.description ?? '').join(' ');
+      log(`console.${message.params.type}: ${text.slice(0, 300)}`);
+    }
+    // A page dialog blocks the renderer; record it and dismiss it.
+    if (message.method === 'Page.javascriptDialogOpening') {
+      result.failures.push(`page dialog: ${message.params?.type} ${JSON.stringify(message.params?.message || '')}`);
+      log('page dialog', message.params?.type, message.params?.message);
+      socket.send(JSON.stringify({ id: ++nextId, method: 'Page.handleJavaScriptDialog', params: { accept: false } }));
+    }
   };
   // Resolves to the expression's value, or to { unresponsive } when the renderer cannot answer.
   const evaluate = (expression, waitMs = 30000) => new Promise((resolve) => {
@@ -154,6 +405,24 @@ async function main() {
     });
     socket.send(JSON.stringify({ id, method: 'Runtime.evaluate', params: { expression, awaitPromise: true, returnByValue: true } }));
   });
+  // Sends a DevTools command, such as typed input.
+  const command = (method, params = {}, waitMs = 30000, sessionId = undefined) => new Promise((resolve) => {
+    if (closed) { resolve({ error: 'DevTools connection closed' }); return; }
+    const id = ++nextId;
+    const timer = setTimeout(() => { pending.delete(id); resolve({ error: `no answer in ${waitMs} ms` }); }, waitMs);
+    pending.set(id, (message) => { clearTimeout(timer); resolve(message.error ? { error: message.error.message } : message.result); });
+    socket.send(JSON.stringify({ id, method, params, ...(sessionId ? { sessionId } : {}) }));
+  });
+  if (showWorkerHeaps) await command('Target.setAutoAttach', { autoAttach: true, waitForDebuggerOnStart: false, flatten: true });
+  const workerHeaps = async () => {
+    const heaps = [];
+    for (const [sessionId, url] of workerSessions) {
+      const usage = await command('Runtime.getHeapUsage', {}, 5000, sessionId);
+      heaps.push(`${path.basename(String(url)).replace(/\.js.*/, '')} ${Math.round((usage.usedSize || 0) / 1048576)}`);
+    }
+    return heaps.join(', ');
+  };
+  if (showConsole) await command('Runtime.enable');
 
   const peak = { privateBytes: 0, workingSet: 0, largestProcess: 0 };
   const phasePeaks = {};
@@ -253,6 +522,11 @@ async function main() {
       sample('after scroll', true);
     }
 
+    if (result.checks.open && runs('edit') && (!runs('scroll') || result.checks.scroll)) {
+      await runEditStep({ evaluate, command, sample, stopIfHidden, result, fixture, original, workerHeaps, port });
+      sample('after edit', true);
+    }
+
     // Reader Find for the marker in the final section.
     if (result.checks.open && runs('find')) {
       const findStarted = Date.now();
@@ -290,7 +564,11 @@ async function main() {
   if (until !== 'find') result.standard += ` (through ${until})`;
   if (!result.checks.open) result.failures.push('open did not complete');
   else if (runs('scroll') && !result.checks.scroll) result.failures.push('scroll to the end and back did not complete');
+  else if (runs('edit') && !result.checks.edit) result.failures.push('edit, Undo, Redo and Save did not complete');
   else if (runs('find') && !result.checks.find) result.failures.push('find did not complete');
+  if (!smoke && result.checks.edit && budget.typingP95Ms && result.checks.edit.typingP95Ms > budget.typingP95Ms) {
+    result.failures.push(`typing p95 ${result.checks.edit.typingP95Ms} ms > ${budget.typingP95Ms} ms`);
+  }
   const firstContent = open?.pageFirstContentMs ?? open?.firstContentMs;
   if (open && firstContent > budget.firstContentMs) result.failures.push(`first content ${firstContent} ms > ${budget.firstContentMs} ms`);
   if (open && budget.openMs && open.openMs > budget.openMs) result.failures.push(`open ${open.openMs} ms > ${budget.openMs} ms`);

@@ -55,6 +55,9 @@ constexpr size_t kMaximumSaveChunkBytes = 256 * 1024;
 // A batched read returns up to 4 MiB of raw bytes through a WebView2 shared
 // buffer, instead of one base64 JSON message per 256 KiB.
 constexpr size_t kDocumentReadChunkBytes = 256 * 1024;
+// A save writes through one shared buffer of this size, reused for every
+// chunk, instead of base64 messages of 256 KiB.
+constexpr size_t kSaveTransferBufferBytes = 4 * 1024 * 1024;
 constexpr size_t kMaximumDocumentReadBatchBytes = 16 * kDocumentReadChunkBytes;
 
 HWND g_window = nullptr;
@@ -172,6 +175,11 @@ struct PendingDocumentOpen {
 std::shared_ptr<PendingDocumentOpen> g_pendingDocumentOpen;
 std::shared_ptr<PendingDocumentRead> g_pendingDocumentRead;
 std::shared_ptr<StagedDocumentSave> g_documentSaveSession;
+// The page fills this buffer and names the byte count; it belongs to one
+// save session and is closed when that session ends.
+Microsoft::WRL::ComPtr<ICoreWebView2SharedBuffer> g_saveTransferBuffer;
+BYTE* g_saveTransferBytes = nullptr;
+std::wstring g_saveTransferSaveId;
 std::shared_ptr<PendingDocumentSave> g_pendingDocumentSave;
 std::optional<OpenDocument> g_document;
 std::map<std::wstring, std::shared_ptr<DocumentReadSession>> g_documentReadSessions;
@@ -551,6 +559,7 @@ bool ReadFileRange(const DocumentReadSession& session, uint64_t offset, std::str
 
 enum class FileWriteResult { saved, changed, error, recovery };
 void Resolve(const std::wstring& id, const std::wstring& result);
+void ReleaseSaveTransferBuffer();
 std::filesystem::path NewStagedDocumentPath(const std::wstring& path);
 void DeleteStagedSave(const std::shared_ptr<StagedDocumentSave>& session);
 FileWriteResult ReplaceDocument(const std::wstring& path, const std::string& bytes,
@@ -590,7 +599,10 @@ std::wstring CommittedDocumentSaveResponse(const PendingDocumentSave& pending, b
     if (sessionAttached) {
         response += L",\"fileSession\":{\"id\":" + JsonString(pending.readSessionId)
             + L",\"byteLength\":" + std::to_wstring(pending.savedByteLength)
-            + L",\"chunkBytes\":262144,\"contentHashAlgorithm\":\"sha256-chain-v1\"}}";
+            + L",\"chunkBytes\":262144,\"contentHashAlgorithm\":\"sha256-chain-v1\""
+            // The host hashed the file it committed, which holds exactly the
+            // bytes the page wrote, so the page's index of them is valid.
+            + L",\"committedIndexEligible\":true,\"contentHash\":" + JsonString(pending.contentHash) + L"}}";
     } else {
         response += L",\"fileSession\":null,\"rebindRequired\":true}";
     }
@@ -1427,6 +1439,7 @@ void DeleteStagedSave(const std::shared_ptr<StagedDocumentSave>& session) {
 }
 
 void CancelStagedSave() {
+    ReleaseSaveTransferBuffer();
     if (!g_documentSaveSession) return;
     g_documentSaveSession->cancelled.store(true, std::memory_order_release);
     DeleteStagedSave(g_documentSaveSession);
@@ -1590,31 +1603,102 @@ bool DecodeSaveChunk(const std::wstring& encoded, std::string& bytes) {
     return true;
 }
 
-bool AppendDocumentSaveChunk(const std::wstring& saveId, const std::wstring& sequenceText,
-    const std::wstring& encoded) {
+// Checks the session and the chunk's sequence number; a bad one fails the save.
+StagedDocumentSave* SaveSessionForChunk(const std::wstring& saveId, const std::wstring& sequenceText) {
     const auto& session = g_documentSaveSession;
     if (!session || session->id != saveId || session->file == INVALID_HANDLE_VALUE || session->failed
         || session->cancelled.load(std::memory_order_acquire)
-        || sequenceText.empty() || sequenceText.find_first_not_of(L"0123456789") != std::wstring::npos) return false;
+        || sequenceText.empty() || sequenceText.find_first_not_of(L"0123456789") != std::wstring::npos) return nullptr;
     uint64_t sequence = 0;
-    try { sequence = std::stoull(sequenceText); } catch (...) { session->failed = true; return false; }
-    if (sequence != session->nextSequence) { session->failed = true; return false; }
-    std::string bytes;
+    try { sequence = std::stoull(sequenceText); } catch (...) { session->failed = true; return nullptr; }
+    if (sequence != session->nextSequence) { session->failed = true; return nullptr; }
+    return session.get();
+}
+
+bool WriteDocumentSaveBytes(StagedDocumentSave& session, const void* data, size_t size) {
     bool accepted = false;
     try {
-        accepted = DecodeSaveChunk(encoded, bytes)
-            && session->bytesWritten <= 9007199254740991ULL - bytes.size()
-            && WriteAll(session->file, bytes.data(), bytes.size());
+        accepted = size > 0 && session.bytesWritten <= 9007199254740991ULL - size
+            && WriteAll(session.file, static_cast<const char*>(data), size);
     } catch (...) {
         accepted = false;
     }
     if (!accepted) {
+        session.failed = true;
+        return false;
+    }
+    session.bytesWritten += size;
+    ++session.nextSequence;
+    return true;
+}
+
+bool AppendDocumentSaveChunk(const std::wstring& saveId, const std::wstring& sequenceText,
+    const std::wstring& encoded) {
+    StagedDocumentSave* session = SaveSessionForChunk(saveId, sequenceText);
+    if (!session) return false;
+    std::string bytes;
+    bool decoded = false;
+    try { decoded = DecodeSaveChunk(encoded, bytes); } catch (...) { decoded = false; }
+    if (!decoded) {
         session->failed = true;
         return false;
     }
-    session->bytesWritten += bytes.size();
-    ++session->nextSequence;
-    return true;
+    return WriteDocumentSaveBytes(*session, bytes.data(), bytes.size());
+}
+
+void ReleaseSaveTransferBuffer() {
+    if (g_saveTransferBuffer) g_saveTransferBuffer->Close();
+    g_saveTransferBuffer.Reset();
+    g_saveTransferBytes = nullptr;
+    g_saveTransferSaveId.clear();
+}
+
+// Gives the page a writable buffer for this save. The answer is the buffer
+// itself (named by the request), or false when shared buffers are missing.
+void PostSaveTransferBuffer(const std::wstring& requestId, const std::wstring& saveId) {
+    ReleaseSaveTransferBuffer();
+    const auto& session = g_documentSaveSession;
+    ComPtr<ICoreWebView2Environment12> environment;
+    ComPtr<ICoreWebView2_17> view;
+    ComPtr<ICoreWebView2SharedBuffer> buffer;
+    BYTE* target = nullptr;
+    bool posted = session && session->id == saveId && !session->failed
+        && g_environment && g_webView && SUCCEEDED(g_environment.As(&environment)) && environment
+        && SUCCEEDED(g_webView.As(&view)) && view
+        && SUCCEEDED(environment->CreateSharedBuffer(kSaveTransferBufferBytes, &buffer)) && buffer
+        && SUCCEEDED(buffer->get_Buffer(&target)) && target;
+    if (posted) {
+        const std::wstring data = L"{\"mvSaveBuffer\":" + JsonString(requestId) + L"}";
+        posted = SUCCEEDED(view->PostSharedBufferToScript(buffer.Get(), COREWEBVIEW2_SHARED_BUFFER_ACCESS_READ_WRITE,
+            data.c_str()));
+    }
+    if (!posted) {
+        if (buffer) buffer->Close();
+        Resolve(requestId, L"false");
+        return;
+    }
+    g_saveTransferBuffer = buffer;
+    g_saveTransferBytes = target;
+    g_saveTransferSaveId = saveId;
+}
+
+bool AppendSharedDocumentSaveChunk(const std::wstring& saveId, const std::wstring& sequenceText,
+    const std::wstring& lengthText) {
+    if (!g_saveTransferBytes || g_saveTransferSaveId != saveId) return false;
+    StagedDocumentSave* session = SaveSessionForChunk(saveId, sequenceText);
+    if (!session) return false;
+    uint64_t length = 0;
+    if (lengthText.empty() || lengthText.find_first_not_of(L"0123456789") != std::wstring::npos
+        || lengthText.size() > 9) {
+        session->failed = true;
+        return false;
+    }
+    length = std::stoull(lengthText);
+    if (length < 1 || length > kSaveTransferBufferBytes) {
+        session->failed = true;
+        return false;
+    }
+    return WriteDocumentSaveBytes(*session, g_saveTransferBytes, static_cast<size_t>(length));
 }
 
 bool ParseSaveCounter(const std::wstring& value, uint64_t& parsed) {
@@ -1628,6 +1712,7 @@ void BeginCommitDocumentSave(const std::wstring& requestId, const std::wstring& 
     const std::optional<uint64_t>& writtenBytes = std::nullopt,
     std::vector<std::wstring> imageReferences = {},
     std::vector<std::wstring> requiredImageReferences = {}) {
+    ReleaseSaveTransferBuffer();
     const auto session = g_documentSaveSession;
     if (!session || session->id != saveId || session->file == INVALID_HANDLE_VALUE || session->failed
         || session->cancelled.load(std::memory_order_acquire)
@@ -2413,6 +2498,19 @@ void HandleMessage(ICoreWebView2WebMessageReceivedEventArgs* args) {
         }
         BeginDocumentSaveAsStream(id, message.substr(argument + 1, documentIdEnd - argument - 1),
             message.substr(documentIdEnd + 1, bomEnd - documentIdEnd - 1), message.substr(bomEnd + 1));
+    } else if (method == L"document.saveStreamBuffer") {
+        if (argument == std::wstring::npos || !IsLocalAppMessage(args)) { Resolve(id, L"false"); return; }
+        PostSaveTransferBuffer(id, message.substr(argument + 1));
+    } else if (method == L"document.saveStreamChunkShared") {
+        const size_t saveIdEnd = argument == std::wstring::npos ? argument : message.find(L'|', argument + 1);
+        const size_t sequenceEnd = saveIdEnd == std::wstring::npos ? saveIdEnd : message.find(L'|', saveIdEnd + 1);
+        if (saveIdEnd == std::wstring::npos || sequenceEnd == std::wstring::npos || !IsLocalAppMessage(args)) {
+            Resolve(id, L"false");
+            return;
+        }
+        const bool accepted = AppendSharedDocumentSaveChunk(message.substr(argument + 1, saveIdEnd - argument - 1),
+            message.substr(saveIdEnd + 1, sequenceEnd - saveIdEnd - 1), message.substr(sequenceEnd + 1));
+        Resolve(id, accepted ? L"true" : L"false");
     } else if (method == L"document.saveStreamChunk") {
         const size_t saveIdEnd = argument == std::wstring::npos ? argument : message.find(L'|', argument + 1);
         const size_t sequenceEnd = saveIdEnd == std::wstring::npos ? saveIdEnd : message.find(L'|', saveIdEnd + 1);
@@ -2678,14 +2776,36 @@ void InitializeWebView() {
   });
   // A batched read arrives as a shared buffer named by its request.
   chrome.webview.addEventListener('sharedbufferreceived', (event) => {
+    const saveId = event.additionalData?.mvSaveBuffer;
+    if (saveId !== undefined) {
+      // A save's transfer buffer stays mapped until the save ends.
+      const buffer = event.getBuffer();
+      const resolve = pending.get(saveId);
+      if (resolve) { pending.delete(saveId); resolve(buffer); }
+      else chrome.webview.releaseBuffer(buffer);
+      return;
+    }
+    // A read batch stays mapped while its slices are served; each slice
+    // is copied out, so no slice keeps the whole batch alive.
     const id = event.additionalData?.mvReadBatch;
     const buffer = event.getBuffer();
-    let bytes = null;
-    try { bytes = new Uint8Array(buffer).slice(); }
-    finally { chrome.webview.releaseBuffer(buffer); }
     const resolve = pending.get(id);
-    if (resolve) { pending.delete(id); resolve(bytes); }
+    if (resolve) { pending.delete(id); resolve(buffer); }
+    else chrome.webview.releaseBuffer(buffer);
   });
+  const SAVE_BUFFER_BYTES = 4 * 1024 * 1024;
+  let saveTransfer = null;
+  const releaseSaveTransfer = () => {
+    if (saveTransfer?.buffer) { try { chrome.webview.releaseBuffer(saveTransfer.buffer); } catch {} }
+    saveTransfer = null;
+  };
+  const saveTransferFor = (saveId) => {
+    if (saveTransfer?.saveId !== saveId) {
+      releaseSaveTransfer();
+      saveTransfer = { saveId, hostSequence: 0, buffer: undefined };
+    }
+    return saveTransfer;
+  };
   // The store reads 256 KiB ranges (its hash unit). While reads are
   // sequential the bridge fetches up to 16 of them at once and serves the
   // rest from memory; a jump fetches one.
@@ -2702,27 +2822,48 @@ void InitializeWebView() {
     for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
     return bytes;
   };
+  const releaseReadAhead = (state) => {
+    if (state?.buffer) { try { chrome.webview.releaseBuffer(state.buffer); } catch {} }
+    if (state) { state.buffer = null; state.bytes = null; }
+  };
   const readDocumentRange = async (sessionId, offset) => {
     let state = readAhead.get(sessionId);
-    if (!state) { state = { start: 0, bytes: null, atEnd: false, next: -1, slices: 1 }; readAhead.set(sessionId, state); }
+    if (!state) {
+      state = { start: 0, buffer: null, bytes: null, atEnd: false, next: -1, slices: 1 };
+      readAhead.set(sessionId, state);
+    }
     if (state.bytes && offset >= state.start) {
       const end = state.start + state.bytes.length;
       if (offset < end && (offset + READ_SLICE <= end || state.atEnd)) {
         state.next = Math.min(end, offset + READ_SLICE);
-        return state.bytes.subarray(offset - state.start, state.next - state.start);
+        const slice = state.bytes.slice(offset - state.start, state.next - state.start);
+        if (state.next === end) releaseReadAhead(state);
+        return slice;
       }
     }
     if (!batchedReads) return readSingleRange(sessionId, offset);
     state.slices = offset === state.next ? Math.min(READ_BATCH_SLICES, state.slices * 2) : 1;
     const wanted = state.slices * READ_SLICE;
-    const bytes = await request('document.readBatch', '|' + sessionId + '|' + offset + '|' + wanted);
-    if (bytes === false) { batchedReads = false; return readSingleRange(sessionId, offset); }
-    if (!(bytes instanceof Uint8Array) || !bytes.length) { readAhead.delete(sessionId); return null; }
+    const buffer = await request('document.readBatch', '|' + sessionId + '|' + offset + '|' + wanted);
+    if (buffer === false) { batchedReads = false; return readSingleRange(sessionId, offset); }
+    if (readAhead.get(sessionId) !== state) {
+      if (buffer instanceof ArrayBuffer) chrome.webview.releaseBuffer(buffer);
+      return null;
+    }
+    releaseReadAhead(state);
+    if (!(buffer instanceof ArrayBuffer) || !buffer.byteLength) {
+      if (buffer instanceof ArrayBuffer) chrome.webview.releaseBuffer(buffer);
+      readAhead.delete(sessionId);
+      return null;
+    }
     state.start = offset;
-    state.bytes = bytes;
-    state.atEnd = bytes.length < wanted;
-    state.next = offset + Math.min(READ_SLICE, bytes.length);
-    return bytes.subarray(0, state.next - offset);
+    state.buffer = buffer;
+    state.bytes = new Uint8Array(buffer);
+    state.atEnd = buffer.byteLength < wanted;
+    state.next = offset + Math.min(READ_SLICE, buffer.byteLength);
+    const slice = state.bytes.slice(0, state.next - offset);
+    if (state.next === offset + buffer.byteLength) releaseReadAhead(state);
+    return slice;
   };
   const updateFileDialogLabels = () => {
     const translate = window.markdownVisionReader?.interfaceText;
@@ -2747,6 +2888,7 @@ void InitializeWebView() {
     },
     readDocumentRange,
     closeDocumentReadSession: (sessionId) => {
+      releaseReadAhead(readAhead.get(sessionId));
       readAhead.delete(sessionId);
       return request('document.closeReadSession', '|' + sessionId);
     },
@@ -2765,17 +2907,49 @@ void InitializeWebView() {
       const ending = lineEnding === '\r\n' ? '1' : lineEnding === '\r' ? '2' : '0';
       return request('document.saveStreamBeginAs', '|' + documentId + '|' + (bom ? '1' : '0') + '|' + ending);
     },
+    // Chunks of up to 4 MiB go through one shared buffer. Without shared
+    // buffers they go as base64 messages of 256 KiB; the bridge numbers the
+    // host's chunks itself either way.
+    saveChunkBytes: SAVE_BUFFER_BYTES,
+    supportsSavedIndex: true,
     writeSaveChunk: async (saveId, sequence, bytes) => {
-      if (!(bytes instanceof Uint8Array) || bytes.length < 1 || bytes.length > 262144) return false;
-      let binary = '';
-      for (let i = 0; i < bytes.length; i += 32768) binary += String.fromCharCode(...bytes.subarray(i, i + 32768));
-      return request('document.saveStreamChunk', '|' + saveId + '|' + sequence + '|' + btoa(binary));
+      if (!(bytes instanceof Uint8Array) || bytes.length < 1 || bytes.length > SAVE_BUFFER_BYTES) return false;
+      const state = saveTransferFor(saveId);
+      if (state.buffer === undefined) {
+        const buffer = await request('document.saveStreamBuffer', '|' + saveId);
+        state.buffer = buffer instanceof ArrayBuffer && buffer.byteLength >= SAVE_BUFFER_BYTES ? buffer : null;
+        if (!state.buffer && buffer instanceof ArrayBuffer) chrome.webview.releaseBuffer(buffer);
+      }
+      if (state.buffer) {
+        new Uint8Array(state.buffer).set(bytes);
+        const accepted = await request('document.saveStreamChunkShared', '|' + saveId + '|' + state.hostSequence
+          + '|' + bytes.length);
+        if (accepted !== true) return false;
+        state.hostSequence += 1;
+        return true;
+      }
+      for (let at = 0; at < bytes.length; at += 262144) {
+        const piece = bytes.subarray(at, Math.min(bytes.length, at + 262144));
+        let binary = '';
+        for (let i = 0; i < piece.length; i += 32768) binary += String.fromCharCode(...piece.subarray(i, i + 32768));
+        const accepted = await request('document.saveStreamChunk', '|' + saveId + '|' + state.hostSequence + '|' + btoa(binary));
+        if (accepted !== true) return false;
+        state.hostSequence += 1;
+      }
+      return true;
     },
-    commitSave: (saveId, metadata = {}) => request('document.saveStreamCommit', '|' + saveId + '|'
-      + (metadata.chunkCount ?? '') + '|' + (metadata.writtenBytes ?? '') + '|'
-      + (Array.isArray(metadata.imageReferences) ? metadata.imageReferences.join(',') : '') + '|'
-      + (Array.isArray(metadata.requiredImageReferences) ? metadata.requiredImageReferences.join(',') : '')),
-    cancelSave: (saveId) => request('document.saveStreamCancel', '|' + saveId),
+    commitSave: (saveId, metadata = {}) => {
+      const chunkCount = saveTransfer?.saveId === saveId ? saveTransfer.hostSequence : metadata.chunkCount;
+      releaseSaveTransfer();
+      return request('document.saveStreamCommit', '|' + saveId + '|'
+        + (chunkCount ?? '') + '|' + (metadata.writtenBytes ?? '') + '|'
+        + (Array.isArray(metadata.imageReferences) ? metadata.imageReferences.join(',') : '') + '|'
+        + (Array.isArray(metadata.requiredImageReferences) ? metadata.requiredImageReferences.join(',') : ''));
+    },
+    cancelSave: (saveId) => {
+      if (saveTransfer?.saveId === saveId) releaseSaveTransfer();
+      return request('document.saveStreamCancel', '|' + saveId);
+    },
     stageImage: async (name, bytes) => {
       let binary = '';
       for (let i = 0; i < bytes.length; i += 32768) binary += String.fromCharCode(...bytes.subarray(i, i + 32768));

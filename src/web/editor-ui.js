@@ -6360,14 +6360,26 @@
       ?.scrollIntoView({ block: 'center', inline: 'nearest' });
   }
 
-  function restoreReaderSelectionInReader(position) {
+  function restoreReaderSelectionInReader(position, mounted = false) {
     if (!position) return;
     const output = $('#markdownOutput');
     let startPosition = position.start || position;
     let endPosition = position.end || position;
     if (isLargeMarkdownDocument()) {
-      startPosition = largeReaderEndpointForSourceOffset(startPosition.sourceOffset ?? source.selectionStart, false, output);
-      endPosition = largeReaderEndpointForSourceOffset(endPosition.sourceOffset ?? source.selectionEnd, true, output);
+      const startOffset = startPosition.sourceOffset ?? source.selectionStart;
+      const endOffset = endPosition.sourceOffset ?? source.selectionEnd;
+      // The paged Reader fills pages as they near the viewport: fill the
+      // selected pages first, then restore.
+      if (!mounted && window.markdownVisionReader.mountReaderSourceRange
+          && !window.markdownVisionReader.readerSourceRangeResident(startOffset, endOffset)) {
+        const generation = documentGeneration;
+        void window.markdownVisionReader.mountReaderSourceRange(startOffset, endOffset).then(() => {
+          if (!active && generation === documentGeneration) restoreReaderSelectionInReader(position, true);
+        });
+        return;
+      }
+      startPosition = largeReaderEndpointForSourceOffset(startOffset, false, output);
+      endPosition = largeReaderEndpointForSourceOffset(endOffset, true, output);
       if (!startPosition || !endPosition) return;
     }
     const startBlock = output.children[startPosition.blockIndex] ? { node: output.children[startPosition.blockIndex] } : null;

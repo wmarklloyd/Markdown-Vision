@@ -9936,9 +9936,16 @@ async function run() {
     await waitFor(window, '!document.querySelector("#editorToggle").disabled', 'paged editor host capability gate', 30000);
     const initialReaderSelection = await evaluate(window, `(async () => {
       const output = document.querySelector('#markdownOutput');
-      const walker = document.createTreeWalker(output, NodeFilter.SHOW_TEXT);
+      // The Reader mounts pages near the viewport: scroll to the end until
+      // the last page is there.
+      const shell = document.querySelector('#readerShell') || document.scrollingElement;
       let textNode = null;
-      while (walker.nextNode()) if (walker.currentNode.data.includes('Needle at end')) { textNode = walker.currentNode; break; }
+      for (let attempt = 0; attempt < 100 && !textNode; attempt += 1) {
+        shell.scrollTop = shell.scrollHeight;
+        await new Promise((resolve) => setTimeout(resolve, 50));
+        const walker = document.createTreeWalker(output, NodeFilter.SHOW_TEXT);
+        while (walker.nextNode()) if (walker.currentNode.data.includes('Needle at end')) { textNode = walker.currentNode; break; }
+      }
       if (!textNode) throw new Error('Could not find the reader text selection fixture');
       const start = textNode.data.indexOf('Needle at end');
       const range = document.createRange(); range.setStart(textNode, start); range.setEnd(textNode, start + 'Needle at end'.length);
@@ -10360,6 +10367,9 @@ async function run() {
     await click('#editorToggle');
     await waitFor(window, `!document.body.classList.contains('is-editing')
       && window.markdownVisionReader.getDocument()?.loading === false`, 'paged reader restoration', 30000);
+    // The paged Reader may first mount the selected page.
+    await waitFor(window, `window.getSelection()?.toString() === 'Needled twice'`, 'paged reader selection restore', 10000)
+      .catch(() => {});
     const restoredReaderSelection = await evaluate(window, `(() => {
       const selection = window.getSelection();
       const node = selection?.anchorNode?.nodeType === Node.ELEMENT_NODE

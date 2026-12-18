@@ -225,7 +225,24 @@ Still open from this audit:
 | 0 Stabilize | Done 17 Dec. Snapshot pushed; C++ host compiles; native acceptance commands, asset-list guard and CI workflow added; oracle report-only; docs archived. |
 | 1 Core API + Reader | Done 17 Dec. Both exit commands pass on the native host. Results below. |
 | Core file handling audit | Done 17 Dec. Native batched reads and footnote indexing landed; Phase 1 exits and the footnote fixture pass. See "Results of the improvements". |
-| 2–7 | Not started |
+| 2 Edit, Undo, Save | In progress. Edit step in the native driver; edits, Undo/Redo and Save are byte-correct at 20 KB, 100 MB and 1 GB. 100 MB edit exit passes. 1 GB is over its memory budget after an edit (see "Phase 2 progress"). Journal and Save As not done. |
+| 3–7 | Not started |
+
+### Phase 2 progress (17 December 2026)
+
+- **Driver.** `--until edit` copies the fixture, then types at the start, middle and end in the source editor, checks Undo and Redo, saves, and checks that the saved file without the markers matches the original byte for byte. It records typing latency (input to next frame). `--console`, `--worker-heaps` and `--allocators` print diagnostics.
+- **Results.** 100 MB: typing p95 30–40 ms, Save 1.5–2.0 s, peak 1.1 GiB: PASS. 1 GB: typing p95 30–43 ms, Save 11.5 s, saved file verified, peak 2.1–2.3 GiB (budget 2 GiB): FAIL on memory only.
+- **What changed.**
+  - Save writes through one 4 MiB WebView2 shared buffer instead of 256 KiB base64 messages. At 1 GB, Save went from 38 s of writing to about 11 s.
+  - After Save the native host reports the committed file's hash, and the store adopts the index it built while writing, so Save no longer rereads the file. At 1 GB that removed 11 s.
+  - A stored document without a page index (after an edit) is scanned from the store into indexed pages, like an opened file, instead of taking the render pass. At 100 MB, reopening the Reader after an edit went from 36 s to under 1 s. A read failure in that scan fails the render as before, and Cancel works during it.
+  - The editor's context rebuild waits while the Reader scans, so two full passes never run at once.
+  - Batched reads copy each 256 KiB slice out of the shared buffer and release the buffer, so cached slices no longer pin 4 MiB batches.
+  - Returning from the editor fills the selected Reader pages before restoring the selection, because the Reader mounts pages near the viewport.
+- **Still open.**
+  - At 1 GB, an edit re-indexes the whole document (about 15 s), and the garbage from that pass and from Save lifts the peak over 2 GiB. Collected garbage brings the renderer back to about 700 MiB. The fix is Phase 3's: update the page index from the edit point to the next matching block, rather than rescanning everything.
+  - The editor's context index (`MarkdownContextIndex`) is still built by a separate full pass after the first edit. Phase 3 builds it from the scan.
+  - Edit journal with crash recovery, and an automated Save As.
 
 ### Phase 1 results (17 December 2026)
 
