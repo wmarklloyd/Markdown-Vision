@@ -250,6 +250,28 @@
         </div>
       </form>
     </dialog>
+    <dialog class="visual-edit-dialog print-dialog" id="printDialog" aria-labelledby="printDialogTitle">
+      <form method="dialog">
+        <h2 id="printDialogTitle"></h2>
+        <fieldset class="print-scope">
+          <legend id="printScopeLegend"></legend>
+          <label class="print-choice"><input type="radio" name="printScope" value="document">
+            <span><span id="printDocumentLabel"></span> <span class="print-estimate" id="printDocumentEstimate"></span></span></label>
+          <label class="print-choice"><input type="radio" name="printScope" value="section">
+            <span><span id="printSectionLabel"></span> <span class="print-heading" id="printSectionHeading"></span>
+              <span class="print-estimate" id="printSectionEstimate"></span></span></label>
+          <label class="print-choice"><input type="radio" name="printScope" value="range">
+            <span><span id="printRangeLabel"></span> <span class="print-estimate" id="printRangeEstimate"></span></span></label>
+          <select id="printRangeEnd" aria-labelledby="printRangeLabel"></select>
+        </fieldset>
+        <p class="print-note" id="printDialogNote" role="status"></p>
+        <div class="visual-edit-actions">
+          <button type="submit" value="cancel" id="printDialogCancel"></button>
+          <button type="submit" value="print" class="primary-button" id="printDialogPrint"></button>
+        </div>
+      </form>
+    </dialog>
+
     <dialog class="visual-edit-dialog" id="visualEditDialog" aria-labelledby="visualEditTitle">
       <form method="dialog">
         <h2 id="visualEditTitle"></h2>

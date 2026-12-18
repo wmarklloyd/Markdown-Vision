@@ -3662,6 +3662,14 @@ async function run() {
     `<script>
       window.__desktopFixture = createDesktopBridgeFixture("preferences-pending");
       window.desktop = window.__desktopFixture;
+      // Accept the Print dialog's default choice once it is ready, as a
+      // person pressing Print would; a check that drives the dialog itself
+      // sets __printDialogManual.
+      setInterval(() => {
+        const dialog = document.querySelector('#printDialog');
+        const print = document.querySelector('#printDialogPrint');
+        if (!window.__printDialogManual && dialog?.open && print && !print.disabled) print.click();
+      }, 20);
       if (new URLSearchParams(location.search).has('testLinuxReadingDefaults')) {
         window.__markdownVisionPlatform = 'linux';
       }

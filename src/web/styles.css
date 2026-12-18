@@ -319,6 +319,30 @@ body.is-editing :is(.search-panel, .settings, .about-panel) { top: 74px; max-hei
 }
 .visual-edit-dialog textarea { min-height: 8em; max-height: 50vh; resize: vertical; line-height: 1.5; }
 .visual-edit-full-selection { color: var(--muted); overflow-wrap: anywhere; }
+.print-scope { margin: 0 0 12px; padding: 0; border: 0; min-width: 0; }
+.print-scope legend { margin-bottom: 8px; padding: 0; font-size: 13px; color: var(--muted); }
+.print-dialog label.print-choice { display: flex; align-items: baseline; gap: 8px; margin-bottom: 8px; }
+.print-dialog label.print-choice input { flex: none; width: auto; }
+.print-dialog .print-heading { font-weight: 600; overflow-wrap: anywhere; }
+.print-dialog .print-estimate { color: var(--muted); white-space: nowrap; }
+.print-dialog #printRangeEnd { width: calc(100% - 24px); margin: 0 0 8px 24px; }
+.print-dialog .print-note { min-height: 1.4em; margin: 0 0 12px; font-size: 13px; color: var(--muted); }
+.print-dialog :disabled + span { opacity: .55; }
+/* Print layout measured on screen: the page box of the print rules below
+   (A4, 20 mm margins), at the same type size. */
+.markdown-body.print-measure {
+  position: absolute; left: -100000px; top: 0; visibility: hidden; contain: layout style;
+  width: 170mm; max-width: none; margin: 0; font-size: 11pt; line-height: 1.45;
+}
+.markdown-body.print-measure .large-markdown-section,
+.markdown-body.print-measure pre > code.large-code-streamed > .large-code-segment {
+  content-visibility: visible; contain-intrinsic-size: none;
+}
+.markdown-body.print-measure pre { white-space: pre-wrap; overflow: visible; overflow-wrap: anywhere; max-block-size: none; }
+.markdown-body.print-measure table { width: 100%; max-width: 100%; table-layout: fixed; }
+.markdown-body.print-measure :is(th, td) { padding: .35em .45em; overflow-wrap: anywhere; }
+.markdown-body.print-measure img { height: auto; max-height: 75vh; object-fit: contain; }
+.markdown-body.print-measure .code-block-controls { display: none; }
 .visual-edit-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 8px; }
 .visual-edit-actions button { max-width: 100%; overflow-wrap: anywhere; }
 .visual-edit-actions button:not(.primary-button) {

@@ -864,6 +864,7 @@ async function main() {
 
   const peak = { privateBytes: 0, workingSet: 0, largestProcess: 0 };
   const phasePeaks = {};
+  const phaseProcesses = {};
   let lastSample = 0;
   const sample = (phase, force = false) => {
     if (!force && Date.now() - lastSample < 2000) return null;
@@ -872,6 +873,14 @@ async function main() {
     const total = processes.reduce((sum, item) => sum + item.privateBytes, 0);
     peak.privateBytes = Math.max(peak.privateBytes, total);
     const phaseName = phase.split(' ')[0] === 'after' ? phase.split(' ')[1] : phase.split(' ')[0];
+    if (total > (phasePeaks[phaseName] || 0)) {
+      // Which processes hold the phase's peak: the WebView2 process type
+      // from its command line, private MiB.
+      phaseProcesses[phaseName] = processes.map((item) => `${/--type=([\w-]+)/.exec(item.command)?.[1]
+        || (/Markdown-Vision\.exe/i.test(item.command) ? 'host' : 'browser')}${/--utility-sub-type=([\w.]+)/.exec(item.command)?.[1]
+        ? ':' + /--utility-sub-type=([\w.]+)/.exec(item.command)[1].split('.').pop() : ''} ${mib(item.privateBytes)}`)
+        .sort((a, b) => Number(b.split(' ').pop()) - Number(a.split(' ').pop()));
+    }
     phasePeaks[phaseName] = Math.max(phasePeaks[phaseName] || 0, total);
     peak.workingSet = Math.max(peak.workingSet, processes.reduce((sum, item) => sum + item.workingSet, 0));
     peak.largestProcess = Math.max(peak.largestProcess, ...processes.map((item) => item.privateBytes), 0);
@@ -1064,57 +1073,112 @@ async function main() {
       if (differing.length) result.failures.push(`find: ${differing.length} pages' DOM text differs from the worker text`);
     }
 
-    // Print. The system dialog is replaced by a recorder that keeps the
-    // prepared print document in place while Chromium paginates it
-    // (Page.printToPDF does the work of the dialog's preview), then lets the
-    // app finish as if the dialog closed.
+    // Print. The dialog chooses what to print; the system dialog is replaced
+    // by a recorder that keeps the prepared print document in place while
+    // Chromium paginates it (Page.printToPDF does the work of the dialog's
+    // preview), then lets the app finish as if the dialog closed.
     if (result.checks.open && runs('print')) {
-      await evaluate(`(() => {
-        window.__mvPrint = { calls: [] };
-        window.desktop.printMarkdown = () => {
-          const target = document.querySelector('#printDocument');
-          const text = target?.textContent || '';
-          window.__mvPrint.calls.push({ at: performance.now(), sections: target?.childElementCount ?? 0,
-            elements: target?.getElementsByTagName('*').length ?? 0, textLength: text.length,
-            first: text.slice(0, 80), last: text.slice(-80) });
-          return new Promise((resolve) => { window.__mvPrint.release = () => resolve(true); });
-        };
-        window.__mvPrint.started = performance.now();
-        document.querySelector('#printButton').click();
-        return true;
-      })()`);
-      const started = Date.now();
-      let prepared = null;
-      for (;;) {
-        await sleep(250);
-        sample('print prepare');
-        const now = await evaluate(`(() => ({ call: window.__mvPrint.calls[0] || null, started: window.__mvPrint.started,
-          status: document.querySelector('#printStatus')?.hidden === false ? document.querySelector('#printStatusLabel')?.textContent : null,
-          progress: document.querySelector('#printProgress')?.value ?? null }))()`, 60000);
-        if (now?.unresponsive) { result.failures.push(`print: renderer unresponsive (${now.unresponsive})`); break; }
-        if (now.call) { prepared = { ...now.call, prepareMs: Math.round(now.call.at - now.started) }; delete prepared.at; break; }
-        if (/could not/i.test(now.status || '')) { result.failures.push(`print: ${now.status}`); break; }
-        if (Date.now() - started > timeoutMs) { result.failures.push(`print: not prepared in time (progress ${now.progress})`); break; }
-      }
-      if (prepared) {
+      result.checks.print = [];
+      const runPrint = async (scope) => {
+        const opened = await evaluate(`(() => {
+          window.__mvPrint = { calls: [] };
+          window.desktop.printMarkdown = () => {
+            const target = document.querySelector('#printDocument');
+            const text = target?.textContent || '';
+            window.__mvPrint.calls.push({ at: performance.now(), sections: target?.childElementCount ?? 0,
+              elements: target?.getElementsByTagName('*').length ?? 0, textLength: text.length,
+              firstHeading: target?.querySelector('h1, h2, h3, h4, h5, h6')?.textContent.trim() || '',
+              first: text.slice(0, 80), last: text.slice(-80) });
+            return new Promise((resolve) => { window.__mvPrint.release = () => resolve(true); });
+          };
+          document.querySelector('#printButton').click();
+          return true;
+        })()`);
+        if (opened?.unresponsive) { result.failures.push(`print ${scope}: renderer unresponsive`); return null; }
+        // The dialog's plan.
+        const planned = Date.now();
+        let dialog = null;
+        for (;;) {
+          await sleep(100);
+          dialog = await evaluate(`(() => {
+            const dialog = document.querySelector('#printDialog');
+            const choice = (value) => {
+              const input = dialog.querySelector('input[value="' + value + '"]');
+              return { disabled: input.disabled, checked: input.checked };
+            };
+            return { open: dialog.open, note: document.querySelector('#printDialogNote').textContent,
+              ready: [...dialog.querySelectorAll('input[name="printScope"]')].some((input) => !input.disabled),
+              document: { ...choice('document'), estimate: document.querySelector('#printDocumentEstimate').textContent },
+              section: { ...choice('section'), heading: document.querySelector('#printSectionHeading').textContent,
+                estimate: document.querySelector('#printSectionEstimate').textContent },
+              range: { ...choice('range'), options: document.querySelector('#printRangeEnd').options.length } };
+          })()`, 60000);
+          if (dialog?.unresponsive) { result.failures.push(`print ${scope}: renderer unresponsive (${dialog.unresponsive})`); return null; }
+          if (dialog.open && dialog.ready) break;
+          if (dialog.open && /could not/i.test(dialog.note)) { result.failures.push(`print ${scope}: ${dialog.note}`); return null; }
+          if (Date.now() - planned > 120000) { result.failures.push(`print ${scope}: the dialog found no choices (${dialog.note})`); return null; }
+        }
+        const check = { scope, planMs: Date.now() - planned, dialog };
+        if (dialog[scope].disabled) {
+          check.unavailable = true;
+          await evaluate(`(() => { document.querySelector('#printDialogCancel').click(); return true; })()`);
+          await sleep(300);
+          return check;
+        }
+        const pick = await evaluate(`(() => {
+          const dialog = document.querySelector('#printDialog');
+          dialog.querySelector('input[value="${scope}"]').click();
+          const select = document.querySelector('#printRangeEnd');
+          if (${JSON.stringify(scope)} === 'range') { select.selectedIndex = select.options.length - 1; select.dispatchEvent(new Event('change')); }
+          const estimate = ${JSON.stringify(scope)} === 'document' ? '#printDocumentEstimate'
+            : ${JSON.stringify(scope)} === 'section' ? '#printSectionEstimate' : '#printRangeEstimate';
+          const text = document.querySelector(estimate).textContent;
+          const option = select.options[select.selectedIndex]?.textContent || '';
+          window.__mvPrint.started = performance.now();
+          document.querySelector('#printDialogPrint').click();
+          return { estimate: Number(text.replace(/[^0-9]/g, '')) || null, option };
+        })()`);
+        check.estimatedPages = pick.estimate;
+        if (pick.option) check.option = pick.option;
+        const started = Date.now();
+        let prepared = null;
+        for (;;) {
+          await sleep(250);
+          sample('print prepare');
+          const now = await evaluate(`(() => ({ call: window.__mvPrint.calls[0] || null, started: window.__mvPrint.started,
+            status: document.querySelector('#printStatus')?.hidden === false ? document.querySelector('#printStatusLabel')?.textContent : null,
+            progress: document.querySelector('#printProgress')?.value ?? null }))()`, 60000);
+          if (now?.unresponsive) { result.failures.push(`print ${scope}: renderer unresponsive (${now.unresponsive})`); return null; }
+          if (now.call) { prepared = { ...now.call, prepareMs: Math.round(now.call.at - now.started) }; delete prepared.at; break; }
+          if (/could not/i.test(now.status || '')) { result.failures.push(`print ${scope}: ${now.status}`); return null; }
+          if (Date.now() - started > timeoutMs) { result.failures.push(`print ${scope}: not prepared in time (progress ${now.progress})`); return null; }
+        }
         sample('print prepared', true);
-        log('print prepared', JSON.stringify(prepared));
-        result.checks.print = { prepared };
-        const first = await evaluate(`document.querySelector('#printDocument')?.textContent.includes('MV-FIXTURE-FIRST')`);
-        const last = await evaluate(`document.querySelector('#printDocument')?.textContent.includes('MV-FIXTURE-LAST')`);
-        if (!first || !last) result.failures.push(`print: the print document lacks the ${!first ? 'first' : 'last'} marker`);
+        check.prepared = prepared;
+        if (scope === 'document') {
+          const first = await evaluate(`document.querySelector('#printDocument')?.textContent.includes('MV-FIXTURE-FIRST')`);
+          const last = await evaluate(`document.querySelector('#printDocument')?.textContent.includes('MV-FIXTURE-LAST')`);
+          if (!first || !last) result.failures.push(`print document: the print document lacks the ${!first ? 'first' : 'last'} marker`);
+        } else if (scope === 'section' && dialog.section.heading && prepared.firstHeading !== dialog.section.heading) {
+          result.failures.push(`print section: starts at "${prepared.firstHeading}", not "${dialog.section.heading}"`);
+        }
         // Chromium's pagination of the prepared document.
         const paginateStarted = Date.now();
+        let guardError = null;
+        const sampler = setInterval(() => {
+          try { sample('print paginate'); } catch (error) { guardError ||= error; }
+        }, 1000);
         const pdf = await command('Page.printToPDF', { printBackground: true, transferMode: 'ReturnAsStream',
-          preferCSSPageSize: true }, timeoutMs);
-        if (pdf.error) result.failures.push(`print: Chromium could not paginate (${pdf.error})`);
+          preferCSSPageSize: true }, timeoutMs).finally(() => clearInterval(sampler));
+        if (guardError) throw guardError;
+        if (pdf.error) result.failures.push(`print ${scope}: Chromium could not paginate (${pdf.error})`);
         else {
           let bytesRead = 0;
           let pages = 0;
           let carry = '';
           for (;;) {
             const chunk = await command('IO.read', { handle: pdf.stream, size: 8 << 20 }, 120000);
-            if (chunk.error) { result.failures.push(`print: reading the PDF failed (${chunk.error})`); break; }
+            if (chunk.error) { result.failures.push(`print ${scope}: reading the PDF failed (${chunk.error})`); break; }
             const data = chunk.base64Encoded ? Buffer.from(chunk.data, 'base64').toString('latin1') : chunk.data;
             bytesRead += data.length;
             const text = carry + data;
@@ -1124,10 +1188,13 @@ async function main() {
             if (chunk.eof) break;
           }
           await command('IO.close', { handle: pdf.stream });
-          result.checks.print.paginateMs = Date.now() - paginateStarted;
-          result.checks.print.pdfBytes = bytesRead;
-          result.checks.print.pages = pages;
-          if (!pages) result.failures.push('print: the PDF has no pages');
+          check.paginateMs = Date.now() - paginateStarted;
+          check.pdfBytes = bytesRead;
+          check.pages = pages;
+          if (!pages) result.failures.push(`print ${scope}: the PDF has no pages`);
+          if (check.estimatedPages && pages && (pages > check.estimatedPages * 2 || pages < check.estimatedPages / 2)) {
+            result.failures.push(`print ${scope}: ${pages} pages, estimated ${check.estimatedPages}`);
+          }
         }
         sample('print paginated', true);
         await evaluate(`(() => { window.__mvPrint.release?.(); return true; })()`);
@@ -1136,24 +1203,70 @@ async function main() {
         let after = null;
         while (Date.now() - afterStarted < 60000) {
           await sleep(250);
-          after = await evaluate(`(() => ({ printing: !document.querySelector('#printButton')?.disabled ? false : true,
+          after = await evaluate(`(() => ({ printing: Boolean(document.querySelector('#printButton')?.disabled),
             printChildren: document.querySelector('#printDocument')?.childElementCount ?? -1,
             readerPages: document.querySelector('#markdownOutput')?.childNodes.length ?? 0,
             length: window.markdownVisionReader.getDocument()?.sourceLength ?? null }))()`, 60000);
           if (after?.unresponsive || (!after.printing && after.printChildren === 0)) break;
         }
-        result.checks.print.after = after;
-        log('print complete', JSON.stringify(result.checks.print));
-        if (after?.unresponsive) result.failures.push(`print: renderer unresponsive afterwards (${after.unresponsive})`);
-        else if (!after.readerPages) result.failures.push('print: the Reader is empty afterwards');
+        check.after = after;
+        if (after?.unresponsive) result.failures.push(`print ${scope}: renderer unresponsive afterwards (${after.unresponsive})`);
+        else if (!after.readerPages) result.failures.push(`print ${scope}: the Reader is empty afterwards`);
+        return check;
+      };
+      // Below the limit the whole document prints; above it the choice is
+      // unavailable and the longest range still prints.
+      // The limit is 1,000 estimated pages: about 0.8 MB of the mixed fixture.
+      // Read from the middle, where the fixture's sections are short
+      // ("Fixture start" covers the whole document).
+      await evaluate(`(() => { const shell = document.querySelector('#readerShell');
+        shell.scrollTop = Math.floor(shell.scrollHeight / 2); return true; })()`);
+      for (let tries = 0; tries < 40; tries += 1) {
+        await sleep(250);
+        const visible = await evaluate(`(() => { const shell = document.querySelector('#readerShell').getBoundingClientRect();
+          return [...document.querySelectorAll('#markdownOutput h2')].some((heading) => {
+            const box = heading.getBoundingClientRect(); return box.top >= shell.top && box.bottom <= shell.bottom; }); })()`);
+        if (visible === true) break;
       }
+      const scopes = bytes <= 600_000 ? ['document', 'section'] : ['document', 'section', 'range'];
+      for (const scope of scopes) {
+        const check = await runPrint(scope);
+        if (!check) break;
+        log('print', JSON.stringify(check));
+        result.checks.print.push(check);
+        if (scope === 'document' && bytes <= 600_000 && check.unavailable) result.failures.push('print: the whole document is unavailable');
+        if (scope === 'document' && bytes >= 1_500_000 && !check.unavailable) result.failures.push('print: the whole document is offered above the page limit');
+        if (scope !== 'document' && check.unavailable) result.failures.push(`print: ${scope} is unavailable`);
+      }
+      // While editing, the caret chooses the current section.
+      const editing = await evaluate(`(() => { if (!document.body.classList.contains('is-editing')) document.querySelector('#editorToggle').click(); return true; })()`);
+      let caret = null;
+      for (let tries = 0; tries < 80 && editing === true; tries += 1) {
+        await sleep(250);
+        caret = await evaluate(`window.markdownVisionReader.getEditingCaretOffset?.() ?? null`);
+        if (Number.isSafeInteger(caret)) break;
+      }
+      if (!Number.isSafeInteger(caret)) result.failures.push('print: no caret offset while editing');
+      else {
+        const check = await runPrint('section');
+        if (check) {
+          check.scope = 'section while editing';
+          check.caret = caret;
+          log('print', JSON.stringify(check));
+          result.checks.print.push(check);
+          if (check.unavailable) result.failures.push('print: the current section is unavailable while editing');
+          else if (!/\S/.test(check.prepared?.firstHeading || '')) result.failures.push('print: the section printed while editing has no heading');
+        }
+      }
+      await evaluate(`(() => { if (document.body.classList.contains('is-editing')) document.querySelector('#editorToggle').click(); return true; })()`);
     }
   } catch (error) {
     if (!error.guard) throw error;
     result.failures.push(error.message);
   } finally {
     result.peak = { privateMiB: mib(peak.privateBytes), workingSetMiB: mib(peak.workingSet), largestProcessMiB: mib(peak.largestProcess),
-      byPhaseMiB: Object.fromEntries(Object.entries(phasePeaks).map(([name, bytes]) => [name, mib(bytes)])) };
+      byPhaseMiB: Object.fromEntries(Object.entries(phasePeaks).map(([name, bytes]) => [name, mib(bytes)])),
+      processesAtPeak: phaseProcesses };
     try { socket.close(); } catch { /* closed */ }
     stopHost();
   }

@@ -80,7 +80,7 @@ const previewInterfaceSources = [
   'Save your changes?', 'Save your current document before creating a new file.', 'Cancel', 'Discard changes',
   'Could not save the draft. Your edits are still open.', 'Copy code', 'Code copied', 'Could not copy code',
   'Code language', 'No language', 'Automatic',
-  'Could not open the print dialog.', 'Back to footnote reference', 'Loading document…',
+  'Could not open the print dialog.', 'Print', 'What to print', 'Whole document', 'Current section', 'From the current section through', 'Estimated pages: {count}', 'Finding sections…', 'Longer than {count} pages. Choose a shorter part.', 'From the current position', 'As much as fits in {count} pages', 'Back to footnote reference', 'Loading document…',
   'Formatting is disabled because Markdown structure is uncertain in this source range.',
   'Loading stopped. This preview is incomplete.',
   'Search could not be completed.',

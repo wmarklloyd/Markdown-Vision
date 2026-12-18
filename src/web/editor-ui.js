@@ -9386,6 +9386,12 @@
     }
     return { content: source.value, name: fileName };
   };
+  // The caret's offset in the whole document while a stored document is
+  // edited (for Print's current section), or null.
+  window.markdownVisionReader.getEditingCaretOffset = () => {
+    if (!active || !pagedStoreMode || !pagedEditor) return null;
+    try { return pagedEditor.toDocumentOffset(source.selectionStart); } catch { return null; }
+  };
   window.markdownVisionReader.isEditingDocumentBusy = () => active && (saving || pagedInputPending || pagedInputError);
   window.markdownVisionReader.waitForPendingEdits = async () => {
     if (!active) return true;
