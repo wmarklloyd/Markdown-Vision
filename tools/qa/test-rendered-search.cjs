@@ -183,7 +183,12 @@ async function workerSearchesPages() {
         const result = messages.at(-1);
         // This test's scan does not allocate heading IDs across the document
         // as the Reader does; the app searches such a page in its DOM.
-        if (result.type === 'error' && /assignments/.test(result.message)) { unassigned += 1; continue; }
+        if (result.type === 'error' && /assignments/.test(result.message)) {
+          // A failed page still answers its own request.
+          assert.equal(result.id, 2, 'a search-page error carries the request id');
+          unassigned += 1;
+          continue;
+        }
         assert.equal(result.type, 'page-searched', `${fixture} page ${page.sourceStart}: ${result.message || ''}`);
         if (result.needsDom) { leftToDom += 1; continue; }
         searched += 1;
@@ -197,6 +202,13 @@ async function workerSearchesPages() {
       }
     }
   }
+  // A failed search answers with its id, or the caller waits forever.
+  messages.length = 0;
+  await context.onmessage({ data: { type: 'search-page', id: 7, documentId: 'doc', revision: 0, sourceStart: 0,
+    source: '# Heading\n', headings: [{ line: 5, id: 'nowhere', level: 1 }], footnotes: [], options: { locale: 'en' },
+    query: 'x', locale: 'en', from: 0 } });
+  assert.equal(messages.at(-1).type, 'error');
+  assert.equal(messages.at(-1).id, 7, 'a search-page error carries the request id');
   assert.ok(searched > 50 && leftToDom > 0 && unassigned < searched / 4,
     `worker pages searched (${searched}), left to the DOM (${leftToDom}), without heading assignments (${unassigned})`);
 }

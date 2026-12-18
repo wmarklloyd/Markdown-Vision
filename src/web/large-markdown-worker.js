@@ -2341,7 +2341,8 @@ self.onmessage = async (event) => {
       void storage?.dispose().catch(() => {});
     }
     self.postMessage({ type: 'error', message: String(error?.message || error),
-      ...(['reconstruct-page', 'page-context-start'].includes(event.data.type)
+      // Page requests carry their id back so the caller's request settles.
+      ...(['reconstruct-page', 'search-page', 'page-context-start'].includes(event.data.type)
         ? { id: event.data.id, documentId: event.data.documentId, revision: event.data.revision } : {}),
       ...(event.data.type === 'reference-query' ? { id: event.data.id } : {}),
       ...(error?.code ? { code: error.code } : {}) });

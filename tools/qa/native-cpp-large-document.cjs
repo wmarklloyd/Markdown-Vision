@@ -1022,7 +1022,11 @@ async function main() {
             if (engine === 'rendered') { check.stats = now.stats; check.skips = now.skips; }
             break;
           }
-          if (Date.now() - started > timeoutMs) { result.failures.push(`find ${query}: not complete in time`); return null; }
+          if (Date.now() - started > timeoutMs) {
+            log('find: gave up', query, JSON.stringify(now));
+            result.failures.push(`find ${query}: not complete in time`);
+            return null;
+          }
           sample('find');
         }
         log('find', JSON.stringify(check));
