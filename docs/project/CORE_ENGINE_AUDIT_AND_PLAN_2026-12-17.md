@@ -228,7 +228,8 @@ Still open from this audit:
 | 2 Edit, Undo, Save | Exit passes on Windows (Tauri in Phase 6). Edit step in the native driver; edits at the start, middle and end, Undo/Redo and Save are byte-correct at 20 KB, 2 MB, 100 MB and 1 GB. The 100 MB and 1 GB edit exits pass (1 GB peak 1,775 MiB). After an edit the Reader rescans only the changed pages, heading edits included. Save copies unchanged pages from the open file on the native host. Edits are journaled, and killing the renderer recovers them on Windows. Save As and reopen are checked by hash. `--until saveas` passes at 20 KB, 2 MB, 100 MB and 1 GB. Open risk: the 1 GB reopen peaks at 1.7–2.6 GiB (one run in six over budget). Tauri recovery waits for Phase 6. |
 | 3 One semantic index | Exit passes on Windows. Semantic oracle passes and gates again. The editor's formatting context comes from the scan, one page at a time: exact at every size, ready 0.9 s after a structural edit at 100 MB and 1 GB; classified pages carry across edits; large selections are checked in the background. **Exit passes on Windows:** an edit near the start reads the same 328 K characters at 100 MB and 1 GB, and no file bytes. The module merge behind `rev.blocks` moves to Phases 4–5, driven by Find and Print. |
 | 4 Find | Exit passes on Windows. Reader Find renders and searches pages in up to four workers and settles matches that span pages on the main thread; it reads the same text as the page on screen. At 100 MB: first match 110 ms, full count 4.0–4.2 s (was 87 s). At 1 GB: exact counts (3,048,779), first match 116 ms, navigation while counting, count 51–58 s, peak 1,821 MiB. Results below. |
-| 5–7 | Not started |
+| 5 Print | Measured; approach needs a decision (below). Whole-document Print works at 2 MB and breaks the window at 20 MB. |
+| 6–7 | Not started |
 
 ### Phase 2 progress (17 December 2026)
 
@@ -265,6 +266,18 @@ Still open from this audit:
 - **Still open.**
   - Tauri has no recovery ticket yet, so it keeps no recoverable journal (Phase 6).
   - The 1 GB reopen (Open of a 1 GB file while a 1 GB document is open) peaks at 1.72, 1.82, 1.92, 2.03, 2.60 and 2.15 GiB across six runs; the high one is a transient renderer spike (2,375 MiB in the renderer) between samples, in the run with the fastest reopen. The old document stays whole until the new one shows, so Cancel can return to it. Releasing it when the read starts would bound this, at the cost of what Cancel restores.
+
+### Phase 5 measurements (18 December 2026)
+
+- **How Print works on Windows.** Print renders the whole document into `#printDocument` in the window that holds the draft, then opens WebView2's print dialog, whose preview paginates all of it. The isolated print window exists only on Electron, which does not ship.
+- **Driver.** `--until print` replaces the dialog call with a recorder, times the preparation, then times Chromium's pagination with `Page.printToPDF` (the preview's work) and checks the window afterwards.
+
+  | Source | Prepare | Elements | Pagination | Pages | PDF | Peak | Window afterwards |
+  | --- | --- | --- | --- | --- | --- | --- | --- |
+  | 2 MB | 1.0 s | 140 K | 12.4 s | 2,439 | 51 MB | 1,827 MiB | fine |
+  | 20 MB | 13.6 s | 1.4 M | failed after ~9 min ("Printing failed") | – | – | 1,598 MiB | unresponsive |
+
+- **What follows.** About 1,200 printed pages per MB of the mixed fixture: 100 MB would be about 120,000 pages, 1 GB about 1.2 million (about 25 GB of PDF). Whole-document Print in one window cannot reach 100 MB, and at 20 MB it hangs the window holding the draft. 2.8.16 used the same path, so it had the same ceiling.
 
 ### Phase 4 progress (18 December 2026)
 

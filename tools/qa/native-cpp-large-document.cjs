@@ -11,7 +11,7 @@
 // Options:       --bytes N  --exe PATH  --fixture-dir DIR  --out FILE.json  --port N
 //                --timeout-minutes N  --no-guard
 //                --smoke   open and Find must succeed; timing budgets are reported, not enforced
-//                --until open|scroll|edit|find   --console   print the page's console messages
+//                --until open|scroll|edit|find|print   --console   print the page's console messages
 //
 // The DevTools port reaches WebView2 through WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS. An elevated
 // host ignores that variable; there, set the machine policy instead (see core-engine-check.yml):
@@ -92,8 +92,8 @@ async function allocatorDump(port) {
 // phase's exit names the steps it covers; later steps belong to later phases.
 // The edit step types at the start, middle and end, checks Undo and Redo,
 // saves, and compares the saved file with the original. It works on a copy.
-const until = argument('until', 'find');
-const STEPS = ['open', 'scroll', 'edit', 'recover', 'saveas', 'find'];
+const until = argument('until', 'print');
+const STEPS = ['open', 'scroll', 'edit', 'recover', 'saveas', 'find', 'print'];
 // --skip edit,recover,saveas runs the later steps without these.
 const skipped = new Set(argument('skip', '').split(',').filter(Boolean));
 const runs = (step) => STEPS.indexOf(step) <= STEPS.indexOf(until) && !skipped.has(step);
@@ -1063,6 +1063,91 @@ async function main() {
       for (const page of differing) log('find: page text differs', JSON.stringify(page));
       if (differing.length) result.failures.push(`find: ${differing.length} pages' DOM text differs from the worker text`);
     }
+
+    // Print. The system dialog is replaced by a recorder that keeps the
+    // prepared print document in place while Chromium paginates it
+    // (Page.printToPDF does the work of the dialog's preview), then lets the
+    // app finish as if the dialog closed.
+    if (result.checks.open && runs('print')) {
+      await evaluate(`(() => {
+        window.__mvPrint = { calls: [] };
+        window.desktop.printMarkdown = () => {
+          const target = document.querySelector('#printDocument');
+          const text = target?.textContent || '';
+          window.__mvPrint.calls.push({ at: performance.now(), sections: target?.childElementCount ?? 0,
+            elements: target?.getElementsByTagName('*').length ?? 0, textLength: text.length,
+            first: text.slice(0, 80), last: text.slice(-80) });
+          return new Promise((resolve) => { window.__mvPrint.release = () => resolve(true); });
+        };
+        window.__mvPrint.started = performance.now();
+        document.querySelector('#printButton').click();
+        return true;
+      })()`);
+      const started = Date.now();
+      let prepared = null;
+      for (;;) {
+        await sleep(250);
+        sample('print prepare');
+        const now = await evaluate(`(() => ({ call: window.__mvPrint.calls[0] || null, started: window.__mvPrint.started,
+          status: document.querySelector('#printStatus')?.hidden === false ? document.querySelector('#printStatusLabel')?.textContent : null,
+          progress: document.querySelector('#printProgress')?.value ?? null }))()`, 60000);
+        if (now?.unresponsive) { result.failures.push(`print: renderer unresponsive (${now.unresponsive})`); break; }
+        if (now.call) { prepared = { ...now.call, prepareMs: Math.round(now.call.at - now.started) }; delete prepared.at; break; }
+        if (/could not/i.test(now.status || '')) { result.failures.push(`print: ${now.status}`); break; }
+        if (Date.now() - started > timeoutMs) { result.failures.push(`print: not prepared in time (progress ${now.progress})`); break; }
+      }
+      if (prepared) {
+        sample('print prepared', true);
+        log('print prepared', JSON.stringify(prepared));
+        result.checks.print = { prepared };
+        const first = await evaluate(`document.querySelector('#printDocument')?.textContent.includes('MV-FIXTURE-FIRST')`);
+        const last = await evaluate(`document.querySelector('#printDocument')?.textContent.includes('MV-FIXTURE-LAST')`);
+        if (!first || !last) result.failures.push(`print: the print document lacks the ${!first ? 'first' : 'last'} marker`);
+        // Chromium's pagination of the prepared document.
+        const paginateStarted = Date.now();
+        const pdf = await command('Page.printToPDF', { printBackground: true, transferMode: 'ReturnAsStream',
+          preferCSSPageSize: true }, timeoutMs);
+        if (pdf.error) result.failures.push(`print: Chromium could not paginate (${pdf.error})`);
+        else {
+          let bytesRead = 0;
+          let pages = 0;
+          let carry = '';
+          for (;;) {
+            const chunk = await command('IO.read', { handle: pdf.stream, size: 8 << 20 }, 120000);
+            if (chunk.error) { result.failures.push(`print: reading the PDF failed (${chunk.error})`); break; }
+            const data = chunk.base64Encoded ? Buffer.from(chunk.data, 'base64').toString('latin1') : chunk.data;
+            bytesRead += data.length;
+            const text = carry + data;
+            pages += (text.match(/\/Type\s*\/Page(?![s\w])/g) || []).length;
+            carry = text.slice(-32).replace(/\/Type\s*\/Page(?![s\w])[\s\S]*$/, '');
+            sample('print paginate');
+            if (chunk.eof) break;
+          }
+          await command('IO.close', { handle: pdf.stream });
+          result.checks.print.paginateMs = Date.now() - paginateStarted;
+          result.checks.print.pdfBytes = bytesRead;
+          result.checks.print.pages = pages;
+          if (!pages) result.failures.push('print: the PDF has no pages');
+        }
+        sample('print paginated', true);
+        await evaluate(`(() => { window.__mvPrint.release?.(); return true; })()`);
+        // The draft and the Reader are intact afterwards.
+        const afterStarted = Date.now();
+        let after = null;
+        while (Date.now() - afterStarted < 60000) {
+          await sleep(250);
+          after = await evaluate(`(() => ({ printing: !document.querySelector('#printButton')?.disabled ? false : true,
+            printChildren: document.querySelector('#printDocument')?.childElementCount ?? -1,
+            readerPages: document.querySelector('#markdownOutput')?.childNodes.length ?? 0,
+            length: window.markdownVisionReader.getDocument()?.sourceLength ?? null }))()`, 60000);
+          if (after?.unresponsive || (!after.printing && after.printChildren === 0)) break;
+        }
+        result.checks.print.after = after;
+        log('print complete', JSON.stringify(result.checks.print));
+        if (after?.unresponsive) result.failures.push(`print: renderer unresponsive afterwards (${after.unresponsive})`);
+        else if (!after.readerPages) result.failures.push('print: the Reader is empty afterwards');
+      }
+    }
   } catch (error) {
     if (!error.guard) throw error;
     result.failures.push(error.message);
@@ -1076,13 +1161,14 @@ async function main() {
   // Compare against the standard.
   const open = smoke ? null : result.checks.open;
   if (smoke) result.standard += ' (smoke: timing not enforced)';
-  if (until !== 'find') result.standard += ` (through ${until})`;
+  if (until !== 'print') result.standard += ` (through ${until})`;
   if (!result.checks.open) result.failures.push('open did not complete');
   else if (runs('scroll') && !result.checks.scroll) result.failures.push('scroll to the end and back did not complete');
   else if (runs('edit') && !result.checks.edit) result.failures.push('edit, Undo, Redo and Save did not complete');
   else if (runs('recover') && !result.checks.recover) result.failures.push('recovery after the renderer was killed did not complete');
   else if (runs('saveas') && !result.checks.saveas) result.failures.push('Save As and reopen did not complete');
   else if (runs('find') && !result.checks.find) result.failures.push('find did not complete');
+  else if (runs('print') && !result.checks.print) result.failures.push('print did not complete');
   if (!smoke && result.checks.edit && budget.typingP95Ms && result.checks.edit.typingP95Ms > budget.typingP95Ms) {
     result.failures.push(`typing p95 ${result.checks.edit.typingP95Ms} ms > ${budget.typingP95Ms} ms`);
   }
