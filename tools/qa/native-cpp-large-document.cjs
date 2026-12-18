@@ -232,6 +232,9 @@ async function runEditStep({ evaluate, command, sample, stopIfHidden, result, fi
 
   // Opens the editor where the Reader is, in Markdown view, with the caret
   // at the start, middle or end of the editor's window.
+  const fileReads = () => evaluate(`window.markdownVisionReader.fileReadStats?.() ?? null`);
+  let readsBeforeStart = null;
+  const readsAtEditStart = await fileReads();
   const editAt = async (where, marker) => {
     await evaluate(`(() => { if (document.body.classList.contains('is-editing')) document.querySelector('#editorToggle').click();
       return true; })()`);
@@ -291,6 +294,7 @@ async function runEditStep({ evaluate, command, sample, stopIfHidden, result, fi
       source.setSelectionRange(at, at); return { at, length: source.value.length }; })()`).then((placed) => {
         if (!Number.isSafeInteger(placed?.at)) throw new Error(`the caret could not be placed at the ${where}`);
         log(`edit: caret at ${placed.at} of ${placed.length} in the editor`); });
+    if (where === 'start') readsBeforeStart = await fileReads();
     await typeText(marker);
     if (!await sourceHas(marker)) {
       const detail = await evaluate(`(async () => { const source = document.querySelector('#markdownSource');
@@ -307,8 +311,18 @@ async function runEditStep({ evaluate, command, sample, stopIfHidden, result, fi
   };
 
   if (!await editAt('start', MARKERS.start)) return;
+  // The edit's reads: typing, the context rebuild and the Reader's rescan
+  // after the 750 ms pause.
+  await sleep(2500);
+  {
+    const after = await fileReads();
+    if (after && readsBeforeStart) {
+      result.checks.fileReads = { startEditBytes: after.bytes - readsBeforeStart.bytes, startEditReads: after.reads - readsBeforeStart.reads,
+        startEditTextChars: after.textChars - readsBeforeStart.textChars, startEditTextReads: after.textReads - readsBeforeStart.textReads };
+      log('edit: file bytes read by the start edit', JSON.stringify(result.checks.fileReads));
+    }
+  }
   // A separate burst that Undo removes and Redo restores.
-  await sleep(1200);
   await typeText(MARKERS.undo);
   await sleep(300);
   log('edit: Undo and Redo');
@@ -397,6 +411,14 @@ async function runEditStep({ evaluate, command, sample, stopIfHidden, result, fi
   const sorted = Array.isArray(typing) ? typing.slice().sort((a, b) => a - b) : [];
   const typingP95Ms = sorted.length ? Math.round(sorted[Math.floor(sorted.length * 0.95)]) : null;
 
+  {
+    const before = await fileReads();
+    if (before && readsAtEditStart && result.checks.fileReads) {
+      result.checks.fileReads.editStepBytes = before.bytes - readsAtEditStart.bytes;
+      result.checks.fileReads.editStepTextChars = before.textChars - readsAtEditStart.textChars;
+      log('edit: file bytes read before Save', result.checks.fileReads.editStepBytes);
+    }
+  }
   log('edit: save');
   // Save, and wait until the editor reports no unsaved changes.
   const saveStarted = Date.now();

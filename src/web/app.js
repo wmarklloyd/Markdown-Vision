@@ -769,6 +769,17 @@ function referenceGenerationFor(store) {
   return documentReferenceGeneration?.store === store ? documentReferenceGeneration : null;
 }
 
+// Bytes read from open files, for the QA driver: an edit should read about
+// as much in a 1 GB file as in a small one.
+const fileReadStats = { bytes: 0, reads: 0 };
+function countFileReads(readRange) {
+  return async (offset) => {
+    const bytes = await readRange(offset);
+    if (bytes?.byteLength) { fileReadStats.bytes += bytes.byteLength; fileReadStats.reads += 1; }
+    return bytes;
+  };
+}
+
 function createMarkdownWorker() {
   const worker = new Worker('large-markdown-worker.js');
   if (typeof window.crypto?.randomUUID !== 'function') return worker;
@@ -5404,6 +5415,10 @@ window.markdownVisionReader = {
   cursorLabel: (line, column) => counterText('cursor', { line, column }),
   saveStatusLabel: (status) => counterText(status),
   getDocument: () => currentDocument ? { ...currentDocument } : null,
+  fileReadStats() {
+    const text = window.MarkdownVisionOpenDocumentStore?.textReadStats;
+    return { ...fileReadStats, textChars: text?.chars ?? null, textReads: text?.reads ?? null };
+  },
   getMarkdownSourceContext(start, end, store, revision) {
     const job = markdownContextRebuild;
     if (job?.mode === 'render' && job.store === store && job.revision === revision && !job.index.invalid) {
@@ -6392,9 +6407,9 @@ async function loadOpenedDocumentIntoStore(entry, reportReadProgress, operation,
   const fileSession = entry.fileSession;
   const { id, byteLength, chunkBytes } = fileSession;
   const activeSessionId = id || null;
-  const readRange = typeof fileSession.readRange === 'function'
+  const readRange = countFileReads(typeof fileSession.readRange === 'function'
     ? (offset) => fileSession.readRange(offset)
-    : (offset) => window.desktop.readDocumentRange(id, offset);
+    : (offset) => window.desktop.readDocumentRange(id, offset));
   const Store = window.MarkdownVisionOpenDocumentStore?.OpenDocumentStore;
   if (!Store) throw new Error(interfaceText('Markdown Vision could not read this file.'));
   const cancelButton = $('#cancelDocumentRead');
@@ -6607,9 +6622,9 @@ async function openSavedDocumentStore(fileSession, documentId, options = {}) {
       byteLength: fileSession.byteLength,
       chunkBytes: fileSession.chunkBytes,
       contentHashAlgorithm: fileSession.contentHashAlgorithm,
-      readRange: typeof fileSession.readRange === 'function'
+      readRange: countFileReads(typeof fileSession.readRange === 'function'
         ? (offset) => fileSession.readRange(offset)
-        : (offset) => window.desktop.readDocumentRange(sessionId, offset),
+        : (offset) => window.desktop.readDocumentRange(sessionId, offset)),
       hostSessionId: typeof fileSession.readRange !== 'function' ? sessionId : null,
       closeSession: () => closeDocumentReadSessionOnce(fileSession),
       ...(typeof fileSession.readRange !== 'function' && typeof window.desktop?.setDocumentEncoding === 'function'

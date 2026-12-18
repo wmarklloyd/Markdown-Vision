@@ -12,6 +12,8 @@
   const LINE_DENSITY_SAMPLE_CHARS = 512;
   const DENSE_LINE_SAMPLE_THRESHOLD = 16;
   const DEFAULT_CACHE_BYTES = 8 * 1024 * 1024;
+  // Characters handed out by every store (QA reads it through the Reader).
+  const textReadStats = { chars: 0, reads: 0 };
   const DEFAULT_READ_LIMIT = 1024 * 1024;
   const MAX_READ_LIMIT = 4 * 1024 * 1024;
 
@@ -1665,6 +1667,8 @@
       const length = root?.length || 0;
       if (start > end || end > length) throw new RangeError('The read range is outside the document');
       if (end - start > maxChars) throw new RangeError('Use iterateTextRanges for a large document range');
+      textReadStats.chars += end - start;
+      textReadStats.reads += 1;
       return withSourceReadBudget(end - start, signal, () => this._collectRootText(start, end, root, signal));
     }
 
@@ -1695,8 +1699,12 @@
       const revision = options.revision ?? this.revision;
       const root = this._root(revision);
       const release = this.retainRevision(revision);
-      try { yield* this._iterateTextRangesFromRoot(root, options); }
-      finally { release(); }
+      try {
+        for await (const chunk of this._iterateTextRangesFromRoot(root, options)) {
+          textReadStats.chars += typeof chunk === 'string' ? chunk.length : chunk?.text?.length || 0;
+          yield chunk;
+        }
+      } finally { release(); }
     }
 
     // True when Save can copy unchanged pages from the open file byte for
@@ -2108,5 +2116,5 @@
   }
 
   return { OpenDocumentStore, DocumentContextProbe, SavedDocumentIndexBuilder, writeEncodedTextRanges, readRevisionWindows,
-    materializedReadLimit, createTextReadBudget, DEFAULT_PAGE_BYTES, MAX_PAGE_BYTES };
+    materializedReadLimit, createTextReadBudget, DEFAULT_PAGE_BYTES, MAX_PAGE_BYTES, textReadStats };
 });
