@@ -41,7 +41,7 @@ jobs:
             test-paged-source-editor test-open-document-store test-markdown-page-reconstruction \
             test-streaming-inline-format test-large-markdown-worker-blob test-editor-virtual-search \
             test-durable-session-registry test-experimental-durable-session test-experimental-owner \
-            test-file-insert-storage test-electron-stream-save test-safe-console test-document-core; do
+            test-file-insert-storage test-electron-stream-save test-safe-console test-document-core test-markdown-page-index; do
             echo "::group::$test"
             node "tools/qa/$test.cjs"
             echo "::endgroup::"

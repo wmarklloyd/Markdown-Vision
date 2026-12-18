@@ -303,6 +303,12 @@
       return this._withStore('readwrite', store => store.put(bytes, page), 'reader-compressed-pages');
     }
 
+    writeCompressedPages(entries) {
+      return this._withStore('readwrite', store => {
+        for (const [page, bytes] of entries) store.put(bytes, page);
+      }, 'reader-compressed-pages');
+    }
+
     async readCompressedPage(page) {
       const result = await this.get([page], 'reader-compressed-pages');
       const bytes = result.get(page);

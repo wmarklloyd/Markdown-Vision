@@ -48,6 +48,7 @@ async function sendSource(worker, source, options, mode, env = {}, protocol = {}
       ...(protocol.plainCodeFences ? { plainCodeFences: true } : {}),
       ...(protocol.verifyPageReconstruction ? { verifyPageReconstruction: true } : {}),
       ...(protocol.contextOnly ? { contextOnly: true } : {}),
+      ...(protocol.indexPages ? { indexPages: true } : {}),
       ...(protocol.returnContext === undefined ? {} : { returnContext: protocol.returnContext }) },
   } });
   const inputChunkChars = protocol.inputChunkChars || 3;
@@ -97,7 +98,8 @@ async function sendSource(worker, source, options, mode, env = {}, protocol = {}
     if (blockedOnAck) break;
     if (messages.at(-1)?.type === 'error') break;
     const settled = vm.runInContext('streamState === null', context);
-    if (settled && messages.some(({ type }) => ['stream-done', 'stream-context', 'stream-context-ready'].includes(type))) break;
+    if (settled && messages.some(({ type }) => ['stream-done', 'stream-context', 'stream-context-ready', 'stream-indexed']
+      .includes(type))) break;
     if (progressed) idleTurns = 0;
     else idleTurns += 1;
   }

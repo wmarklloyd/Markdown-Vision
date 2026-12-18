@@ -99,6 +99,13 @@ let referenceStorageName = null;
 const referenceStoragePattern = /^markdown-vision-references-(?:locked-)?[0-9a-f-]{36}$/i;
 // Each metadata family can cache a small prefix before spilling records.
 const SEMANTIC_CACHE_BYTES_PER_FAMILY = 2 * 1024 * 1024;
+// The document core's Governor may grant a larger resident budget per
+// semantic family. Spilling to IndexedDB is for documents beyond it.
+const MAX_SEMANTIC_CACHE_BYTES_PER_FAMILY = 256 * 1024 * 1024;
+function semanticCacheBudget(value) {
+  return Number.isSafeInteger(value) && value >= SEMANTIC_CACHE_BYTES_PER_FAMILY
+    ? Math.min(value, MAX_SEMANTIC_CACHE_BYTES_PER_FAMILY) : SEMANTIC_CACHE_BYTES_PER_FAMILY;
+}
 const REFERENCE_STORAGE_WRITE_ENTRIES = 1024;
 let nextExternalReferenceRequestId = 0;
 let externalReferenceRequest = null;
@@ -150,7 +157,7 @@ async function allocateStreamHeadings(state, headings, usedIds, nextSuffix) {
     for (const { base, shortId } of headings) {
       state.residentHeadingBytes += 128 + 2 * (base.length + (shortId?.length || 0));
     }
-    if (state.residentHeadingBytes <= SEMANTIC_CACHE_BYTES_PER_FAMILY) {
+    if (state.residentHeadingBytes <= state.semanticCacheBytes) {
       allocateResidentHeadings(headings, usedIds, nextSuffix);
       return;
     }
@@ -180,7 +187,7 @@ async function saveHeadingAliases(state, aliases) {
       state.residentAliasBytes += previous === undefined ? 128 + 2 * (label.length + id.length)
         : 2 * (id.length - previous.length);
     }
-    if (state.residentAliasBytes <= SEMANTIC_CACHE_BYTES_PER_FAMILY) {
+    if (state.residentAliasBytes <= state.semanticCacheBytes) {
       Object.assign(resident, aliases);
       return;
     }
@@ -252,7 +259,7 @@ async function saveFootnoteLabels(state, definitions) {
     for (const label of definitions) {
       if (!Object.hasOwn(resident, label)) state.residentFootnoteLabelBytes += 96 + 2 * label.length;
     }
-    if (state.residentFootnoteLabelBytes <= SEMANTIC_CACHE_BYTES_PER_FAMILY) {
+    if (state.residentFootnoteLabelBytes <= state.semanticCacheBytes) {
       for (const label of definitions) resident[label] = -1;
       return;
     }
@@ -273,7 +280,7 @@ async function saveFootnoteBodies(state) {
     for (const [label, body] of bodies) {
       state.residentFootnoteBodyBytes += 128 + 2 * (label.length + (body.html?.length || 0));
     }
-    if (!state.footnoteLabelStorage && state.residentFootnoteBodyBytes <= SEMANTIC_CACHE_BYTES_PER_FAMILY) {
+    if (!state.footnoteLabelStorage && state.residentFootnoteBodyBytes <= state.semanticCacheBytes) {
       for (const [label, body] of bodies) state.footnoteDefinitions.set(label, body);
       bodies.clear();
       return;
@@ -303,7 +310,7 @@ async function saveFootnoteOrder(state, list) {
     state.residentFootnoteOrderBytes += 128 + 2 * (list[id].label?.length || 0);
   }
   state.footnoteOrderCount = list.length;
-  if (state.residentFootnoteOrderBytes <= SEMANTIC_CACHE_BYTES_PER_FAMILY) return;
+  if (state.residentFootnoteOrderBytes <= state.semanticCacheBytes) return;
   const storage = await openSemanticStorage(state);
   if (!storage) return;
   await storage.writeFootnoteOccurrences(list.entries());
@@ -325,7 +332,7 @@ async function saveReferenceDefinitions(state, pageDefinitions) {
     for (const [label, definition] of pending) {
       state.residentReferenceBytes += 128 + 2 * (label.length + definition.href.length + definition.title.length);
     }
-    if (state.residentReferenceBytes <= SEMANTIC_CACHE_BYTES_PER_FAMILY) {
+    if (state.residentReferenceBytes <= state.semanticCacheBytes) {
       Object.assign(state.env.references, pageDefinitions);
       return;
     }
@@ -1170,7 +1177,10 @@ async function streamPages(pages) {
   for (const page of pages) {
     if (streamState !== state) return;
     if (page.code?.replay) {
-      if (state.mode !== 'render') continue;
+      if (state.mode !== 'render') {
+        markIndexIneligible(state, 'oversized block');
+        continue;
+      }
       for await (const { start, next, text } of readReplayWindows(state, page.code.sourceStart, page.code.sourceEnd)) {
         if (streamState !== state) return;
         const first = start === page.code.sourceStart;
@@ -1226,134 +1236,139 @@ function parseContainerPage(page, env) {
   return tokens;
 }
 
-async function streamPage(page) {
-  if (!streamState || streamState.mode === 'collect' || streamState.mode === 'resolve') {
-    // Oversized top-level fenced code is emitted as bounded text chunks by
-    // MarkdownPageStream. Its contents cannot contain Markdown references,
-    // footnotes, or heading aliases, so the context pass can skip the code.
-    if (streamState) {
-      if (page.code || page.paragraph || page.sourceBlock) return;
-      if (streamState.mode === 'collect' && page.source.includes('[') && streamState.candidateRanges) {
-        if (!page.container && streamState.candidateRanges.length < 16384) {
-          streamState.candidateRanges.push([page.start, page.end]);
-        } else {
-          // Fall back to a sequential resolution scan when the compact
-          // in-memory candidate index reaches its budget.
-          streamState.candidateRanges = null;
-        }
-      }
-      if (streamState.mode === 'resolve' && !page.source.includes('[')) return;
-      const state = streamState;
-      const collectPersistently = state.mode === 'collect' && state.persistReferences;
-      const references = (state.mode === 'resolve' || state.externalReferences) && state.referenceStorage
-        ? await loadPageReferences(state, page.source) : state.env.references;
-      const definitions = state.persistFootnotes ? new Set() : null;
-      const footnotes = definitions
-        ? await pageFootnoteEnvironment(state, page.source, { definitions }) : state.env.footnotes;
-      if (streamState !== state) return;
-      const env = {
-        references: collectPersistently || state.externalReferences ? referenceOverlay(references) : references || {},
-        footnotes,
-      };
-      const tokens = parseContainerPage(page, env);
-      if (definitions) await saveFootnoteLabels(state, definitions);
-      if (streamState !== state) return;
-      if (state.persistAliases) {
-        const aliases = Object.create(null);
-        collectAnchorAliases(tokens, aliases);
-        await saveHeadingAliases(state, aliases);
-        if (streamState !== state) return;
-      } else collectAnchorAliases(tokens, state.env.anchorAliases);
-      if (collectPersistently) await saveReferenceDefinitions(state, env.references);
-      else if (!state.referenceStorage) state.env.references = env.references || {};
-      if (streamState !== state) return;
-      if (!definitions) state.env.footnotes = env.footnotes || { refs: Object.create(null) };
-      // The collect pass needs footnote labels, but not the inline footnote
-      // token bodies or numbering list. Discard those page-local objects so a
-      // long document cannot retain every inline note while indexing context.
-      if (Array.isArray(streamState.env.footnotes.list)) streamState.env.footnotes.list.length = 0;
+// Page index (Reader fast path). The context pass parses every page once.
+// When nothing in the document can change a page's heading IDs after that
+// page is parsed, the pass also records the page's heading assignments and
+// source range, and the Reader renders pages on demand from source plus the
+// collected context instead of rendering the whole document a second time.
+// Anything that breaks that condition makes the document ineligible, and the
+// existing render pass runs as before.
+const MAX_INDEX_ALIASES = 65536;
+const MAX_INDEX_HEADING_TEXTS = 65536;
+
+function createPageIndex() {
+  return { eligible: true, reason: '', pages: 0, aliases: new Map(), usedIds: new Set(), nextSuffix: new Map(),
+    headingBases: new Map(), headingBasesTracked: true, missedHeadingKeys: new Set() };
+}
+
+function markIndexIneligible(state, reason) {
+  const index = state?.index;
+  if (!index?.eligible) return;
+  index.eligible = false;
+  index.reason = reason;
+  // Release what the index held. The render pass rebuilds its own state.
+  index.aliases = index.usedIds = index.nextSuffix = index.headingBases = index.missedHeadingKeys = null;
+  self.postMessage({ type: 'stream-index-abandoned', reason });
+}
+
+function pageIndexSummary(tokens, assignments) {
+  const anchors = [];
+  for (const entry of assignments) {
+    if (entry.id) anchors.push(entry.id);
+    if (entry.section) anchors.push(entry.section);
+  }
+  for (const token of tokens) {
+    const html = token.type === 'html_block' ? [token.content]
+      : token.type === 'inline' ? token.children.filter(child => child.type === 'html_inline').map(child => child.content) : [];
+    for (const content of html) {
+      for (const match of content.matchAll(/\s(?:id|data-section-anchor)="([^"]+)"/g)) anchors.push(match[1]);
     }
+  }
+  const plain = text => text.replace(/\s+/g, ' ').trim().slice(0, 160);
+  const headingIndex = tokens.findIndex(token => token.type === 'heading_open');
+  if (headingIndex >= 0) {
+    const inline = tokens[headingIndex + 1];
+    return { anchors, accessibility: { headingTag: tokens[headingIndex].tag, headingId: assignments[0]?.id || '',
+      label: plain(inline?.children?.map(({ type, content }) => type === 'text' || type === 'code_inline' ? content : ' ')
+        .join('') || inline?.content || '') } };
+  }
+  const first = tokens.find(token => token.type === 'inline');
+  return { anchors, accessibility: { headingTag: '', headingId: '', label: plain(first?.content || '') } };
+}
+
+async function indexCollectedPage(state, page, tokens, lines, lineOffsets, pageSourceContext, references) {
+  const index = state.index;
+  for (const token of tokens) {
+    if (token.type === 'footnote_reference_open' || token.type === 'footnote_block_open') {
+      markIndexIneligible(state, 'footnotes');
+      return;
+    }
+    if (token.type === 'inline' && token.children?.some(child => child.type === 'footnote_ref')) {
+      markIndexIneligible(state, 'footnotes');
+      return;
+    }
+  }
+  // A heading's text can change if it contains a reference label that a
+  // later page defines. Record the labels its inline parse looked up and
+  // did not find; finishStream checks them against the final references.
+  for (let position = 0; position < tokens.length; position += 1) {
+    if (tokens[position].type !== 'heading_open') continue;
+    const inline = tokens[position + 1];
+    if (!inline?.content?.includes('[')) continue;
+    const missed = index.missedHeadingKeys;
+    const lookup = new Proxy(Object.create(null), {
+      get(_target, key) {
+        const value = references?.[key];
+        if (value === undefined && typeof key === 'string') missed.add(key);
+        return value;
+      },
+    });
+    parser.inline.parse(inline.content, parser, { references: lookup, footnotes: { refs: Object.create(null), list: [] } }, []);
+    if (missed.size > MAX_INDEX_ALIASES) {
+      markIndexIneligible(state, 'heading references');
+      return;
+    }
+  }
+  // An alias defined on this page for a heading text already allocated on an
+  // earlier page would change that heading's ID in the render pass.
+  const pageAliases = Object.create(null);
+  collectAnchorAliases(tokens, pageAliases);
+  for (const label in pageAliases) {
+    if (index.headingBasesTracked ? index.headingBases.has(label) && index.headingBases.get(label) !== pageAliases[label]
+      : true) {
+      markIndexIneligible(state, 'heading aliases');
+      return;
+    }
+  }
+  if (index.aliases.size > MAX_INDEX_ALIASES) {
+    markIndexIneligible(state, 'heading aliases');
     return;
   }
-  const pageDescriptor = describeMarkdownPage(page);
-  if (page.code) {
-    const contextRanges = [];
-    if (page.code.first && page.code.sourceStart > page.start) {
-      contextRanges.push({ start: page.start, end: page.code.sourceStart, kind: 'fence-open' });
-    }
-    if (page.code.done && page.code.sourceEnd < page.end) {
-      contextRanges.push({ start: page.code.sourceEnd, end: page.end, kind: 'fence-close' });
-    }
-    return emitRenderRecord(streamState, {
-      type: 'stream-code', code: page.code, pageDescriptor,
-      sourceStart: page.start, sourceEnd: page.end,
-      contextRanges,
-      progress: streamState.sourceLength ? Math.min(1, page.end / streamState.sourceLength) : 1,
-    });
-  }
-  if (page.paragraph) {
-    return emitRenderRecord(streamState, {
-      type: 'stream-paragraph', paragraph: page.paragraph, pageDescriptor,
-      sourceStart: page.start, sourceEnd: page.end,
-      progress: streamState.sourceLength ? Math.min(1, page.end / streamState.sourceLength) : 1,
-    });
-  }
-  if (page.sourceBlock) {
-    const context = sourceBlockContext(page.sourceBlock.text, page.start);
-    return emitRenderRecord(streamState, {
-      type: 'stream-source-block', sourceBlock: page.sourceBlock, pageDescriptor,
-      sourceStart: page.start, sourceEnd: page.end,
-      ...context,
-      progress: streamState.sourceLength ? Math.min(1, page.end / streamState.sourceLength) : 1,
-    });
-  }
-  const state = streamState;
-  const pageReferences = state.referenceStorage ? await loadPageReferences(state, page.source) : state.env.references;
-  if (streamState !== state) return;
-  const localFootnotes = state.footnoteLabelStorage || state.footnoteOrderStorage || state.options.contextOnly;
-  const pageEnv = state.referenceStorage || localFootnotes
-    ? { ...state.env, references: referenceOverlay(pageReferences || {}) } : state.env;
-  if (localFootnotes) {
-    pageEnv.footnotes = await pageFootnoteEnvironment(state, page.source, { retainIds: !state.options.contextOnly });
-    if (streamState !== state) return;
-  }
-  const lines = page.source.split('\n');
-  const lineOffsets = new Array(lines.length + 1);
-  let offset = 0;
-  for (let index = 0; index < lines.length; index += 1) {
-    lineOffsets[index] = offset;
-    offset += lines[index].length + (index + 1 < lines.length ? 1 : 0);
-  }
-  lineOffsets[lines.length] = page.source.length;
-  const pageSourceContext = { sourceStart: page.start, source: page.source, lines, lineOffsets,
-    referenceMaps: [], footnoteMaps: [] };
-  activeStreamPageSource = pageSourceContext;
-  let tokens;
-  try {
-    tokens = parseContainerPage(page, pageEnv);
-  } finally {
-    activeStreamPageSource = null;
-  }
-  await saveFootnoteBodies(state);
-  if (streamState !== state) return;
-  await saveFootnoteOrder(state, pageEnv.footnotes?.list);
-  if (streamState !== state) return;
-  const allocateHeadings = state.options.contextOnly ? () => {}
-    : referenceStorageName && self.indexedDB
-      ? (headings, ids, suffixes) => allocateStreamHeadings(state, headings, ids, suffixes) : null;
-  if (state.aliasStorage && !state.options.contextOnly) {
-    const labels = new Set();
-    for (let index = 0; index < tokens.length; index += 1) {
-      if (tokens[index].type === 'heading_open') labels.add(headingText(tokens[index + 1]));
-    }
-    state.decorationState.aliases = labels.size
-      ? await state.aliasStorage.readHeadingAliases(state.aliasPass, labels) : new Map();
-    if (streamState !== state) return;
-  }
-  await decorateMarkdown(tokens, lines, locale, taskLabel, state.options.alertLabels, state.decorationState, allocateHeadings);
-  if (streamState !== state) return;
+  const decoration = { aliases: index.aliases, aliasesComplete: false, usedIds: index.usedIds, nextSuffix: index.nextSuffix };
+  const allocateHeadings = referenceStorageName && self.indexedDB
+    ? (headings, ids, suffixes) => allocateStreamHeadings(state, headings, ids, suffixes) : null;
+  await decorateMarkdown(tokens, lines, locale, taskLabel, state.options.alertLabels, decoration, allocateHeadings);
+  if (streamState !== state || !index.eligible) return;
   const headingAssignments = captureHeadingAssignments(tokens);
-  const footnoteAssignments = captureFootnoteAssignments(tokens);
+  for (let position = 0; position < tokens.length; position += 1) {
+    if (tokens[position].type !== 'heading_open') continue;
+    const text = headingText(tokens[position + 1]);
+    if (!index.headingBasesTracked) break;
+    if (!index.headingBases.has(text)) {
+      if (index.headingBases.size >= MAX_INDEX_HEADING_TEXTS) {
+        index.headingBasesTracked = false;
+        index.headingBases.clear();
+        break;
+      }
+      index.headingBases.set(text, index.aliases.get(text));
+    }
+  }
+  if (headingAssignments.some(entry => typeof entry.id !== 'string' || !entry.id)) {
+    markIndexIneligible(state, 'heading allocation');
+    return;
+  }
+  const { contextRanges, contextOverflow } = pageContextRanges(page, tokens, lines, lineOffsets, pageSourceContext);
+  const summary = pageIndexSummary(tokens, headingAssignments);
+  index.pages += 1;
+  self.postMessage({
+    type: 'stream-index-page', pageDescriptor: describeMarkdownPage(page),
+    sourceStart: page.start, sourceEnd: page.end, headingAssignments, footnoteAssignments: [],
+    contextRanges, contextOverflow, anchors: summary.anchors, accessibility: summary.accessibility,
+    progress: state.sourceLength ? Math.min(1, page.end / state.sourceLength) : 1,
+  });
+}
+
+function pageContextRanges(page, tokens, lines, lineOffsets, pageSourceContext) {
   const contextRanges = [];
   const maxContextRangesPerPage = 2048;
   let contextOverflow = false;
@@ -1452,6 +1467,167 @@ async function streamPage(page) {
       }
     }
   }
+  return { contextRanges, contextOverflow };
+}
+
+async function streamPage(page) {
+  if (!streamState || streamState.mode === 'collect' || streamState.mode === 'resolve') {
+    // Oversized top-level fenced code is emitted as bounded text chunks by
+    // MarkdownPageStream. Its contents cannot contain Markdown references,
+    // footnotes, or heading aliases, so the context pass can skip the code.
+    if (streamState) {
+      if (page.code || page.paragraph || page.sourceBlock) {
+        markIndexIneligible(streamState, 'oversized block');
+        return;
+      }
+      if (page.container) markIndexIneligible(streamState, 'container page');
+      if (streamState.mode === 'collect' && page.source.includes('[') && streamState.candidateRanges) {
+        if (!page.container && streamState.candidateRanges.length < 16384) {
+          streamState.candidateRanges.push([page.start, page.end]);
+        } else {
+          // Fall back to a sequential resolution scan when the compact
+          // in-memory candidate index reaches its budget.
+          streamState.candidateRanges = null;
+        }
+      }
+      if (streamState.mode === 'resolve' && !page.source.includes('[')) return;
+      const state = streamState;
+      const collectPersistently = state.mode === 'collect' && state.persistReferences;
+      const references = (state.mode === 'resolve' || state.externalReferences) && state.referenceStorage
+        ? await loadPageReferences(state, page.source) : state.env.references;
+      const definitions = state.persistFootnotes ? new Set() : null;
+      const footnotes = definitions
+        ? await pageFootnoteEnvironment(state, page.source, { definitions }) : state.env.footnotes;
+      if (streamState !== state) return;
+      const env = {
+        references: collectPersistently || state.externalReferences ? referenceOverlay(references) : references || {},
+        footnotes,
+      };
+      const indexing = state.mode === 'collect' && state.index?.eligible;
+      let indexLines = null;
+      let indexLineOffsets = null;
+      let indexSourceContext = null;
+      if (indexing) {
+        indexLines = page.source.split('\n');
+        indexLineOffsets = new Array(indexLines.length + 1);
+        let lineOffset = 0;
+        for (let line = 0; line < indexLines.length; line += 1) {
+          indexLineOffsets[line] = lineOffset;
+          lineOffset += indexLines[line].length + (line + 1 < indexLines.length ? 1 : 0);
+        }
+        indexLineOffsets[indexLines.length] = page.source.length;
+        indexSourceContext = { sourceStart: page.start, source: page.source, lines: indexLines,
+          lineOffsets: indexLineOffsets, referenceMaps: [], footnoteMaps: [] };
+        activeStreamPageSource = indexSourceContext;
+      }
+      let tokens;
+      try {
+        tokens = parseContainerPage(page, env);
+      } finally {
+        if (indexing) activeStreamPageSource = null;
+      }
+      if (definitions) await saveFootnoteLabels(state, definitions);
+      if (streamState !== state) return;
+      if (state.persistAliases) {
+        const aliases = Object.create(null);
+        collectAnchorAliases(tokens, aliases);
+        await saveHeadingAliases(state, aliases);
+        if (streamState !== state) return;
+      } else collectAnchorAliases(tokens, state.env.anchorAliases);
+      if (collectPersistently) await saveReferenceDefinitions(state, env.references);
+      else if (!state.referenceStorage) state.env.references = env.references || {};
+      if (streamState !== state) return;
+      if (!definitions) state.env.footnotes = env.footnotes || { refs: Object.create(null) };
+      // The collect pass needs footnote labels, but not the inline footnote
+      // token bodies or numbering list. Discard those page-local objects so a
+      // long document cannot retain every inline note while indexing context.
+      if (Array.isArray(streamState.env.footnotes.list)) streamState.env.footnotes.list.length = 0;
+      if (indexing && state.index?.eligible) {
+        await indexCollectedPage(state, page, tokens, indexLines, indexLineOffsets, indexSourceContext, env.references);
+      }
+    }
+    return;
+  }
+  const pageDescriptor = describeMarkdownPage(page);
+  if (page.code) {
+    const contextRanges = [];
+    if (page.code.first && page.code.sourceStart > page.start) {
+      contextRanges.push({ start: page.start, end: page.code.sourceStart, kind: 'fence-open' });
+    }
+    if (page.code.done && page.code.sourceEnd < page.end) {
+      contextRanges.push({ start: page.code.sourceEnd, end: page.end, kind: 'fence-close' });
+    }
+    return emitRenderRecord(streamState, {
+      type: 'stream-code', code: page.code, pageDescriptor,
+      sourceStart: page.start, sourceEnd: page.end,
+      contextRanges,
+      progress: streamState.sourceLength ? Math.min(1, page.end / streamState.sourceLength) : 1,
+    });
+  }
+  if (page.paragraph) {
+    return emitRenderRecord(streamState, {
+      type: 'stream-paragraph', paragraph: page.paragraph, pageDescriptor,
+      sourceStart: page.start, sourceEnd: page.end,
+      progress: streamState.sourceLength ? Math.min(1, page.end / streamState.sourceLength) : 1,
+    });
+  }
+  if (page.sourceBlock) {
+    const context = sourceBlockContext(page.sourceBlock.text, page.start);
+    return emitRenderRecord(streamState, {
+      type: 'stream-source-block', sourceBlock: page.sourceBlock, pageDescriptor,
+      sourceStart: page.start, sourceEnd: page.end,
+      ...context,
+      progress: streamState.sourceLength ? Math.min(1, page.end / streamState.sourceLength) : 1,
+    });
+  }
+  const state = streamState;
+  const pageReferences = state.referenceStorage ? await loadPageReferences(state, page.source) : state.env.references;
+  if (streamState !== state) return;
+  const localFootnotes = state.footnoteLabelStorage || state.footnoteOrderStorage || state.options.contextOnly;
+  const pageEnv = state.referenceStorage || localFootnotes
+    ? { ...state.env, references: referenceOverlay(pageReferences || {}) } : state.env;
+  if (localFootnotes) {
+    pageEnv.footnotes = await pageFootnoteEnvironment(state, page.source, { retainIds: !state.options.contextOnly });
+    if (streamState !== state) return;
+  }
+  const lines = page.source.split('\n');
+  const lineOffsets = new Array(lines.length + 1);
+  let offset = 0;
+  for (let index = 0; index < lines.length; index += 1) {
+    lineOffsets[index] = offset;
+    offset += lines[index].length + (index + 1 < lines.length ? 1 : 0);
+  }
+  lineOffsets[lines.length] = page.source.length;
+  const pageSourceContext = { sourceStart: page.start, source: page.source, lines, lineOffsets,
+    referenceMaps: [], footnoteMaps: [] };
+  activeStreamPageSource = pageSourceContext;
+  let tokens;
+  try {
+    tokens = parseContainerPage(page, pageEnv);
+  } finally {
+    activeStreamPageSource = null;
+  }
+  await saveFootnoteBodies(state);
+  if (streamState !== state) return;
+  await saveFootnoteOrder(state, pageEnv.footnotes?.list);
+  if (streamState !== state) return;
+  const allocateHeadings = state.options.contextOnly ? () => {}
+    : referenceStorageName && self.indexedDB
+      ? (headings, ids, suffixes) => allocateStreamHeadings(state, headings, ids, suffixes) : null;
+  if (state.aliasStorage && !state.options.contextOnly) {
+    const labels = new Set();
+    for (let index = 0; index < tokens.length; index += 1) {
+      if (tokens[index].type === 'heading_open') labels.add(headingText(tokens[index + 1]));
+    }
+    state.decorationState.aliases = labels.size
+      ? await state.aliasStorage.readHeadingAliases(state.aliasPass, labels) : new Map();
+    if (streamState !== state) return;
+  }
+  await decorateMarkdown(tokens, lines, locale, taskLabel, state.options.alertLabels, state.decorationState, allocateHeadings);
+  if (streamState !== state) return;
+  const headingAssignments = captureHeadingAssignments(tokens);
+  const footnoteAssignments = captureFootnoteAssignments(tokens);
+  const { contextRanges, contextOverflow } = pageContextRanges(page, tokens, lines, lineOffsets, pageSourceContext);
   annotateSourcePositions(tokens, page.source, lineOffsets, page.start);
   if (state.options.contextOnly === true) {
     return emitRenderRecord(state, { type: 'stream-context-page', sourceStart: page.start, sourceEnd: page.end,
@@ -1527,12 +1703,14 @@ function startStream(data) {
   streamState = {
     mode: data.mode,
     candidateRanges: data.mode === 'collect' ? [] : null,
+    index: data.mode === 'collect' && data.options?.indexPages === true ? createPageIndex() : null,
     resolutionRanges: Array.isArray(data.resolutionRanges) ? data.resolutionRanges : null,
     resolutionPosition: 0,
     env: streamEnvironment,
     externalReferences: data.options?.externalReferences === true,
     persistReferences: usePersistentContext && data.mode === 'collect' && data.options?.externalReferences !== true,
     residentReferenceBytes: 0,
+    semanticCacheBytes: semanticCacheBudget(data.options?.semanticCacheBytes),
     referenceStorage: data.options?.externalReferences ? { get: getExternalReferenceEntries }
       : inheritedContext?.referenceStorage ?? null,
     semanticStorage: inheritedContext?.semanticStorage ?? null,
@@ -1747,6 +1925,35 @@ async function finishStream() {
           break;
         }
       }
+    }
+    if (state.index?.eligible) {
+      if (needsResolution || state.hasLocalReference === true) markIndexIneligible(state, 'local references');
+      else if (Object.keys(state.env.footnotes?.refs || {}).length) markIndexIneligible(state, 'footnotes');
+      else if (state.index.missedHeadingKeys.size) {
+        const keys = [...state.index.missedHeadingKeys];
+        let defined = false;
+        if (state.referenceStorage && !state.externalReferences) {
+          for (let cursor = 0; cursor < keys.length && !defined; cursor += REFERENCE_LOOKUP_KEYS) {
+            const entries = await state.referenceStorage.get(keys.slice(cursor, cursor + REFERENCE_LOOKUP_KEYS));
+            defined = entries.some(([, definition]) => Boolean(definition));
+          }
+          if (streamState !== state) return;
+        } else defined = keys.some(key => Object.hasOwn(context.references, key));
+        if (defined) markIndexIneligible(state, 'heading references');
+      }
+    }
+    if (state.index?.eligible) {
+      // Every page is indexed: the Reader renders pages on demand. Keep the
+      // spilled references for those renders exactly as the render pass does.
+      const spilledReferences = Boolean(state.referenceStorage && !state.externalReferences);
+      const referenceGeneration = await completeReferenceGeneration(state);
+      if (streamState !== state) return;
+      self.postMessage({ type: 'stream-indexed', pages: state.index.pages,
+        ...(spilledReferences ? { referenceStorageName } : { references: cloneContextRecord(context.references) }),
+        referenceGeneration });
+      streamState = null;
+      collectedStreamContext = null;
+      return;
     }
     if (state.referenceStorage || state.semanticStorage) {
       const spilledReferences = Boolean(state.referenceStorage && !state.externalReferences);

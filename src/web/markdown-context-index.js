@@ -155,6 +155,13 @@
       return pages;
     }
 
+    adoptRenderPages(pages, revision) {
+      if (this.invalid || this.store.revision !== revision || !(pages instanceof MarkdownRenderPages)
+          || !pages.bind(this.store, revision)) return null;
+      this.renderPages = pages;
+      return pages;
+    }
+
     publishDestinationContext(edit, context) {
       const logicalRevision = this.logicalRevisionByExternal.get(edit.revision);
       const record = this.editsByRevision.get(logicalRevision);
@@ -558,18 +565,35 @@
       this.entries = new Map();
       this.bytes = 0;
       this.maxBytes = 8 * 1024 * 1024;
+      // Beyond maxBytes, a page's assignments move to IndexedDB and only its
+      // range stays resident. load() reads them back for a page render.
+      this.spillStorage = null;
+      this.pendingSpill = new Map();
+      this.spillWrite = Promise.resolve();
+      this.spillScheduled = false;
     }
 
     add({ sourceStart: start, sourceEnd: end, headingAssignments = [], footnoteAssignments = [],
       html, reusableProse = false }) {
-      if (this.store.revision !== this.revision || !Number.isSafeInteger(start) || !Number.isSafeInteger(end)
-          || start < 0 || end <= start || end > this.store.length || this.entries.has(start)) return null;
+      // Pages indexed while the store is still loading have no store yet;
+      // bind() checks them against it before anyone reads them.
+      if ((this.store && (this.store.revision !== this.revision || end > this.store.length))
+          || !Number.isSafeInteger(start) || !Number.isSafeInteger(end)
+          || start < 0 || end <= start || this.entries.has(start)) return null;
       const headings = headingAssignments;
       const footnotes = footnoteAssignments;
       let weight = 128 + 96 * (headings.length + footnotes.length);
       for (const entry of headings) weight += 2 * ((entry.id?.length || 0) + (entry.section?.length || 0));
       for (const entry of footnotes) weight += 2 * (entry.label?.length || 0);
-      if (this.bytes + weight > this.maxBytes) return null;
+      if (this.bytes + weight > this.maxBytes) {
+        if (typeof this.spillStorage !== 'function' || this.bytes + 128 > this.maxBytes * 2) return null;
+        const record = { end, headings: null, footnotes: null, spilled: true, verified: false, proof: null, html: null };
+        this.entries.set(start, record);
+        this.bytes += 128;
+        this.pendingSpill.set(start, { headings, footnotes });
+        this._scheduleSpill();
+        return record;
+      }
       const keepHtml = reusableProse && typeof html === 'string' && this.bytes + weight + html.length * 2 <= this.maxBytes;
       const record = { end, headings, footnotes, verified: false, proof: null, html: keepHtml ? html : null };
       this.entries.set(start, record);
@@ -578,9 +602,63 @@
     }
 
     get(start, end) {
-      if (this.store.revision !== this.revision) return null;
+      if (!this.store || this.store.revision !== this.revision) return null;
       const record = this.entries.get(start);
       return record?.end === end ? record : null;
+    }
+
+    // Attaches pages collected before the store was ready. The pages must
+    // cover the document exactly, in order.
+    bind(store, revision) {
+      if (this.store || store.revision !== revision) return false;
+      let cursor = 0;
+      for (const [start, record] of this.entries) {
+        if (start !== cursor) return false;
+        cursor = record.end;
+      }
+      if (cursor !== store.length) return false;
+      this.store = store;
+      this.revision = revision;
+      return true;
+    }
+
+    // Returns the page's record with its assignments, reading spilled
+    // assignments back from IndexedDB.
+    async load(start, end) {
+      const record = this.get(start, end);
+      if (!record?.spilled) return record;
+      const pending = this.pendingSpill.get(start);
+      if (pending) return { ...record, ...pending };
+      await this.spillWrite;
+      const storage = await this.spillStorage();
+      const bytes = await storage.readCompressedPage(`render-page:${start}`);
+      const value = JSON.parse(new TextDecoder().decode(bytes));
+      if (!Array.isArray(value?.headings) || !Array.isArray(value?.footnotes)) {
+        throw new Error('The stored Markdown page metadata is invalid');
+      }
+      return this.get(start, end) ? { ...record, headings: value.headings, footnotes: value.footnotes } : null;
+    }
+
+    _scheduleSpill() {
+      if (this.spillScheduled) return;
+      this.spillScheduled = true;
+      this.spillWrite = this.spillWrite.then(() => new Promise(resolve => setTimeout(resolve, 0))).then(async () => {
+        this.spillScheduled = false;
+        const batch = [...this.pendingSpill];
+        if (!batch.length) return;
+        const encoder = new TextEncoder();
+        const storage = await this.spillStorage();
+        await storage.writeCompressedPages(batch.map(([start, value]) => [`render-page:${start}`,
+          encoder.encode(JSON.stringify(value))]));
+        for (const [start, value] of batch) {
+          if (this.pendingSpill.get(start) === value) this.pendingSpill.delete(start);
+        }
+      }).catch((error) => {
+        // Pages whose assignments could not be stored stay unavailable to
+        // source-backed rendering; they keep their pending copy in memory.
+        this.spillScheduled = false;
+        console.error('Could not store Markdown page metadata', error);
+      });
     }
 
     planRender(edit) {
@@ -687,13 +765,14 @@
   // choose how to project records, but share the source and pass transitions.
   class MarkdownSession {
     constructor({ worker, length, read, pageChars, options, current, onContext, onProgress, onError,
-      onRenderRecord, readReferences }) {
+      onRenderRecord, readReferences, onIndexPage = null, onIndexed = null, onIndexAbandoned = null }) {
       safeOffset(length, 'Document length');
       if (!Number.isSafeInteger(pageChars) || pageChars <= 0) throw new RangeError('Invalid Markdown read window');
       if (typeof onRenderRecord !== 'function') throw new TypeError('A Markdown session requires a record consumer');
       Object.assign(this, { worker, length, read, pageChars, options, current, onContext, onProgress, onError,
-        onRenderRecord, readReferences });
+        onRenderRecord, readReferences, onIndexPage, onIndexed, onIndexAbandoned });
       this.generation = 0;
+      this.readAhead = null;
     }
 
     start(mode, context = {}, reuseContext = false, candidates = null, cachedPages = null) {
@@ -731,8 +810,20 @@
         this.worker.postMessage({ type: 'stream-reuse-page', id: start, sourceStart: start });
         return;
       }
-      const source = await this.read(start, end);
+      let source;
+      const ahead = this.readAhead;
+      this.readAhead = null;
+      if (ahead && ahead.generation === generation && ahead.start === start && ahead.end === end) source = await ahead.promise;
+      else source = await this.read(start, end);
       if (!this.current() || generation !== this.generation) return;
+      // Host reads and parsing overlap: fetch the next window now. The store
+      // queues host reads, so this never runs two reads at the host at once.
+      if (!this.ranges && end < this.length) {
+        const nextEnd = Math.min(this.length, end + this.pageChars);
+        const promise = Promise.resolve().then(() => this.read(end, nextEnd));
+        promise.catch(() => {});
+        this.readAhead = { generation, start: end, end: nextEnd, promise };
+      }
       if (typeof source !== 'string' || source.length !== end - start || !source.length) {
         throw new Error('The Markdown source revision returned an incomplete range');
       }
@@ -757,6 +848,21 @@
       }
       if (message.type === 'stream-footnote-source-request' && this.mode === 'render') {
         void this.sendFootnoteSource(message).catch(this.onError);
+        return true;
+      }
+      if (message.type === 'stream-index-page') {
+        if (this.mode !== 'collect') throw new Error('Unexpected Markdown page index');
+        this.onIndexPage?.(message);
+        return true;
+      }
+      if (message.type === 'stream-index-abandoned') {
+        this.onIndexAbandoned?.(message);
+        return true;
+      }
+      if (message.type === 'stream-indexed') {
+        if (this.mode !== 'collect' || !this.onIndexed) throw new Error('Unexpected Markdown page index');
+        this.readAhead = null;
+        this.onIndexed(message);
         return true;
       }
       if (message.type === 'stream-ack') {
@@ -831,6 +937,6 @@
     }
   }
 
-  return { MarkdownSession, MarkdownContextIndex, MarkdownReferenceGeneration, DEFAULT_MAX_RANGES, DEFAULT_MAX_RANGE_BYTES, DEFAULT_MAX_UNCERTAIN_REGIONS,
+  return { MarkdownSession, MarkdownContextIndex, MarkdownRenderPages, MarkdownReferenceGeneration, DEFAULT_MAX_RANGES, DEFAULT_MAX_RANGE_BYTES, DEFAULT_MAX_UNCERTAIN_REGIONS,
     DEFAULT_MAX_EDITS, DEFAULT_MAX_QUERY_CHECKS };
 });

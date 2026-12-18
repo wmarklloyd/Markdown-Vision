@@ -185,7 +185,11 @@ async function main() {
       if (firstContentMs === null && state.text > 0) firstContentMs = elapsed;
       if (state.failed) { result.failures.push('open: the document reported a render failure'); break; }
       if (state.name && state.text > 0 && !state.opening && !state.rendering) {
-        result.checks.open = { firstContentMs, openMs: elapsed, nodes: state.nodes };
+        // Page-relative first content excludes host process and WebView2
+        // startup, which vary by about a second between identical runs.
+        const pageFirstContent = await evaluate(`performance.getEntriesByName('markdownvision:first-content')[0]?.startTime ?? null`);
+        result.checks.open = { firstContentMs, pageFirstContentMs: typeof pageFirstContent === 'number'
+          ? Math.round(pageFirstContent) : null, openMs: elapsed, nodes: state.nodes };
         break;
       }
       const total = sample('open');
@@ -265,7 +269,8 @@ async function main() {
   if (!result.checks.open) result.failures.push('open did not complete');
   else if (!result.checks.scroll) result.failures.push('scroll to the end and back did not complete');
   else if (!result.checks.find) result.failures.push('find did not complete');
-  if (open && open.firstContentMs > budget.firstContentMs) result.failures.push(`first content ${open.firstContentMs} ms > ${budget.firstContentMs} ms`);
+  const firstContent = open?.pageFirstContentMs ?? open?.firstContentMs;
+  if (open && firstContent > budget.firstContentMs) result.failures.push(`first content ${firstContent} ms > ${budget.firstContentMs} ms`);
   if (open && budget.openMs && open.openMs > budget.openMs) result.failures.push(`open ${open.openMs} ms > ${budget.openMs} ms`);
   if (!smoke && result.checks.find && budget.findMs && result.checks.find.ms > budget.findMs) result.failures.push(`find ${result.checks.find.ms} ms > ${budget.findMs} ms`);
   if (peak.privateBytes > budget.peakBytes) result.failures.push(`peak private memory ${mib(peak.privateBytes)} MiB > ${mib(budget.peakBytes)} MiB`);
