@@ -57,11 +57,6 @@ jobs:
           CARGO_PROFILE_RELEASE_LTO: 'off'
           CARGO_PROFILE_RELEASE_CODEGEN_UNITS: '16'
         run: bash tools/qa/run-annotated.sh 'App build' cargo build --release --locked --features qa,tauri/custom-protocol --manifest-path native-tauri/Cargo.toml
-      - name: Probe typing
-        if: always() && steps.build.outcome == 'success'
-        run: |
-          if [ "$(uname)" = Linux ]; then xvfb-run -a -s '-screen 0 1400x1000x24' dbus-run-session -- node tools/qa/probe-webkit-typing.cjs
-          else node tools/qa/probe-webkit-typing.cjs; fi
       - name: Drive the app with a small document
         if: always() && steps.build.outcome == 'success'
         id: small

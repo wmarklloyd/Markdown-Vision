@@ -3295,7 +3295,7 @@ function createReaderPageVirtualizer(store, revision, renderOptions = null, rend
     searchPool = [];
     const Service = window.MarkdownVisionPageReconstruction?.MarkdownPageReconstruction;
     if (!Service || !store) return searchPool;
-    const size = Math.max(1, Math.min(4, (navigator.hardwareConcurrency || 2) - 2));
+    const size = searchWorkerLimit();
     for (let index = 0; index < size; index += 1) {
       const worker = new Worker('large-markdown-worker.js');
       try {
@@ -3582,7 +3582,7 @@ function createReaderPageVirtualizer(store, revision, renderOptions = null, rend
     return metadata?.headings || null;
   };
   virtualizer.releaseIdleSearchWorkers = releaseIdleSearchPool;
-  virtualizer.searchWorkerCount = () => searchPool?.length || Math.max(1, Math.min(4, (navigator.hardwareConcurrency || 2) - 2));
+  virtualizer.searchWorkerCount = () => searchPool?.length || searchWorkerLimit();
   virtualizer.rebindIdenticalSource = nextRevision => {
     if (virtualizer.disposed || store.revision !== nextRevision) return false;
     disposeSearchPool();
@@ -6792,6 +6792,12 @@ function createDocumentPageIndex({ sharedStorage = null, renderPages: derivedPag
 // The scan's page records for the Reader's current revision: what a region
 // scan after an edit needs to reuse the pages it did not change. Ranges stay
 // in typed arrays (raw), copied by pageIndex.addRecordPage.
+// Find's workers leave the page one core, and on larger machines another.
+function searchWorkerLimit() {
+  const cores = navigator.hardwareConcurrency || 2;
+  return Math.max(1, Math.min(4, cores - (cores > 4 ? 2 : 1)));
+}
+
 function createScanRecord(pages, starts, ends, codes, kinds) {
   const pageCount = pages.length;
   const used = pageCount ? pages[pageCount - 1].rangeOffset + pages[pageCount - 1].rangeLength : 0;

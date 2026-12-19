@@ -19,7 +19,8 @@
   // WebKit keeps text given to a box in the page as one run, and lays all of
   // it out four times for every key typed. Text given to a box outside the
   // page becomes a run per line, which takes one layout.
-  if (navigator.vendor?.startsWith('Apple')) {
+  const webkit = navigator.vendor?.startsWith('Apple') === true;
+  if (webkit) {
     const value = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value');
     Object.defineProperty(source, 'value', {
       configurable: true,
@@ -5734,6 +5735,11 @@
           start, end, editor.store, revision),
         getFormattingContext: (start, end, revision) => window.markdownVisionReader.getMarkdownSourceContext(
           start, end, editor.store, revision),
+        // A document that fits the usual window is shown whole. WebKit lays out
+        // the text after the caret for every key, so a window on a longer
+        // document is smaller there.
+        ...(webkit && document.documentStore.length > window.MarkdownVisionPagedSourceEditor.DEFAULT_WINDOW_CHARS
+          ? { windowChars: 96 * 1024 } : {}),
         probeDocumentContext: (text) => new window.MarkdownVisionOpenDocumentStore.DocumentContextProbe().append(text),
         onCheckout: (revision) => window.markdownVisionReader.checkoutMarkdownSourceRevision(editor.store, revision),
       });
