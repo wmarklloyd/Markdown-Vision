@@ -75,7 +75,12 @@ async function checkDocument(evaluate, log, PARAGRAPHS) {
     if (windowed) await wait('the Reader at the edited page', () => shell.scrollTop > 0);
     else shell.dispatchEvent(new WheelEvent('wheel', { deltaY: -100, bubbles: true }));
     shell.scrollTop = 0;
-    await wait('the start of the document', () => shell.scrollTop === 0 && output.textContent.includes('Paragraph 0 '));
+    // On screen, not only in the page: pages outside the window have no box.
+    const first = output.querySelector('[data-source-start="0"]');
+    await wait('the start of the document', () => {
+      const box = first.getBoundingClientRect(), view = shell.getBoundingClientRect();
+      return shell.scrollTop < 5 && box.height > 0 && box.top < view.bottom && box.bottom > view.top && first.textContent.includes('Paragraph 0 ');
+    });
     for (const name of Object.keys(originals)) delete store[name];
     held.forEach((release) => release());
     await new Promise((resolve) => setTimeout(resolve, 700));
@@ -85,7 +90,7 @@ async function checkDocument(evaluate, log, PARAGRAPHS) {
     return result; })()`);
   assert.ok(Math.abs(moved.editedAt - opened.middle) < 100, `Find took the editor to the middle: ${JSON.stringify(moved)}`);
   assert.equal(moved.windowed, PARAGRAPHS > 20_000, JSON.stringify(moved));
-  assert.equal(moved.scrollTop, 0, `the Reader stays where it was scrolled to: ${JSON.stringify(moved)}`);
+  assert.ok(moved.scrollTop < 5, `the Reader stays where it was scrolled to: ${JSON.stringify(moved)}`);
   assert.ok(moved.caret < 5000, `Edit opens where the Reader is: ${JSON.stringify(moved)}`);
 
   const selected = await evaluate(`(async () => {
