@@ -3813,6 +3813,8 @@ async function run() {
           await evaluate(window, `window.__documentParts.push(${JSON.stringify(source.slice(at, at + 8_000_000))}); true`);
         }
         await evaluate(window, `(async () => {
+          // The Reader waits while the editor is open.
+          if (document.body.classList.contains('is-editing')) await __act(document.querySelector('#editorToggle').click());
           const rendered = new Promise((resolve, reject) => {
             document.addEventListener('markdownvision:largedocumentrendered', resolve, { once: true });
             document.addEventListener('markdownvision:largedocumentrenderfailed', (event) => reject(new Error(event.detail?.message)), { once: true });
