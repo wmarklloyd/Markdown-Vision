@@ -605,8 +605,17 @@ async function chainHash(file) {
   return hash.toString('hex');
 }
 
-// Save As to a new path (the test build skips the dialog), then an edit
-// saved there, then the new file reopened through Open. The Save As copy
+// Whether the app holds its own copy of an open file of this size.
+function hasPrivateCopy(size) {
+  if (tauri) return tauri.hasPrivateCopy(size);
+  return fs.readdirSync(os.tmpdir()).filter((name) => /^Markdown Vision \{[^}]+\}\.tmp$/.test(name)).some((name) => {
+    try { return fs.statSync(path.join(os.tmpdir(), name)).size === size; } catch { return false; }
+  });
+}
+
+// Another program rewrites the open file; then Save As to a new path (the
+// test build skips the dialog), an edit saved there, and the new file
+// reopened through Open. The other program's version must stay as it is. The Save As copy
 // must equal the document, the later save must go to the new file only,
 // and the reopened document must hash as the file on disk.
 async function runSaveAsStep({ evaluate, command, sample, stopIfHidden, result, fixture, saveAsPath }) {
@@ -650,14 +659,20 @@ async function runSaveAsStep({ evaluate, command, sample, stopIfHidden, result, 
   };
   const saveLimit = Math.max(60000, bytes / 1e6 * 1000);
   const newName = path.basename(saveAsPath);
-  const fixtureBytes = fs.statSync(fixture).size;
+  const source = await strippedHash(fixture);
+  const outside = '# Rewritten by another program\n';
+  const copyStarted = Date.now();
+  while (!hasPrivateCopy(fs.statSync(fixture).size)) {
+    if (Date.now() - copyStarted > saveLimit) return fail('the app made no copy of the open file');
+    await sleep(100);
+  }
   if (!await waitFor('the editor', editing, 120000)) return;
+  fs.writeFileSync(fixture, outside);
   const saveAsStarted = Date.now();
   await press('S', 'KeyS', 83, 2 | 8);
   if (!await waitFor('Save As', savedState(newName), saveLimit)) return;
   const saveAsMs = Date.now() - saveAsStarted;
-  const [copy, source] = await Promise.all([strippedHash(saveAsPath), strippedHash(fixture)]);
-  if (copy.hex !== source.hex) return fail('the Save As copy differs from the document');
+  if ((await strippedHash(saveAsPath)).hex !== source.hex) return fail('the Save As copy differs from the document');
   log(`saveas: saved as ${newName} in ${saveAsMs} ms`);
   // An edit saved now goes to the new file.
   if (!await waitFor('the editor after Save As', editing, 120000)) return;
@@ -671,7 +686,7 @@ async function runSaveAsStep({ evaluate, command, sample, stopIfHidden, result, 
   if (!await waitFor('Save after Save As', savedState(newName), saveLimit)) return;
   const edited = await strippedHash(saveAsPath, MARKERS.savedAs);
   if (edited.count !== 1 || edited.hex !== source.hex) return fail(`the save after Save As did not hold exactly the new edit (${edited.count})`);
-  if (fs.statSync(fixture).size !== fixtureBytes) return fail('the save after Save As changed the original file');
+  if (fs.readFileSync(fixture, 'utf8') !== outside) return fail("Save As changed the other program's file");
   // Reopen the new file through Open.
   part = 'saveas-reopen';
   await evaluate(`(() => { if (document.body.classList.contains('is-editing')) document.querySelector('#editorToggle').click(); return true; })()`);
@@ -1030,7 +1045,7 @@ async function main() {
     // the number of sections; the end marker is found once.
     if (result.checks.open && runs('find')) {
       await logWorkers('find');
-      const sections = countInFile(fixture, 'Arboryx');
+      const sections = countInFile(original, 'Arboryx');
       const queries = [
         { query: 'Arboryx', expected: sections, navigate: true },
         { query: 'MV-FIXTURE-LAST', expected: 1 },

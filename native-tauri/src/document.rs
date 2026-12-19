@@ -228,10 +228,6 @@ fn file_session_info_with_id(documents: &mut Documents, owner: &str, path: &Path
         snapshot,
         cancelled: AtomicBool::new(false),
     });
-    if let Some(folder) = documents.private_copies.clone() {
-        let (session, path) = (session.clone(), path.to_path_buf());
-        std::thread::spawn(move || { let _ = keep_private_copy(&session, &path, &folder); });
-    }
     documents.read_sessions.insert(id.clone(), session);
     let mut info = json!({ "id": id, "byteLength": byte_length, "chunkBytes": DOCUMENT_READ_BYTES,
         "contentHashAlgorithm": "sha256-chain-v1" });
@@ -1061,6 +1057,7 @@ pub fn close_document_read_session(
 
 #[tauri::command]
 pub fn set_document_encoding(
+    window: tauri::WebviewWindow,
     state: State<'_, Mutex<Documents>>,
     document_id: String,
     bom: bool,
@@ -1077,6 +1074,12 @@ pub fn set_document_encoding(
     current.ending = ending;
     current.editable = valid_utf8 && !mixed_line_endings;
     current.encoding_verified = true;
+    // The page has read the whole file, which is now in the system's cache.
+    let path = current.path.clone();
+    if let (Some(folder), Some(session)) = (documents.private_copies.clone(),
+        documents.read_sessions.values().find(|session| session.owner == window.label()).cloned()) {
+        std::thread::spawn(move || { let _ = keep_private_copy(&session, &path, &folder); });
+    }
     Ok(())
 }
 

@@ -114,8 +114,16 @@ module.exports = function createTauriHost({ port }) {
     channel.write(`${JSON.stringify({ id, expression })}\n`);
   });
 
+  // The copy has no name; Linux lists the app's open files. macOS clones it
+  // at once, so there it is ready a moment after the document.
+  const hasPrivateCopy = (size) => mac || fs.readdirSync(`/proc/${hostPid}/fd`).some((entry) => {
+    const file = `/proc/${hostPid}/fd/${entry}`;
+    try { return /\/open-documents\/.* \(deleted\)$/.test(fs.readlinkSync(file)) && fs.statSync(file).size === size; } catch { return false; }
+  });
+
   return {
     processes,
+    hasPrivateCopy,
     paginates: false,
     launched(host) { hostPid = host.pid; },
     environment: () => ({

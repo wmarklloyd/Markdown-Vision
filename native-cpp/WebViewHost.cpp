@@ -22,6 +22,7 @@
 #include <limits>
 #include <map>
 #include <memory>
+#include <mutex>
 #include <optional>
 #include <string>
 #include <thread>
@@ -121,6 +122,10 @@ struct DocumentReadSession {
     DocumentFileSnapshot snapshot{};
     uint64_t byteLength = 0;
     std::atomic<bool> cancelled{false};
+    // The app's own copy of the file, once made (see KeepPrivateCopy).
+    mutable std::mutex copyLock;
+    HANDLE copy = INVALID_HANDLE_VALUE;
+    ~DocumentReadSession() { if (copy != INVALID_HANDLE_VALUE) CloseHandle(copy); }
 };
 
 struct PendingDocumentRead {
@@ -139,9 +144,6 @@ struct StagedDocumentSave {
     std::wstring documentId;
     std::wstring path;
     std::wstring sourcePath;
-    DocumentFileSnapshot sourceSnapshot{};
-    bool sourceSnapshotValid = false;
-    std::wstring sourceHash;
     DocumentFileSnapshot expectedSnapshot{};
     std::wstring expectedHash;
     bool expectedExists = true;
@@ -232,7 +234,6 @@ bool IsValidStagedImage(const std::wstring& name, const std::string& bytes) {
 bool ParseManagedImageReferences(const std::wstring& text, std::vector<std::wstring>& names) {
     names.clear();
     if (text.empty()) return true;
-    if (text.size() > 512 * 1024) return false;
     std::set<std::wstring> seen;
     size_t start = 0;
     while (start <= text.size()) {
@@ -240,7 +241,6 @@ bool ParseManagedImageReferences(const std::wstring& text, std::vector<std::wstr
         const auto name = text.substr(start, end == std::wstring::npos ? end : end - start);
         if (!IsManagedImageName(name)) return false;
         if (seen.insert(name).second) names.push_back(name);
-        if (names.size() > 10000) return false;
         if (end == std::wstring::npos) break;
         start = end + 1;
     }
@@ -452,36 +452,6 @@ bool HashFileChain(const std::wstring& path, std::wstring& hex,
     return true;
 }
 
-bool ValidateSaveAsSourceSnapshot(StagedDocumentSave& session, DocumentFileSnapshot& snapshot,
-    const std::atomic<bool>* cancelled = nullptr) {
-    if (session.sourcePath.empty()) return true; // a new document has no source file
-    if (session.sourceSnapshotValid) {
-        return GetFileSnapshot(session.sourcePath, snapshot)
-            && SameFileSnapshot(snapshot, session.sourceSnapshot);
-    }
-
-    // A previous Save As can commit successfully while the follow-up metadata
-    // lookup fails. In that state, the remembered snapshot belongs to the old
-    // path, so it cannot safely authenticate this source. Re-establish the
-    // baseline from the committed content hash, bracketed by file snapshots.
-    if (session.sourceHash.size() != 64
-        || session.sourceHash.find_first_not_of(L"0123456789abcdef") != std::wstring::npos
-        || (cancelled && cancelled->load(std::memory_order_acquire))) return false;
-    DocumentFileSnapshot before{};
-    DocumentFileSnapshot after{};
-    std::wstring currentHash;
-    if (!GetFileSnapshot(session.sourcePath, before)
-        || !HashFileChain(session.sourcePath, currentHash, cancelled)
-        || currentHash != session.sourceHash
-        || !GetFileSnapshot(session.sourcePath, after)
-        || !SameFileSnapshot(before, after)
-        || (cancelled && cancelled->load(std::memory_order_acquire))) return false;
-    session.sourceSnapshot = after;
-    session.sourceSnapshotValid = true;
-    snapshot = after;
-    return true;
-}
-
 std::wstring NewDocumentReadSessionId() {
     GUID id{};
     wchar_t value[40]{};
@@ -489,9 +459,64 @@ std::wstring NewDocumentReadSessionId() {
     return value;
 }
 
+bool ReadPrivateCopy(const DocumentReadSession& session, uint64_t offset, size_t maximum, std::string& bytes) {
+    std::lock_guard lock(session.copyLock);
+    if (session.copy == INVALID_HANDLE_VALUE) return false;
+    bytes.assign(static_cast<size_t>(std::min<uint64_t>(session.byteLength - offset, maximum)), '\0');
+    LARGE_INTEGER position{};
+    position.QuadPart = static_cast<LONGLONG>(offset);
+    bool ok = SetFilePointerEx(session.copy, position, nullptr, FILE_BEGIN) != FALSE;
+    for (size_t total = 0; ok && total < bytes.size();) {
+        DWORD read = 0;
+        ok = ReadFile(session.copy, bytes.data() + total, static_cast<DWORD>(bytes.size() - total), &read, nullptr) && read > 0;
+        total += read;
+    }
+    return ok;
+}
+
+// Moves a session onto the app's own copy of the file. The document on
+// screen is read from the file as needed, and another program may rewrite or
+// replace a file that is open; without the copy, the text (and the edits that
+// apply to it) would be gone before Save As could keep it. The copy is
+// deleted when its handle closes, also when the app is stopped.
+bool KeepPrivateCopy(const std::shared_ptr<DocumentReadSession>& session) {
+    wchar_t folder[MAX_PATH + 1]{};
+    const std::wstring id = NewDocumentReadSessionId();
+    if (!GetTempPathW(MAX_PATH + 1, folder) || id.empty()) return false;
+    const HANDLE source = CreateFileW(session->path.c_str(), GENERIC_READ,
+        FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING, FILE_FLAG_SEQUENTIAL_SCAN, nullptr);
+    if (source == INVALID_HANDLE_VALUE) return false;
+    const HANDLE copy = CreateFileW((std::wstring(folder) + L"Markdown Vision " + id + L".tmp").c_str(),
+        GENERIC_READ | GENERIC_WRITE | DELETE, FILE_SHARE_READ | FILE_SHARE_DELETE, nullptr, CREATE_NEW,
+        FILE_ATTRIBUTE_NORMAL | FILE_FLAG_DELETE_ON_CLOSE, nullptr);
+    bool ok = copy != INVALID_HANDLE_VALUE;
+    std::vector<char> buffer(1024 * 1024);
+    uint64_t copied = 0;
+    while (ok) {
+        DWORD read = 0, written = 0;
+        ok = !session->cancelled.load(std::memory_order_acquire)
+            && ReadFile(source, buffer.data(), static_cast<DWORD>(buffer.size()), &read, nullptr);
+        if (!ok || !read) break;
+        ok = WriteFile(copy, buffer.data(), read, &written, nullptr) && written == read;
+        copied += written;
+    }
+    CloseHandle(source);
+    // The copy stands only for the file as it was opened.
+    DocumentFileSnapshot now{};
+    ok = ok && copied == session->byteLength && GetFileSnapshot(session->path, now) && SameFileSnapshot(session->snapshot, now);
+    if (ok) {
+        std::lock_guard lock(session->copyLock);
+        if (session->copy == INVALID_HANDLE_VALUE) session->copy = copy;
+        else ok = false;
+    }
+    if (!ok && copy != INVALID_HANDLE_VALUE) CloseHandle(copy);
+    return ok;
+}
+
 bool ReadFileSpan(const DocumentReadSession& session, uint64_t offset, size_t maximum, std::string& bytes) {
     if (session.cancelled.load(std::memory_order_acquire) || offset > session.byteLength
         || offset > 9007199254740991ULL) return false;
+    if (ReadPrivateCopy(session, offset, maximum, bytes)) return !session.cancelled.load(std::memory_order_acquire);
     const HANDLE file = CreateFileW(session.path.c_str(), GENERIC_READ,
         FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING,
         FILE_ATTRIBUTE_NORMAL, nullptr);
@@ -780,8 +805,6 @@ int RunDocumentReadSessionTests() {
     DeleteFileW(conflictStagePath);
     if (!externalPreserved) { DeleteFileW(path); return 46; }
 
-    DocumentFileSnapshot saveAsSourceSnapshot{};
-    if (!GetFileSnapshot(path, saveAsSourceSnapshot)) { DeleteFileW(path); return 47; }
     wchar_t saveAsTarget[MAX_PATH]{};
     if (!GetTempFileNameW(directory, L"mvs", 0, saveAsTarget)) { DeleteFileW(path); return 48; }
     DeleteFileW(saveAsTarget);
@@ -789,8 +812,6 @@ int RunDocumentReadSessionTests() {
     saveAsSession->id = L"streamed-save-as";
     saveAsSession->documentId = L"isolated-document";
     saveAsSession->sourcePath = path;
-    saveAsSession->sourceSnapshot = saveAsSourceSnapshot;
-    saveAsSession->sourceSnapshotValid = true;
     saveAsSession->path = saveAsTarget;
     saveAsSession->expectedExists = false;
     saveAsSession->saveAs = true;
@@ -876,9 +897,6 @@ int RunDocumentReadSessionTests() {
     retrySession->id = L"save-as-retry-after-missing-snapshot";
     retrySession->documentId = L"isolated-document";
     retrySession->sourcePath = committedPath;
-    retrySession->sourceSnapshot = saveOriginal; // Stale identity from the prior source.
-    retrySession->sourceSnapshotValid = false;
-    retrySession->sourceHash = committedWithoutSnapshot->contentHash;
     retrySession->path = retryTarget;
     retrySession->expectedExists = false;
     retrySession->saveAs = true;
@@ -902,17 +920,21 @@ int RunDocumentReadSessionTests() {
     std::string retryActual;
     const bool retriedSaveAs = retryPending->fileCommitted.load(std::memory_order_relaxed)
         && retryPending->savedSnapshotAvailable && retryPending->succeeded.load(std::memory_order_relaxed)
-        && ReadFileBytes(retryTarget, retryActual) && retryActual == "retry"
-        && retrySession->sourceSnapshotValid;
+        && ReadFileBytes(retryTarget, retryActual) && retryActual == "retry";
     g_documentSaveSession.reset();
     if (!retriedSaveAs) {
         DeleteFileW(retryTarget); DeleteFileW(committedPath); DeleteFileW(committedStagePath);
         DeleteFileW(committedSidecarPath); DeleteFileW(path); return 57;
     }
 
-    // A fresh snapshot is only trusted after verifying the committed hash.
-    // A later external edit must still prevent another Save As from using the
-    // old committed content as its source baseline.
+    // Another program rewrites the open file: its text is still read from the
+    // private copy, and Save As keeps it and leaves the other version alone.
+    auto openSession = std::make_shared<DocumentReadSession>();
+    openSession->path = committedPath;
+    std::string openText;
+    if (!GetFileSnapshot(committedPath, openSession->snapshot)) { DeleteFileW(path); return 65; }
+    openSession->byteLength = FileSnapshotSize(openSession->snapshot);
+    if (!KeepPrivateCopy(openSession)) { DeleteFileW(path); return 66; }
     const HANDLE externalSource = CreateFileW(committedPath, GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
         nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
     constexpr char externalCommittedSource[] = "externally changed after commit";
@@ -929,12 +951,9 @@ int RunDocumentReadSessionTests() {
     }
     DeleteFileW(conflictRetryTarget);
     auto conflictRetrySession = std::make_shared<StagedDocumentSave>();
-    conflictRetrySession->id = L"save-as-retry-rejects-source-conflict";
+    conflictRetrySession->id = L"save-as-keeps-text-after-outside-change";
     conflictRetrySession->documentId = L"isolated-document";
     conflictRetrySession->sourcePath = committedPath;
-    conflictRetrySession->sourceSnapshot = saveOriginal;
-    conflictRetrySession->sourceSnapshotValid = false;
-    conflictRetrySession->sourceHash = committedWithoutSnapshot->contentHash;
     conflictRetrySession->path = conflictRetryTarget;
     conflictRetrySession->expectedExists = false;
     conflictRetrySession->saveAs = true;
@@ -956,19 +975,20 @@ int RunDocumentReadSessionTests() {
     auto conflictRetryPending = std::make_shared<PendingDocumentSave>();
     conflictRetryPending->session = conflictRetrySession;
     ProcessDocumentSave(conflictRetryPending);
-    std::string externalSourceContents;
-    const bool rejectedExternalSource = !conflictRetryPending->fileCommitted.load(std::memory_order_relaxed)
-        && conflictRetryPending->response.find(L"The save request could not be completed.") != std::wstring::npos
-        && GetFileAttributesW(conflictRetryTarget) == INVALID_FILE_ATTRIBUTES
+    std::string externalSourceContents, rescuedContents;
+    const bool keptText = conflictRetryPending->fileCommitted.load(std::memory_order_relaxed)
+        && ReadFileBytes(conflictRetryTarget, rescuedContents) && rescuedContents == "new"
+        && ReadFileSpan(*openSession, 0, kMaximumDocumentReadBatchBytes, openText) && openText == committedText
         && ReadFileBytes(committedPath, externalSourceContents)
         && externalSourceContents == externalCommittedSource;
+    openSession.reset();
     g_documentSaveSession.reset();
     DeleteFileW(retryTarget);
     DeleteFileW(conflictRetryTarget);
     DeleteFileW(committedPath);
     DeleteFileW(committedStagePath);
     DeleteFileW(committedSidecarPath);
-    if (!rejectedExternalSource) { DeleteFileW(path); return 61; }
+    if (!keptText) { DeleteFileW(path); return 61; }
 
     if (!writeBytes(nullptr, 0, true)) { DeleteFileW(path); return 9; }
     std::wstring emptyBytesHash, emptyFileHash;
@@ -1423,9 +1443,6 @@ void BeginDocumentSaveStream(const std::wstring& requestId, const std::wstring& 
         session->documentId = document->id;
         session->path = document->path;
         session->sourcePath = document->path;
-        session->sourceSnapshot = document->snapshot;
-        session->sourceSnapshotValid = document->snapshotValid;
-        session->sourceHash = document->verifiedContentHash;
         session->expectedSnapshot = document->snapshot;
         session->expectedHash = document->verifiedContentHash;
         session->expectedExists = true;
@@ -1490,9 +1507,6 @@ void BeginDocumentSaveAsStream(const std::wstring& requestId, const std::wstring
         if (document) {
             session->documentId = document->id;
             session->sourcePath = document->path;
-            session->sourceSnapshot = document->snapshot;
-            session->sourceSnapshotValid = document->snapshotValid;
-            session->sourceHash = document->verifiedContentHash;
         }
         session->path = destination;
         session->expectedExists = destinationExists;
@@ -1501,16 +1515,9 @@ void BeginDocumentSaveAsStream(const std::wstring& requestId, const std::wstring
                 Resolve(requestId, SaveError(L"Windows could not read the selected destination."));
                 return;
             }
+            // The dialog asked whether to replace this file, whatever it holds now.
             if (document && SameDocumentPath(destination, document->path) && document->snapshotValid
-                && !SameFileSnapshot(session->expectedSnapshot, document->snapshot)) {
-                Resolve(requestId, SaveError(L"The destination changed on disk. Use Save As to preserve your edits."));
-                return;
-            }
-            if (document && SameDocumentPath(destination, document->path)) {
-                if (document->verifiedContentHash.size() != 64) {
-                    Resolve(requestId, SaveError(L"The destination changed on disk. Use Save As to preserve your edits."));
-                    return;
-                }
+                && SameFileSnapshot(session->expectedSnapshot, document->snapshot)) {
                 session->expectedHash = document->verifiedContentHash;
             }
         }
@@ -1765,9 +1772,7 @@ void ProcessDocumentSave(const std::shared_ptr<PendingDocumentSave>& pending) {
             std::vector<std::filesystem::path> createdImages;
             bool imagesReady = true;
             if (session.saveAs) {
-                DocumentFileSnapshot sourceNow{};
-                imagesReady = !session.cancelled.load(std::memory_order_acquire)
-                    && ValidateSaveAsSourceSnapshot(session, sourceNow, &session.cancelled);
+                imagesReady = !session.cancelled.load(std::memory_order_acquire);
                 const auto isRequired = [&](const std::wstring& name) {
                     return std::any_of(session.requiredImageReferences.begin(), session.requiredImageReferences.end(),
                         [&](const auto& required) { return _wcsicmp(required.c_str(), name.c_str()) == 0; });
@@ -1790,11 +1795,7 @@ void ProcessDocumentSave(const std::shared_ptr<PendingDocumentSave>& pending) {
                         imagesReady = false;
                     }
                 }
-                if (imagesReady) {
-                    DocumentFileSnapshot sourceAfterImages{};
-                    imagesReady = !session.cancelled.load(std::memory_order_acquire)
-                        && ValidateSaveAsSourceSnapshot(session, sourceAfterImages, &session.cancelled);
-                }
+                imagesReady = imagesReady && !session.cancelled.load(std::memory_order_acquire);
             }
             if (!imagesReady) {
                 RemoveCreatedImages(createdImages);
@@ -2412,6 +2413,12 @@ bool SetDocumentEncoding(const std::wstring& documentId, const std::wstring& bom
     g_document->encodingVerified = true;
     g_document->verifiedContentHash = contentHash;
     if (mixed == L"1") g_document->lineEnding = LineEnding::mixed;
+    // The page has read the whole file, which is now in the system's cache.
+    for (const auto& entry : g_documentReadSessions) {
+        if (!SameDocumentPath(entry.second->path, g_document->path)) continue;
+        try { std::thread([session = entry.second] { try { KeepPrivateCopy(session); } catch (...) {} }).detach(); }
+        catch (...) { /* The file is read in place. */ }
+    }
     return true;
 }
 

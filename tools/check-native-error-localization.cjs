@@ -204,7 +204,7 @@ for (const [file, minimum] of [['updater.rs', 20], ['document.rs', 5]]) {
 const windows = fs.readFileSync(path.join(root, 'native-cpp/WebViewHost.cpp'), 'utf8');
 const windowsErrors = new Set([...windows.matchAll(/SaveError\(L"([^"\\]+)"/g)]
   .map(match => match[1]));
-assert.ok(windowsErrors.size >= 7, 'Windows save error extraction did not find the expected messages');
+assert.ok(windowsErrors.size >= 6, 'Windows save error extraction did not find the expected messages');
 const recoveryPrefix = 'Windows could not restore the original file during the save. The original is at ';
 for (const [locale, translation] of Object.entries(messages)) {
   for (const error of windowsErrors) {
