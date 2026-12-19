@@ -103,10 +103,11 @@ NSIS reads the architecture-specific 2.8.92 build directories and includes the c
 | --- | --- |
 | `npm run check:web-assets` | Every packaging list includes the renderer's scripts |
 | `npm run check:semantic-core` | Page worker protocol and page reconstruction |
-| `npm run report:semantic-oracle` | Chunk-size independence of Markdown output. Currently fails; it becomes a release gate in Phase 3 of the plan |
+| `npm run report:semantic-oracle` | Chunk-size independence of Markdown output. A release gate |
+| `node tools/qa/run-tests.cjs suites`, `ui` or `app BUILD` | Every suite, the UI check, or the Windows app checks, with a short report; see `TEST_RUN_HANDOFF.md` |
 | `node tools/qa/<suite>.cjs` | Core component suites, listed in `.github/workflows/core-engine-check.yml` |
 | `npm run qa:native-build` then `npm run qa:native-100mb` / `qa:native-1gb` | The shipping Windows host against the 100 MB responsive and 1 GB working standards |
 
-CI (`core-engine-check.yml`) runs the asset check and component suites, reports the oracle, builds the x64 Windows host, runs its document-session self-test and opens a small document in it. Linux and macOS packages are built and checked by `linux-build.yml`, `fedora-build.yml` and `macos-build.yml`.
+CI (`core-engine-check.yml`) runs the asset check, component suites and oracle, builds the x64 Windows host, runs its document-session self-test and opens a small document in it. Linux and macOS packages are built and checked by `linux-build.yml`, `fedora-build.yml` and `macos-build.yml`.
 
 Latest native results are recorded in the plan's status table. Installer upgrade behavior and the Explorer Preview Pane are outside automated verification.

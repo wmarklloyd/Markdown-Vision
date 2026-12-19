@@ -171,7 +171,7 @@ Checked against the standards: one engine for every size, 1 GB works, 100 MB is 
 
 ### Findings, most serious first
 
-1. **The fallback open path breaks the standards.** A document the scan index rejects opens through the old full render pass. One footnote added to the 100 MB fixture: open 51 s, peak 2,211 MiB, failing both Responsive budgets; at 1 GB that path does not finish. Triggers:
+1. **The fallback open path breaks the standards.** Fixed 19 December: see "One open path". As found: a document the scan index rejects opens through the old full render pass. One footnote added to the 100 MB fixture: open 51 s, peak 2,211 MiB, failing both Responsive budgets; at 1 GB that path does not finish. Triggers:
    - footnotes (now indexed, except the cases listed under the results below);
    - any single block over 1 MiB, such as a large table or code block;
    - a `[text](#anchor)` link after the heading it renames;
@@ -188,7 +188,7 @@ Checked against the standards: one engine for every size, 1 GB works, 100 MB is 
 ### Decisions
 
 7. **Hosts deliver raw bytes in batches.** Native posts up to 4 MiB through a WebView2 shared buffer; Tauri returns binary IPC responses. Each bridge reads ahead while access is sequential and hands the store 256 KiB slices, so the store contract and the hash unit do not change.
-8. **One open path.** Extend the scan index to footnotes and oversized blocks, then delete the render-pass open path (decision 5). Until then, the fallback is a known gap against the 1 GB standard.
+8. **One open path.** Extend the scan index to footnotes and oversized blocks, then delete the render-pass open path (decision 5). Done 19 December: see "One open path".
 9. **One file-handling mode, with no size threshold** (the owner's direction, 17 December). The large-file engine is the only engine. A 2 KB note opens, renders, edits, finds, saves and prints through the same store, scan index and Reader pages as a 1 GB file. Every small-file path is removed, not kept beside it: the string paths in decision 5 and any branch on document size in a consumer. A test opens a small note and asserts that it went through the store and the scan index.
 10. **Feature equivalence is a finishing gate** (the owner's direction, 17 December). The finished app does everything the release before large-file handling did (`master`, Markdown Vision 2.8.16), at every size. Large files are an addition, never a reason to drop or weaken a feature. See Phase 7.
 
@@ -229,8 +229,25 @@ Still open from this audit:
 | 3 One semantic index | Exit passes on Windows. Semantic oracle passes and gates again. The editor's formatting context comes from the scan, one page at a time: exact at every size, ready 0.9 s after a structural edit at 100 MB and 1 GB; classified pages carry across edits; large selections are checked in the background. **Exit passes on Windows:** an edit near the start reads the same 328 K characters at 100 MB and 1 GB, and no file bytes. The module merge behind `rev.blocks` moves to Phases 4–5, driven by Find and Print. |
 | 4 Find | Exit passes on Windows. Reader Find renders and searches pages in up to four workers and settles matches that span pages on the main thread; it reads the same text as the page on screen. At 100 MB: first match 110 ms, full count 4.0–4.2 s (was 87 s). At 1 GB: exact counts (3,048,779), first match 116 ms, navigation while counting, count 51–58 s, peak 1,821 MiB. Results below. |
 | 5 Print | Part A done on Windows: Print asks what to print at every size (whole document, current section, sections through a chosen heading), limited to 1,000 estimated pages to stay within the memory budget. Passes at 20 KB, 2 MB, 100 MB and 1 GB, while reading and while editing. Part B (whole document to a PDF file, in 100-page batches joined by the host) passes on Windows. After every other step, 100 MB gives 122,793 pages in 10.8 min at a peak of 1,209 MiB (budget 1,536), and 1 GB gives 1,227,932 pages in six files in 116 min; that run's highest peak, over every step, is 1,758 MiB (budget 2,048). **Exit passes on Windows.** |
-| 6 macOS and Linux | Not started. |
-| 7 Feature equivalence, one mode | In progress. One mode is done on Windows: every document of every size opens in the same store, editor, Find and Print, and the small-file code is deleted. Build `test-build-2026-12-19g` passes the native driver at 200 KB and 100 MB through the PDF, and at 1 GB through Print. Open: the features marked "small" below are checked only on small documents, and nothing here has run on Tauri. See "Phase 7 progress". |
+| 6 macOS and Linux | In progress. CI compiles the host, runs its tests and drives the app on macOS and Ubuntu: 200 KB through the PDF on every push, 100 MB and 1 GB through Print on request. The last finished run, on `a5abbcc`, failed on both: the 1 GB peak was 5,851 MiB on Ubuntu and 2,465 MiB on macOS (budget 2,048), with small timing misses, and on macOS a linked heading was not scrolled to. The toolbar, tables and Visual view have never been checked on WebKit. |
+| 7 Feature equivalence, one mode | In progress. One mode is done on Windows: every document of every size opens in the same store, editor, Find and Print, and the small-file code is deleted. Build `test-build-2026-12-19g` passes the native driver at 200 KB and 100 MB through the PDF, and at 1 GB through Print. Open: the features marked "small" below are checked only on small documents, and macOS and Linux have had only the checks in phase 6. See "Phase 7 progress" and "One open path". |
+
+### One open path (19 December 2026)
+
+Every document opens through the scan index, and the render-pass path is deleted: about 1,400 lines of the worker, its page splitter and reference store, the Reader's compressed pages, and the memory fallback view.
+
+- **Long blocks.** A page grows to hold its block, up to 64 MiB. A paragraph is kept whole up to 4 MiB; a longer one, and code, lists, tables and quotes past their limits, show as pieces of about 64K characters.
+- **Late facts.** A document whose facts come late (a renamed heading, a late definition) is scanned once or twice more, at about 13 s per GB each.
+- **Limits.** Past 512 MiB of link definitions, later definitions are ignored. Past 512 MiB of heading IDs, later headings get long number suffixes. Footnote data over 1 GiB still fails with an error.
+- **Tests.** The generated documents hold a long paragraph, one over 4 MiB, code, list, table, quote, unbroken text and a large embedded picture. With `--footnotes` they also hold unusual footnotes. The driver's `blocks` step compares each with its source, and follows the footnote links there and back. The UI suite's same check passes at 200 KB, 20 MB and 100 MB in Electron.
+- **Run the tests** with `node tools/qa/run-tests.cjs`; `TEST_RUN_HANDOFF.md` describes the runs.
+
+Open:
+
+- The Windows app checks on `test-build-2026-12-19v`, plain and with footnotes, at 200 KB, 100 MB and 1 GB. The last footnoted 200 KB run, on build 19u, failed four checks, not yet explained; the footnoted 1 GB run was invalid, because the screen was locked.
+- On selections wider than the loaded text, only Bold, Italic, Strikethrough and Code work. Code Block declines when a fence's closing end is not loaded, and can wrap a fence again when its opening end is not loaded and no fence line is in view. Both need an edit in two places.
+- Whether the right-click menu on macOS and Linux offers a Print that bypasses the app's.
+- The temporary workflow `tauri-memory-profile.yml` and `.github/memory-profile.cjs` go once the Linux memory question is settled.
 
 ### Phase 7 progress (19 December 2026)
 
@@ -383,7 +400,7 @@ Known differences from 2.8.16: a footnote backlink has no space before it, and V
 ### Phase 3 progress (18 December 2026)
 
 - **Semantic oracle.** Passes in every configuration and gates `check:semantic-core` and CI (details under Harness and tools).
-- **Formatting context from the scan.** The toolbar blocks formatting wherever the context index cannot prove the caret is in prose. Two faults made it unusable on large documents:
+- **Formatting context from the scan.** (Phase 7 removed the toolbar blocking described here; the index now serves link and definition freshness.) The toolbar blocks formatting wherever the context index cannot prove the caret is in prose. Two faults made it unusable on large documents:
   - At open the index took the scan's line ranges, capped at 2,048 per page. The mixed fixture has about 2,170 per 64 KiB page, so 28 of 29 pages overflowed and formatting was blocked almost everywhere. Keeping every range would not scale: about 35 million at 1 GB, against a 32 MiB (1.3 million range) budget, which a full markdown-it pass also exceeds about 50 MB in.
   - After a structural edit (Enter, say) the rebuild never ran: the region path threw on `retainRevision(...).catch` and the timer swallowed it. Before the region path, the fallback was a full markdown-it pass (about 54 s at 100 MB).
 - **What changed.** `ScanContextIndex` (in `markdown-context-index.js`) keeps only page starts. The scan cuts pages where parsing restarts exactly, so a page's ranges come from scanning that page alone (`classifyScanPage` in `app.js`, page side, about 1 ms per 64 KiB) the first time a query needs it; 32 pages are cached. It keeps the edit-log mapping of `MarkdownContextIndex`, pins its revision until disposed, and answers `index-incomplete` until a needed page is classified. After an edit, the rebuild rescans only the changed region from the Reader's scan record (read, not consumed) and makes a new page list; the full pass remains the fallback when the record is missing or the region changes definitions.
