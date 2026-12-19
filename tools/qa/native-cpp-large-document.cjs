@@ -41,6 +41,9 @@ const smoke = process.argv.includes('--smoke');
 const showConsole = process.argv.includes('--console');
 // Adds each worker's JavaScript heap to the edit step's progress log.
 const showWorkerHeaps = process.argv.includes('--worker-heaps');
+// Times a forced garbage collection at the start of the Find, Print and PDF
+// steps (which then start without garbage).
+const timeCollections = process.argv.includes('--time-collections');
 // Adds the renderer's memory by allocator (a DevTools memory dump) to the log.
 const showAllocators = process.argv.includes('--allocators');
 
@@ -101,12 +104,14 @@ const pdfOptions = JSON.parse(argument('pdf-options', '{}'));
 const keepPdf = process.argv.includes('--keep-pdf');
 // Pages per PDF batch, in place of the app's (to measure the batch size).
 const pdfBatchPages = Number(argument('pdf-batch-pages', '0')) || 0;
+// Extra styles for the PDF step, to try a style change without a build.
+const pdfCss = process.argv.includes('--pdf-css') ? process.argv[process.argv.indexOf('--pdf-css') + 1] : '';
 // Bytes per PDF part file, in place of the host's 2 GB (to make parts at a
 // small size).
 const pdfPartBytes = Number(argument('pdf-part-bytes', '0')) || 0;
-// Batches between the host's garbage collections, in place of its own (0:
-// none), to measure the interval.
-const pdfCollectEvery = argument('pdf-collect-every', null);
+// MiB of garbage the host lets build up between batches, in place of its own
+// limit (0: never collects), to measure the limit.
+const collectMib = argument('collect-mib', null);
 // The saved PDF: one file, or its numbered parts in order; and the
 // joiner's temporary files.
 function savedPdfFiles(pdfPath) {
@@ -830,7 +835,7 @@ async function main() {
     env: { ...process.env, WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS: `--remote-debugging-port=${port}`,
       MARKDOWN_VISION_TEST_SAVE_AS_PATH: saveAsPath, MARKDOWN_VISION_TEST_OPEN_PATH: saveAsPath,
       MARKDOWN_VISION_TEST_PDF_PATH: pdfPath, ...(pdfPartBytes ? { MARKDOWN_VISION_TEST_PDF_PART_BYTES: String(pdfPartBytes) } : {}),
-      ...(pdfCollectEvery !== null ? { MARKDOWN_VISION_TEST_PDF_COLLECT_EVERY: pdfCollectEvery } : {}) } });
+      ...(collectMib !== null ? { MARKDOWN_VISION_TEST_COLLECT_MIB: collectMib } : {}) } });
   host.on('exit', (code) => { result.hostExit = { code, afterMs: Date.now() - started }; });
 
   let socket = await connect(result);
@@ -843,8 +848,14 @@ async function main() {
   socket.onmessage = ({ data }) => {
     const message = JSON.parse(data);
     if (message.id && pending.has(message.id)) { pending.get(message.id)(message); pending.delete(message.id); }
-    if (message.method === 'Target.attachedToTarget') workerSessions.set(message.params.sessionId, message.params.targetInfo.url);
-    if (message.method === 'Target.detachedFromTarget') workerSessions.delete(message.params.sessionId);
+    if (message.method === 'Target.attachedToTarget') {
+      workerSessions.set(message.params.sessionId, message.params.targetInfo.url);
+      if (showWorkerHeaps) log(`worker started (${workerSessions.size})`);
+    }
+    if (message.method === 'Target.detachedFromTarget') {
+      workerSessions.delete(message.params.sessionId);
+      if (showWorkerHeaps) log(`worker ended (${workerSessions.size})`);
+    }
     if (showConsole && message.method === 'Runtime.exceptionThrown') {
       const thrown = message.params.exceptionDetails;
       log('uncaught', String(thrown?.exception?.description || thrown?.text || '').slice(0, 600));
@@ -895,9 +906,28 @@ async function main() {
     const heaps = [];
     for (const [sessionId, url] of workerSessions) {
       const usage = await command('Runtime.getHeapUsage', {}, 5000, sessionId);
-      heaps.push(`${path.basename(String(url)).replace(/\.js.*/, '')} ${Math.round((usage.usedSize || 0) / 1048576)}`);
+      // The session's first characters tell workers of one script apart.
+      heaps.push(`${path.basename(String(url)).replace(/\.js.*/, '')}#${String(sessionId).slice(0, 4)} `
+        + `${Math.round((usage.usedSize || 0) / 1048576)}/${Math.round((usage.totalSize || 0) / 1048576)}`);
     }
     return heaps.join(', ');
+  };
+  // The workers a step starts with. The recovery step replaces the renderer,
+  // so attaching is asked for again.
+  const logWorkers = async (step) => {
+    if (timeCollections) {
+      const before = sample(step, true);
+      for (const round of [1, 2]) {
+        const from = Date.now();
+        await command('HeapProfiler.collectGarbage', {}, 60000);
+        log(step, `collection ${round} took ${Date.now() - from} ms, ${mib(before)} MiB before`);
+      }
+      await sleep(500);
+      log(step, `${mib(sample(step, true))} MiB after`);
+    }
+    if (!showWorkerHeaps) return;
+    await command('Target.setAutoAttach', { autoAttach: true, waitForDebuggerOnStart: false, flatten: true });
+    log(step, `workers before: ${await workerHeaps()}`);
   };
   if (showConsole) await command('Runtime.enable');
 
@@ -1031,6 +1061,7 @@ async function main() {
     // reference definition, which is not rendered), so their counts equal
     // the number of sections; the end marker is found once.
     if (result.checks.open && runs('find')) {
+      await logWorkers('find');
       const sections = countInFile(fixture, 'Arboryx');
       const queries = [
         { query: 'Arboryx', expected: sections, navigate: true },
@@ -1127,6 +1158,7 @@ async function main() {
       return null;
     };
     if (result.checks.open && runs('print')) {
+      await logWorkers('print');
       result.checks.print = [];
       const runPrint = async (scope) => {
         const enabled = await printEnabled();
@@ -1307,26 +1339,55 @@ async function main() {
         if (scope !== 'document' && check.unavailable) result.failures.push(`print: ${scope} is unavailable`);
       }
       // While editing, the caret chooses the current section.
+      if (showWorkerHeaps) log('print: opening the editor');
       const editing = await evaluate(`(() => { if (!document.body.classList.contains('is-editing')) document.querySelector('#editorToggle').click(); return true; })()`);
       let caret = null;
       for (let tries = 0; tries < 80 && editing === true; tries += 1) {
         await sleep(250);
-        caret = await evaluate(`window.markdownVisionReader.getEditingCaretOffset?.() ?? null`);
+        // The editor may open in Visual view; the edit is typed in Markdown
+        // view, whose text box must be shown to take it.
+        caret = await evaluate(`(() => { const source = document.querySelector('#markdownSource');
+          const view = document.querySelector('.editor-views [data-view="source"]');
+          if (view && view.getAttribute('aria-pressed') !== 'true' && !view.disabled) view.click();
+          if (source.disabled || source.offsetParent === null) return null;
+          source.focus(); if (document.activeElement !== source) return null;
+          return window.markdownVisionReader.getEditingCaretOffset?.() ?? null; })()`);
         if (Number.isSafeInteger(caret)) break;
       }
       if (!Number.isSafeInteger(caret)) result.failures.push('print: no caret offset while editing');
       else {
         // An edit the Reader has not shown: Print must bring it in first.
+        if (showWorkerHeaps) log('print: typing an edit');
         await evaluate(`(() => { const source = document.querySelector('#markdownSource'); source.focus();
           const line = source.value.indexOf('\\n', source.selectionStart);
           const at = line < 0 ? source.value.length : line; source.setSelectionRange(at, at); return true; })()`);
         await command('Input.insertText', { text: '\n\nMVPRINTEDIT\n\n' });
+        if (await evaluate(`document.querySelector('#markdownSource').value.includes('MVPRINTEDIT')`) !== true) {
+          result.failures.push('print: the edit could not be typed');
+        }
+        if (showWorkerHeaps) log('print: printing the edit');
         const check = await runPrint('section');
         if (!check) result.failures.push('print: nothing printed after an edit');
         if (check) {
-          if (!check.unavailable && !check.prepared?.hasEdit) result.failures.push('print: the section printed while editing lacks the edit');
+          if (!check.unavailable && !check.prepared?.hasEdit) {
+            result.failures.push('print: the section printed while editing lacks the edit');
+            // Where the edit and the caret are, and the page printed.
+            log('print: edit missing', JSON.stringify(await evaluate(`(async () => { const source = document.querySelector('#markdownSource');
+              const reader = window.markdownVisionReader; const store = reader.getPrintDraft()?.documentStore;
+              const caret = reader.getEditingCaretOffset(); const at = source.value.indexOf('MVPRINTEDIT');
+              const from = Math.max(0, caret - 200);
+              return { caret, windowStart: caret - source.selectionStart, selection: source.selectionStart, editInWindow: at,
+                editOffset: at < 0 ? null : caret - source.selectionStart + at, length: store?.length, revision: store?.revision,
+                around: await store?.readTextRange(from, Math.min(store.length, caret + 200), { maxChars: 400 }),
+                pages: [...document.querySelector('#markdownOutput').childNodes].map((node) => [node.dataset?.sourceStart, node.dataset?.sourceEnd])
+                  .filter(([start, end]) => Number(end) > caret - 60000 && Number(start) < caret + 60000) }; })()`, 60000)));
+          }
           check.scope = 'section while editing';
           check.caret = caret;
+          check.caretAfter = await evaluate(`window.markdownVisionReader.getEditingCaretOffset?.() ?? null`);
+          if (!Number.isSafeInteger(check.caretAfter) || Math.abs(check.caretAfter - caret) > 1000) {
+            result.failures.push(`print: the caret moved from ${caret} to ${check.caretAfter}`);
+          }
           log('print', JSON.stringify(check));
           result.checks.print.push(check);
           if (check.unavailable) result.failures.push('print: the current section is unavailable while editing');
@@ -1339,9 +1400,35 @@ async function main() {
     // The whole document to a PDF file, as a person would: Print, then the
     // PDF choice. The test build saves to MARKDOWN_VISION_TEST_PDF_PATH.
     if (result.checks.open && runs('pdf')) {
+      await logWorkers('pdf');
       const check = {};
       result.checks.pdf = check;
       check.enabledMs = await printEnabled();
+      // The Reader is hidden while later batches are written: it must come
+      // back where it was. Start from the middle of the document.
+      const readerPlace = () => evaluate(`(() => { const shell = document.querySelector('#readerShell');
+        const box = shell.getBoundingClientRect();
+        const section = document.elementsFromPoint(box.left + box.width / 2, box.top + box.height / 2)
+          .map((element) => element.closest?.('#markdownOutput > *')).find(Boolean);
+        return { scrollTop: Math.round(shell.scrollTop), section: section ? section.dataset.sourceStart ?? 'no range' : null,
+          offset: section ? Math.round(section.getBoundingClientRect().top - box.top) : null, width: Math.round(box.width) }; })()`, 60000);
+      const settledPlace = async () => {
+        let last = await readerPlace();
+        for (let tries = 0; tries < 40; tries += 1) {
+          await sleep(250);
+          const now = await readerPlace();
+          if (now?.section && JSON.stringify(now) === JSON.stringify(last)) return now;
+          last = now;
+        }
+        return last;
+      };
+      // Closing the editor puts the Reader back at its own place a moment
+      // later, so ask again until the middle holds.
+      for (let tries = 0; tries < 10 && !(check.placeBefore?.scrollTop > 0); tries += 1) {
+        await evaluate(`(() => { const shell = document.querySelector('#readerShell'); shell.scrollTop = shell.scrollHeight / 2; return true; })()`);
+        check.placeBefore = await settledPlace();
+      }
+      if (!(check.placeBefore?.scrollTop > 0)) result.failures.push('pdf: the Reader could not be scrolled to the middle first');
       await evaluate(`(() => { document.querySelector('#printButton').click(); return true; })()`);
       const planned = Date.now();
       let dialog = null;
@@ -1369,7 +1456,8 @@ async function main() {
       } else {
         check.estimatedPages = dialog.estimate;
         check.batchPages = pdfBatchPages || null;
-        const button = await evaluate(`(() => { ${pdfBatchPages ? `window.__markdownVisionPdfBatchPages = ${pdfBatchPages};` : ''}
+        const button = await evaluate(`(() => { ${pdfCss ? `document.head.append(Object.assign(document.createElement('style'), { textContent: ${JSON.stringify(pdfCss)} }));` : ''}
+          ${pdfBatchPages ? `window.__markdownVisionPdfBatchPages = ${pdfBatchPages};` : ''}
           document.querySelector('#printDialog input[value="pdf"]').click();
           const label = document.querySelector('#printDialogPrint').textContent;
           document.querySelector('#printDialogPrint').click(); return label; })()`);
@@ -1400,12 +1488,18 @@ async function main() {
             lastLog = Date.now();
             const partial = pdfTemporaryFiles(pdfPath).reduce((sum, file) => sum + (fs.existsSync(file) ? fs.statSync(file).size : 0), 0);
             log('pdf', `${state.status} after ${Math.round((Date.now() - started) / 1000)} s, ${(partial / 1048576).toFixed(0)} MiB written`);
+            if (showWorkerHeaps) log('pdf', `workers: ${await workerHeaps()}`);
             if (showAllocators) log('pdf', `allocators: ${await allocatorDump(port).catch((error) => error.message)}`);
           }
           if (Date.now() - started > timeoutMs) { result.failures.push(`pdf: not written in time (${state.status})`); break; }
         }
         check.ms = Date.now() - started;
         sample('pdf written', true);
+        check.placeAfter = await settledPlace();
+        if (!check.placeBefore?.section || check.placeAfter?.section !== check.placeBefore.section
+            || Math.abs(check.placeAfter.offset - check.placeBefore.offset) > 40) {
+          result.failures.push(`pdf: the Reader moved from ${JSON.stringify(check.placeBefore)} to ${JSON.stringify(check.placeAfter)}`);
+        }
         const files = savedPdfFiles(pdfPath);
         if (files.length) {
           const { checkPdfParts } = require('./pdf-structure.cjs');

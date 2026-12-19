@@ -2540,6 +2540,12 @@ async function searchRenderedReader(query, options, generation) {
   let requested = 0;
   try {
     for (let pageIndex = 0; pageIndex < pageCount; pageIndex += 1) {
+      // Counting waits while a PDF is saved (its Reader is hidden), so its
+      // workers, about 330 MiB, end as idle and the export has the machine.
+      if (pdfExportEnded) {
+        await pdfExportEnded;
+        if (generation !== largeSearchGeneration) return;
+      }
       while (requested < pageCount && requested < pageIndex + ahead) {
         requests.set(requested, ask(requested));
         requested += 1;
@@ -2766,6 +2772,14 @@ function searchLargeReader(query, options, generation) {
   };
   channel.port1.onmessage = scan;
   channel.port2.postMessage(null);
+}
+
+// Find again once the Reader has rendered. While the editor is open, Find
+// belongs to the editor (Print refreshes the Reader behind it), and a search
+// from here would move the caret to the first match. The editor renews its
+// own search after an edit and when moving between matches.
+function runSearchAfterRender(options = {}) {
+  if (!editorSearch()) runSearch(options);
 }
 
 function runSearch(options = {}) {
@@ -3251,7 +3265,8 @@ function finishCurrentDocumentLoad(documentId, complete, { editablePartial = fal
   }
   updateDocumentSearchAvailability();
   updatePrintButton();
-  if (complete && elements.searchInput.value.trim()) runSearch();
+  if (complete) void releaseUnusedMemory();
+  if (complete && elements.searchInput.value.trim()) runSearchAfterRender();
   if (!complete) {
     showOpeningDocumentStatus = true;
     setDocumentOpenPhase('partial');
@@ -3538,7 +3553,9 @@ function createReaderPageVirtualizer(store, revision, readSourceRange = null, re
     searchPool = null;
   };
   const releaseIdleSearchPool = () => {
-    if (searchPool?.every((service) => service.pendingCount === 0)) disposeSearchPool();
+    if (!searchPool?.every((service) => service.pendingCount === 0)) return;
+    disposeSearchPool();
+    void releaseUnusedMemory();
   };
   const searchServices = () => {
     clearTimeout(searchPoolIdleTimer);
@@ -4499,7 +4516,7 @@ function renderLargeMarkdown(markdown, renderOptions = {}) {
       }
       if (firstRenderedBatch) {
         updateDocumentSearchAvailability();
-        if (!data.done && elements.searchInput.value.trim()) runSearch();
+        if (!data.done && elements.searchInput.value.trim()) runSearchAfterRender();
       }
       updateRenderProgress(data.progress);
       if (!tableBody) {
@@ -4533,7 +4550,7 @@ function renderLargeMarkdown(markdown, renderOptions = {}) {
             document.dispatchEvent(new Event('markdownvision:largedocumentrendered'));
           }
         }, 0);
-        if (!loadCompleted && elements.searchInput.value.trim()) runSearch();
+        if (!loadCompleted && elements.searchInput.value.trim()) runSearchAfterRender();
       } else {
         if (streamPass === 'legacy') {
           setTimeout(() => {
@@ -5007,6 +5024,13 @@ function updatePrintButton() {
       || printSnapshot.documentStore?.revision !== draft?.documentStore?.revision)) printSnapshot = null;
 }
 
+// Lets the host collect garbage if much has built up since it last did
+// (memory.release in native-cpp/WebViewHost.cpp). It can pause the page for
+// about 0.3 s at 1 GB: call it where the user waits anyway, not while typing.
+async function releaseUnusedMemory() {
+  try { await window.desktop?.releaseMemory?.(); } catch { /* Only an optimization. */ }
+}
+
 function clearPreparedPrintDocument() {
   preparedPrintDocument = null;
   elements.printDocument.replaceChildren();
@@ -5440,6 +5464,7 @@ async function refreshReaderForPrint(draft) {
     if (paused) window.markdownVisionReader.pauseLargeDocumentRendering(false);
     try {
       await refreshCurrentDocumentStore(draft.documentId);
+      await releaseUnusedMemory();
     } finally {
       if (paused && document.body.classList.contains('is-editing')) {
         window.markdownVisionReader.pauseLargeDocumentRendering(true);
@@ -5723,6 +5748,8 @@ async function renderReaderPartForPrint(virtualizer, part, signal, onProgress) {
 // work across batches.
 const PRINT_PDF_BATCH_PAGES = 100;
 let pdfExportActive = false;
+// While a PDF is saved, a promise that resolves when the export ends.
+let pdfExportEnded = null;
 
 // A link fragment as Chromium names its destination: as the URL encodes it.
 function pdfFragmentName(fragment) {
@@ -5810,6 +5837,8 @@ async function saveReaderAsPdf(virtualizer, draft) {
   printPreparing = true;
   printSnapshot = { ...draft, storeRevision: revision };
   pdfExportActive = true;
+  let exportEnded = null;
+  pdfExportEnded = new Promise((resolve) => { exportEnded = resolve; });
   clearTimeout(printStatusTimer);
   clearPrintPreparationStatus();
   const controller = new AbortController();
@@ -5819,6 +5848,22 @@ async function saveReaderAsPdf(virtualizer, draft) {
   signal.addEventListener('abort', cancelHost, { once: true });
   const progress = (value) => setPrintPreparationProgress(value, true, 'Save as PDF');
   const target = elements.printDocument;
+  // Chromium styles and lays out the Reader again after every batch. At 1 GB
+  // that is 14,000 page sections: it took a quarter of the time and left most
+  // of the garbage. So from the second batch on the Reader is hidden; a
+  // document of one batch does not flicker.
+  let readerScrollTop = null;
+  const hideReader = () => {
+    if (readerScrollTop !== null) return;
+    readerScrollTop = elements.readerShell.scrollTop;
+    document.body.classList.add('is-saving-pdf');
+  };
+  const showReader = () => {
+    if (readerScrollTop === null) return;
+    document.body.classList.remove('is-saving-pdf');
+    elements.readerShell.scrollTop = readerScrollTop;
+    readerScrollTop = null;
+  };
   updatePrintButton();
   try {
     progress(0);
@@ -5866,6 +5911,7 @@ async function saveReaderAsPdf(virtualizer, draft) {
       if (signal.aborted) throw new DOMException('Saving the PDF was cancelled', 'AbortError');
       if (!Number.isFinite(written?.pages)) throw new Error('The PDF batch could not be written');
       progress(0.02 + 0.97 * (next / Math.max(1, sourcePages.length)));
+      if (!finishedFooters) hideReader();
     }
     target.replaceChildren();
     elements.cancelPrint.hidden = true;
@@ -5884,6 +5930,9 @@ async function saveReaderAsPdf(virtualizer, draft) {
     signal.removeEventListener('abort', cancelHost);
     pdfExportActive = false;
     target.replaceChildren();
+    showReader();
+    pdfExportEnded = null;
+    exportEnded();
     renderedForPrint = null;
     printSnapshot = null;
     releaseRevision?.();
@@ -6012,6 +6061,7 @@ async function printCurrentDocument() {
     // A stored document prints what the dialog chooses, from the Reader's
     // pages. A draft held as a string (a small document being edited) prints
     // whole, as before.
+    await releaseUnusedMemory();
     const draft = await refreshReaderForPrint(printableDocument());
     let choice = null;
     if (draft?.documentStore) {
@@ -6037,6 +6087,7 @@ async function printCurrentDocument() {
       }
     }
     await prepareAndPrintCurrentDocument(choice);
+    void releaseUnusedMemory();
   } finally {
     printRequestPending = false;
     updatePrintButton();
@@ -7632,7 +7683,7 @@ async function refreshCurrentDocumentStore(documentId) {
   if (!currentDocument || currentDocument.documentId !== documentId || !currentDocument.documentStore) return false;
   const store = currentDocument.documentStore;
   if (renderedReaderStore?.store === store && renderedReaderStore.revision === store.revision) {
-    runSearch({ scroll: false });
+    runSearchAfterRender({ scroll: false });
     return true;
   }
   const previousRender = renderedReaderStore;
@@ -7655,7 +7706,7 @@ async function refreshCurrentDocumentStore(documentId) {
       clearSearchHighlights();
       updateDocumentSearchAvailability();
       updatePrintButton();
-      if (elements.searchInput.value.trim()) runSearch({ scroll: false });
+      if (elements.searchInput.value.trim()) runSearchAfterRender({ scroll: false });
       document.dispatchEvent(new CustomEvent('markdownvision:largedocumentrendered', {
         detail: { reusedIdenticalSource: true },
       }));
@@ -7684,7 +7735,7 @@ async function refreshCurrentDocumentStore(documentId) {
     readerPageVirtualizer?.markComplete();
     updateDocumentSearchAvailability();
     updatePrintButton();
-    if (elements.searchInput.value.trim()) runSearch();
+    if (elements.searchInput.value.trim()) runSearchAfterRender();
     document.dispatchEvent(new CustomEvent('markdownvision:largedocumentrendered', {
       detail: { reusedPreparedPrintDocument: true },
     }));

@@ -6,6 +6,7 @@
 #include <shlobj.h>
 #include <urlmon.h>
 #include <bcrypt.h>
+#include <psapi.h>
 #include <wincrypt.h>
 #pragma comment(lib, "crypt32.lib")
 #include <wrl.h>
@@ -2233,6 +2234,58 @@ void Resolve(const std::wstring& id, const std::wstring& result) {
     g_webView->PostWebMessageAsJson(message.c_str());
 }
 
+// Private memory of the largest renderer process, or 0 if it can't be read.
+uint64_t RendererPrivateBytes() {
+    ComPtr<ICoreWebView2Environment8> environment;
+    ComPtr<ICoreWebView2ProcessInfoCollection> processes;
+    UINT32 count = 0;
+    if (!g_environment || FAILED(g_environment.As(&environment)) || !environment
+        || FAILED(environment->GetProcessInfos(&processes)) || !processes || FAILED(processes->get_Count(&count))) return 0;
+    uint64_t largest = 0;
+    for (UINT32 index = 0; index < count; ++index) {
+        ComPtr<ICoreWebView2ProcessInfo> info;
+        COREWEBVIEW2_PROCESS_KIND kind{};
+        INT32 processId = 0;
+        if (FAILED(processes->GetValueAtIndex(index, &info)) || FAILED(info->get_Kind(&kind))
+            || kind != COREWEBVIEW2_PROCESS_KIND_RENDERER || FAILED(info->get_ProcessId(&processId))) continue;
+        const HANDLE process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, static_cast<DWORD>(processId));
+        if (!process) continue;
+        PROCESS_MEMORY_COUNTERS_EX counters{sizeof(counters)};
+        if (GetProcessMemoryInfo(process, reinterpret_cast<PROCESS_MEMORY_COUNTERS*>(&counters), sizeof(counters))) {
+            largest = std::max<uint64_t>(largest, counters.PrivateUsage);
+        }
+        CloseHandle(process);
+    }
+    return largest;
+}
+
+// With a large document's JavaScript heap the renderer lets 700 MiB and more
+// of garbage build up in Blink's heap before collecting: every PDF batch, each
+// Print and each rebuilt Reader leaves some. The app asks for a collection
+// where the user is waiting anyway (the Reader has loaded, Find has ended,
+// Print, between PDF batches), and it runs once the renderer holds this much
+// more than after the last one. It takes about 0.1 s at 100 MB, 0.3 s at 1 GB.
+uint64_t g_collectGrowth = uint64_t{256} << 20;
+// Held after the last collection, or the least seen since. The first value is
+// the app's with a small document.
+uint64_t g_collectedBytes = uint64_t{256} << 20;
+
+// Returns whether `next` will be called, after a collection.
+template <typename Next>
+bool CollectGarbageIfGrown(Next next) {
+    const uint64_t held = g_collectGrowth && g_webView ? RendererPrivateBytes() : 0;
+    if (!held) return false;
+    g_collectedBytes = std::min(g_collectedBytes, held);
+    if (held <= g_collectedBytes + g_collectGrowth) return false;
+    return SUCCEEDED(g_webView->CallDevToolsProtocolMethod(L"HeapProfiler.collectGarbage", L"{}",
+        Callback<ICoreWebView2CallDevToolsProtocolMethodCompletedHandler>(
+            [next](HRESULT, LPCWSTR) -> HRESULT {
+                if (const uint64_t left = RendererPrivateBytes()) g_collectedBytes = left;
+                next();
+                return S_OK;
+            }).Get()));
+}
+
 // Whole document to a PDF file. The page renders the document a batch at a
 // time into its print document; for each batch Chromium writes a PDF
 // (Page.printToPDF, read back in 8 MiB pieces), which a worker thread joins
@@ -2246,8 +2299,6 @@ struct PdfExport {
     std::string batch;
     std::unordered_set<std::string> placeholders;
     std::wstring stream;
-    uint64_t batches = 0;
-    uint32_t collectEvery = 8;
     bool busy = false;
     bool cancelled = false;
 };
@@ -2391,22 +2442,11 @@ void BeginPdfBatch(const std::wstring& id, const std::wstring& placeholders) {
         if (end > start) g_pdf->placeholders.insert(Utf8(placeholders.substr(start, end - start)));
         start = end + 1;
     }
-    // Each batch leaves its print document and two style passes (to print
-    // media and back) as garbage in Blink's heap, and with a large document's
-    // JavaScript heap the renderer lets about 700 MiB of it build up before
-    // collecting. The first batch collects what came before. At 1 GB, collecting every 8 batches peaks at 1,845 MiB and
-    // costs no measurable time; every 16 peaks at 2,051, every 4 is 20% slower.
-    if (g_pdf->collectEvery && g_pdf->batches++ % g_pdf->collectEvery == 0) {
-        const HRESULT collecting = g_webView->CallDevToolsProtocolMethod(L"HeapProfiler.collectGarbage", L"{}",
-            Callback<ICoreWebView2CallDevToolsProtocolMethodCompletedHandler>(
-                [id](HRESULT, LPCWSTR) -> HRESULT {
-                    if (!g_pdf || g_pdf->requestId != id) return S_OK;
-                    if (g_pdf->cancelled) { FailPdfBatch(id); return S_OK; }
-                    PrintPdfBatch(id);
-                    return S_OK;
-                }).Get());
-        if (SUCCEEDED(collecting)) return;
-    }
+    if (CollectGarbageIfGrown([id] {
+            if (!g_pdf || g_pdf->requestId != id) return;
+            if (g_pdf->cancelled) FailPdfBatch(id);
+            else PrintPdfBatch(id);
+        })) return;
     PrintPdfBatch(id);
 }
 
@@ -2961,6 +3001,15 @@ void HandleMessage(ICoreWebView2WebMessageReceivedEventArgs* args) {
             opened = SUCCEEDED(printResult);
         }
         Resolve(id, opened ? L"true" : L"false");
+    } else if (method == L"memory.release") {
+        if (!IsLocalAppMessage(args)) { Resolve(id, L"false"); return; }
+#ifdef MARKDOWN_VISION_ISOLATED_TEST
+        // Tests compare how much garbage may build up (0: never collect).
+        if (wchar_t growth[16]{}; GetEnvironmentVariableW(L"MARKDOWN_VISION_TEST_COLLECT_MIB", growth, 16) > 0) {
+            g_collectGrowth = std::wcstoull(growth, nullptr, 10) << 20;
+        }
+#endif
+        if (!CollectGarbageIfGrown([id] { Resolve(id, L"true"); })) Resolve(id, L"false");
     } else if (method == L"pdf.begin") {
         if (!IsLocalAppMessage(args) || g_saving || (g_pdf && g_pdf->busy)) { Resolve(id, L"false"); return; }
         EndPdfExport();
@@ -2973,15 +3022,13 @@ void HandleMessage(ICoreWebView2WebMessageReceivedEventArgs* args) {
         if (wchar_t bytes[32]{}; GetEnvironmentVariableW(L"MARKDOWN_VISION_TEST_PDF_PART_BYTES", bytes, 32) > 0) {
             pdf->joiner.partLimit = std::wcstoull(bytes, nullptr, 10);
         }
-        // Tests compare collection intervals (0: none).
-        if (wchar_t every[16]{}; GetEnvironmentVariableW(L"MARKDOWN_VISION_TEST_PDF_COLLECT_EVERY", every, 16) > 0) {
-            pdf->collectEvery = static_cast<uint32_t>(std::wcstoul(every, nullptr, 10));
-        }
 #endif
         std::string error;
         if (!pdf->joiner.Begin(path, error)) { Resolve(id, L"false"); return; }
         g_pdf = std::move(pdf);
-        Resolve(id, L"true");
+        // What came before (editing, Find, Print) goes first: at 1 GB it and
+        // the garbage of reading the document's links peaked past 2 GB.
+        if (!CollectGarbageIfGrown([id] { Resolve(id, L"true"); })) Resolve(id, L"true");
     } else if (method == L"pdf.batch") {
         if (!IsLocalAppMessage(args) || !g_pdf || g_pdf->busy || g_pdf->cancelled) { Resolve(id, L"null"); return; }
         BeginPdfBatch(id, argument == std::wstring::npos ? L"" : message.substr(argument + 1));
@@ -3363,6 +3410,7 @@ void InitializeWebView() {
     updateArchitecture: () => request('update.architecture'),
     printMarkdown: () => request('document.print'),
     // Whole document to a PDF file, a batch at a time (see PdfExport).
+    releaseMemory: () => request('memory.release'),
     savePdfBegin: (name) => request('pdf.begin', '|' + String(name || '')),
     savePdfBatch: (placeholders = []) => request('pdf.batch', '|' + placeholders.join('\n')),
     savePdfFinish: (title, partPattern = '') => request('pdf.finish', '|' + String(title || '').replace(/[\r\n]/g, ' ') + '\n' + String(partPattern || '')),

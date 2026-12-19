@@ -761,7 +761,8 @@
       let changed = false;
       for (const entry of entries) {
         const item = this.windowSectionByNode.get(entry.target);
-        if (!item) continue;
+        // A hidden Reader (editing, saving a PDF) has no sizes to learn.
+        if (!item || (!entry.contentRect.width && !entry.contentRect.height)) continue;
         const next = Math.max(1, entry.contentRect.height);
         if (Math.abs(next - item.estimatedHeight) > 2) {
           this.estimatedDocumentHeight += next - item.estimatedHeight;

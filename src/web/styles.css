@@ -353,7 +353,7 @@ body.is-editing :is(.search-panel, .settings, .about-panel) { top: 74px; max-hei
 .editor-panes[data-view="source"] .preview-pane, .editor-panes[data-view="visual"] .source-pane { display: none; }
 .editor-status { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 4px 12px; padding: 6px 10px; color: var(--muted); background: var(--surface); font-size: 11px; }
 .editor-status > span { min-width: 0; overflow-wrap: anywhere; }
-body.is-editing .reader-shell { display: none; }
+body:is(.is-editing, .is-saving-pdf) .reader-shell { display: none; }
 .icon-button, .theme-button, .close-button {
   border: 0; background: transparent; cursor: pointer; display: grid; place-items: center; border-radius: 50%;
 }
