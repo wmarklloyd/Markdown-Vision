@@ -8,6 +8,7 @@ on:
       - 'src/web/**'
       - 'native-tauri/**'
       - 'tools/stage-tauri.cjs'
+      - 'tools/generate-large-document.cjs'
       - 'tools/test-tauri-open-queue.cjs'
       - 'tools/qa/**'
       - '.github/workflows/tauri-check.yml'
@@ -50,3 +51,14 @@ jobs:
         run: bash tools/qa/run-annotated.sh 'Bridge test' node tools/test-tauri-open-queue.cjs
       - name: Compile and test the host
         run: bash tools/qa/run-annotated.sh 'Host tests' cargo test --locked --manifest-path native-tauri/Cargo.toml
+      - name: Build the app with its test channel
+        env:
+          CARGO_PROFILE_RELEASE_LTO: 'off'
+          CARGO_PROFILE_RELEASE_CODEGEN_UNITS: '16'
+        run: bash tools/qa/run-annotated.sh 'App build' cargo build --release --locked --features qa,tauri/custom-protocol --manifest-path native-tauri/Cargo.toml
+      - name: Drive the app with a small document
+        id: small
+        run: bash tools/qa/drive-tauri.sh --bytes 200000 --until print
+      - name: Drive the app with 100 MB
+        if: always() && steps.small.outcome != 'skipped'
+        run: bash tools/qa/drive-tauri.sh --bytes 100000000 --until print --timeout-minutes 10

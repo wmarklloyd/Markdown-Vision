@@ -952,6 +952,14 @@ fn dialog_label<'a>(labels: &'a Option<Value>, key: &str, default: &'a str) -> &
         .unwrap_or(default)
 }
 
+/// The path a test build's driver gives in place of a file dialog.
+fn test_path(_name: &str) -> Option<PathBuf> {
+    #[cfg(feature = "qa")]
+    return crate::qa::path(_name);
+    #[cfg(not(feature = "qa"))]
+    None
+}
+
 fn suggested_filename(labels: &Option<Value>) -> &str {
     let text = dialog_label(labels, "untitled", "Untitled.md");
     if text.encode_utf16().count() > 200 || !text.ends_with(".md") || text.starts_with('.') || text.trim() != text
@@ -989,13 +997,16 @@ pub async fn open_document(app: tauri::AppHandle, window: tauri::WebviewWindow, 
     if let Some(directory) = location_file.as_ref().and_then(|path| read_open_directory(path)) {
         dialog = dialog.set_directory(directory);
     }
-    let file = dialog.pick_file().await;
-    let Some(file) = file else { return Ok(None) };
-    if let (Some(location_file), Some(directory)) = (location_file, file.path().parent()) {
+    let path = match test_path("MARKDOWN_VISION_TEST_OPEN_PATH") {
+        Some(path) => Some(path),
+        None => dialog.pick_file().await.map(|file| file.path().to_path_buf()),
+    };
+    let Some(path) = path else { return Ok(None) };
+    if let (Some(location_file), Some(directory)) = (location_file, path.parent()) {
         let _ = remember_open_directory(&location_file, directory);
     }
     let _ = window.eval("window.__markdownVisionDocumentSelected?.()");
-    let Some(entry) = read_and_register(state.inner(), file.path().to_path_buf(), sequence, window.label()).await? else {
+    let Some(entry) = read_and_register(state.inner(), path, sequence, window.label()).await? else {
         return Ok(None);
     };
     Ok(Some(entry))
@@ -1119,7 +1130,7 @@ pub fn begin_document_save_as(
             dialog = dialog.set_directory(directory);
         }
     }
-    let Some(destination) = dialog.save_file() else { return Ok(json!({ "status": "cancelled" })); };
+    let Some(destination) = test_path("MARKDOWN_VISION_TEST_SAVE_AS_PATH").or_else(|| dialog.save_file()) else { return Ok(json!({ "status": "cancelled" })); };
     let mut documents = state.lock().map_err(|error| error.to_string())?;
     begin_stream_save_as_to_path(&mut documents, &owner, document_id.as_deref(), bom, &line_ending, destination)
 }

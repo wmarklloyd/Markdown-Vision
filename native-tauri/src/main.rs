@@ -4,6 +4,8 @@ use tauri::Manager;
 mod updater;
 mod image_assets;
 mod associations;
+#[cfg(feature = "qa")]
+mod qa;
 #[cfg(not(target_os = "linux"))]
 use tauri::menu::{MenuBuilder, MenuItemBuilder, SubmenuBuilder};
 
@@ -42,6 +44,8 @@ fn main() {
             if let Ok(mut documents) = app.state::<std::sync::Mutex<document::Documents>>().lock() {
                 document::configure(&mut documents, app.path().app_config_dir().ok(), app.path().app_cache_dir().ok());
             }
+            #[cfg(feature = "qa")]
+            qa::start(app.handle());
             let config = &app.config().app.windows[0];
             let language = std::env::var("MARKDOWN_VISION_LANGUAGE").unwrap_or_default();
             let startup_script = format!(
@@ -109,7 +113,7 @@ fn main() {
                 None => tauri::http::Response::builder().status(404).body(Vec::new()).unwrap(),
             }
         })
-        .invoke_handler(tauri::generate_handler![platform_info, list_system_fonts, update_menu_labels, associations::is_markdown_default, associations::associate_markdown, updater::install_linux_update, updater::restart_after_update, document::initial_document, document::acknowledge_renderer_recovery, document::open_document, document::read_document_range, document::close_document_read_session, document::set_document_encoding, document::begin_document_save, document::begin_document_save_as, document::write_document_save_chunk, document::commit_document_save, document::cancel_document_save, document::open_recovery_document, document::copy_document_save_range, document::stage_image, document::clear_staged_images, document::discard_staged_image, document::has_pending_document, document::pending_document, preferences::get_preferences, preferences::save_preferences, confirm_discard, show_open_error, print_document, close_window, quit_application])
+        .invoke_handler(tauri::generate_handler![platform_info, list_system_fonts, update_menu_labels, associations::is_markdown_default, associations::associate_markdown, updater::install_linux_update, updater::restart_after_update, document::initial_document, document::acknowledge_renderer_recovery, document::open_document, document::read_document_range, document::close_document_read_session, document::set_document_encoding, document::begin_document_save, document::begin_document_save_as, document::write_document_save_chunk, document::commit_document_save, document::cancel_document_save, document::open_recovery_document, document::copy_document_save_range, document::stage_image, document::clear_staged_images, document::discard_staged_image, document::has_pending_document, document::pending_document, preferences::get_preferences, preferences::save_preferences, confirm_discard, show_open_error, print_document, close_window, quit_application, #[cfg(feature = "qa")] qa::qa_reply])
         .build(tauri::generate_context!())
         .expect("failed to build Markdown Vision")
         .run(|_app, _event| {

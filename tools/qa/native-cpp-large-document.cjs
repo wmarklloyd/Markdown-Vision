@@ -135,11 +135,11 @@ const skipped = new Set(argument('skip', '').split(',').filter(Boolean));
 const runs = (step) => STEPS.indexOf(step) <= STEPS.indexOf(until) && !skipped.has(step);
 
 function validateArguments() {
-if (process.platform !== 'win32') throw new Error('The native C++ host check runs on Windows only.');
+if (!tauri && process.platform !== 'win32') throw new Error('The native C++ host check runs on Windows only.');
 if (!Number.isSafeInteger(bytes) || bytes < 4096) throw new Error('--bytes must be an integer of at least 4096.');
 if (!STEPS.includes(until)) throw new Error(`--until must be one of ${STEPS.join(', ')}.`);
 if (!fs.existsSync(exe)) throw new Error(`Build the isolated test host first (npm run qa:native-build). Missing: ${exe}`);
-if (!fs.existsSync(path.join(path.dirname(exe), 'web', 'index.html'))) {
+if (!tauri && !fs.existsSync(path.join(path.dirname(exe), 'web', 'index.html'))) {
   throw new Error('The isolated test host needs its adjacent web folder. Rebuild with npm run qa:native-build.');
 }
 }
@@ -156,8 +156,11 @@ const log = (...values) => console.log(new Date().toISOString().slice(11, 19), .
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 const mib = (value) => Math.round(value / 1048576);
 const hostDirectory = path.dirname(exe).toLowerCase();
+// --host tauri drives the macOS and Linux app (built with its qa feature).
+const tauri = argument('host', 'windows') === 'tauri' ? require('./host-tauri.cjs')({ port }) : null;
 
 function hostProcesses() {
+  if (tauri) return tauri.processes();
   const script = "Get-CimInstance Win32_Process -Filter \"Name='msedgewebview2.exe' OR Name='Markdown-Vision.exe'\" | "
     + "ForEach-Object { '{0}|{1}|{2}|{3}' -f $_.ProcessId,$_.PrivatePageCount,$_.WorkingSetSize,$_.CommandLine }";
   const output = execFileSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', script], { encoding: 'utf8' });
@@ -753,6 +756,7 @@ async function verifySavedFile(saved, original, extraMarkers = []) {
 }
 
 async function connect(result) {
+  if (tauri) return tauri.connect(result);
   let last = 'no DevTools response';
   for (let attempt = 0; attempt < 300; attempt += 1) {
     await sleep(200);
@@ -786,7 +790,7 @@ async function main() {
     fs.mkdirSync(path.dirname(fixture), { recursive: true });
     fs.copyFileSync(original, fixture);
   }
-  const result = { host: 'native-cpp', exe, fixture, bytes, standard: responsive ? 'responsive' : 'working',
+  const result = { host: tauri ? `tauri (${process.platform})` : 'native-cpp', exe, fixture, bytes, standard: responsive ? 'responsive' : 'working',
     budget: { ...budget, peakMiB: mib(budget.peakBytes) }, checks: {}, failures: [] };
   const started = Date.now();
   // The isolated test build takes the Save As and Open paths from these.
@@ -795,10 +799,11 @@ async function main() {
   const pdfPath = path.join(path.dirname(fixture), `saved-${path.basename(fixture, '.md')}.pdf`);
   for (const file of [...savedPdfFiles(pdfPath), ...pdfTemporaryFiles(pdfPath)]) fs.rmSync(file);
   const host = spawn(exe, ['--markdown-vision-detached', fixture], { stdio: 'ignore',
-    env: { ...process.env, WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS: `--remote-debugging-port=${port}`,
+    env: { ...process.env, ...tauri?.environment(), WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS: `--remote-debugging-port=${port}`,
       MARKDOWN_VISION_TEST_SAVE_AS_PATH: saveAsPath, MARKDOWN_VISION_TEST_OPEN_PATH: saveAsPath,
       MARKDOWN_VISION_TEST_PDF_PATH: pdfPath, ...(pdfPartBytes ? { MARKDOWN_VISION_TEST_PDF_PART_BYTES: String(pdfPartBytes) } : {}),
       ...(collectMib !== null ? { MARKDOWN_VISION_TEST_COLLECT_MIB: collectMib } : {}) } });
+  tauri?.launched(host);
   host.on('exit', (code) => { result.hostExit = { code, afterMs: Date.now() - started }; });
 
   let socket = await connect(result);
@@ -1220,10 +1225,12 @@ async function main() {
         const sampler = setInterval(() => {
           try { sample('print paginate'); } catch (error) { guardError ||= error; }
         }, 1000);
-        const pdf = await command('Page.printToPDF', { printBackground: true, transferMode: 'ReturnAsStream',
+        // Only Chromium can paginate for the check.
+        const pdf = tauri ? null : await command('Page.printToPDF', { printBackground: true, transferMode: 'ReturnAsStream',
           preferCSSPageSize: true, ...pdfOptions }, timeoutMs).finally(() => clearInterval(sampler));
         if (guardError) throw guardError;
-        if (pdf.error) result.failures.push(`print ${scope}: Chromium could not paginate (${pdf.error})`);
+        if (!pdf) check.paginated = false;
+        else if (pdf.error) result.failures.push(`print ${scope}: Chromium could not paginate (${pdf.error})`);
         else {
           let bytesRead = 0;
           let pages = 0;
@@ -1564,6 +1571,10 @@ async function main() {
   console.log(report);
   console.log(result.passed ? `PASS: ${result.standard} standard at ${bytes.toLocaleString()} bytes`
     : `FAIL: ${result.standard} standard at ${bytes.toLocaleString()} bytes\n  - ${result.failures.join('\n  - ')}`);
+  if (result.passed && tauri && process.env.GITHUB_ACTIONS) {
+    const { open, scroll, edit, recover, saveas, find } = result.checks;
+    console.log(`::notice title=${result.host} at ${bytes.toLocaleString()} bytes passed::${JSON.stringify({ open, scroll, edit, recover, saveas, find, peak: result.peak })}`);
+  }
   if (!result.passed && process.env.GITHUB_ACTIONS) {
     console.log(`::error title=Native document check failed::${[...result.failures, JSON.stringify({ checks: result.checks, peak: result.peak, hostExit: result.hostExit })].join('%0A')}`);
   }

@@ -1,0 +1,160 @@
+'use strict';
+// Lets native-cpp-large-document.cjs drive the macOS and Linux app. It answers
+// the DevTools messages the driver sends through the app's test channel
+// (native-tauri/src/qa.rs), and measures the app's processes.
+const { execFileSync } = require('node:child_process');
+const fs = require('node:fs');
+const net = require('node:net');
+const os = require('node:os');
+const path = require('node:path');
+
+const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+const mac = process.platform === 'darwin';
+
+function run(command, args) {
+  try { return execFileSync(command, args, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], maxBuffer: 64 << 20 }); }
+  catch { return ''; }
+}
+
+module.exports = function createTauriHost({ port }) {
+  let hostPid = null;
+  const webKit = /com\.apple\.WebKit\.(WebContent|Networking|GPU)/;
+  const listMac = () => run('ps', ['-axo', 'pid=,rss=,command=']).split('\n')
+    .map((line) => /^\s*(\d+)\s+(\d+)\s+(.*)$/.exec(line)).filter(Boolean)
+    .map(([, pid, rss, command]) => ({ pid: Number(pid), rss: Number(rss) * 1024, command }));
+  // WebKit's processes are children of launchd, not of the app: those that
+  // were not there before it started are its own.
+  const before = new Set(mac ? listMac().filter((item) => webKit.test(item.command)).map((item) => item.pid) : []);
+
+  // The driver's names for the processes.
+  const kind = (command) => (/WebKitWebProcess|WebContent/.test(command) ? '--type=renderer'
+    : /Network/.test(command) ? '--type=network' : /GPU/.test(command) ? '--type=gpu' : 'markdown-vision.exe');
+
+  function processesMac() {
+    const own = listMac().filter((item) => item.pid === hostPid || (webKit.test(item.command) && !before.has(item.pid)));
+    if (!own.length) return [];
+    // The memory Activity Monitor shows (physical footprint).
+    const units = { K: 1024, M: 1048576, G: 1073741824, B: 1 };
+    const footprint = new Map(run('top', ['-l', '1', '-stats', 'pid,mem']).split('\n')
+      .map((line) => /^\s*(\d+)\s+([\d.]+)([BKMG])/.exec(line)).filter(Boolean)
+      .map(([, pid, size, unit]) => [Number(pid), Number(size) * units[unit]]));
+    return own.map((item) => ({ pid: item.pid, privateBytes: footprint.get(item.pid) ?? item.rss, workingSet: item.rss,
+      command: kind(item.command) }));
+  }
+
+  function processesLinux() {
+    const children = new Map();
+    const names = new Map();
+    for (const entry of fs.readdirSync('/proc')) {
+      if (!/^\d+$/.test(entry)) continue;
+      try {
+        const status = fs.readFileSync(`/proc/${entry}/status`, 'utf8');
+        const parent = Number(/^PPid:\s+(\d+)/m.exec(status)[1]);
+        names.set(Number(entry), fs.readFileSync(`/proc/${entry}/cmdline`, 'utf8').replace(/\0/g, ' '));
+        if (!children.has(parent)) children.set(parent, []);
+        children.get(parent).push(Number(entry));
+      } catch { /* ended */ }
+    }
+    const own = [];
+    const visit = (pid) => { if (names.has(pid)) own.push(pid); for (const child of children.get(pid) || []) visit(child); };
+    visit(hostPid);
+    return own.flatMap((pid) => {
+      try {
+        const memory = fs.readFileSync(`/proc/${pid}/smaps_rollup`, 'utf8');
+        const size = (name) => Number(new RegExp(`^${name}:\\s+(\\d+) kB`, 'm').exec(memory)?.[1] || 0) * 1024;
+        return [{ pid, privateBytes: size('Private_Dirty') + size('Private_Clean') + size('Swap'), workingSet: size('Rss'),
+          command: kind(names.get(pid)) }];
+      } catch { return []; }
+    });
+  }
+
+  const processes = () => (hostPid === null ? [] : mac ? processesMac() : processesLinux());
+
+  // Keys as a person presses them: the page's own handlers first, then what
+  // the web view does by default.
+  const pressKey = ({ key, code, modifiers = 0 }) => `(() => {
+    const target = document.activeElement || document.body;
+    const init = { key: ${JSON.stringify(key)}, code: ${JSON.stringify(code)}, ctrlKey: ${Boolean(modifiers & 2)},
+      shiftKey: ${Boolean(modifiers & 8)}, bubbles: true, cancelable: true };
+    const handled = !target.dispatchEvent(new KeyboardEvent('keydown', init));
+    if (!handled) {
+      if (init.key === 'Backspace') document.execCommand('delete');
+      else if (init.ctrlKey && init.key === 'a') target.select?.();
+      else if (init.key === 'ArrowRight' && 'selectionEnd' in target) target.setSelectionRange(target.selectionEnd, target.selectionEnd);
+    }
+    target.dispatchEvent(new KeyboardEvent('keyup', init));
+    return true; })()`;
+
+  let channel = null;
+  let buffered = '';
+  const waiting = new Map();
+  let nextId = 0;
+  const openChannel = () => new Promise((resolve, reject) => {
+    const socket = net.connect(port, '127.0.0.1');
+    socket.setEncoding('utf8');
+    socket.once('connect', () => { channel = socket; resolve(); });
+    socket.once('error', reject);
+    socket.on('close', () => { if (channel === socket) channel = null; });
+    socket.on('data', (data) => {
+      buffered += data;
+      for (let end = buffered.indexOf('\n'); end >= 0; end = buffered.indexOf('\n')) {
+        const reply = JSON.parse(buffered.slice(0, end));
+        buffered = buffered.slice(end + 1);
+        waiting.get(reply.id)?.(reply);
+        waiting.delete(reply.id);
+      }
+    });
+  });
+  // Resolves to { value } or { error }; a page that is loading never answers,
+  // so callers set their own limit.
+  const evaluate = (expression) => new Promise((resolve) => {
+    if (!channel) { resolve({ error: 'the test channel is closed' }); return; }
+    const id = ++nextId;
+    waiting.set(id, resolve);
+    channel.write(`${JSON.stringify({ id, expression })}\n`);
+  });
+
+  return {
+    processes,
+    paginates: false,
+    launched(host) { hostPid = host.pid; },
+    environment: () => ({
+      MARKDOWN_VISION_QA_PORT: String(port),
+      ...(mac ? {} : Object.fromEntries(['DATA', 'CONFIG', 'CACHE'].map((name) => [`XDG_${name}_HOME`,
+        path.join(os.tmpdir(), 'markdown-vision-qa-profile', name.toLowerCase())]))),
+    }),
+    async connect(result) {
+      const started = Date.now();
+      for (;;) {
+        try {
+          if (!channel) await openChannel();
+          const ready = await Promise.race([evaluate(`document.readyState === 'complete' && Boolean(window.markdownVisionReader)`),
+            sleep(1000).then(() => ({ error: 'no answer' }))]);
+          if (ready.value === true) break;
+        } catch { /* not listening yet */ }
+        if (Date.now() - started > 60000) {
+          throw new Error(`The app did not answer within 60 s. Host exit: ${JSON.stringify(result.hostExit ?? 'still running')}. `
+            + `Processes: ${processes().map((item) => item.command).join(', ')}`);
+        }
+        await sleep(200);
+      }
+      const page = {
+        onmessage: null, onclose: null,
+        close() {},
+        send(text) {
+          const { id, method, params = {} } = JSON.parse(text);
+          const answer = (message) => page.onmessage?.({ data: JSON.stringify({ id, ...message }) });
+          const evaluated = (expression) => evaluate(expression).then(({ value, error }) => answer({ result: error === undefined
+            ? { result: { value } } : { exceptionDetails: { text: error } } }));
+          if (method === 'Runtime.evaluate') void evaluated(params.expression);
+          else if (method === 'Input.insertText') void evaluated(`document.execCommand('insertText', false, ${JSON.stringify(params.text)})`);
+          else if (method === 'Input.dispatchKeyEvent') {
+            if (params.type === 'keyDown') void evaluated(pressKey(params));
+            else answer({ result: {} });
+          } else answer({ result: {} });
+        },
+      };
+      return page;
+    },
+  };
+};

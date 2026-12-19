@@ -7,6 +7,10 @@ edition = "2021"
 members = [".", "webview-reference"]
 resolver = "2"
 
+[features]
+# The test channel of tools/qa/host-tauri.cjs. Packages are built without it.
+qa = []
+
 [build-dependencies]
 tauri-build = { version = "2", features = [] }
 
