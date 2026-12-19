@@ -3829,6 +3829,11 @@ async function run() {
         safeLog('log', `Long blocks${withFootnotes ? ' and unusual footnotes' : ''} match their source at ${bytes} bytes: ${JSON.stringify(result.checks.blocks)}`);
       }
     };
+    const checkEditorHandoffs = () => require('./qa/editor-handoff-check.cjs')((code) => evaluate(window, code), (text) => safeLog('log', text));
+    if (process.env.MV_EDITOR_HANDOFF_ONLY === '1') {
+      await checkEditorHandoffs();
+      return;
+    }
     if (process.env.MV_LONG_BLOCKS_BYTES) {
       await checkLongBlocks(Number(process.env.MV_LONG_BLOCKS_BYTES));
       return;
@@ -10274,6 +10279,7 @@ async function run() {
       safeLog('log', 'Focused paged-editor Find/Save/rebind checks passed.');
       return;
     }
+    await checkEditorHandoffs();
     await checkLongBlocks(200_000);
     const streamedOversizedFence = await evaluate(window, `new Promise((resolve, reject) => {
       const reader = window.markdownVisionReader;

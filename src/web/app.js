@@ -5370,12 +5370,20 @@ window.markdownVisionReader = {
     const pages = virtualizer.pagesForSourceRange(start, end);
     return Boolean(pages && virtualizer.pageRangeResident(pages[0], pages[1]));
   },
-  // Brings the Reader pages that hold a source range into the DOM.
+  // Brings the Reader pages that hold a source range into the DOM. Resolves to
+  // null if the Reader moved elsewhere meanwhile.
   async mountReaderSourceRange(start, end) {
     const virtualizer = readerPageVirtualizer;
     const pages = virtualizer?.pagesForSourceRange?.(start, end);
     if (!pages) return false;
-    return virtualizer.mountPageRange(pages[0], pages[1], { alignPage: pages[0] }).catch(() => false);
+    const mounted = await virtualizer.mountPageRange(pages[0], pages[1], { alignPage: pages[0] }).catch(() => false);
+    if (!mounted || !virtualizer.windowed) return mounted;
+    // A windowed Reader went to the first page before it loaded the content.
+    const view = elements.readerShell.getBoundingClientRect();
+    const root = elements.markdownOutput;
+    const top = root.childNodes[pages[0]].getBoundingClientRect().top;
+    const bottom = root.childNodes[pages[1]].getBoundingClientRect().bottom;
+    return top < view.bottom && bottom > view.top ? true : null;
   },
   // The document's link definitions that the source names. Right after an edit
   // they are the last scan's; 'markdownvision:markdowncontextready' follows.

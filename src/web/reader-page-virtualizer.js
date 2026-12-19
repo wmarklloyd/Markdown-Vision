@@ -951,11 +951,11 @@
           ? alignPage : indexedFirst;
         const applied = await this._applyWindow(centeredPage, indexedFirst, indexedLast, { alignPage: centeredPage });
         if (!applied) return this.disposed ? false : null;
-        const transitionVersion = this.windowTransitionVersion;
         for (let pageIndex = first; pageIndex <= last; pageIndex += 1) {
           await this._restorePageContent(pageIndex);
           if (this.disposed) return false;
-          if (transitionVersion !== this.windowTransitionVersion) return null;
+          // The window may step along meanwhile, as long as it keeps the pages.
+          if (indexedFirst < this.windowStart || indexedLast > this.windowEnd) return null;
         }
       } else {
         for (let pageIndex = first; pageIndex <= last; pageIndex += 1) {

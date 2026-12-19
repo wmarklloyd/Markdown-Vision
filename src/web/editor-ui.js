@@ -3911,6 +3911,15 @@
     }
   }
 
+  // Select All given while an edit was being stored covers the edited text.
+  function renewWholeDocumentSelection() {
+    const editor = pagedEditor;
+    if (!editor || !pagedDocumentSelection?.whole || pagedDocumentSelection.revision === editor.revision) return;
+    pagedDocumentSelection = { ...pagedDocumentSelection, end: editor.length, revision: editor.revision };
+    editor.setSelection(0, editor.length, 'forward');
+    source.setSelectionRange(0, source.value.length, 'forward');
+  }
+
   function applyVisualPatch(start, end, text) {
     if (source.value.slice(start, end) === text) return;
     const top = preview.scrollTop;
@@ -5650,6 +5659,15 @@
       ?.scrollIntoView({ block: 'center', inline: 'nearest' });
   }
 
+  // Scrolling the Reader ends a return to the edited place that is still
+  // waiting for its pages.
+  let readerReturn = 0;
+  const readerMoved = () => { readerReturn += 1; pendingReaderRestore = null; };
+  for (const type of ['wheel', 'touchmove', 'pointerdown']) reader.addEventListener(type, readerMoved, { passive: true });
+  document.addEventListener('keydown', (event) => {
+    if (!active && ['ArrowUp', 'ArrowDown', 'PageUp', 'PageDown', 'Home', 'End', ' '].includes(event.key)) readerMoved();
+  }, true);
+
   function restoreReaderSelectionInReader(position, mounted = false) {
     if (!position) return;
     const output = $('#markdownOutput');
@@ -5662,8 +5680,11 @@
     if (!mounted && window.markdownVisionReader.mountReaderSourceRange
         && !window.markdownVisionReader.readerSourceRangeResident(startOffset, endOffset)) {
       const generation = documentGeneration;
-      void window.markdownVisionReader.mountReaderSourceRange(startOffset, endOffset).then(() => {
-        if (!active && generation === documentGeneration) restoreReaderSelectionInReader(position, true);
+      const returning = ++readerReturn;
+      void window.markdownVisionReader.mountReaderSourceRange(startOffset, endOffset).then((result) => {
+        if (result !== null && returning === readerReturn && !active && generation === documentGeneration) {
+          restoreReaderSelectionInReader(position, true);
+        }
       });
       return;
     }
@@ -5881,7 +5902,8 @@
 
   function schedulePagedSelectionExpansion() {
     const editor = pagedEditor;
-    if (!active || !editor || pagedInputPending || pagedInputError
+    // Select All already covers the document past the window.
+    if (!active || !editor || pagedInputPending || pagedInputError || pagedDocumentSelection
         || pagedSelectionExpanding || source.selectionStart === source.selectionEnd) return;
     const direction = source.selectionDirection === 'backward' ? 'backward' : 'forward';
     const anchorLocal = direction === 'backward' ? source.selectionEnd : source.selectionStart;
@@ -7705,6 +7727,7 @@
       pagedInputPending = false;
       source.value = state.text;
       source.setSelectionRange(state.selectionStart, state.selectionEnd);
+      renewWholeDocumentSelection();
       if (preserveVisual) {
         visualSectionIndex = null;
         previewSource = null;
@@ -7731,6 +7754,7 @@
   }
 
   async function formatPagedDocumentSelection(command) {
+    await storePendingEdits();
     const editor = pagedEditor;
     const selection = pagedDocumentSelection;
     if (!editor || !selection || pagedInputPending || saving || selection.revision !== editor.revision) return;
@@ -8362,7 +8386,19 @@
         : event.inputType === 'insertParagraph' || event.inputType === 'insertLineBreak' ? '\n'
           : ['insertText', 'insertReplacementText', 'insertFromPaste'].includes(event.inputType)
             ? event.data ?? event.dataTransfer?.getData('text/plain') : null;
-      if (typeof insertion !== 'string' || selection.revision !== editor.revision) return;
+      if (typeof insertion !== 'string') return;
+      if (pagedInputPending) {
+        // The edit before Select All is stored first.
+        source.readOnly = true;
+        void storePendingEdits().then(() => {
+          if (editor !== pagedEditor) return;
+          source.readOnly = pagedInputError;
+          const current = pagedDocumentSelection;
+          if (!pagedInputError && current?.revision === editor.revision) applyPagedDocumentReplacement(editor, current, insertion);
+        });
+        return;
+      }
+      if (selection.revision !== editor.revision) return;
       applyPagedDocumentReplacement(editor, selection, insertion);
       return;
     }
@@ -8425,6 +8461,7 @@
       void applyPromise.then(() => {
         if (sequence !== pagedInputSequence) return;
         pagedInputPending = false;
+        renewWholeDocumentSelection();
         // If one input snapshot failed (for example under memory pressure), a
         // later snapshot contains the complete textarea value. Retry from the
         // last committed revision and clear the transient error once it lands.
@@ -8759,8 +8796,9 @@
         && event.key.toLowerCase() === 'a' && pagedEditor.length > source.value.length
         && supportsPagedDocumentSelection(pagedEditor)) {
       event.preventDefault();
-      pagedDocumentSelection = { start: 0, end: pagedEditor.length,
+      pagedDocumentSelection = { start: 0, end: pagedEditor.length, whole: true,
         direction: 'forward', revision: pagedEditor.revision };
+      pagedSelectionExpansionSequence += 1;
       pagedEditor.setSelection(0, pagedEditor.length, 'forward');
       source.setSelectionRange(0, source.value.length, 'forward');
       restrictionAnnouncement.textContent = interfaceText(

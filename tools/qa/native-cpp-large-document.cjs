@@ -148,13 +148,18 @@ if (!tauri && !fs.existsSync(path.join(path.dirname(exe), 'web', 'index.html')))
 }
 }
 
+// --host tauri drives the macOS and Linux app (built with its qa feature).
+const tauri = argument('host', 'windows') === 'tauri' ? require('./host-tauri.cjs')({ port }) : null;
+
 // Standards. The responsive budget applies up to 100 MB, the working budget above it.
+// A document that large is rare, so it may use more memory on macOS and Linux,
+// where WebKit decides when to collect its garbage.
 const responsive = bytes <= 100_000_000;
 const budget = responsive
   ? { firstContentMs: 1000, openMs: 15000, peakBytes: 1.5 * GiB, findMs: 10000, firstMatchMs: 1000, typingP95Ms: 50 }
-  : { firstContentMs: 2000, openMs: null, peakBytes: 2 * GiB, findMs: null, typingP95Ms: null };
+  : { firstContentMs: 2000, openMs: null, peakBytes: (tauri ? 3 : 2) * GiB, findMs: null, typingP95Ms: null };
 // Stop a run that is far over budget before it destabilizes the machine.
-const guardBytes = budget.peakBytes * 3;
+const guardBytes = Math.min(budget.peakBytes * 3, 6 * GiB);
 
 const recentLog = [];
 const log = (...values) => {
@@ -166,9 +171,6 @@ const log = (...values) => {
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 const mib = (value) => Math.round(value / 1048576);
 const hostDirectory = path.dirname(exe).toLowerCase();
-// --host tauri drives the macOS and Linux app (built with its qa feature).
-const tauri = argument('host', 'windows') === 'tauri' ? require('./host-tauri.cjs')({ port }) : null;
-
 function hostProcesses() {
   if (tauri) return tauri.processes();
   const script = "Get-CimInstance Win32_Process -Filter \"Name='msedgewebview2.exe' OR Name='Markdown-Vision.exe'\" | "
@@ -1107,6 +1109,14 @@ async function main() {
     // the number of sections; the end marker is found once.
     if (result.checks.open && runs('find')) {
       await logWorkers('find');
+      // An edit step that stopped early leaves the editor open; this step reads
+      // the Reader's Find.
+      for (let tries = 0; tries < 600; tries += 1) {
+        if (await evaluate(`(() => { const toggle = document.querySelector('#editorToggle'), reader = window.markdownVisionReader;
+          if (document.body.classList.contains('is-editing') && !toggle.disabled) toggle.click();
+          return !document.body.classList.contains('is-editing') && !reader.isLargeDocumentRendering() && !reader.isOpeningDocument(); })()`) === true) break;
+        await sleep(200);
+      }
       const sections = countInFile(original, 'Arboryx');
       const queries = [
         { query: 'Arboryx', expected: sections, navigate: true },
