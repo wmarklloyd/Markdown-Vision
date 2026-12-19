@@ -1,7 +1,6 @@
 'use strict';
 
 const { randomUUID } = require('node:crypto');
-const { validReferenceLookupKeys, validReferenceLookupResult } = require('../web/markdown-page-stream.js');
 
 function attachIsolatedPrintHandlers({ ipcMain, BrowserWindow, preloadPath, appHtml, canStart = () => true,
   startupTimeoutMs = 60_000, inactivityTimeoutMs = 5 * 60_000, snapshotReleaseTimeoutMs = 5_000,
@@ -159,14 +158,11 @@ function attachIsolatedPrintHandlers({ ipcMain, BrowserWindow, preloadPath, appH
       if (snapshot.kind === 'store') {
         if (typeof snapshot.token !== 'string' || !snapshot.token
             || !Number.isSafeInteger(snapshot.length) || snapshot.length < 0
-            || !Number.isSafeInteger(snapshot.revision) || snapshot.revision < 0
-            || (snapshot.semanticContextJson !== undefined && (typeof snapshot.semanticContextJson !== 'string'
-              || snapshot.semanticContextJson.length > 128 * 1024))) {
+            || !Number.isSafeInteger(snapshot.revision) || snapshot.revision < 0) {
           throw new Error('The source document returned an invalid Print snapshot.');
         }
         session.snapshotLength = snapshot.length;
         session.snapshotRevision = snapshot.revision;
-        session.hasReferenceIndex = snapshot.hasReferenceIndex === true;
         if (!Array.isArray(snapshot.stagedImages) || snapshot.stagedImages.some((image) =>
           !image || typeof image.path !== 'string' || !/^assets\/mv-[\w-]+\.[a-z0-9]{2,5}$/i.test(image.path)
           || !Number.isSafeInteger(image.size) || image.size < 1 || image.size > 25 * 1024 * 1024
@@ -231,18 +227,6 @@ function attachIsolatedPrintHandlers({ ipcMain, BrowserWindow, preloadPath, appH
     }
     armInactivityTimeout(session);
     return base64;
-  });
-
-  ipcMain.handle('print:isolated:read-references', async (event, token, revision, keys) => {
-    const session = childSession(event);
-    if (!session.hasReferenceIndex || token !== session.snapshotToken || revision !== session.snapshotRevision
-        || !validReferenceLookupKeys(keys)) throw new RangeError('The isolated Print reference lookup is invalid.');
-    armInactivityTimeout(session);
-    const result = await session.owner.executeJavaScript(
-      `window.markdownVisionReader?.readIsolatedPrintReferences?.(${JSON.stringify(token)},${revision},${JSON.stringify(keys)})`);
-    if (!validReferenceLookupResult(keys, result)) throw new Error('The isolated Print reference response is invalid.');
-    armInactivityTimeout(session);
-    return { consumed: result.consumed, entries: result.entries };
   });
 
   ipcMain.handle('print:isolated:show', (event) => {

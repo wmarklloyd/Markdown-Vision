@@ -278,6 +278,38 @@ std::wstring MapDocumentImages(const OpenDocument& document) {
     return L"https://markdownvision-images.invalid/" + document.id + L"/";
 }
 
+void ReplacePrintMenuItem(ICoreWebView2ContextMenuRequestedEventArgs* args) {
+    ComPtr<ICoreWebView2ContextMenuItemCollection> items;
+    if (FAILED(args->get_MenuItems(&items)) || !items) return;
+    UINT32 count = 0;
+    items->get_Count(&count);
+    for (UINT32 index = 0; index < count; ++index) {
+        ComPtr<ICoreWebView2ContextMenuItem> item;
+        LPWSTR name = nullptr;
+        if (FAILED(items->GetValueAtIndex(index, &item)) || !item || FAILED(item->get_Name(&name)) || !name) continue;
+        const bool isPrint = wcscmp(name, L"print") == 0;
+        CoTaskMemFree(name);
+        if (!isPrint) continue;
+        LPWSTR label = nullptr;
+        ComPtr<ICoreWebView2Environment9> environment;
+        ComPtr<ICoreWebView2ContextMenuItem> replacement;
+        if (SUCCEEDED(item->get_Label(&label)) && label && g_environment && SUCCEEDED(g_environment.As(&environment))
+            && SUCCEEDED(environment->CreateContextMenuItem(label, nullptr, COREWEBVIEW2_CONTEXT_MENU_ITEM_KIND_COMMAND, &replacement))) {
+            EventRegistrationToken token{};
+            replacement->add_CustomItemSelected(
+                Callback<ICoreWebView2CustomItemSelectedEventHandler>(
+                    [](ICoreWebView2ContextMenuItem*, IUnknown*) -> HRESULT {
+                        PostMessageW(g_window, kPrintShortcut, 0, 0);
+                        return S_OK;
+                    }).Get(), &token);
+        }
+        CoTaskMemFree(label);
+        items->RemoveValueAtIndex(index);
+        if (replacement) items->InsertValueAtIndex(index, replacement.Get());
+        return;
+    }
+}
+
 void ServeDocumentImage(ICoreWebView2WebResourceRequestedEventArgs* args) {
     ComPtr<ICoreWebView2WebResourceRequest> request;
     LPWSTR rawUri = nullptr;
@@ -2925,6 +2957,18 @@ void InitializeWebView() {
                             g_webView->get_Settings(&settings);
                             settings->put_AreDevToolsEnabled(FALSE);
                             settings->put_AreDefaultContextMenusEnabled(TRUE);
+                            // The menu's own Print prints the page as it stands, without the
+                            // document's pages; put the app's Print in its place.
+                            ComPtr<ICoreWebView2_11> menuView;
+                            if (SUCCEEDED(g_webView.As(&menuView)) && menuView) {
+                                EventRegistrationToken menuToken{};
+                                menuView->add_ContextMenuRequested(
+                                    Callback<ICoreWebView2ContextMenuRequestedEventHandler>(
+                                        [](ICoreWebView2*, ICoreWebView2ContextMenuRequestedEventArgs* args) -> HRESULT {
+                                            ReplacePrintMenuItem(args);
+                                            return S_OK;
+                                        }).Get(), &menuToken);
+                            }
 
                             const wchar_t* bridge = LR"JS(
 (() => {

@@ -33,7 +33,6 @@ const selectionAllFixture = process.env.MV_DURABLE_LOCAL_SELECTION === 'select-a
 const selectionCancelSaveFixture = process.env.MV_DURABLE_LOCAL_SELECTION === 'cancel-save';
 const largePasteFixture = process.env.MV_DURABLE_LOCAL_SELECTION === 'large-paste';
 const localSelectionSaveAsFixture = process.env.MV_DURABLE_LOCAL_SELECTION === 'save-as';
-const spilledReferenceFixture = process.env.MV_DURABLE_SPILLED_REFERENCES === '1';
 const headingIndexFixture = process.env.MV_DURABLE_HEADING_INDEX === '1';
 const footnoteIndexFixture = process.env.MV_DURABLE_FOOTNOTE_INDEX === '1';
 const readOnlyFixture = process.env.MV_DURABLE_READ_ONLY === '1';
@@ -100,12 +99,6 @@ if (readOnlyFixture) {
     + '# Repeat\n\n'.repeat(10_000) + 'ordinary prose '.repeat(12_000) + '\n\n'
     + '# Repeat\n\n'.repeat(10_000) + '# Repeat-20003\n\n# Repeat\n\n' + definitions
     + '\n' + aliases + '[Shared Alias][shared-anchor]\n\n[shared-anchor]: #latest-alias\n');
-} else if (spilledReferenceFixture) {
-  const firstDefinitions = Array.from({ length: 250_000 }, (_, index) => `[r${String(index + 1).padStart(6, '0')}]: /x\n`).join('');
-  fs.writeFileSync(source, '## Heading\n\n[First][r000000] and [Forward][destination]. [Heading][anchor]. Note[^note].\n\n'
-    + '[^note]: Footnote [destination link][destination].\n\n'
-    + '[r000000]: https://first.example/\n' + firstDefinitions
-    + '[r000000]: https://duplicate.example/\n[destination]: https://target.example/\n[anchor]: #custom-heading\n');
 } else if (largeBytes) {
   const file = fs.openSync(source, 'w');
   const paragraph = Buffer.from(`${'Readable document text for a large shared session. '.repeat(140)}\n\n`);
@@ -117,7 +110,7 @@ if (readOnlyFixture) {
   } finally { fs.closeSync(file); }
 } else fs.writeFileSync(source, original);
 app.setPath('appData', directory);
-if (startupRecoveryFixture || spilledReferenceFixture || headingIndexFixture || footnoteIndexFixture) {
+if (startupRecoveryFixture || headingIndexFixture || footnoteIndexFixture) {
   const data = path.join(directory, 'profile');
   fs.mkdirSync(data);
   app.setPath('userData', data);
@@ -143,7 +136,7 @@ app.on('browser-window-created', (_event, window) => {
       else if (event.level === 'error') console.error(event.message);
     });
   }
-  if (directPrintFixture || spilledReferenceFixture || containerFixture) {
+  if (directPrintFixture || containerFixture) {
     window.webContents.on('console-message', event => {
       if (!event.message.startsWith('MV_TEST_PRINT:')) return;
       printedDocument = JSON.parse(event.message.slice('MV_TEST_PRINT:'.length));
@@ -155,7 +148,7 @@ app.on('browser-window-created', (_event, window) => {
   }
   window.webContents.once('did-finish-load', async () => {
     try {
-      if ((directPrintFixture || spilledReferenceFixture || containerFixture) && await window.webContents.executeJavaScript(`(() => {
+      if ((directPrintFixture || containerFixture) && await window.webContents.executeJavaScript(`(() => {
         if (!window.desktop?.isIsolatedPrintWindow) return false;
         window.print = () => {
           if (${containerFixture}) {
@@ -459,8 +452,8 @@ app.on('browser-window-created', (_event, window) => {
           const footerPages = view.records.filter(record => record.footerPage !== null);
           if (footerPages.length < 200) throw new Error('The Reader kept the entire footnote footer in one section');
           console.log('MV_TEST_FOOTER:Footer rendered with ' + footerPages.length + ' disk-backed pages');
-          const evicted = await wait(() => footerPages.find(record => record.virtual && record.sourceBacked
-            && !record.payload && view.footnoteAnchorPages.some(range =>
+          const evicted = await wait(() => footerPages.find(record => record.virtual
+            && view.footnoteAnchorPages.some(range =>
               range.windowSection.pageIndex === record.pageIndex && range.first > 4 && range.last < 17003)),
           'a stored footnote page to leave the DOM');
           const range = view.footnoteAnchorPages.find(candidate => candidate.windowSection.pageIndex === evicted.pageIndex);
@@ -493,7 +486,8 @@ app.on('browser-window-created', (_event, window) => {
           const linkedId = 'fn' + linkedOrdinal;
           const reference = await view.revealAnchor('fnref' + linkedOrdinal);
           if (reference?.getAttribute('href') !== '#' + linkedId || document.getElementById(linkedId)) {
-            throw new Error('The footnote link could not be exercised from its evicted state');
+            throw new Error('The footnote link could not be exercised from its evicted state: '
+              + JSON.stringify({ linkedOrdinal, href: reference?.getAttribute('href'), shown: Boolean(document.getElementById(linkedId)) }));
           }
           reference.click();
           await wait(() => document.getElementById(linkedId), 'the footnote link to open its page');
@@ -536,151 +530,20 @@ app.on('browser-window-created', (_event, window) => {
               throw new Error('Incorrect heading assignment at ' + id + ': ' + element?.textContent);
             }
           }
-          const generation = reader.referenceGenerationFor(store);
-          const storage = await window.MarkdownVisionMarkdownPageStream.MarkdownReferenceStorage
-            .openExisting(indexedDB, generation.storageName, navigator.locks);
-          try {
-            const read = key => new Promise((resolve, reject) => {
-              const request = storage.database.transaction('heading-ids').objectStore('heading-ids').get(key);
-              request.onsuccess = () => resolve(request.result);
-              request.onerror = () => reject(request.error);
-            });
-            if (await read(['id', 'repeat-1']) !== true || await read(['suffix', 'repeat']) !== 20005) {
-              throw new Error('The disk index did not retain the early and late heading state');
-            }
-            if ((await storage.readHeadingAliases('resolve', ['shared alias'])).get('shared alias') !== 'latest-alias') {
-              throw new Error('The disk index did not retain the final alias');
-            }
-          } finally { storage.close(); }
           return 'heading-index-ok';
         }
-        if (${directPrintFixture} && !${spilledReferenceFixture}) {
-          const reader = window.markdownVisionReader;
-          await wait(() => !reader.getDocument().loading, 'the initial reference index to publish');
-          const initialPrint = await reader.createIsolatedPrintSnapshot();
-          try {
-            const context = JSON.parse(initialPrint.semanticContextJson);
-            if (context.references?.TARGET?.href !== 'https://first.example/'
-                || !Object.hasOwn(context.footnotes.refs, ':print-note')) {
-              throw new Error('Print did not reuse the original Reader context');
-            }
-          } finally { reader.releaseIsolatedPrintSnapshot(initialPrint.token); }
-        }
-        if (${spilledReferenceFixture}) {
-          const reader = window.markdownVisionReader;
-          await wait(() => !reader.getDocument().loading);
-          const verifyLinks = (target, expected) => {
-            const links = [...target.querySelectorAll('a')].map(node => [node.textContent, node.getAttribute('href')]);
-            for (const [label, href] of [['First', 'https://first.example/'], ['Forward', expected],
-              ['Heading', '#custom-heading'], ['destination link', expected]]) {
-              if (!links.some(([text, destination]) => text === label && destination === href)) {
-                throw new Error('Persistent references did not resolve ' + label + ': ' + JSON.stringify(links));
-              }
-            }
-          };
-          const output = document.querySelector('#markdownOutput');
-          const verifyReaderRestoration = async expected => {
-            const view = readerPageVirtualizer;
-            const page = view.records.find(record => [...record.section.querySelectorAll('a')].some(link =>
-              link.textContent === 'Forward'));
-            if (!page || !await view.prepareSourceBackedPage(page)) {
-              throw new Error('Reader could not verify reconstruction from the persistent reference index');
-            }
-            const restored = await view.readSourceBackedPage(page);
-            if (![...restored.querySelectorAll('a')].some(link =>
-              link.textContent === 'Forward' && link.getAttribute('href') === expected)) {
-              throw new Error('An evicted Reader page would lose its reference on restoration');
-            }
-          };
-          verifyLinks(output, 'https://target.example/');
-          await verifyReaderRestoration('https://target.example/');
-          if (!output.querySelector('#custom-heading')) throw new Error('The late anchor alias did not update the heading');
-          const generation = reader.referenceGenerationFor(store);
-          if (generation?.revision !== store.revision) throw new Error('Reader did not publish its reference generation');
-          const verifyVisual = async expected => {
-            document.querySelector('#editorToggle').click();
-            await wait(() => document.body.classList.contains('is-editing'), 'the editor to open');
-            document.querySelector('.editor-views [data-view="visual"]').click();
-            const preview = document.querySelector('#editorPreview');
-            await wait(() => preview.isContentEditable && [...preview.querySelectorAll('a')].some(link =>
-              link.textContent === 'Forward' && link.getAttribute('href') === expected),
-            'Visual editing to render the pinned forward reference');
-            document.querySelector('#editorToggle').click();
-            await wait(() => !document.body.classList.contains('is-editing'), 'the editor to close');
-          };
-          await verifyVisual('https://target.example/');
-          const pinnedPrint = await reader.createIsolatedPrintSnapshot();
-          if (!pinnedPrint.hasReferenceIndex || !pinnedPrint.semanticContextJson) {
-            throw new Error('Print did not pin the published reference index and context');
-          }
-          const tailStart = store.length - 120;
-          const tail = await store.readTextRange(tailStart, store.length);
-          const previous = 'https://target.example/';
-          const start = tailStart + tail.indexOf(previous);
-          await store.replaceRange(start, start + previous.length, 'https://changed.example/');
-          try {
-            await generation.query('[Forward][destination]');
-            throw new Error('The obsolete generation accepted a query for a changed document');
-          } catch (error) {
-            if (error.name !== 'AbortError') throw error;
-          }
-          if (!await reader.refreshCurrentDocumentStore(reader.getDocument().documentId)) {
-            throw new Error('Reader did not refresh the updated revision');
-          }
-          await wait(() => !reader.getDocument().loading);
-          verifyLinks(output, 'https://changed.example/');
-          try {
-            const old = await reader.readIsolatedPrintReferences(pinnedPrint.token, pinnedPrint.revision, ['DESTINATION']);
-            if (old.entries[0]?.[1]?.href !== 'https://target.example/') {
-              throw new Error('The earlier Print snapshot lost its original link after the Reader revision changed');
-            }
-          } finally { reader.releaseIsolatedPrintSnapshot(pinnedPrint.token); }
-          await verifyReaderRestoration('https://changed.example/');
-          await verifyVisual('https://changed.example/');
-          const readPrintReferences = reader.readIsolatedPrintReferences;
-          let printLookups = 0;
-          reader.readIsolatedPrintReferences = (...args) => {
-            printLookups += 1;
-            return readPrintReferences(...args);
-          };
-          await reader.printDocument();
-          if (!document.querySelector('#printStatus').hidden) throw new Error('The persistent references Print job failed');
-          if (!printLookups) throw new Error('Isolated Print rebuilt the reference index instead of using its snapshot');
-          reader.referenceGenerationFor(store).semanticContextJson = null;
-          const previousLookups = printLookups;
-          await reader.printDocument();
-          if (!document.querySelector('#printStatus').hidden || printLookups === previousLookups) {
-            throw new Error('Print could not reuse references when it had to collect footnote and heading context');
-          }
-          reader.showDocument('');
-          await wait(async () => !(await indexedDB.databases()).some(database =>
-            database.name?.startsWith('markdown-vision-references-')), 'the released reference indexes to be removed');
-          const referenceStorage = window.MarkdownVisionMarkdownPageStream.MarkdownReferenceStorage;
-          const orphanName = 'markdown-vision-references-locked-' + crypto.randomUUID();
-          const activeName = 'markdown-vision-references-locked-' + crypto.randomUUID();
-          const orphan = await referenceStorage.create(indexedDB, orphanName);
-          orphan.database.close();
-          const pinned = await referenceStorage.create(indexedDB, activeName, navigator.locks);
-          try {
-            const value = { href: '/' + 'path'.repeat(50000), title: '' };
-            await pinned.addFirst([['A', value], ['B', value]]);
-            const batch = await pinned.readTransfer(['MISSING', 'A', 'B']);
-            if (batch.consumed !== 2 || batch.entries[0]?.[0] !== 'A' || batch.entries.length !== 1) {
-              throw new Error('The transport did not split long destinations or advance past missing labels');
-            }
-            await referenceStorage.removeAbandoned(indexedDB, navigator.locks);
-            const names = (await indexedDB.databases()).map(database => database.name);
-            if (names.includes(orphanName) || !names.includes(activeName)) {
-              throw new Error('Temporary reference storage did not distinguish abandoned and active generations');
-            }
-          } finally { await pinned.dispose(); }
-          return 'persistent-reference-ok';
+        if (${directPrintFixture}) {
+          await wait(() => !window.markdownVisionReader.getDocument().loading, 'the document to be shown');
         }
         if (${containerFixture}) {
           const reader = window.markdownVisionReader;
           await wait(() => !reader.getDocument().loading);
           if (renderFailure || reader.getDocument().partial) throw new Error(renderFailure || 'Partial Reader output');
-          const root = document.querySelector('#markdownOutput');
+          // Every page, in or out of the window.
+          const root = document.createElement('div');
+          for (const page of readerPageVirtualizer.records) {
+            root.append(...(await readerPageVirtualizer.getSearchPageContent(page.pageIndex)).cloneNode(true).childNodes);
+          }
           let ordinal = 7;
           for (const list of root.querySelectorAll('ol')) {
             if (list.start !== ordinal) throw new Error('Wrong list start ' + list.start + ', expected ' + ordinal);
@@ -693,16 +556,20 @@ app.on('browser-window-created', (_event, window) => {
             throw new Error('Incomplete Reader containers at ordinal ' + ordinal + ', rows ' + rows.length);
           }
           const view = readerPageVirtualizer;
-          const record = view.records.find(page => page.section.querySelector('tbody') && !page.inRange);
-          if (!record) throw new Error('Missing offscreen table page');
-          const before = record.section.innerHTML;
-          if (!await view._virtualize(record) || !record.payload?.stored || !view.getStats().storedCompressedBytes) {
-            throw new Error('Table page was not persisted before eviction');
+          let record = null;
+          for (const page of view.records) {
+            if (page.inRange || !(await view.getSearchPageContent(page.pageIndex)).querySelector('tbody')) continue;
+            record = page;
+            break;
           }
+          if (!record) throw new Error('Missing offscreen table page');
+          if (record.virtual) await view._restore(record);
+          const before = record.section.innerHTML;
+          if (!await view._virtualize(record)) throw new Error('Table page was not evicted');
           const detached = await view.getSearchPageContent(record.pageIndex);
-          if (detached.innerHTML !== before) throw new Error('Search lost the stored table markup');
+          if (detached.innerHTML !== before) throw new Error('Search lost the table markup');
           await view._restore(record);
-          if (record.section.innerHTML !== before || record.payload) throw new Error('Reader failed to restore stored markup');
+          if (record.section.innerHTML !== before) throw new Error('Reader failed to restore the table markup');
           await reader.printDocument();
           return 'containers-ok';
         }
@@ -888,16 +755,7 @@ app.on('browser-window-created', (_event, window) => {
       }
       if (headingIndexFixture) {
         assert.equal(result, 'heading-index-ok');
-        console.log('The Windows Reader preserved exact aliases, anchors, and duplicate numbering across the disk spill.');
-        pass();
-        return;
-      }
-      if (spilledReferenceFixture) {
-        assert.equal(result, 'persistent-reference-ok');
-        assert.ok(printedDocument?.links?.some(([label, href]) => label === 'Forward' && href === 'https://changed.example/'));
-        assert.ok(printedDocument?.links?.some(([label, href]) => label === 'destination link' && href === 'https://changed.example/'));
-        assert.equal(printedDocument?.heading, 'custom-heading');
-        console.log('Reader, Visual editing, and isolated Print resolved dense references across a revision change.');
+        console.log('The Windows Reader preserved exact aliases, anchors, and duplicate numbering.');
         pass();
         return;
       }
@@ -1177,7 +1035,8 @@ app.on('browser-window-created', (_event, window) => {
           document.querySelector('#editorToggle').click();
           while (Date.now() < deadline) {
             if (document.querySelector('#markdownOutput a[href="https://second.example/"]')) {
-              if (passes.join(',') !== 'render') throw new Error('Reader repeated semantic collection: ' + passes.join(','));
+              // One scan, and a second for a definition that comes after its use.
+              if (passes.filter(mode => mode === 'scan').length > 2) throw new Error('The Reader scanned too often: ' + passes.join(','));
               return;
             }
             await new Promise(resolve => setTimeout(resolve, 25));

@@ -117,8 +117,8 @@
   let visualSectionIndex = null;
   let sourceRevision = 0;
   let visualReferenceRevision = null;
-  let visualReferenceQuery = null;
-  let visualWindowReferences = null;
+  // The definitions from elsewhere in the document that the preview was made with.
+  let previewReferences = null;
   let waitingForVisualSection = false;
   const sectionNavigation = $('#visualSectionNavigation');
   const previousSection = $('#visualPreviousSection');
@@ -1602,8 +1602,8 @@
     largeReaderSectionIndex = [];
   }
 
-  function syncLargeReaderSectionIndex(output = $('#markdownOutput'), forceRebuild = false) {
-    if (forceRebuild || largeReaderSectionIndexRoot !== output
+  function syncLargeReaderSectionIndex(output = $('#markdownOutput')) {
+    if (largeReaderSectionIndexRoot !== output
         || output.children.length < largeReaderSectionIndexChildCount) {
       resetLargeReaderSectionIndex(output);
     } else if (largeReaderSectionIndex.length) {
@@ -2099,40 +2099,8 @@
     const normalizedSource = renderSource.replace(/\r\n?/g, '\n');
     // A source holding the whole document has its own reference definitions.
     const wholeDocument = !scoped && !(pagedEditor?.start > 0) && !(pagedEditor?.end < pagedEditor?.length);
-    const generation = !wholeDocument && normalizedSource.includes('[') && pagedEditor
-      ? window.markdownVisionReader.referenceGenerationFor(pagedEditor.store) : null;
-    let documentReferences = scoped ? referencesForVisualSource(nextSource) : null;
-    if (generation && !generation.disposed) {
-      const revision = pagedEditor.store.revision;
-      const start = pagedEditor.start + scope.start;
-      const matches = lookup => lookup?.generation === generation && lookup.revision === revision
-        && lookup.start === start && lookup.source === normalizedSource;
-      if (matches(visualWindowReferences)) documentReferences = visualWindowReferences.references;
-      else {
-        preview.contentEditable = 'false';
-        if (generation.revision !== revision) return;
-        if (matches(visualReferenceQuery)) return;
-        visualReferenceQuery?.controller.abort();
-        const query = { generation, revision, start, source: normalizedSource, controller: new AbortController() };
-        visualReferenceQuery = query;
-        void generation.query(normalizedSource, query.controller.signal).then(references => {
-          if (visualReferenceQuery !== query) return;
-          visualReferenceQuery = null;
-          if (!active || panes.dataset.view === 'source' || pagedEditor?.store !== generation.store
-              || pagedEditor.store.revision !== revision || generation.revision !== revision
-              || window.markdownVisionReader.referenceGenerationFor(pagedEditor.store) !== generation) return;
-          visualWindowReferences = { ...query, references };
-          updatePreview();
-        }).catch(error => {
-          if (visualReferenceQuery !== query) return;
-          visualReferenceQuery = null;
-          if (error?.name !== 'AbortError' && active && panes.dataset.view !== 'source') selectView('source', source);
-        });
-        return;
-      }
-    }
-    visualReferenceQuery?.controller.abort();
-    visualReferenceQuery = null;
+    const documentReferences = scoped || !wholeDocument ? referencesForVisualSource(nextSource) : null;
+    previewReferences = documentReferences && { source: nextSource, json: JSON.stringify(documentReferences) };
     previewSource = nextSource;
     preview.dataset.visualSourceStart = String(scope.start);
     preview.dataset.visualSourceEnd = String(scope.end);
@@ -5268,7 +5236,7 @@
         const segment = codeSegments[Math.min(codeLow, codeSegments.length - 1)];
         const segmentSourceStart = Number(segment.dataset.sourceStart);
         const segmentVisibleStart = Number(segment.dataset.visibleStart);
-        const segmentTextLength = segment.firstChild?.length ?? segment.textContent.length;
+        const segmentTextLength = segment.textContent.length;
         const withinSegment = Math.max(0, Math.min(segmentTextLength, clampedOffset - segmentSourceStart));
         return { blockIndex, within: segmentVisibleStart + withinSegment,
           nodeText: '', nodeOffset: 0, sourceOffset: offset, preferEnd };
@@ -6132,7 +6100,7 @@
     restoreReaderSelectionInReader(position);
   });
   document.addEventListener('markdownvision:largedocumentrendered', (event) => {
-    syncLargeReaderSectionIndex($('#markdownOutput'), event.detail?.reusedPreparedPrintDocument === true);
+    syncLargeReaderSectionIndex();
     if (active && waitingForVisualSection) selectView('source', source);
     if (active || !pendingReaderRestore) return;
     const position = pendingReaderRestore;
@@ -6147,8 +6115,9 @@
   document.addEventListener('markdownvision:markdowncontextready', (event) => {
     if (active && pagedEditor?.store?.revision === event.detail?.revision
         && window.markdownVisionReader.getDocument()?.documentId === event.detail?.documentId) {
-      if (event.detail.complete !== false && panes.dataset.view !== 'source'
-          && window.markdownVisionReader.referenceGenerationFor(pagedEditor.store)) {
+      // An edit elsewhere changed definitions that the preview uses.
+      if (event.detail.complete !== false && panes.dataset.view !== 'source' && previewReferences
+          && JSON.stringify(referencesForVisualSource(previewReferences.source)) !== previewReferences.json) {
         previewSource = null;
         updatePreview();
       }
@@ -6553,6 +6522,14 @@
       if (newline < 0) break;
       offset = newline + 1;
     }
+    if (openFence && pagedEditor && pagedEditor.end < pagedEditor.length) {
+      // The fence's other end is not loaded. Taking off or adding one end
+      // alone would turn the text after it into code, or code into text.
+      restrictionAnnouncement.textContent = interfaceText(
+        'This selection is too large to edit in the current bounded source window. Reduce the selection and try again.'
+      );
+      return;
+    }
     if (openFence) {
       rangeStart = Math.min(rangeStart, openFence.start);
       rangeEnd = value.length;
@@ -6898,6 +6875,14 @@
   }
 
   function sourceHtmlMark(open, close) {
+    // Text selected inside its own mark takes the mark off, not a second one.
+    const { value, selectionStart, selectionEnd, selectionDirection } = source;
+    if (selectionStart < selectionEnd && selectionStart >= open.length
+        && value.slice(selectionStart - open.length, selectionStart) === open
+        && value.slice(selectionEnd, selectionEnd + close.length) === close
+        && !value.slice(selectionStart, selectionEnd).includes(close)) {
+      source.setSelectionRange(selectionStart - open.length, selectionEnd + close.length, selectionDirection);
+    }
     replaceSelection((selected) => {
       let hasText = false;
       let allWrapped = true;
@@ -8876,9 +8861,7 @@
     visualScope = null;
     visualSectionIndex = null;
     visualReferenceRevision = null;
-    visualReferenceQuery?.controller.abort();
-    visualReferenceQuery = null;
-    visualWindowReferences = null;
+    previewReferences = null;
     waitingForVisualSection = false;
     updateDirty();
     if (active) setActive(true);

@@ -55,6 +55,8 @@
   // makes one element), up to this much data.
   const MAX_DATA_CHARS = 64 * 1024 * 1024;
   const DATA_URI = /data:[\w.+-]+\/[\w.+-]+[;,][\w;=,+/%.~-]*/g;
+  // The most source one page can have.
+  const MAX_PAGE_SOURCE_CHARS = MAX_DATA_CHARS;
   function dataChars(text) {
     if (text.length < 4096 || text.indexOf('data:') === -1) return 0;
     let total = 0;
@@ -308,8 +310,8 @@
     // cutAt(offset) is true and a page can be cut there: from that line on,
     // the document parses as it did before the edit (converged).
     constructor({ parser, headingText, pageChars, maxPageChars, partChars = null, maxWholeChars = 4 * 1024 * 1024,
-      plainCode = null, maxReferenceBytes = 64 * 1024 * 1024,
-      maxHeadingIdBytes = 256 * 1024 * 1024, maxFootnoteBytes = 64 * 1024 * 1024, onPage,
+      plainCode = null, maxReferenceBytes = 512 * 1024 * 1024,
+      maxHeadingIdBytes = 512 * 1024 * 1024, maxFootnoteBytes = 1024 * 1024 * 1024, onPage,
       startOffset = 0, references = null, aliases = null, noteAliases = null, cutAt = null, maxContextRanges = MAX_CONTEXT_RANGES_PER_PAGE,
       facts = null }) {
       // What an earlier pass over the whole document found (finish().again):
@@ -1128,7 +1130,7 @@
       text.buffer = text.buffer.slice(length);
       const start = this.pageStart;
       if (text.kind === 'inline') {
-        const { children, notes } = this._parseInline(textPartContent(source));
+        const { children, notes } = this._parseInline(textPartContent(source, text.first, done));
         if (notes) this._footnoteReferences(children, notes, null, true);
         this._aliasesFrom(children);
         for (const child of children) if (child.type === 'html_inline') this._anchorsFrom(child.content);
@@ -1322,6 +1324,8 @@
         },
         set(target, label, value) {
           if (target[label] === undefined) {
+            // Millions of definitions in, further ones define nothing.
+            if (scan.referenceBytes > scan.maxReferenceBytes) return true;
             scan.referenceCount += 1;
             scan.referenceBytes += 96 + 2 * (String(label).length + (value?.href?.length || 0)
               + (value?.title?.length || 0));
@@ -1333,7 +1337,6 @@
       const tokens = [];
       parser.block.parse(source, parser, { references }, tokens);
       if (group.prefix) dropTableHeader(tokens);
-      if (this.referenceBytes > this.maxReferenceBytes) { this.ineligible('reference definitions'); return; }
       // Aliases first: the full render collects every alias before it
       // assigns any heading ID.
       const inlineChildren = new Map();
@@ -1573,6 +1576,12 @@
 
     _allocateId(base, shortId) {
       const used = this.usedIds;
+      // Millions of headings in, further ones are numbered without a look at
+      // those before: a suffix this long is never given to them.
+      if (used.bytes + this.nextSuffix.size * 64 + this.headingTexts.bytes > this.maxHeadingIdBytes) {
+        this.unlistedIds = (this.unlistedIds || 1e9) + 1;
+        return { id: base + '-' + this.unlistedIds, section: null };
+      }
       let id = base;
       if (used.has(id)) {
         let suffix = this.nextSuffix.get(base) ?? 1;
@@ -1597,10 +1606,6 @@
       const base = alias || derived.slug || 'section';
       const shortId = derived.shortId;
       const { id, section: sectionAnchor } = this._allocateId(base, shortId);
-      if (this.usedIds.bytes + this.nextSuffix.size * 64 + this.headingTexts.bytes > this.maxHeadingIdBytes) {
-        this.ineligible('heading ids');
-        return;
-      }
       const page = this.page;
       // base and shortId let renumberHeadings() assign the IDs again after
       // an edit without the source.
@@ -1643,7 +1648,12 @@
     }
   }
 
-  const textPartContent = (source) => source.trim();
+  // A piece of running text: only the block's own start and end are trimmed,
+  // so the space between two pieces stays.
+  function textPartContent(source, first, done) {
+    const content = first ? source.trimStart() : source;
+    return done ? content.trimEnd() : content;
+  }
 
   // Removes the inert header that gave a table's later rows their columns.
   function dropTableHeader(tokens) {
@@ -1675,26 +1685,27 @@
     return tokens;
   }
 
+  // Takes a fence's own indent off every line that starts in text.
+  function withoutFenceIndent(text, indent, midLine = false) {
+    if (!indent) return text;
+    const line = midLine ? text.indexOf('\n') + 1 || text.length : 0;
+    return text.slice(0, line) + text.slice(line).replace(new RegExp('^[ \\t]{1,' + indent + '}', 'gm'), (space) => {
+      let column = 0;
+      let index = 0;
+      for (; index < space.length && column < indent; index += 1) column += space[index] === '\t' ? 4 - column % 4 : 1;
+      return ' '.repeat(Math.max(0, column - indent)) + space.slice(index);
+    });
+  }
+
   // The HTML of a part that is code, or running text (kind 'inline' with its
   // formatting, 'source' as written). sourceStart is the page's offset.
   function renderTextPart(parser, source, part, env, sourceStart, { escapeHtml, sourceLabel = '', prepare = null }) {
     if (part.kind === 'code') {
-      const start = sourceStart + part.bodyOffset;
       let text = source.slice(part.bodyOffset, part.bodyOffset + part.bodyLength);
-      if (part.indent) {
-        // The fence's own indent comes off every line that starts here.
-        const line = part.midLine ? text.indexOf('\n') + 1 || text.length : 0;
-        text = text.slice(0, line) + text.slice(line).replace(new RegExp('^[ \\t]{1,' + part.indent + '}', 'gm'), (space) => {
-          let column = 0;
-          let index = 0;
-          for (; index < space.length && column < part.indent; index += 1) column += space[index] === '\t' ? 4 - column % 4 : 1;
-          return ' '.repeat(Math.max(0, column - part.indent)) + space.slice(index);
-        });
-      }
+      text = withoutFenceIndent(text, part.indent, part.midLine);
       return '<pre class="large-code-fragment" data-code-info="' + escapeHtml(part.info) + '" data-code-detected=""'
         + (part.terminalNewline ? ' data-code-terminal-newline="true"' : '') + '><code class="large-code-streamed">'
-        + '<span class="large-code-segment" data-source-start="' + start + '" data-source-end="' + (start + part.bodyLength)
-        + '" data-visible-start="' + part.visibleStart + '" data-visible-end="' + (part.visibleStart + text.length) + '">'
+        + '<span class="large-code-segment">'
         + escapeHtml(text) + '</span></code></pre>';
     }
     const range = ' data-md-start="' + sourceStart + '" data-md-end="' + (sourceStart + source.length) + '"';
@@ -1702,11 +1713,11 @@
       return '<pre class="reader-page-source-fallback large-source-block-fragment" aria-label="' + escapeHtml(sourceLabel)
         + '"><code' + range + '>' + escapeHtml(source) + '</code></pre>';
     }
-    const content = textPartContent(source);
+    const content = textPartContent(source, part.first, part.done);
     const tokens = parser.parseInline(content, env);
     prepare?.(tokens);
     const { children } = tokens[0];
-    const literal = children.length === 1 && children[0].type === 'text' && children[0].content === source.trimEnd()
+    const literal = children.length === 1 && children[0].type === 'text' && children[0].content === content && source.startsWith(content)
       ? ' data-md-literal-start="' + sourceStart + '"' : '';
     return '<p class="large-paragraph-fragment"' + range + literal + '>'
       + parser.renderer.renderInline(children, parser.options, env) + '</p>';
@@ -1790,6 +1801,7 @@
     return {
       first, delta, regionStart: pages[first].sourceStart,
       cutAt: (offset) => starts.has(offset - delta),
+      cutOffsets: () => Float64Array.from(starts.keys(), (offset) => offset + delta),
       oldIndexAt: (offset) => starts.get(offset - delta) ?? -1,
     };
   }
@@ -2280,5 +2292,6 @@
   root.MarkdownVisionScanIndex = { MarkdownScanIndex, HeadingIdSet, atxHeading, listMarkerEnd, renumberHeadings, adoptHeadingIds, HeadingTable, assignRegionHeadingIds,
     editsBetween, composeEditSpan, planRegionScan, mergeRegionScan, mergeRegionAliases, sameFootnotes, adoptFootnotes,
     resolveFootnoteAssignments, renderFootnoteBody, parsePage, isTextPart, renderTextPart,
+    withoutFenceIndent, MAX_PAGE_SOURCE_CHARS,
     settlePart, settleParts };
 })(typeof self === 'undefined' ? globalThis : self);

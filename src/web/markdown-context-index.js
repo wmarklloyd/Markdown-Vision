@@ -114,10 +114,6 @@
       this.editOverflowFrom = null;
       this.invalid = false;
       this.documentReferences = null;
-      this.semanticContext = null;
-      this.verifiedDestinationContext = null;
-      this.referencePages = null;
-      this.renderPages = null;
     }
 
     setDocumentReferences(references) {
@@ -125,107 +121,6 @@
           || typeof references !== 'object' || Array.isArray(references)) return false;
       this.documentReferences = references;
       return true;
-    }
-
-    referencesAt(revision = this.store.revision, { allowPartial = false } = {}) {
-      if (this.invalid || this.store.revision !== revision || (!this.complete && !allowPartial)) return null;
-      const logicalRevision = this.logicalRevisionByExternal.get(revision);
-      if (logicalRevision === this.baseRevision) return this.documentReferences;
-      return this.verifiedDestinationContext && this.verifiedDestinationContext.logicalRevision === logicalRevision
-        ? this.verifiedDestinationContext.context.references : null;
-    }
-
-    setSemanticContext(context) {
-      if (!context?.footnotes?.refs || !context.anchorAliases || !this.setDocumentReferences(context.references)) return false;
-      this.semanticContext = { references: context.references, footnotes: context.footnotes,
-        anchorAliases: context.anchorAliases };
-      return true;
-    }
-
-    contextAt(revision) {
-      if (this.referencesAt(revision) === null) return null;
-      return this.logicalRevisionByExternal.get(revision) === this.baseRevision
-        ? this.semanticContext : this.verifiedDestinationContext.context;
-    }
-
-    beginRenderPages(revision) {
-      if (this.invalid || this.store.revision !== revision) return null;
-      const pages = new MarkdownRenderPages(this.store, revision);
-      this.renderPages = pages;
-      return pages;
-    }
-
-    adoptRenderPages(pages, revision) {
-      if (this.invalid || this.store.revision !== revision || !(pages instanceof MarkdownRenderPages)
-          || !pages.bind(this.store, revision)) return null;
-      this.renderPages = pages;
-      return pages;
-    }
-
-    publishDestinationContext(edit, context) {
-      const logicalRevision = this.logicalRevisionByExternal.get(edit.revision);
-      const record = this.editsByRevision.get(logicalRevision);
-      if (!this.complete || this.invalid || this.store.revision !== edit.revision
-          || record?.previousRevision !== this.baseRevision || edit.previousRevision !== this.baseRevision
-          || record.start !== edit.start || record.removedLength !== edit.removedLength
-          || record.insertedLength !== edit.insertedLength || !context?.references || !context.footnotes?.refs
-          || !context.anchorAliases) return false;
-      // The producer still occupies the same block. Translate its range and
-      // the following ranges through the edit, and replace global resolution
-      // data for exactly this revision.
-      this.editsByRevision.set(logicalRevision, { ...record, structural: false,
-        global: false, localUnsafeStart: null, localUnsafeEnd: null });
-      this.verifiedDestinationContext = { logicalRevision, edit, context: {
-        references: context.references, footnotes: context.footnotes, anchorAliases: context.anchorAliases,
-      } };
-      return true;
-    }
-
-    async planDestinationEdit(edit) {
-      const { store, baseRevision, referencePages } = this;
-      if (!edit || !this.complete || this.invalid || this.sourceIdentityRebound || !referencePages
-          || edit.previousRevision !== baseRevision || edit.revision !== store.revision
-          || typeof store.sameSourceRange !== 'function') return null;
-      const { start, removedLength, insertedLength } = edit;
-      const oldEnd = start + removedLength;
-      if (this._findOverlap(start, oldEnd, start === oldEnd, true)?.kind !== 'reference-definition') return null;
-      const newEnd = start + insertedLength;
-      const delta = newEnd - oldEnd;
-      if (this.coveredThrough + delta !== store.length) return null;
-      const pageIndex = referencePages.findIndex(([from, to]) => from <= start && oldEnd < to);
-      if (pageIndex < 0) return null;
-      const [pageStart, pageEnd] = referencePages[pageIndex];
-      if (pageEnd - pageStart + delta > 1024 * 1024) return null;
-      const revision = edit.revision;
-      // A standalone, simple destination has no title or continuation. Use
-      // actual text on both revisions, never a renderer's edit classification.
-      const from = Math.max(0, start - 1024);
-      const oldTo = Math.min(this.coveredThrough, oldEnd + 1024);
-      const newTo = oldTo + delta;
-      if (oldTo - from > 4096 || newTo - from > 4096) return null;
-      const oldText = await store.readTextRange(from, oldTo, { revision: baseRevision });
-      const newText = await store.readTextRange(from, newTo, { revision });
-      const destination = (text, end, eof) => {
-        const offset = start - from;
-        const lastNewline = offset ? text.lastIndexOf('\n', offset - 1) : -1;
-        const lineStart = lastNewline + 1;
-        const lineEnd = text.indexOf('\n', offset);
-        if (lastNewline < 0 ? from !== 0
-          : !(lastNewline === 0 && from === 0) && text[lastNewline - 1] !== '\n') return null;
-        if (lineEnd < 0 ? !eof : text[lineEnd + 1] !== '\n' && !(eof && lineEnd + 1 === text.length)) return null;
-        const match = /^(\[[A-Za-z0-9 _-]+\]:[ \t]+)(#[\w-]+|https?:\/\/[A-Za-z0-9._~:/?&=%+\-]+)$/
-          .exec(text.slice(lineStart, lineEnd < 0 ? text.length : lineEnd));
-        return match && offset >= lineStart + match[1].length && end - from <= lineStart + match[0].length
-          ? match[1] : null;
-      };
-      const oldLabel = destination(oldText, oldEnd, oldTo === this.coveredThrough);
-      if (!oldLabel || oldLabel !== destination(newText, newEnd, newTo === store.length)) return null;
-      if (!await store.sameSourceRange(baseRevision, 0, revision, 0, start)
-          || !await store.sameSourceRange(baseRevision, oldEnd, revision, newEnd, this.coveredThrough - oldEnd)
-          || store.revision !== revision) return null;
-      return referencePages.map(([from, to], index) => [
-        from + (index > pageIndex ? delta : 0), to + (index >= pageIndex ? delta : 0),
-      ]);
     }
 
     async reuseIdenticalSource(revision) {
@@ -245,8 +140,6 @@
       index.coveredThrough = coveredThrough;
       index.overflowFrom = this.overflowFrom;
       index.documentReferences = this.documentReferences;
-      index.semanticContext = this.semanticContext;
-      index.referencePages = this.referencePages;
       index.complete = true;
       return index;
     }
@@ -629,7 +522,6 @@
       index.pageRanges = this.pageRanges;
       index.unclassified = this.unclassified;
       index.documentReferences = this.documentReferences;
-      index.semanticContext = this.semanticContext;
       return index;
     }
 
@@ -781,8 +673,9 @@
       this.keyPrefix = 'render-page:';
     }
 
-    add({ sourceStart: start, sourceEnd: end, headingAssignments = [], footnoteAssignments = [],
-      html, reusableProse = false }) {
+    add({ sourceStart: start, sourceEnd: end, headingAssignments = [], footnoteAssignments = [], part = null }) {
+      // part: what a piece of a longer block needs from the whole (parsePage
+      // in markdown-scan-index.js); it stays in memory, shared with the page list.
       // Pages indexed while the store is still loading have no store yet;
       // bind() checks them against it before anyone reads them.
       if ((this.store && (this.store.revision !== this.revision || end > this.store.length))
@@ -790,6 +683,14 @@
           || start < 0 || end <= start || this.entries.has(start)) return null;
       const headings = headingAssignments;
       const footnotes = footnoteAssignments;
+      // The lowest and highest footnote ordinals the page refers to.
+      let notes = null;
+      for (const { ordinal } of footnotes) {
+        if (!Number.isSafeInteger(ordinal)) continue;
+        if (!notes) notes = [ordinal, ordinal];
+        else if (ordinal < notes[0]) notes[0] = ordinal;
+        else if (ordinal > notes[1]) notes[1] = ordinal;
+      }
       let weight = 128 + 96 * (headings.length + footnotes.length);
       for (const entry of headings) weight += 2 * ((entry.id?.length || 0) + (entry.section?.length || 0));
       for (const entry of footnotes) weight += 2 * (entry.label?.length || 0);
@@ -797,18 +698,16 @@
         if (typeof this.spillStorage !== 'function' || this.bytes + 128 > this.maxBytes * 2) return null;
         const spillKey = this.keyPrefix + start;
         const record = { end, headings: null, footnotes: null, spilled: true, spillKey, weight: 128,
-          verified: false, proof: null, html: null };
+          ...(part ? { part } : {}), ...(notes ? { notes } : {}) };
         this.entries.set(start, record);
         this.bytes += 128;
         this.pendingSpill.set(spillKey, { headings, footnotes });
         this._scheduleSpill();
         return record;
       }
-      const keepHtml = reusableProse && typeof html === 'string' && this.bytes + weight + html.length * 2 <= this.maxBytes;
-      const record = { end, headings, footnotes, weight: weight + (keepHtml ? html.length * 2 : 0),
-        verified: false, proof: null, html: keepHtml ? html : null };
+      const record = { end, headings, footnotes, weight, ...(part ? { part } : {}), ...(notes ? { notes } : {}) };
       this.entries.set(start, record);
-      this.bytes += record.weight;
+      this.bytes += weight;
       return record;
     }
 
@@ -890,6 +789,19 @@
       return record.spilled ? (await this._readSpilled(record)).footnotes : record.footnotes;
     }
 
+    // The start of the page that holds the subId-th reference (from 0) to the
+    // footnote numbered id, or null if no page does.
+    async findFootnoteReference(id, subId = 0) {
+      const ordinal = this.footnoteIds ? this.footnoteIds.indexOf(id) : -1;
+      if (ordinal < 0) return null;
+      for (const [start, record] of this.entries) {
+        if (!record.notes || record.notes[0] > ordinal || record.notes[1] < ordinal) continue;
+        const footnotes = await this.footnotesAt(start, record.end);
+        if (footnotes?.some((entry) => entry.ordinal === ordinal && (entry.subId ?? 0) === subId)) return start;
+      }
+      return null;
+    }
+
     // A list for a later revision. It starts with this list's pages that
     // end at or before regionStart; the caller adds the region's new pages,
     // then appendShifted adds the pages from oldStart on, moved by delta.
@@ -904,8 +816,8 @@
       next.keyPrefix = `render-page:${next.generation}:`;
       for (const [start, record] of this.entries) {
         if (record.end > regionStart) break;
-        next.entries.set(start, { ...record, verified: false, proof: null });
-        next.bytes += record.weight || 128;
+        next.entries.set(start, record);
+        next.bytes += record.weight;
       }
       return next;
     }
@@ -913,11 +825,8 @@
     appendShifted(previous, oldStart, delta) {
       for (const [start, record] of previous.entries) {
         if (start < oldStart) continue;
-        // Kept HTML carries source offsets; a moved page renders again.
-        const weight = (record.weight || 128) - (record.html ? record.html.length * 2 : 0);
-        this.entries.set(start + delta, { ...record, end: record.end + delta, html: null, weight,
-          verified: false, proof: null });
-        this.bytes += weight;
+        this.entries.set(start + delta, { ...record, end: record.end + delta });
+        this.bytes += record.weight;
       }
     }
 
@@ -942,258 +851,44 @@
       });
     }
 
-    planRender(edit) {
-      if (this.revision !== edit.previousRevision || this.store.revision !== edit.revision
-          || this.entries.size > 16384) return null;
-      const ranges = [];
-      const cached = new Map();
-      let cursor = 0;
-      let containedEdit = false;
-      const oldEnd = edit.start + edit.removedLength;
-      const delta = edit.insertedLength - edit.removedLength;
-      for (const [start, page] of this.entries) {
-        if (start !== cursor) return null;
-        cursor = page.end;
-        if (start < edit.start && oldEnd < page.end) containedEdit = true;
-        const nextStart = start >= oldEnd && start > edit.start ? start + delta : start;
-        const nextEnd = page.end > edit.start ? page.end + delta : page.end;
-        if (nextEnd <= nextStart || nextEnd - nextStart > 1024 * 1024) return null;
-        ranges.push([nextStart, nextEnd]);
-        if (page.html !== null && (page.end <= edit.start || start >= oldEnd && start > edit.start)) {
-          cached.set(nextStart, { html: page.html, offsetShift: nextStart - start });
-        }
-      }
-      return containedEdit && cached.size && cursor + delta === this.store.length ? { ranges, cached } : null;
-    }
   }
 
-  class MarkdownReferenceGeneration {
-    constructor(worker, store, revision) {
-      Object.assign(this, { worker, store, revision });
-      this.sequence = 0;
-      this.active = null;
-      this.waiting = null;
-      this.disposed = false;
-      worker.onmessage = ({ data }) => {
-        const request = this.active;
-        if (!request || data.id !== request.id) return;
-        this.active = null;
-        if (request.revision !== this.revision || this.store.revision !== this.revision) {
-          request.complete(new DOMException('The Markdown revision changed', 'AbortError'));
-        } else if (data.type === 'reference-query-result' && data.references && typeof data.references === 'object') {
-          request.complete(null, data.references);
-        } else request.complete(new Error(data.message || 'The Markdown reference lookup failed'));
-        this._startWaitingQuery();
-      };
-      worker.onerror = () => this.dispose();
-      worker.onmessageerror = () => this.dispose();
-    }
-
-    query(source, signal) {
-      if (this.disposed) return Promise.reject(new Error('The Markdown reference generation is closed'));
-      if (this.store.revision !== this.revision) {
-        return Promise.reject(new DOMException('The Markdown revision changed', 'AbortError'));
-      }
-      return new Promise((resolve, reject) => {
-        signal?.throwIfAborted();
-        const query = { source, id: ++this.sequence, revision: this.revision, complete(error, references) {
-          signal?.removeEventListener('abort', abort);
-          if (error) reject(error);
-          else resolve(references);
-        } };
-        const abort = () => {
-          if (this.waiting === query) this.waiting = null;
-          query.complete(signal.reason);
-        };
-        this.waiting?.complete(new DOMException('The Markdown reference lookup was superseded', 'AbortError'));
-        this.waiting = query;
-        signal?.addEventListener('abort', abort, { once: true });
-        this._startWaitingQuery();
-      });
-    }
-
-    _startWaitingQuery() {
-      if (this.active || !this.waiting) return;
-      const query = this.waiting;
-      this.waiting = null;
-      if (query.revision !== this.revision || this.store.revision !== this.revision) {
-        query.complete(new DOMException('The Markdown revision changed', 'AbortError'));
-        return;
-      }
-      this.active = query;
-      try {
-        this.worker.postMessage({ type: 'reference-query', id: query.id, source: query.source });
-        query.source = null;
-      } catch (error) {
-        query.complete(error);
-        this.dispose();
-      }
-    }
-
-    dispose() {
-      if (this.disposed) return;
-      this.disposed = true;
-      const error = new DOMException('The Markdown reference generation was closed', 'AbortError');
-      this.active?.complete(error);
-      this.waiting?.complete(error);
-      this.active = this.waiting = null;
-      this.worker.onmessage = this.worker.onerror = this.worker.onmessageerror = null;
-      this.worker.terminate();
-    }
-  }
-
-  // Owns the parser protocol for one immutable source revision. Consumers
-  // choose how to project records, but share the source and pass transitions.
-  class MarkdownSession {
-    constructor({ worker, length, read, pageChars, options, current, onContext, onProgress, onError,
-      onRenderRecord, readReferences, onIndexPage = null, onIndexed = null, onIndexAbandoned = null }) {
+  // Drives the footer pass of the document a worker has just scanned: reads the
+  // note sources it asks for, and asks for the next record once the last one
+  // is in place.
+  class MarkdownFooterSession {
+    constructor({ worker, length, read, maxChars, current, onRecord, onError }) {
       safeOffset(length, 'Document length');
-      if (!Number.isSafeInteger(pageChars) || pageChars <= 0) throw new RangeError('Invalid Markdown read window');
-      if (typeof onRenderRecord !== 'function') throw new TypeError('A Markdown session requires a record consumer');
-      Object.assign(this, { worker, length, read, pageChars, options, current, onContext, onProgress, onError,
-        onRenderRecord, readReferences, onIndexPage, onIndexed, onIndexAbandoned });
-      this.generation = 0;
-      this.readAhead = null;
+      if (typeof onRecord !== 'function') throw new TypeError('A footer pass requires a record consumer');
+      Object.assign(this, { worker, length, read, maxChars, current, onRecord, onError });
     }
 
-    start(mode, context = {}, reuseContext = false, candidates = null, cachedPages = null) {
-      this.generation += 1;
-      this.mode = mode;
-      this.offset = 0;
-      this.pendingEnd = null;
-      this.ranges = (mode !== 'render' || cachedPages) && Array.isArray(candidates) ? candidates : null;
-      this.cachedPages = cachedPages;
-      this.rangeIndex = 0;
-      this.worker.postMessage({
-        type: 'stream-start', mode, sourceLength: this.length,
-        pageChars: this.pageChars, env: context,
-        ...(reuseContext ? { reuseContext: true } : {}),
-        ...(this.ranges ? { resolutionRanges: this.ranges } : {}),
-        options: { ...this.options(reuseContext), acknowledgeRenderRecords: true,
-          externalReferences: Boolean(this.readReferences) },
-      });
-      // An indexed document's footer pass reads only what the worker asks for.
-      if (mode !== 'footer') void this.next().catch(this.onError);
+    start(options) {
+      this.worker.postMessage({ type: 'stream-start', mode: 'footer', options });
     }
 
-    async next() {
-      if (!this.current()) return;
-      const generation = this.generation;
-      const range = this.ranges?.[this.rangeIndex];
-      if (this.ranges ? !range : this.offset === this.length) {
-        this.worker.postMessage({ type: 'stream-finish' });
-        return;
-      }
-      const start = range?.[0] ?? this.offset;
-      const end = range?.[1] ?? Math.min(this.length, start + this.pageChars);
-      if (range && this.cachedPages?.has(start)) {
-        this.offset = start;
-        this.pendingEnd = end;
-        this.worker.postMessage({ type: 'stream-reuse-page', id: start, sourceStart: start });
-        return;
-      }
-      let source;
-      const ahead = this.readAhead;
-      this.readAhead = null;
-      if (ahead && ahead.generation === generation && ahead.start === start && ahead.end === end) source = await ahead.promise;
-      else source = await this.read(start, end);
-      if (!this.current() || generation !== this.generation) return;
-      // Host reads and parsing overlap: fetch the next window now. The store
-      // queues host reads, so this never runs two reads at the host at once.
-      if (!this.ranges && end < this.length) {
-        const nextEnd = Math.min(this.length, end + this.pageChars);
-        const promise = Promise.resolve().then(() => this.read(end, nextEnd));
-        promise.catch(() => {});
-        this.readAhead = { generation, start: end, end: nextEnd, promise };
-      }
-      if (typeof source !== 'string' || source.length !== end - start || !source.length) {
-        throw new Error('The Markdown source revision returned an incomplete range');
-      }
-      this.offset = start;
-      this.pendingEnd = end;
-      const message = { type: range ? 'stream-resolve-page' : 'stream-chunk', id: start, sourceStart: start, source };
-      const postSource = globalThis.MarkdownVisionMarkdownPageStream?.postSource;
-      if (postSource) postSource(this.worker, message);
-      else this.worker.postMessage(message);
-    }
-
+    // True for a message of the footer pass; the last record is 'stream-done'.
     accept(message) {
-      if (message.type === 'stream-reference-request') {
-        if (!this.readReferences) throw new Error('Unexpected Markdown reference request');
-        void this.sendReferences(message).catch(this.onError);
+      if (message.type === 'stream-footnote-source-request') {
+        void this._sendSources(message).catch(this.onError);
         return true;
       }
-      const needsFooterCredit = this.onRenderRecord && (message.type === 'stream-footer-start'
-        || message.type === 'stream-footnote-item' || message.type === 'stream-footnote-backlinks');
-      const rendering = this.mode === 'render' || this.mode === 'footer';
-      if (Number.isSafeInteger(message.renderRecordId) || needsFooterCredit) {
-        if (!rendering || !this.onRenderRecord) throw new Error('Unexpected Markdown render record');
-        void this.consumeRenderRecord(message, needsFooterCredit).catch(this.onError);
-        return true;
-      }
-      if (message.type === 'stream-footnote-source-request' && rendering) {
-        void this.sendFootnoteSource(message).catch(this.onError);
-        return true;
-      }
-      if (message.type === 'stream-index-page') {
-        if (this.mode !== 'collect') throw new Error('Unexpected Markdown page index');
-        this.onIndexPage?.(message);
-        return true;
-      }
-      if (message.type === 'stream-index-abandoned') {
-        this.onIndexAbandoned?.(message);
-        return true;
-      }
-      if (message.type === 'stream-indexed') {
-        if (this.mode !== 'collect' || !this.onIndexed) throw new Error('Unexpected Markdown page index');
-        this.readAhead = null;
-        this.onIndexed(message);
-        return true;
-      }
-      if (message.type === 'stream-ack') {
-        if (this.pendingEnd === null || message.id !== this.offset) {
-          throw new Error('The Markdown worker acknowledged the wrong source range');
-        }
-        this.offset = this.pendingEnd;
-        this.pendingEnd = null;
-        if (this.ranges) this.rangeIndex += 1;
-        this.onProgress?.(this.mode, this.offset);
-        void this.next().catch(this.onError);
-        return true;
-      }
-      if (message.type !== 'stream-context' && message.type !== 'stream-context-ready') return false;
-      if (this.mode !== 'collect' && this.mode !== 'resolve') throw new Error('Unexpected Markdown context');
-      const mode = this.mode === 'collect' && message.needsResolution ? 'resolve' : 'render';
-      const context = message.context || {};
-      if (this.onContext?.(message, mode, this.mode) === false) return true;
-      this.start(mode, context, message.type === 'stream-context-ready',
-        message.candidateRanges ?? context.candidateRanges);
+      if (!['stream-footer-start', 'stream-footnote-item', 'stream-footnote-backlinks', 'stream-footer-end'].includes(message.type)) return false;
+      void this._consume(message).catch(this.onError);
       return true;
     }
 
-    async consumeRenderRecord(message, needsFooterCredit) {
+    async _consume(message) {
       if (!this.current()) return;
-      const generation = this.generation;
-      await this.onRenderRecord(message);
-      if (!this.current() || generation !== this.generation) return;
-      this.worker.postMessage(needsFooterCredit ? { type: 'stream-footer-next' }
-        : { type: 'stream-render-ack', id: message.renderRecordId });
+      await this.onRecord(message);
+      if (this.current()) this.worker.postMessage({ type: 'stream-footer-next' });
     }
 
-    async sendReferences({ id, keys }) {
-      const generation = this.generation;
-      const result = await this.readReferences(keys);
-      if (this.current() && generation === this.generation) {
-        this.worker.postMessage({ type: 'stream-reference-result', id, result });
-      }
-    }
-
-    async sendFootnoteSource({ id, ranges, totalChars }) {
-      const generation = this.generation;
+    async _sendSources({ id, ranges, totalChars }) {
       let response;
       try {
         if (!Array.isArray(ranges) || !ranges.length || ranges.length > 16
-            || !Number.isSafeInteger(totalChars) || totalChars > this.pageChars) {
+            || !Number.isSafeInteger(totalChars) || totalChars > this.maxChars) {
           throw new RangeError('Invalid Markdown footnote source batch');
         }
         let count = 0;
@@ -1216,12 +911,10 @@
       } catch (error) {
         response = { error: String(error?.message || error) };
       }
-      if (this.current() && generation === this.generation) {
-        this.worker.postMessage({ type: 'stream-footnote-source', id, ...response });
-      }
+      if (this.current()) this.worker.postMessage({ type: 'stream-footnote-source', id, ...response });
     }
   }
 
-  return { MarkdownSession, MarkdownContextIndex, ScanContextIndex, MarkdownRenderPages, MarkdownReferenceGeneration, DEFAULT_MAX_RANGES, DEFAULT_MAX_RANGE_BYTES, DEFAULT_MAX_UNCERTAIN_REGIONS,
+  return { MarkdownFooterSession, MarkdownContextIndex, ScanContextIndex, MarkdownRenderPages, DEFAULT_MAX_RANGES, DEFAULT_MAX_RANGE_BYTES, DEFAULT_MAX_UNCERTAIN_REGIONS,
     DEFAULT_MAX_EDITS, DEFAULT_MAX_QUERY_CHECKS };
 });

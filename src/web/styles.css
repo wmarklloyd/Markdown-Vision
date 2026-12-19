@@ -519,6 +519,7 @@ kbd { background: var(--surface); border: 1px solid var(--faint); border-radius:
   display: none !important;
 }
 .markdown-body .large-paragraph-fragment { margin: 0; overflow-wrap: anywhere; }
+.unbroken-text { font-kerning: none; font-variant-ligatures: none; }
 .large-markdown-section[data-reader-restore-failed="true"] > .reader-page-restore-fallback {
   margin-block: 1em;
   padding: .75em;
@@ -528,19 +529,6 @@ kbd { background: var(--surface); border: 1px solid var(--faint); border-radius:
 }
 .reader-page-restore-fallback > p { margin: 0 0 .5em; color: var(--muted); font: 500 .9em var(--interface-font); }
 .reader-page-source-fallback { max-width: 100%; white-space: pre-wrap; overflow-wrap: anywhere; }
-.reader-page-memory-fallback {
-  margin-block: 1em;
-  padding: .75em;
-  border: 1px solid var(--faint);
-  border-inline-start: 3px solid var(--accent);
-  background: var(--code-bg);
-}
-.reader-page-memory-fallback-label,
-.reader-source-fallback-shell-label {
-  color: var(--muted);
-  font: 500 .9em var(--interface-font);
-}
-.reader-page-memory-fallback-label { margin: 0 0 .5em; }
 .reader-virtual-anchor { display: inline-block; inline-size: 0; block-size: 0; overflow: hidden; }
 @supports not (overflow-clip-margin: 100cqw) {
   .markdown-body .large-markdown-section:has(> .markdown-table-scroll, > pre) {
@@ -591,6 +579,11 @@ kbd { background: var(--surface); border: 1px solid var(--faint); border-radius:
 .markdown-body pre code { padding: 0; background: none; }
 .markdown-body pre > code.large-code-streamed { display: block; white-space: normal; }
 .markdown-body .large-code-page { margin-block: 0; }
+/* A block longer than a page goes on in the next section without a gap, and
+   its pieces of a table keep the same columns. */
+.reader-part:not(.reader-part-first) > :first-child { margin-block-start: 0; }
+.reader-part:not(.reader-part-last) > :last-child { margin-block-end: 0; }
+.reader-part table { width: 100%; table-layout: fixed; }
 .markdown-body pre.large-code-fragment {
   box-sizing: border-box; max-block-size: 1200px; margin: 0; overflow-y: auto;
   border-radius: 0; overscroll-behavior: contain;

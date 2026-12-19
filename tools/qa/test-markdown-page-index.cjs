@@ -2,15 +2,11 @@
 
 // The worker's scan stream indexes every page when a document opens. Pages
 // rendered on demand from their source and the scanned context must equal
-// what the render pass streams for the whole document; any document where
-// that cannot be guaranteed must be reported, so it takes the render pass.
+// what the whole document renders as, whatever it contains.
 const assert = require('node:assert/strict');
 const vm = require('node:vm');
-const { createWorker, sendSource } = require('./test-markdown-page-worker.cjs');
-
-const renderOptions = { locale: 'en', taskLabel: 'Task', alertLabels: {} };
-// Records come from separate vm realms; compare their values.
-const plain = value => JSON.parse(JSON.stringify(value));
+const { scanDocument, renderPages, footerMessages, renderFooter: scanFooter, renderScanned, renderWhole, withoutPositions, plain, renderOptions }
+  = require('./markdown-worker.cjs');
 
 function filler(count) {
   const blocks = [];
@@ -20,13 +16,7 @@ function filler(count) {
   return blocks.join('\n\n');
 }
 
-async function indexMessages(source) {
-  const worker = await createWorker();
-  const messages = await sendSource(worker, source, {}, 'scan');
-  return { worker, messages };
-}
-
-async function indexedPagesRenderLikeTheRenderPass() {
+async function pagesRenderAsTheWholeDocument() {
   const fence = '`'.repeat(3);
   const source = [
     '# Guide', '', '[Custom Title](#chosen-id)', '', '## Custom Title', '',
@@ -42,38 +32,10 @@ async function indexedPagesRenderLikeTheRenderPass() {
     '[later]: https://example.test/later', '',
   ].join('\n');
 
-  const { worker, messages } = await indexMessages(source);
-  const done = messages.find(message => message.type === 'stream-indexed');
-  assert.ok(done, `the document is indexed: ${JSON.stringify(messages.filter(m => m.type === 'stream-index-abandoned'))}`);
-  const pages = messages.filter(message => message.type === 'stream-index-page');
+  const { done, pages, html, worker } = await renderScanned(source);
   assert.ok(pages.length > 3, 'the document spans several pages');
-  assert.equal(done.pages, pages.length);
-  let cursor = 0;
-  for (const page of pages) {
-    assert.equal(page.sourceStart, cursor, 'indexed pages are contiguous');
-    cursor = page.sourceEnd;
-  }
-  assert.equal(cursor, source.length, 'indexed pages cover the document');
   assert.deepEqual(plain(done.references), { LATER: { href: 'https://example.test/later', title: '' } });
-
-  // The render pass, for comparison.
-  const renderWorker = await createWorker();
-  const collected = await sendSource(renderWorker, source, {}, 'collect');
-  const context = collected.find(message => message.type === 'stream-context').context;
-  const rendered = (await sendSource(renderWorker, source, {}, 'render', context))
-    .filter(message => message.type === 'stream-page');
-  assert.deepEqual(plain(pages.flatMap(page => page.headingAssignments.map(entry => [entry.id, entry.section]))),
-    plain(rendered.flatMap(page => (page.headingAssignments ?? []).map(entry => [entry.id, entry.section]))),
-    'heading IDs match the render pass');
-  const build = vm.runInContext('buildReconstructedHtml', worker.context);
-  const html = pages.map(page => build({
-    source: source.slice(page.sourceStart, page.sourceEnd), sourceStart: page.sourceStart,
-    headings: page.headingAssignments, footnotes: [], options: renderOptions,
-  }, done.references)).join('');
-  // Source positions differ only where the two passes cut pages differently.
-  const withoutPositions = text => text.replace(/ data-source-(?:start|end)="\d+"/g, '');
-  assert.equal(withoutPositions(html), withoutPositions(rendered.map(page => page.html).join('')),
-    'pages render on demand exactly as the render pass streams them');
+  assert.equal(withoutPositions(html), withoutPositions(renderWhole(worker, source)));
   const ids = pages.flatMap(page => page.headingAssignments.map(entry => entry.id));
   assert.ok(ids.includes('chosen-id'), 'an alias defined before its heading is applied');
   assert.ok(ids.includes('repeated') && ids.includes('repeated-1') && ids.includes('repeated-2'));
@@ -81,53 +43,6 @@ async function indexedPagesRenderLikeTheRenderPass() {
   assert.ok(pages.some(page => page.anchors.includes('section-3')), 'section anchors are indexed');
   const first = pages[0];
   assert.deepEqual(plain(first.accessibility), { headingTag: 'h1', headingId: 'guide', label: 'Guide' });
-}
-
-async function assertAbandoned(source, reason) {
-  const { messages } = await indexMessages(source);
-  const abandoned = messages.find(message => message.type === 'stream-index-abandoned');
-  assert.equal(abandoned?.reason, reason, `index mode stops: ${reason}`);
-  assert.ok(!messages.some(message => message.type === 'stream-indexed'), 'the document is not reported indexed');
-  assert.ok(messages.some(message => message.type === 'stream-scan-abandoned'),
-    'the scan finishes without context, so the render pass collects its own');
-}
-
-// Drives the footer pass that follows an indexed scan, as the Reader's
-// session does: it reads definition sources and grants one message at a time.
-async function scanFooter(worker, source) {
-  const { context, messages } = worker;
-  messages.length = 0;
-  await context.onmessage({ data: { type: 'stream-start', mode: 'footer', sourceLength: source.length,
-    pageChars: 180, env: {}, options: renderOptions } });
-  let next = 0;
-  for (let turn = 0; turn < 10000 && !messages.some((message) => message.type === 'stream-done'); turn += 1) {
-    await new Promise((resolve) => setImmediate(resolve));
-    while (next < messages.length) {
-      const message = messages[next++];
-      if (message.type === 'error') throw new Error(message.message);
-      if (message.type === 'stream-footnote-source-request') {
-        const sources = message.ranges.map((range) => source.slice(range.sourceStart, range.sourceEnd));
-        await context.onmessage({ data: { type: 'stream-footnote-source', id: message.id, sources } });
-      } else if (['stream-footer-start', 'stream-footnote-item', 'stream-footnote-backlinks'].includes(message.type)) {
-        await context.onmessage({ data: { type: 'stream-footer-next' } });
-      }
-    }
-  }
-  assert.ok(messages.some((message) => message.type === 'stream-done'), 'the footer pass completes');
-  // The Reader puts each note's backlinks inside its last paragraph.
-  let html = '<hr class="footnotes-sep">\n<section class="footnotes">\n<ol class="footnotes-list">\n';
-  let item = null;
-  const flush = () => {
-    if (!item) return;
-    html += item.html.replace(/<\/li>\n$/, '') + item.backlinks + (item.inParagraph ? '</p>\n' : '') + '</li>\n';
-    item = null;
-  };
-  for (const message of messages) {
-    if (message.type === 'stream-footnote-item') { flush(); item = { ...message, backlinks: '' }; }
-    else if (message.type === 'stream-footnote-backlinks') item.backlinks += message.html;
-  }
-  flush();
-  return html + '</ol>\n</section>\n';
 }
 
 async function footnotedDocumentsAreIndexed() {
@@ -138,54 +53,159 @@ async function footnotedDocumentsAreIndexed() {
     '[^a]: The first note.', '', '    It has a second paragraph with [a link](https://example.test).', '',
     '[^b]: Refers back to [^a].', '', '[^q]: A quoted note.', '', '[^unused]: Never referenced.', '',
   ].join('\n');
-  const worker = await createWorker();
-  const messages = await sendSource(worker, source, {}, 'scan');
-  const done = messages.find((message) => message.type === 'stream-indexed');
-  assert.ok(done, `the footnoted document is indexed: ${JSON.stringify(messages.find((m) => m.type === 'stream-index-abandoned'))}`);
+  const { done, html, worker } = await renderScanned(source);
   assert.equal(done.footnoteCount, 4, 'four notes are shown: a, the inline note, b and q');
-  const pages = messages.filter((message) => message.type === 'stream-index-page');
-  const resolve = vm.runInContext('self.MarkdownVisionScanIndex.resolveFootnoteAssignments', worker.context);
-  const build = vm.runInContext('buildReconstructedHtml', worker.context);
-  const pagesHtml = pages.map((page) => build({
-    source: source.slice(page.sourceStart, page.sourceEnd), sourceStart: page.sourceStart,
-    headings: page.headingAssignments, footnotes: resolve(page.footnoteAssignments, done.footnoteIds),
-    options: renderOptions,
-  }, done.references)).join('');
+  assert.equal(withoutPositions(html), withoutPositions(renderWhole(worker, source)));
+}
+
+// Notes inside quotes and lists, notes that end in a list, and notes
+// referenced in the opposite order to their definitions.
+async function footersRenderAsTheWholeDocument() {
+  const containers = [
+    'Forward [^top] and [^quoted] and [^listed] and [^nested-list] and [^quoted-list], repeat [^quoted].', '',
+    '[^top]: Top **body**.', '    Top continuation.', '',
+    '> [^quoted]: Quote *body*.', '>     Quote continuation.', '',
+    '- [^listed]: List `body`.', '  List continuation.', '',
+    '- Outer item.', '  - Inner item references [^nested-list].', '    [^nested-list]: Nested **list body**.',
+    '      Nested list continuation.', '',
+    '> - Quoted outer item.', '>   - Quoted inner item references [^quoted-list].',
+    '>     [^quoted-list]: Quoted nested *list body*.', '>       Quoted nested continuation.', '',
+    '[^nested]: A note with an ^[inline note] in it.', '', 'Reference [^nested].', '', 'And ^[inline **note**].', '',
+  ].join('\n');
+  const block = 'Reference [^block].\n\n[^block]: An introduction.\n\n    - First.\n    - Last.\n';
+  const labels = Array.from({ length: 65 }, (_, index) => `n${index}`);
+  const reversed = [labels.slice().reverse().map((label) => `[^${label}]`).join(' '), '',
+    ...labels.flatMap((label) => [`[^${label}]: Body of ${label}.`, ''])].join('\n');
+  for (const source of [containers, block, reversed]) {
+    for (const pageChars of [64, 1024]) {
+      const { worker, html } = await renderScanned(source, { pageChars });
+      assert.equal(withoutPositions(html), withoutPositions(renderWhole(worker, source)));
+    }
+  }
+  // Note sources are read in batches; many backlinks come in several messages.
+  const { worker } = scanDocument(reversed);
+  const requests = (await footerMessages(worker, reversed)).filter(({ type }) => type === 'stream-footnote-source-request');
+  assert.deepEqual(requests.map(({ ranges }) => ranges.length), [16, 16, 16, 16, 1]);
+  const shared = 'Again[^shared].\n\n'.repeat(300) + '[^shared]: One note.\n';
+  const scanned = scanDocument(shared);
+  const messages = await footerMessages(scanned.worker, shared);
+  assert.deepEqual(messages.filter(({ type }) => type === 'stream-footnote-backlinks')
+    .map(({ html }) => html.match(/class="footnote-backref"/g).length), [128, 128, 44]);
+  const progress = messages.filter((message) => 'progress' in message).map((message) => message.progress);
+  assert.ok(progress.every((value, index) => value >= (progress[index - 1] ?? 0) && value <= 1), 'progress only grows');
+  // A read that fails ends the footer with its error, and the worker is free.
+  const failing = scanDocument(shared);
+  await assert.rejects(footerMessages(failing.worker, shared, { readSource() { throw new Error('the file is gone'); } }), /the file is gone/);
+  assert.equal(vm.runInContext('streamState === null && pendingFootnoteSourceRequests.size === 0', failing.worker.context), true);
+}
+
+// Print leaves out the colouring of code, nothing else.
+async function printedCodeIsPlain() {
+  const source = 'Before.\n\n```js\nconst answer = 42 < 43;\n```\n\nAfter.\n';
+  const { worker, pages, done } = scanDocument(source);
+  const reader = renderPages(worker, source, pages, done).join('');
+  const print = renderPages(worker, source, pages, done, { ...renderOptions, plainCodeFences: true }).join('');
+  const code = (html) => /<code\b[^>]*>([\s\S]*?)<\/code>/.exec(html)[1].replace(/<[^>]+>/g, '');
+  assert.match(reader, /syntax-/);
+  assert.doesNotMatch(print, /syntax-code|<span\b/);
+  assert.match(print, /data-code-info="js"/);
+  assert.match(print, /data-code-terminal-newline="true"/);
+  assert.equal(code(print), code(reader));
+}
+
+// Documents that a single pass cannot number or link: what they depend on
+// comes later, or their notes hold headings, aliases or other notes.
+async function laterFactsAreIndexed() {
+  for (const [source, scans] of [
+    [`# Notes\n\nText[^a].\n\n${filler(4)}\n\n[^a]: Refers to [^a].\n`, 1],
+    [`# Notes\n\nText[^a].\n\n${filler(4)}\n\n[^a]: Text\n\n    ## Notes\n\n    [Start](#begin)\n\n## Start\n`, 2],
+    [`## Late Alias\n\n${filler(6)}\n\n[Late Alias](#late)\n`, 2],
+    [`## A [label] heading\n\n${filler(6)}\n\n[label]: https://example.test\n`, 2],
+    [`## Start\n\n${filler(4)}\n\n[jump][target]\n\n[target]: #start\n`, 2],
+  ]) {
+    const scanned = scanDocument(source);
+    assert.ok(scanned.scans >= 1 && scanned.scans <= scans + 1, `${scanned.scans} scans of ${JSON.stringify(source.slice(0, 40))}`);
+    const html = renderPages(scanned.worker, source, scanned.pages, scanned.done).join('')
+      + (scanned.done.footnoteCount ? await scanFooter(scanned.worker, source) : '');
+    assert.equal(withoutPositions(html), withoutPositions(renderWhole(scanned.worker, source)), 'renders as the whole document');
+  }
+}
+
+// markdown-it numbers a note inside an inline note wrongly; the index does not.
+async function nestedInlineNotesAreNumbered() {
+  const source = `# Notes\n\nNested^[outer ^[inner]] note.\n\n${filler(4)}\n`;
+  const { worker, done } = scanDocument(source);
+  assert.equal(done.footnoteCount, 2);
   const footer = await scanFooter(worker, source);
-
-  // The whole document rendered in one parse, for comparison.
-  const whole = vm.runInContext(`(() => {
-    const env = {};
-    const tokens = parser.parse(${JSON.stringify(source)}, env);
-    decorateMarkdown(tokens, ${JSON.stringify(source)}.split('\\n'), 'en', 'Task', {});
-    return parser.renderer.render(tokens, parser.options, env);
-  })()`, worker.context);
-  const strip = (text) => text.replace(/ data-md-(?:start|end|literal-start)="\d+"/g, '');
-  assert.equal(strip(pagesHtml + footer), strip(whole), 'indexed pages and footer render as the whole document');
+  assert.ok(footer.includes('outer <sup class="footnote-ref"><a href="#fn2" id="fnref2">[2]</a></sup>'));
+  assert.ok(footer.includes('<li id="fn2" class="footnote-item"><p>inner '));
 }
 
-async function ineligibleDocumentsTakeTheRenderPass() {
-  await assertAbandoned(`# Notes\n\nNested^[outer ^[inner]] note.\n\n${filler(4)}\n`, 'footnotes');
-  await assertAbandoned(`# Notes\n\nText[^a].\n\n${filler(4)}\n\n[^a]: Refers to [^a].\n`, 'footnotes');
-  await assertAbandoned(`## Late Alias\n\n${filler(6)}\n\n[Late Alias](#late)\n`, 'heading aliases');
-  await assertAbandoned(`## A [label] heading\n\n${filler(6)}\n\n[label]: https://example.test\n`, 'heading references');
-  await assertAbandoned(`## Start\n\n${filler(4)}\n\n[jump][target]\n\n[target]: #start\n`, 'local references');
+// A block longer than a page is several pages, each a piece that the Reader
+// renders by itself.
+async function longBlocksAreIndexedInParts() {
   const fence = '`'.repeat(3);
-  const worker = await createWorker();
-  const messages = await sendSource(worker, `# Code\n\n${fence}\n${'x'.repeat(5000)}\n${fence}\n`,
-    { maxCarryChars: 1024 }, 'scan');
-  assert.equal(messages.find(message => message.type === 'stream-index-abandoned')?.reason, 'oversized block');
+  const code = Array.from({ length: 900 }, (_, index) => `  const value${index} = "<${index}>";`).join('\n');
+  const items = Array.from({ length: 400 }, (_, index) => `${index + 1}. Item ${index} with **bold** text`).join('\n');
+  const rows = Array.from({ length: 400 }, (_, index) => `| ${index} | \`cell ${index}\` |`).join('\n');
+  const source = `# Long\n\n${fence}js\n${code}\n${fence}\n\n## After\n\n${items}\n\n| A | B |\n| --: | --- |\n${rows}\n\nEnd.\n`;
+  const { worker, pages, done } = scanDocument(source);
+  const html = renderPages(worker, source, pages, done);
+  const of = (kind) => pages.map((page, index) => ({ page, html: html[index] })).filter(({ page }) => page.part?.kind === kind);
+  const codeParts = of('code');
+  assert.ok(codeParts.length > 3 && codeParts[0].page.part.first && codeParts.at(-1).page.part.done);
+  const unescape = (text) => text.replace(/<[^>]+>/g, '').replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&quot;/g, '"').replace(/&amp;/g, '&');
+  assert.equal(codeParts.map(({ html: part }) => unescape(part)).join(''), code + '\n', 'the pieces hold the whole code');
+  for (const { page, html: part } of codeParts) {
+    const start = page.sourceStart + page.part.bodyOffset;
+    assert.equal(unescape(part), source.slice(start, start + page.part.bodyLength), 'each piece knows its source');
+  }
+  const listParts = of('list');
+  assert.ok(listParts.length > 1);
+  assert.equal(listParts.map(({ html: part }) => part.match(/<li/g).length).reduce((sum, count) => sum + count), 400);
+  let number = 1;
+  for (const { html: part } of listParts) {
+    assert.equal(Number(/<ol start="(\d+)"/.exec(part)?.[1] || 1), number, 'the numbering goes on');
+    number += part.match(/<li/g).length;
+  }
+  const tableParts = of('table');
+  assert.ok(tableParts.length > 1);
+  assert.equal(tableParts.filter(({ html: part }) => part.includes('<thead')).length, 1, 'the header is shown once');
+  assert.ok(tableParts.every(({ html: part }) => part.includes('text-align:right')), 'every piece has the alignment');
+  assert.ok(html.at(-1).includes('<p') && html.at(-1).includes('End.'));
+  // Find reads a piece as it reads any page.
+  const { htmlSearchText } = vm.runInContext('self.MarkdownVisionRenderedSearch', worker.context);
+  assert.equal(htmlSearchText(codeParts[1].html).text, unescape(codeParts[1].html), 'code pieces can be searched');
 }
 
-async function headingsWithResolvedLabelsStayIndexed() {
-  const { messages } = await indexMessages(`[label]: https://example.test\n\n## A [label] heading\n\n${filler(4)}\n`);
-  assert.ok(messages.some(message => message.type === 'stream-indexed'), 'a label defined earlier cannot change');
+// JSON is one block of code, whatever is in it.
+async function plainCodeIsIndexed() {
+  for (const count of [3, 2000]) {
+    const source = '{\n' + Array.from({ length: count }, (_, index) => `  "key ${index}": "# not a heading <b> [x]"`).join(',\n') + '\n}\n';
+    const { worker, pages, done } = scanDocument(source, { plainCode: 'json' });
+    assert.deepEqual(plain(done.references), {});
+    assert.ok(pages.every((page) => page.part.kind === 'code' && !page.headingAssignments.length));
+    const html = renderPages(worker, source, pages, done);
+    assert.equal(pages.length === 1, count === 3);
+    if (count === 3) assert.match(html[0], /^<pre data-code-info="json"[^>]*><code class="syntax-code">/, 'a short one is highlighted');
+    else assert.ok(html.every((page) => page.startsWith('<pre class="large-code-fragment" data-code-info="json"')));
+  }
+}
+
+async function headingsWithEarlierLabelsTakeOneScan() {
+  assert.equal(scanDocument(`[label]: https://example.test\n\n## A [label] heading\n\n${filler(4)}\n`).scans, 1,
+    'a label defined earlier cannot change');
 }
 
 (async () => {
-  await indexedPagesRenderLikeTheRenderPass();
+  await pagesRenderAsTheWholeDocument();
   await footnotedDocumentsAreIndexed();
-  await ineligibleDocumentsTakeTheRenderPass();
-  await headingsWithResolvedLabelsStayIndexed();
+  await footersRenderAsTheWholeDocument();
+  await printedCodeIsPlain();
+  await laterFactsAreIndexed();
+  await nestedInlineNotesAreNumbered();
+  await longBlocksAreIndexedInParts();
+  await plainCodeIsIndexed();
+  await headingsWithEarlierLabelsTakeOneScan();
   console.log('Markdown page index tests passed.');
 })().catch(error => { console.error(error.stack || error.message); process.exitCode = 1; });

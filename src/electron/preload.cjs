@@ -9,8 +9,6 @@ contextBridge.exposeInMainWorld('desktop', {
     ipcRenderer.invoke('print:isolated:read-range', token, start, end, revision),
   readIsolatedPrintImageRange: (token, imagePath, start, end) =>
     ipcRenderer.invoke('print:isolated:read-image-range', token, imagePath, start, end),
-  readIsolatedPrintReferences: (token, revision, keys) =>
-    ipcRenderer.invoke('print:isolated:read-references', token, revision, keys),
   showIsolatedPrintWindow: () => ipcRenderer.invoke('print:isolated:show'),
   finishIsolatedPrint: (status, message) => ipcRenderer.invoke('print:isolated:finish', status, message),
   reportIsolatedPrintProgress: (progress) => ipcRenderer.send('print:isolated:progress', progress),

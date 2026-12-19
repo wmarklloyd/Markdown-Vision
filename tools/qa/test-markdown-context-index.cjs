@@ -1,7 +1,7 @@
 'use strict';
 
 const assert = require('node:assert/strict');
-const { MarkdownContextIndex, MarkdownReferenceGeneration } = require('../../src/web/markdown-context-index.js');
+const { MarkdownContextIndex, MarkdownRenderPages } = require('../../src/web/markdown-context-index.js');
 const { markdownContextEdit } = require('../../src/web/paged-source-editor.js');
 
 function fixture(options) {
@@ -9,6 +9,23 @@ function fixture(options) {
   const index = new MarkdownContextIndex(store, 0, options);
   return { store, index };
 }
+
+(async () => {
+  // Finding the page of a footnote reference: by the number shown, which is
+  // not the order the notes were met in, and by which reference it is.
+  const pages = new MarkdownRenderPages(null, null);
+  const note = (ordinal, subId = 0) => ({ ordinal, subId, label: 'n' + ordinal });
+  pages.add({ sourceStart: 0, sourceEnd: 10, footnoteAssignments: [note(0), note(2)] });
+  pages.add({ sourceStart: 10, sourceEnd: 20 });
+  pages.add({ sourceStart: 20, sourceEnd: 30, footnoteAssignments: [note(0, 1), note(3), { ordinal: 4, subId: null, label: null }] });
+  pages.add({ sourceStart: 30, sourceEnd: 40, footnoteAssignments: [note(2, 1), note(0, 2)] });
+  pages.footnoteIds = new Int32Array([1, -1, 0, 2, 3]);
+  const found = [];
+  for (const [id, subId] of [[0, 0], [0, 1], [1, 0], [1, 1], [1, 2], [2, 0], [3, 0], [1, 3], [9, 0]]) {
+    found.push(await pages.findFootnoteReference(id, subId));
+  }
+  assert.deepEqual(found, [0, 30, 0, 20, 30, 20, 20, null, null], 'each footnote reference is found on its page');
+})().catch((error) => { console.error(error); process.exitCode = 1; });
 
 {
   const { store, index } = fixture();
@@ -23,16 +40,17 @@ function fixture(options) {
 }
 
 {
-  const { store, index } = fixture();
-  store.length = 100;
-  const pages = index.beginRenderPages(0);
+  const store = { revision: 0, length: 100 };
+  const pages = new MarkdownRenderPages(null, null);
   const page = pages.add({ sourceStart: 0, sourceEnd: 48,
     headingAssignments: [{ line: 1, id: 'heading', section: null }] });
-  assert.equal(pages.get(0, 48), page);
-  assert.equal(pages.get(0, 49), null, 'page coordinates must match exactly');
   assert.equal(pages.add({ sourceStart: 48, sourceEnd: 100,
     footnoteAssignments: [{ label: 'x'.repeat(pages.maxBytes) }] }), null,
   'oversized metadata does not consume the page record budget');
+  assert.equal(pages.add({ sourceStart: 48, sourceEnd: 100 }) !== null, true);
+  assert.ok(pages.bind(store, 0), 'the pages cover the document');
+  assert.equal(pages.get(0, 48), page);
+  assert.equal(pages.get(0, 49), null, 'page coordinates must match exactly');
   store.revision = 1;
   assert.equal(pages.get(0, 48), null, 'Reader cannot restore a page from stale semantic records');
 }
@@ -41,19 +59,14 @@ function fixture(options) {
   const { store, index } = fixture();
   const references = { target: { href: 'https://first.example/' } };
   assert.equal(index.setDocumentReferences(references), true);
-  assert.equal(index.referencesAt(0), null, 'unpublished semantic state is not exposed');
-  assert.equal(index.referencesAt(0, { allowPartial: true }), references,
-    'Reader reconstruction can use fully collected references while page indexing continues');
   index.addPage(0, 100);
   index.markComplete();
-  assert.equal(index.referencesAt(0), references, 'one revision owns the reference and context data');
   store.revision = 1;
   index.recordEdit({ previousRevision: 0, revision: 1, start: 80,
     removedText: 'first', insertedText: 'second', global: true });
-  assert.equal(index.referencesAt(1), null, 'a changed definition cannot expose stale references');
   store.revision = 0;
   assert.equal(index.checkout(0), true);
-  assert.equal(index.referencesAt(0), references, 'undo restores the original revision semantic data');
+  assert.equal(index.documentReferences, references, 'the definitions stay until the next scan replaces them');
 }
 
 {
@@ -176,6 +189,14 @@ function fixture(options) {
     { structural: false, localUnsafeStart: 0, localUnsafeEnd: 53 },
     `manual ${delimiter} syntax conservatively marks its whole paragraph uncertain`);
   }
+  for (const [line, start, end, text] of [['</script>', 2, 8, 'scripx'], ['some --> text', 5, 8, ''], ['a <pre> b', 3, 6, 'em'],
+    ['text ]]> more', 5, 8, ''], ['x <textarea> y', 2, 2, '</textarea>']]) {
+    assert.equal(markdownContextEdit('before\n\n' + line + '\n\n[later]: /x',
+      { start: 8 + start, end: 8 + end, text }, 0).global, true,
+    `an edit that opens or closes raw HTML rescans what follows: ${line}`);
+  }
+  assert.notEqual(markdownContextEdit('before\n\nsome <em>text</em> here\n\nafter', { start: 17, end: 21, text: 'word' }, 0).global, true,
+    'an edit beside other HTML tags stays local');
   assert.equal(markdownContextEdit('ordinary text', { start: 0, end: 0, text: '# ' }, 0).structural, true,
     'a block marker at the line prefix invalidates the affected suffix');
   const isolatedHeading = '# Heading\n\nTail prose stays editable.';
@@ -424,31 +445,4 @@ function fixture(options) {
   assert.deepEqual(index.query(1, 2, 0), { safe: false, kind: 'unknown', reason: 'stale-revision' });
 }
 
-async function verifyReferenceGenerationRejectsStaleOutput() {
-  const requests = [];
-  let terminated = false;
-  const worker = {
-    postMessage(message) { requests.push(message); },
-    terminate() { terminated = true; },
-  };
-  const store = { revision: 0 };
-  const generation = new MarkdownReferenceGeneration(worker, store, 0);
-  const active = assert.rejects(generation.query('[first]'), { name: 'AbortError' });
-  const replaced = assert.rejects(generation.query('[second]'), { name: 'AbortError' });
-  const waiting = assert.rejects(generation.query('[third]'), { name: 'AbortError' });
-  assert.equal(requests.length, 1, 'only the current query is sent to the worker');
-  store.revision = 1;
-  worker.onmessage({ data: { type: 'reference-query-result', id: requests[0].id,
-    references: { FIRST: { href: '/old' } } } });
-  await Promise.all([active, replaced, waiting]);
-  assert.equal(requests.length, 1, 'a superseded or stale request never reaches the worker');
-  generation.dispose();
-  assert.equal(terminated, true);
-}
-
-verifyReferenceGenerationRejectsStaleOutput().then(() => {
-  console.log('Markdown context index tests passed (bounded ranges, revision mapping, fail-closed overflow).');
-}).catch(error => {
-  console.error(error);
-  process.exitCode = 1;
-});
+console.log('Markdown context index tests passed (bounded ranges, revision mapping, fail-closed overflow).');

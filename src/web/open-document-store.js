@@ -16,6 +16,7 @@
   const textReadStats = { chars: 0, reads: 0 };
   const DEFAULT_READ_LIMIT = 1024 * 1024;
   const MAX_READ_LIMIT = 4 * 1024 * 1024;
+  const PAGE_READ_CHARS = 512 * 1024;
 
   // Charge logical UTF-16 output while it is being assembled. Limit active
   // reads separately because a tiny range can still load a full source page.
@@ -2152,6 +2153,26 @@
 
   // The caller pins the revision until the iterator is closed. A read window
   // includes one code unit of lookahead to keep surrogate pairs together.
+  // The text of one page of a document, whatever its length. A page is one
+  // block at most, but that block can be a long paragraph or hold pictures, so
+  // it can exceed what a store hands out at once; it is then read in parts.
+  async function readPageText(store, start, end, { revision = store.revision, signal } = {}) {
+    const options = { revision, ...(signal ? { signal } : {}) };
+    if (end - start <= PAGE_READ_CHARS) return store.readTextRange(start, end, { ...options, maxChars: end - start });
+    const release = await store.retainRevision?.(revision);
+    try {
+      const parts = [];
+      for (let from = start; from < end; from += PAGE_READ_CHARS) {
+        throwIfAborted(signal);
+        const to = Math.min(end, from + PAGE_READ_CHARS);
+        const text = await store.readTextRange(from, to, { ...options, maxChars: to - from });
+        if (typeof text !== 'string' || text.length !== to - from) throw new Error('Incomplete document range');
+        parts.push(text);
+      }
+      return parts.join('');
+    } finally { if (typeof release === 'function') await release(); }
+  }
+
   async function* readRevisionWindows(length, maxChunkChars, read, options) {
     const start = options.start ?? 0;
     const end = options.end ?? length;
@@ -2174,6 +2195,6 @@
     }
   }
 
-  return { OpenDocumentStore, DocumentContextProbe, SavedDocumentIndexBuilder, writeEncodedTextRanges, readRevisionWindows,
+  return { OpenDocumentStore, DocumentContextProbe, SavedDocumentIndexBuilder, writeEncodedTextRanges, readRevisionWindows, readPageText,
     materializedReadLimit, createTextReadBudget, DEFAULT_PAGE_BYTES, MAX_PAGE_BYTES, textReadStats };
 });

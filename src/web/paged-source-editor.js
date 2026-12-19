@@ -76,6 +76,12 @@
         || (lineEnd < 0 && documentStart + source.length < documentLength)) {
       return { structural: true, global: true, localUnsafeStart: null, localUnsafeEnd: null };
     }
+    // These open or close raw HTML that runs on past blank lines, so they
+    // decide what the lines after them are.
+    const rawHtmlMarks = (line) => (line.match(/<\/?(?:script|pre|style|textarea)(?![\w-])|<!--|-->|<\?|\?>|<!\[CDATA\[|\]\]>/gi) || []).join(' ').toLowerCase();
+    if (rawHtmlMarks(originalLine) !== rawHtmlMarks(changedLine)) {
+      return { structural: true, global: true, localUnsafeStart: null, localUnsafeEnd: null };
+    }
     const isTableDelimiter = (line) => /^\s*\|?\s*:?-{3,}:?\s*(?:\|\s*:?-{3,}:?\s*)+\|?\s*$/.test(line);
     const unescapedPipeCount = (text) => {
       let count = 0;
@@ -684,6 +690,26 @@
       }
     }
 
+    // Where the caret goes after a step through the history: to the end of
+    // what the step put back, or the start if that is more than the editor
+    // holds. fallback is used when the entry does not say what it changed.
+    _historyCaret(entry, undoing, fallback) {
+      const range = entry.replacedRange;
+      const patch = undoing ? entry.patches?.[0] : entry.patches?.at(-1);
+      let start;
+      let length;
+      if (patch) {
+        ({ start } = patch);
+        length = (undoing ? patch.removedText : patch.insertedText).length;
+      } else if (Number.isSafeInteger(range?.start)) {
+        ({ start } = range);
+        length = undoing ? range.end - range.start : range.insertedLength;
+      }
+      const caret = Number.isSafeInteger(start) && Number.isSafeInteger(length)
+        ? start + (length <= MAX_WINDOW_CHARS ? length : 0) : fallback;
+      return Math.max(0, Math.min(Number.isSafeInteger(caret) ? caret : this.start, this.store.length));
+    }
+
     async _applyPortableHistoryEntry(entry, from, to, offset) {
       if (entry.replacedRange?.pages) {
         const range = entry.replacedRange;
@@ -733,9 +759,7 @@
             insertedLength: undoing ? range.end - range.start : range.insertedLength,
             structural: true, global: true, timestamp: Date.now() });
         } catch {}
-        const safeOffset = Number.isSafeInteger(offset) ? Math.min(offset, this.store.length)
-          : Math.min(range.start, this.store.length);
-        return this._open(safeOffset);
+        return this._open(this._historyCaret({ replacedRange: range }, undoing, offset));
       }
       if (!Array.isArray(entry.patches) || !entry.patches.length) {
         throw new Error('The saved editor history is missing its reversible edits');
@@ -797,9 +821,7 @@
       to.push({ revision: null, cost: entry.cost, patches: entry.patches, portable: true,
         group: entry.group, caret: entry.caret, timestamp: entry.timestamp });
       this._releaseHistoryEntry(entry);
-      const safeOffset = Number.isSafeInteger(offset) ? Math.min(offset, this.store.length)
-        : Math.min(this.start, this.store.length);
-      return this._open(safeOffset);
+      return this._open(this._historyCaret(entry, undoing, offset));
     }
 
     _historyStep(from, to, offset) {
@@ -823,6 +845,7 @@
             releaseCurrent = await this._retainHistoryRevision(currentRevision);
             leaseAcquired = true;
             await this.store.checkoutRevision(entry.revision);
+            const caret = this._historyCaret(entry, from === this.undoStack, offset);
             to.push({ revision: currentRevision, cost: entry.cost, patches: entry.patches,
               replacedRange: entry.replacedRange, portable: false,
               releaseLease: releaseCurrent, group: entry.group, caret: entry.caret, timestamp: entry.timestamp });
@@ -832,8 +855,7 @@
             this._releaseHistoryEntry(entry);
             this.revision = entry.revision;
             try { this.onCheckout?.(entry.revision); } catch {}
-            const safeOffset = Number.isSafeInteger(offset) ? Math.min(offset, this.store.length) : Math.min(this.start, this.store.length);
-            return await this._open(safeOffset);
+            return await this._open(caret);
           } catch (error) {
             releaseCurrent?.();
             if (moved) throw error;

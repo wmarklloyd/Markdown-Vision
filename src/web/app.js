@@ -352,34 +352,8 @@ function formatInterfaceText(template, values, isolate = true) {
   });
 }
 
-const readerMemoryFallbackSource = 'Memory is limited. This section is shown as Markdown source.';
 const isolatedPrintOutOfMemorySource = 'The isolated Print renderer ran out of memory.';
 const isolatedPrintRendererStoppedSource = 'The isolated Print renderer stopped unexpectedly. Your document remains open.';
-// BEGIN GENERATED READER MEMORY FALLBACK
-const readerMemoryFallbackMessages = {
-  "ar": "الذاكرة محدودة. يُعرض هذا القسم كمصدر Markdown.",
-  "zh-hans": "内存有限。此部分将以 Markdown 源码显示。",
-  "zh-hant": "記憶體有限。此區段將以 Markdown 原始碼顯示。",
-  "cs": "Paměť je omezená. Tato část se zobrazuje jako zdroj Markdownu.",
-  "nl": "Er is weinig geheugen beschikbaar. Deze sectie wordt als Markdown-bron weergegeven.",
-  "fr": "La mémoire est limitée. Cette section s’affiche en source Markdown.",
-  "de": "Der Arbeitsspeicher ist knapp. Dieser Abschnitt wird als Markdown-Quelltext angezeigt.",
-  "hi": "मेमोरी सीमित है। यह अनुभाग Markdown स्रोत के रूप में दिखाया गया है।",
-  "id": "Memori terbatas. Bagian ini ditampilkan sebagai sumber Markdown.",
-  "it": "La memoria è limitata. Questa sezione viene mostrata come sorgente Markdown.",
-  "ja": "メモリが不足しています。このセクションは Markdown ソースとして表示されます。",
-  "ko": "메모리가 부족합니다. 이 섹션은 Markdown 원본으로 표시됩니다.",
-  "pl": "Pamięć jest ograniczona. Ta sekcja jest wyświetlana jako źródło Markdown.",
-  "pt-br": "A memória está limitada. Esta seção é exibida como código-fonte Markdown.",
-  "ru": "Память ограничена. Этот раздел отображается как исходный текст Markdown.",
-  "es": "La memoria es limitada. Esta sección se muestra como código fuente Markdown.",
-  "sv": "Minnet är begränsat. Det här avsnittet visas som Markdown-källa.",
-  "th": "หน่วยความจำมีจำกัด ส่วนนี้จะแสดงเป็นซอร์ส Markdown",
-  "tr": "Bellek sınırlı. Bu bölüm Markdown kaynağı olarak gösteriliyor.",
-  "uk": "Пам’ять обмежена. Цей розділ показано як вихідний текст Markdown.",
-  "vi": "Bộ nhớ có hạn. Phần này được hiển thị dưới dạng mã nguồn Markdown.",
-};
-// END GENERATED READER MEMORY FALLBACK
 // BEGIN GENERATED ISOLATED PRINT OOM MESSAGE
 const isolatedPrintOutOfMemoryMessages = {
   "ar": "نفدت ذاكرة العارض المعزول للطباعة.",
@@ -409,8 +383,6 @@ const isolatedPrintOutOfMemoryMessages = {
 function interfaceText(source, values = {}, isolate = true) {
   const text = source === rendererRecoveryNoticeSource
     ? rendererRecoveryNotice[counterLocale] ?? source
-    : source === readerMemoryFallbackSource
-      ? readerMemoryFallbackMessages[counterLocale] ?? source
     : source === isolatedPrintOutOfMemorySource
       ? isolatedPrintOutOfMemoryMessages[counterLocale] ?? source
     : source === isolatedPrintRendererStoppedSource
@@ -672,13 +644,11 @@ let activeReadSessionId = null;
 // Reusing a large print DOM as the Reader avoids parsing time but creates a
 // full document tree and then compresses it in one burst. Keep that shortcut
 // for small files; larger documents return through the progressive store renderer.
-const MAX_PRINT_TREE_CACHE_SOURCE_CODE_UNITS = 32 * 1024 * 1024;
 // Range indexing is much faster than streamed Markdown parsing, so it gets a
 // small share of the combined bar instead of making the render look like a reset.
 const DOCUMENT_READ_PROGRESS_SHARE = 0.1;
 let showOpeningDocumentStatus = false;
 let preparedDocumentMarkdown = null;
-let largeMarkdownReferences = null;
 let largeMarkdownWorker = null;
 let largeMarkdownPaused = false;
 let resumeLargeMarkdownBatch = null;
@@ -703,6 +673,13 @@ let markdownContextScanHold = null;
 // while the notes near the edit are the same.
 let readerScanRecord = null;
 const SCAN_RECORD_MAX_EDITS = 4096;
+// The record of a scan whose pages were just taken over.
+function scanRecordFrom(context, store, revision, footer = null) {
+  return { ...context.pageIndex.takeRecord(), store, revision, references: context.references || {},
+    aliases: context.aliasMap, noteAliases: context.noteAliases || null, noteHeadings: context.noteHeadings === true,
+    footnoteIds: context.footnoteIds || null, footnoteCount: context.footnoteCount || 0, footer };
+}
+
 // Each store's edits by the revision they made, newest kept.
 const storeEditLogs = new WeakMap();
 
@@ -733,35 +710,9 @@ let lastPrintBusyState = false;
 let printSnapshot = null;
 let renderedForPrint = null;
 let renderedReaderStore = null;
-let preparedPrintDocument = null;
 const isolatedPrintSnapshots = new Map();
 let isolatedPrintSnapshotSequence = 0;
-let cleanedReferenceStorage = false;
-let documentReferenceGeneration = null;
-
-function releaseDocumentReferenceGeneration() {
-  documentReferenceGeneration?.dispose();
-  documentReferenceGeneration = null;
-}
-
-window.addEventListener('pagehide', event => {
-  if (!event.persisted) releaseDocumentReferenceGeneration();
-});
-
-function retainDocumentReferenceGeneration(worker, store, revision, descriptor) {
-  if (currentDocument?.documentStore !== store || store.revision !== revision) return false;
-  const generation = new window.MarkdownVisionMarkdownContext.MarkdownReferenceGeneration(worker, store, revision);
-  generation.storageName = descriptor.storageName;
-  generation.semanticContextJson = descriptor.semanticContextJson;
-  generation.semanticContextRevision = revision;
-  releaseDocumentReferenceGeneration();
-  documentReferenceGeneration = generation;
-  return true;
-}
-
-function referenceGenerationFor(store) {
-  return documentReferenceGeneration?.store === store ? documentReferenceGeneration : null;
-}
+let cleanedPageStorage = false;
 
 // Bytes read from open files, for the QA driver: an edit should read about
 // as much in a 1 GB file as in a small one.
@@ -775,25 +726,15 @@ function countFileReads(readRange) {
 }
 
 function createMarkdownWorker() {
-  const worker = new Worker('large-markdown-worker.js');
-  if (typeof window.crypto?.randomUUID !== 'function') return worker;
-  let storage;
-  try { storage = window.indexedDB; } catch { return worker; }
-  if (!storage) return worker;
+  // What a run that ended abruptly left of its stored pages goes first.
   const locks = window.navigator.locks;
-  if (locks && !cleanedReferenceStorage) {
-    cleanedReferenceStorage = true;
-    void window.MarkdownVisionMarkdownPageStream.MarkdownReferenceStorage.removeAbandoned(storage, locks).catch(() => {});
+  if (locks && !cleanedPageStorage) {
+    cleanedPageStorage = true;
+    try {
+      void window.MarkdownVisionMarkdownPageStream.MarkdownReferenceStorage.removeAbandoned(window.indexedDB, locks).catch(() => {});
+    } catch { /* Without storage there is nothing to remove. */ }
   }
-  const name = `markdown-vision-references-${locks ? 'locked-' : ''}${window.crypto.randomUUID()}`;
-  const terminate = worker.terminate.bind(worker);
-  worker.terminate = () => {
-    terminate();
-    const remove = () => window.MarkdownVisionMarkdownPageStream.MarkdownReferenceStorage.remove(storage, name);
-    void (locks ? locks.request(name, remove) : remove()).catch(() => {});
-  };
-  worker.postMessage({ type: 'configure-reference-storage', name });
-  return worker;
+  return new Worker('large-markdown-worker.js');
 }
 
 function cancelMarkdownContextRebuild() {
@@ -803,28 +744,30 @@ function cancelMarkdownContextRebuild() {
   const job = markdownContextRebuild;
   markdownContextRebuild = null;
   if (!job) return;
-  clearTimeout(job.timer);
-  clearTimeout(job.progressTimer);
   job.abort.abort();
-  if (!job.retainWorker) job.worker.terminate();
+  job.worker.terminate();
   job.release();
 }
 
-// Rebuilds the editor's context index from the Reader's scan record without
-// a markdown-it pass: the pages before the changed span keep their ranges,
-// the scan worker rescans from the page before the span until it meets an
-// old page start, and the pages after are shifted. The record is only read
-// (the Reader's next refresh still uses it). Returns false whenever the
-// region could change document-wide context, and the caller runs the full
-// pass.
 // Classifies one scan page for the editor: the scan cuts pages where parsing
 // restarts exactly, so the page's own source gives its context ranges.
 let scanContextParser = null;
-async function classifyScanPage(store, start, end, revision, references) {
+async function classifyScanPage(store, start, end, revision, references, part = null) {
+  // A piece of a longer block: its kind is known, or it needs the table's
+  // header to read as a table.
+  if (part?.kind === 'code') {
+    const bodyStart = start + part.bodyOffset;
+    const bodyEnd = bodyStart + part.bodyLength;
+    return [{ start, end, kind: 'code' },
+      ...(bodyStart > start ? [{ start, end: bodyStart, kind: 'fence-open' }] : []),
+      ...(part.done && bodyEnd < end ? [{ start: bodyEnd, end, kind: 'fence-close' }] : [])];
+  }
+  if (part?.kind === 'inline' || part?.kind === 'source') return [{ start, end, kind: 'unknown' }];
+  const prefix = part?.prefix || '';
   const Scan = window.MarkdownVisionScanIndex;
   const rendering = window.markdownVisionRendering;
   if (!Scan?.MarkdownScanIndex || !rendering?.headingText || typeof window.markdownit !== 'function') return null;
-  const text = await store.readTextRange(start, end, { revision, maxChars: end - start });
+  const text = await window.MarkdownVisionOpenDocumentStore.readPageText(store, start, end, { revision });
   if (typeof text !== 'string' || text.length !== end - start) return null;
   if (!scanContextParser) {
     scanContextParser = window.markdownit({ html: true, linkify: true, maxNesting: 100 }).use(window.markdownitFootnote);
@@ -833,24 +776,28 @@ async function classifyScanPage(store, start, end, revision, references) {
   const ranges = [];
   let complete = true;
   const scan = new Scan.MarkdownScanIndex({ parser: scanContextParser, headingText: rendering.headingText,
-    pageChars: text.length + 1, maxPageChars: Math.max(text.length + 1, 1024 * 1024), startOffset: start,
+    pageChars: prefix.length + text.length + 1, maxPageChars: Math.max(prefix.length + text.length + 1, 1024 * 1024),
     references: references || null, aliases: new Map(), maxContextRanges: Number.MAX_SAFE_INTEGER,
     onPage: (page) => {
-      if (page.contextOverflow || !Array.isArray(page.contextRanges)) complete = false;
-      else for (const range of page.contextRanges) ranges.push(range);
+      if (page.contextOverflow || !Array.isArray(page.contextRanges)) { complete = false; return; }
+      for (const range of page.contextRanges) {
+        if (range.end <= prefix.length) continue;
+        ranges.push({ ...range, start: Math.max(start, start + range.start - prefix.length), end: start + range.end - prefix.length });
+      }
     } });
-  scan.push(text);
+  scan.push(prefix + text);
   scan.finish();
   return complete && scan.eligible ? ranges : null;
 }
 
-function createScanContextIndex(store, revision, pageStarts, length, references) {
+// parts: by page start, the part of each page that is a piece of a longer block.
+function createScanContextIndex(store, revision, pageStarts, length, references, parts = new Map()) {
   const Index = window.MarkdownVisionMarkdownContext?.ScanContextIndex;
   if (!Index || !pageStarts.length) return null;
   let notifyTimer = null;
   try {
     return new Index(store, revision, { pageStarts, length,
-      classify: (start, end, pageRevision) => classifyScanPage(store, start, end, pageRevision, references),
+      classify: (start, end, pageRevision) => classifyScanPage(store, start, end, pageRevision, references, parts.get(start)),
       // Pages classified for a query: let the toolbar ask again. This is not
       // a new document context, so the preview does not re-render.
       onPageReady: (index) => {
@@ -868,12 +815,49 @@ function createScanContextIndex(store, revision, pageStarts, length, references)
   }
 }
 
+// The editor's context index of a scanned revision.
+function contextIndexForPages(store, revision, pages, length, references) {
+  const index = createScanContextIndex(store, revision, Float64Array.from(pages, (page) => page.start), length, references,
+    new Map(pages.filter((page) => page.part).map((page) => [page.start, page.part])));
+  if (index) { index.setDocumentReferences(references || {}); return index; }
+  const empty = new window.MarkdownVisionMarkdownContext.MarkdownContextIndex(store, revision);
+  empty.setDocumentReferences({});
+  empty.markComplete();
+  return empty;
+}
+
+// A document that is one block of code rather than Markdown: its language.
+function plainCodeInfo(name) {
+  return /\.json$/i.test(name || '') ? 'json' : null;
+}
+
+// Rebuilds the editor's context index from the Reader's scan record: the pages
+// before the changed span keep their ranges, the scan worker rescans from the
+// page before the span until it meets an old page start, and the pages after
+// are shifted. The record is only read (the Reader's next refresh still uses
+// it). Returns false whenever the region could change document-wide context,
+// and the caller scans the whole document.
 async function rebuildContextFromScanRecord(store, revision, generation) {
   const record = readerScanRecord;
   const Scan = window.MarkdownVisionScanIndex;
   const Index = window.MarkdownVisionMarkdownContext?.ScanContextIndex;
-  if (record?.store !== store || !Scan?.planRegionScan || !Index
-      || /\.json$/i.test(currentDocument?.name || '')) return false;
+  if (!Index) return false;
+  if (plainCodeInfo(currentDocument?.name)) {
+    // The whole document is code.
+    if (!store.length || currentDocument?.documentStore !== store || store.revision !== revision) return false;
+    const part = { kind: 'code', first: true, done: true, bodyOffset: 0, bodyLength: store.length };
+    const index = createScanContextIndex(store, revision, Float64Array.of(0), store.length, {}, new Map([[0, part]]));
+    if (!index) return false;
+    index.setDocumentReferences({});
+    rememberMarkdownContextIndex(readerMarkdownContextIndex);
+    readerMarkdownContextIndex = index;
+    sweepScanContextIndices();
+    document.dispatchEvent(new CustomEvent('markdownvision:markdowncontextready', {
+      detail: { documentId: currentDocument.documentId, revision },
+    }));
+    return true;
+  }
+  if (record?.store !== store || !Scan?.planRegionScan) return false;
   const span = scanRecordSpan(record, revision);
   if (span === undefined) return false;
   const length = store.length;
@@ -881,8 +865,7 @@ async function rebuildContextFromScanRecord(store, revision, generation) {
   try { release = await store.retainRevision(revision); } catch { release = null; }
   if (typeof release !== 'function') return false;
   let collector = null;
-  const job = { store, revision, mode: 'scan', abort: new AbortController(), timer: null, progressTimer: null,
-    worker: { terminate: () => collector?.dispose() }, release };
+  const job = { store, revision, abort: new AbortController(), worker: { terminate: () => collector?.dispose() }, release };
   const current = () => markdownContextRebuild === job && generation === markdownContextRebuildGeneration
     && currentDocument?.documentStore === store && store.revision === revision && !job.abort.signal.aborted;
   if (generation !== markdownContextRebuildGeneration || currentDocument?.documentStore !== store
@@ -893,7 +876,7 @@ async function rebuildContextFromScanRecord(store, revision, generation) {
   markdownContextRebuild = job;
   const started = performance.now();
   try {
-    const light = record.pages.map((page) => ({ sourceStart: page.start, sourceEnd: page.end }));
+    const light = record.pages.map((page) => ({ sourceStart: page.start, sourceEnd: page.end, part: page.part }));
     let plan = { first: light.length, delta: 0 };
     let rest = light.length;
     const regionPages = [];
@@ -901,37 +884,35 @@ async function rebuildContextFromScanRecord(store, revision, generation) {
       const oldEnd = span.end - span.delta;
       plan = Scan.planRegionScan(light, span.start, oldEnd, span.end - span.start);
       if (!plan) return false;
-      const cuts = [];
-      for (const page of light) if (page.sourceStart > oldEnd) cuts.push(page.sourceStart + span.delta);
       let abandoned = false;
       collector = createIndexingContextCollector(length, {
         onIndexPage: (message) => { regionPages.push(message); },
         onIndexAbandoned: () => { abandoned = true; },
         // No aliases: the editor's context does not depend on heading IDs.
-        region: { start: plan.regionStart, references: record.references, cutOffsets: Float64Array.from(cuts) },
+        region: { start: plan.regionStart, references: record.references, cutOffsets: plan.cutOffsets() },
       });
-      for (let start = plan.regionStart; start < length && !collector.converged && !abandoned;) {
-        const end = Math.min(length, start + 256 * 1024);
-        const text = await store.readTextRange(start, end, { revision, maxChars: end - start, signal: job.abort.signal });
-        if (!current()) return true;
-        await collector.append(text, start);
-        start = end;
-      }
+      await collector.readThrough(length, (start, end) => store.readTextRange(start, end,
+        { revision, maxChars: end - start, signal: job.abort.signal }), () => !abandoned && current());
       if (abandoned || !current()) return !current();
       const result = await collector.finish(collector.offset);
       result?.worker?.terminate();
       if (!current()) return true;
-      if (!result?.indexed) return false;
+      if (!result) return false;
       rest = result.convergedAt === null ? light.length : plan.oldIndexAt(result.convergedAt);
       if (rest < 0 || !Scan.mergeRegionScan(light, plan, regionPages, result.convergedAt)) return false;
       if (regionChangesDefinitions(record, plan.first, rest, regionPages)) return false;
     }
     const pageStarts = new Float64Array(plan.first + regionPages.length + (light.length - rest));
+    const parts = new Map();
     let count = 0;
-    for (let pageIndex = 0; pageIndex < plan.first; pageIndex += 1) pageStarts[count++] = light[pageIndex].sourceStart;
-    for (const page of regionPages) pageStarts[count++] = page.sourceStart;
-    for (let pageIndex = rest; pageIndex < light.length; pageIndex += 1) pageStarts[count++] = light[pageIndex].sourceStart + plan.delta;
-    const index = createScanContextIndex(store, revision, pageStarts, length, record.references);
+    const place = (start, part) => {
+      pageStarts[count++] = start;
+      if (part) parts.set(start, part);
+    };
+    for (let pageIndex = 0; pageIndex < plan.first; pageIndex += 1) place(light[pageIndex].sourceStart, light[pageIndex].part);
+    for (const page of regionPages) place(page.sourceStart, page.part);
+    for (let pageIndex = rest; pageIndex < light.length; pageIndex += 1) place(light[pageIndex].sourceStart + plan.delta, light[pageIndex].part);
+    const index = createScanContextIndex(store, revision, pageStarts, length, record.references, parts);
     if (!index) return false;
     index.setDocumentReferences(record.references || {});
     // Pages outside the edit keep their classification.
@@ -939,7 +920,6 @@ async function rebuildContextFromScanRecord(store, revision, generation) {
     const previousPages = previousIndex?.pageRanges?.size ?? null;
     const adopted = await index.adoptPagesFrom(previousIndex).catch(() => 0);
     if (!current()) { index.dispose(); return true; }
-    if (referenceGenerationFor(store)) releaseDocumentReferenceGeneration();
     rememberMarkdownContextIndex(readerMarkdownContextIndex);
     readerMarkdownContextIndex = index;
     sweepScanContextIndices();
@@ -956,6 +936,45 @@ async function rebuildContextFromScanRecord(store, revision, generation) {
     if (markdownContextRebuild === job) {
       markdownContextRebuild = null;
       collector?.dispose();
+      release();
+    }
+  }
+}
+
+// The same from a scan of the whole document, whose pages are the record for
+// the next edits.
+async function rebuildContextFromStore(store, revision, generation) {
+  const current = () => generation === markdownContextRebuildGeneration && currentDocument?.documentStore === store
+    && store.revision === revision;
+  const release = await store.retainRevision(revision);
+  if (typeof release !== 'function') return;
+  if (!current()) { release(); return; }
+  let collector = null;
+  const job = { store, revision, abort: new AbortController(), worker: { terminate: () => collector?.dispose() }, release };
+  markdownContextRebuild = job;
+  let context = null;
+  try {
+    context = await scanStoredDocument(store, revision, { plainCode: plainCodeInfo(currentDocument?.name), signal: job.abort.signal,
+      onCollector: (started) => { collector = started; }, onWords: (words) => { if (current()) rememberScannedWords(store, revision, words); } });
+    context.worker.terminate();
+    if (!current()) return;
+    const index = contextIndexForPages(store, revision, context.pageIndex.pages, store.length, context.references);
+    context.pageIndex.renderPages.bind(store, revision);
+    setReaderScanRecord(scanRecordFrom(context, store, revision));
+    const previousIndex = readerMarkdownContextIndex;
+    rememberMarkdownContextIndex(previousIndex);
+    readerMarkdownContextIndex = index;
+    if (previousIndex) void index.adoptPagesFrom?.(previousIndex);
+    sweepScanContextIndices();
+    document.dispatchEvent(new CustomEvent('markdownvision:markdowncontextready', {
+      detail: { documentId: currentDocument.documentId, revision },
+    }));
+  } catch (error) {
+    if (current()) console.error('Could not index the edited document:', error);
+  } finally {
+    context?.pageIndex.dispose();
+    if (markdownContextRebuild === job) {
+      markdownContextRebuild = null;
       release();
     }
   }
@@ -985,7 +1004,7 @@ function sweepScanContextIndices() {
   }, 0);
 }
 
-function scheduleMarkdownContextRebuild(store, edit = null) {
+function scheduleMarkdownContextRebuild(store) {
   cancelMarkdownContextRebuild();
   if (markdownContextScanHold) {
     markdownContextScanHold.deferred = true;
@@ -1002,17 +1021,12 @@ function scheduleMarkdownContextRebuild(store, edit = null) {
     markdownContextRebuildTimer = null;
     if (currentDocument?.documentStore !== store) return;
     const revision = store.revision;
-    let worker;
-    let release;
-    let index;
-    let length;
-    let referencePages;
-    let existing;
+    const superseded = () => generation !== markdownContextRebuildGeneration
+      || currentDocument?.documentStore !== store || store.revision !== revision;
     try {
-      existing = readerMarkdownContextIndex?.store === store ? readerMarkdownContextIndex : null;
+      const existing = readerMarkdownContextIndex?.store === store ? readerMarkdownContextIndex : null;
       const reused = await existing?.reuseIdenticalSource(revision).catch(() => null);
-      if (generation !== markdownContextRebuildGeneration
-          || currentDocument?.documentStore !== store || store.revision !== revision) return;
+      if (superseded()) return;
       if (reused) {
         rememberMarkdownContextIndex(existing);
         readerMarkdownContextIndex = reused;
@@ -1021,119 +1035,11 @@ function scheduleMarkdownContextRebuild(store, edit = null) {
         }));
         return;
       }
-      if (await rebuildContextFromScanRecord(store, revision, generation)) return;
-      if (generation !== markdownContextRebuildGeneration
-          || currentDocument?.documentStore !== store || store.revision !== revision) return;
-      referencePages = await existing?.planDestinationEdit(edit).catch(() => null);
-      release = await store.retainRevision(revision);
-      if (typeof release !== 'function') throw new Error('The document revision could not be retained');
-      if (generation !== markdownContextRebuildGeneration
-          || currentDocument?.documentStore !== store || store.revision !== revision) {
-        release();
-        return;
-      }
-      worker = createMarkdownWorker();
-      length = store.length;
-      index = new window.MarkdownVisionMarkdownContext.MarkdownContextIndex(store, revision);
-    } catch {
-      worker?.terminate();
-      if (typeof release === 'function') release();
-      return;
-    }
-    const isJson = /\.json$/i.test(currentDocument?.name || '');
-    const job = { store, revision, worker, release, abort: new AbortController(),
-      mode: !isJson && store.needsDocumentContext ? 'collect' : 'render', length, index, timer: null,
-      progressTimer: null };
-    if (job.mode === 'render') index.setDocumentReferences({});
-    markdownContextRebuild = job;
-    const current = () => markdownContextRebuild === job && currentDocument?.documentStore === store
-      && store.revision === revision && !job.abort.signal.aborted;
-    const stop = () => { if (markdownContextRebuild === job) cancelMarkdownContextRebuild(); };
-    const notifyProgress = () => {
-      if (job.progressTimer !== null) return;
-      job.progressTimer = setTimeout(() => {
-        job.progressTimer = null;
-        if (current() && job.mode === 'render') {
-          document.dispatchEvent(new CustomEvent('markdownvision:markdowncontextready', {
-            detail: { documentId: currentDocument.documentId, revision, complete: false },
-          }));
-        }
-      }, 100);
-    };
-    const armTimeout = () => {
-      clearTimeout(job.timer);
-      job.timer = setTimeout(stop, 30_000);
-    };
-    const stream = new window.MarkdownVisionMarkdownContext.MarkdownSession({
-      worker, length, pageChars: LARGE_MARKDOWN_STREAM_CHARS, current,
-      read: (start, end) => store.readTextRange(start, end, { revision, maxChars: end - start, signal: job.abort.signal }),
-      options: () => ({ contextOnly: true, returnContext: true, retainReferenceGeneration: true,
-        plainCode: isJson, codeInfo: 'json' }),
-      onContext: (data, mode) => {
-        if (job.mode === 'collect') job.index.referencePages = data.candidateRanges ?? data.context?.candidateRanges ?? null;
-        job.mode = mode;
-        if (mode === 'render' && referencePages && existing === readerMarkdownContextIndex && current()
-            && existing.publishDestinationContext(edit, data.context)) {
-          document.dispatchEvent(new CustomEvent('markdownvision:markdowncontextready', {
-            detail: { documentId: currentDocument.documentId, revision },
-          }));
-          stop();
-          return false;
-        }
-        if (mode === 'render') {
-          if (data.spilledReferences || data.spilledAliases || data.spilledFootnotes) {
-            if (data.references) job.index.setDocumentReferences(data.references);
-          } else if (!job.index.setSemanticContext(data.context)) {
-            throw new Error('The Markdown semantic context revision changed');
-          }
-        }
-        armTimeout();
-      },
-      onRenderRecord: indexRecord,
-      onProgress: armTimeout, onError: stop,
-    });
-    worker.onerror = stop;
-    worker.onmessageerror = stop;
-    worker.onmessage = ({ data }) => {
-      if (!current()) return stop();
-      try {
-        if (data.type === 'error') return stop();
-        if (stream.accept(data)) return;
-        if (data.type === 'stream-done' && job.mode === 'render') {
-          if (job.index.markComplete() && current()) {
-            if (data.referenceGeneration) {
-              job.retainWorker = retainDocumentReferenceGeneration(worker, store, revision, data.referenceGeneration);
-            } else if (referenceGenerationFor(store)) releaseDocumentReferenceGeneration();
-            rememberMarkdownContextIndex(readerMarkdownContextIndex);
-            readerMarkdownContextIndex = job.index;
-            if (largeMarkdownReferences?.store === store) largeMarkdownReferences = null;
-            document.dispatchEvent(new CustomEvent('markdownvision:markdowncontextready', {
-              detail: { documentId: currentDocument.documentId, revision },
-            }));
-          }
-          return stop();
-        }
-      } catch { stop(); }
-    };
-    function indexRecord(data) {
-        if (!['stream-context-page', 'stream-code', 'stream-paragraph', 'stream-source-block'].includes(data.type)) return;
-        const ranges = Array.isArray(data.contextRanges) ? data.contextRanges.slice() : [];
-        if (data.type === 'stream-code') ranges.push({ start: data.sourceStart, end: data.sourceEnd, kind: 'code' });
-        if (data.type === 'stream-source-block' && !Array.isArray(data.contextRanges)) {
-          ranges.push({ start: data.sourceStart, end: data.sourceEnd, kind: 'unknown' });
-        }
-        if (data.sourceEnd > data.sourceStart) {
-          if (!job.index.addPage(data.sourceStart, data.sourceEnd, ranges,
-            { overflow: data.contextOverflow === true
-              || (['stream-context-page', 'stream-source-block'].includes(data.type) && !Array.isArray(data.contextRanges)) })) stop();
-          else notifyProgress();
-        }
-    }
-    try { armTimeout(); stream.start(job.mode, {}, false, referencePages); } catch { stop(); }
+      if (await rebuildContextFromScanRecord(store, revision, generation) || superseded()) return;
+      await rebuildContextFromStore(store, revision, generation);
+    } catch { /* The next edit or Reader refresh tries again. */ }
   }, 750);
 }
-const printDetailOpenState = new WeakMap();
-const printImageLoadingState = new WeakMap();
 let printStatusTimer = null;
 let activePrintController = null;
 
@@ -1507,6 +1413,18 @@ function sanitizeStyle(value) {
     .join('; ');
 }
 
+// Whether text has a run of some thousands of characters without a space.
+function hasUnbrokenRun(text, length = 4096) {
+  for (let middle = length - 1; middle < text.length; middle += length) {
+    let start = middle;
+    while (start >= 0 && middle - start < length && !/\s/.test(text[start])) start -= 1;
+    let end = start + 1;
+    while (end < text.length && end - start <= length && !/\s/.test(text[end])) end += 1;
+    if (end - start > length) return true;
+  }
+  return false;
+}
+
 function sanitizeHtml(rawHtml, asFragment = false) {
   const template = document.createElement('template');
   template.innerHTML = rawHtml;
@@ -1614,6 +1532,9 @@ function sanitizeHtml(rawHtml, asFragment = false) {
         continue;
       }
     } else if (node.nodeType === Node.COMMENT_NODE) node.remove();
+    // The reading font's kerning and ligatures have the browser shape such a
+    // run again for every line: seconds for each 100,000 characters.
+    else if (node.data.length >= 4096 && node.parentElement && hasUnbrokenRun(node.data)) node.parentElement.classList.add('unbroken-text');
     if (next) node = next;
     else {
       const sibling = pending.pop();
@@ -2080,7 +2001,7 @@ const readerSearchExcluded = 'button,input,select,textarea,script,style,[hidden]
 const readerSearchBlock = 'br,p,div,li,ul,ol,blockquote,pre,table,tr,th,td,hr,h1,h2,h3,h4,h5,h6,summary,figure,figcaption';
 
 function isReaderSearchBlock(node) {
-  return node.matches('.large-paragraph-fragment, pre.large-code-fragment')
+  return node.matches('.large-paragraph-fragment, pre.large-code-fragment, pre.large-source-block-fragment')
     ? false : node.matches(readerSearchBlock);
 }
 
@@ -2647,7 +2568,7 @@ function containWideTables(container) {
 }
 
 function addCodeCopyButtons(container) {
-  container.querySelectorAll('pre').forEach((pre) => {
+  container.querySelectorAll('pre:not(.large-code-fragment, .large-source-block-fragment)').forEach((pre) => {
     if (pre.querySelector(':scope > .code-copy-button')) return;
     if (pre.querySelector(':scope > .code-block-controls')) return;
     const controls = document.createElement('div');
@@ -2723,34 +2644,19 @@ function addCodeCopyButtons(container) {
   });
 }
 
-function createStreamedCodePage(text, sourceStart, sourceEnd, info = '', terminalNewline = false, visibleStart = 0) {
-  const pre = document.createElement('pre');
-  pre.className = 'large-code-fragment';
-  pre.dataset.codeInfo = info;
-  pre.dataset.codeDetected = '';
-  if (terminalNewline) pre.dataset.codeTerminalNewline = 'true';
-  const code = document.createElement('code');
-  code.className = 'large-code-streamed';
-  const segment = document.createElement('span');
-  segment.className = 'large-code-segment';
-  segment.dataset.sourceStart = String(sourceStart);
-  segment.dataset.sourceEnd = String(sourceEnd);
-  segment.dataset.visibleStart = String(visibleStart);
-  segment.dataset.visibleEnd = String(visibleStart + text.length);
-  segment.textContent = text;
+// Its height before it is laid out, from its lines.
+function sizeStreamedCodeSegment(pre) {
+  const segment = pre.querySelector('.large-code-segment');
+  const text = segment?.textContent || '';
   let lineBreaks = 0;
   for (let index = 0; index < text.length; index += 1) {
     if (text.charCodeAt(index) === 10) lineBreaks += 1;
   }
   const lineCount = Math.max(1, lineBreaks + (text.endsWith('\n') ? 0 : 1));
   const lineHeight = Number.parseFloat(getComputedStyle(pre).lineHeight) || 28;
-  segment.style.containIntrinsicSize = `auto ${Math.max(1, lineCount) * lineHeight}px`;
-  code.append(segment);
-  pre.append(code);
-  return pre;
+  if (segment) segment.style.containIntrinsicSize = `auto ${Math.max(1, lineCount) * lineHeight}px`;
 }
 
-const streamedCodeBlocks = new WeakMap();
 const streamedCodeSourceReaders = new WeakMap();
 
 function addStreamedCodeCopyControl(pre, section) {
@@ -2780,155 +2686,6 @@ function addStreamedCodeCopyControl(pre, section) {
   button.append(svg);
   controls.append(button);
   pre.prepend(controls);
-}
-
-function markStreamedCodePageLast(section, terminalNewline) {
-  if (!section) return;
-  section.classList.add('large-code-page-last');
-  section.dataset.codeTerminalNewline = String(Boolean(terminalNewline));
-  const pre = section.querySelector('pre.large-code-fragment');
-  if (pre) {
-    if (terminalNewline) pre.dataset.codeTerminalNewline = 'true';
-    else delete pre.dataset.codeTerminalNewline;
-  }
-}
-
-function appendStreamedCodeChunk(container, currentBlock, data, addCopyControls = false) {
-  const chunk = data.codeChunk;
-  if (!chunk || typeof chunk.text !== 'string') throw new Error('A streamed code chunk is invalid');
-  if (currentBlock) throw new Error('Streamed code chunks must be bounded reader pages');
-  const sourceStart = Number.isSafeInteger(chunk.sourceStart) ? chunk.sourceStart : data.sourceStart;
-  const sourceEnd = Number.isSafeInteger(chunk.sourceEnd) ? chunk.sourceEnd : sourceStart + chunk.text.length;
-  let block = streamedCodeBlocks.get(container);
-  if (chunk.first || !block) {
-    block = { sourceStart, visibleLength: 0, firstSection: null, lastSection: null };
-    streamedCodeBlocks.set(container, block);
-  }
-  if (block.firstSection) {
-    block.firstSection.dataset.codeBlockSourceEnd = String(sourceEnd);
-  }
-  if (!chunk.text) {
-    // When a code body ends exactly on a page boundary the worker emits an
-    // empty final chunk to carry the closing-fence metadata. Apply that
-    // metadata to the last visible page instead of dropping the terminator.
-    if (chunk.done) {
-      if (block.firstSection) {
-        block.firstSection.dataset.codeBlockSourceEnd = String(sourceEnd);
-        block.firstSection.dataset.codeBlockTerminalNewline = String(Boolean(chunk.terminalNewline));
-        block.firstSection.dataset.codeBlockComplete = 'true';
-        const copy = block.firstSection.querySelector('.code-copy-button[data-streamed-code-copy="true"]');
-        if (copy) copy.disabled = false;
-      }
-      markStreamedCodePageLast(block.lastSection, chunk.terminalNewline);
-    }
-    return null;
-  }
-  const section = document.createElement('section');
-  section.className = `large-markdown-section large-code-page${chunk.first ? ' large-code-page-first' : ''}${chunk.done ? ' large-code-page-last' : ''}`;
-  const visibleStart = block.visibleLength;
-  block.visibleLength += chunk.text.length;
-  section.dataset.sourceStart = String(sourceStart);
-  section.dataset.sourceEnd = String(sourceEnd);
-  section.dataset.sourceLength = String(Math.max(0, sourceEnd - sourceStart));
-  section.dataset.readerSourceBacked = 'true';
-  section.dataset.codeInfo = chunk.info || '';
-  section.dataset.codeTerminalNewline = String(Boolean(chunk.done && chunk.terminalNewline));
-  section.dataset.codeVisibleStart = String(visibleStart);
-  if (chunk.first || !block.firstSection) {
-    block.firstSection = section;
-    section.dataset.codeBlockSourceStart = String(sourceStart);
-    section.dataset.codeBlockComplete = 'false';
-  }
-  section.dataset.codeBlockSourceEnd = String(sourceEnd);
-  const pre = createStreamedCodePage(chunk.text, sourceStart, sourceEnd,
-    chunk.info || '', Boolean(chunk.done && chunk.terminalNewline), visibleStart);
-  if (addCopyControls && section === block.firstSection) addStreamedCodeCopyControl(pre, section);
-  section.append(pre);
-  container.append(section);
-  block.lastSection = section;
-  if (chunk.done) {
-    section.dataset.codeBlockTerminalNewline = String(Boolean(chunk.terminalNewline));
-    section.dataset.codeBlockComplete = 'true';
-    if (block.firstSection) {
-      block.firstSection.dataset.codeBlockSourceEnd = String(sourceEnd);
-      block.firstSection.dataset.codeBlockTerminalNewline = String(Boolean(chunk.terminalNewline));
-      block.firstSection.dataset.codeBlockComplete = 'true';
-      const firstCopy = block.firstSection.querySelector('.code-copy-button[data-streamed-code-copy="true"]');
-      if (firstCopy) firstCopy.disabled = false;
-    }
-    markStreamedCodePageLast(section, chunk.terminalNewline);
-    const copy = section.querySelector('.code-copy-button[data-streamed-code-copy="true"]');
-    if (copy) copy.disabled = false;
-  }
-  return section;
-}
-
-function appendStreamedParagraphChunk(container, data, metrics) {
-  const chunk = data.paragraphChunk;
-  if (!chunk || typeof chunk.text !== 'string') throw new Error('A streamed paragraph chunk is invalid');
-  if (!chunk.text) return null;
-  const section = document.createElement('section');
-  section.className = 'large-markdown-section';
-  section.dataset.sourceStart = String(data.sourceStart);
-  section.dataset.sourceEnd = String(data.sourceEnd);
-  section.dataset.sourceLength = String(Math.max(0, data.sourceEnd - data.sourceStart));
-  const paragraph = document.createElement('p');
-  paragraph.className = 'large-paragraph-fragment';
-  paragraph.dataset.mdStart = String(data.sourceStart);
-  paragraph.dataset.mdEnd = String(chunk.segments ? data.sourceEnd : data.sourceStart + chunk.text.length);
-  if (chunk.segments) {
-    for (const { kind, text, start, end } of chunk.segments) {
-      const span = document.createElement(['code', 'strong', 'em'].includes(kind) ? kind : 'span');
-      if (Number.isSafeInteger(start) && end - start === text.length) {
-        span.dataset.mdStart = String(start);
-        span.dataset.mdEnd = String(end);
-        span.dataset.mdLiteralStart = String(start);
-      }
-      span.textContent = text;
-      paragraph.append(span);
-    }
-  } else {
-    paragraph.dataset.mdLiteralStart = String(data.sourceStart);
-    paragraph.textContent = chunk.text;
-  }
-  let parent = section;
-  for (const frame of chunk.structure?.ancestors || []) {
-    if (frame.tag === 'p') continue;
-    if (!['ul', 'ol', 'li', 'blockquote'].includes(frame.tag)) throw new Error('Invalid Markdown container');
-    const element = document.createElement(frame.tag);
-    if (frame.tag === 'ol') element.start = frame.ordinal;
-    if (frame.tag === 'li' && !chunk.first) element.style.listStyleType = 'none';
-    parent.append(element);
-    parent = element;
-  }
-  parent.append(paragraph);
-  section.style.containIntrinsicSize = `auto ${estimatedMarkdownSectionHeight(
-    Number(section.dataset.sourceLength), metrics,
-  )}px`;
-  container.append(section);
-  return section;
-}
-
-function appendStreamedSourceBlockChunk(container, data) {
-  const chunk = data.sourceBlockChunk;
-  if (!chunk || typeof chunk.text !== 'string') throw new Error('A streamed Markdown source block is invalid');
-  if (!chunk.text) return null;
-  const section = document.createElement('section');
-  section.className = 'large-markdown-section large-source-block-page';
-  section.dataset.sourceStart = String(data.sourceStart);
-  section.dataset.sourceEnd = String(data.sourceEnd);
-  section.dataset.sourceLength = String(Math.max(0, data.sourceEnd - data.sourceStart));
-  const source = document.createElement('pre');
-  source.className = 'reader-page-source-fallback large-source-block-fragment';
-  source.setAttribute('aria-label', interfaceText('Markdown source'));
-  const code = document.createElement('code');
-  code.dataset.mdStart = String(data.sourceStart);
-  code.dataset.mdEnd = String(data.sourceEnd);
-  code.textContent = chunk.text;
-  source.append(code);
-  section.append(source);
-  container.append(section);
-  return section;
 }
 
 function updateDocumentOpenStatus() {
@@ -3035,21 +2792,9 @@ function stopLargeMarkdownRender() {
   updateDocumentOpenStatus();
 }
 
-function appendMarkdownBatch(target, data) {
-  if (!data.code) {
-    if (typeof data.html !== 'string') throw new TypeError('A Markdown render batch is missing its HTML payload');
-    target.append(sanitizeHtml(data.html, true));
-    return;
-  }
-  // Text nodes preserve literal code without escaping and reparsing megabytes of HTML.
-  const pre = document.createElement('pre');
-  pre.dataset.codeInfo = data.code.info;
-  pre.dataset.codeDetected = '';
-  if (data.code.terminalNewline) pre.dataset.codeTerminalNewline = 'true';
-  const code = document.createElement('code');
-  code.textContent = data.code.text;
-  pre.append(code);
-  target.append(pre);
+function appendMarkdownBatch(target, { html }) {
+  if (typeof html !== 'string') throw new TypeError('A Markdown page is missing its HTML');
+  target.append(sanitizeHtml(html, true));
 }
 
 function createStreamFootnoteList(target) {
@@ -3077,7 +2822,7 @@ function createFootnoteSection() {
 // What the worker writes into pages and the footer in the interface language.
 function readerRenderLabels() {
   return { locale: counterLocale, backReferenceLabel: interfaceText('Back to footnote reference'),
-    taskLabel: interfaceText('Task'), alertLabels: alertLabels() };
+    taskLabel: interfaceText('Task'), alertLabels: alertLabels(), sourceLabel: interfaceText('Markdown source') };
 }
 
 function createReaderFootnotePages(view) {
@@ -3165,14 +2910,6 @@ function appendStreamFootnoteBacklinks(item, html, inParagraph) {
   target.append(fragment);
 }
 
-function markdownTableRows(html) {
-  const body = sanitizeHtml('<table><tbody>' + html + '</tbody></table>', true).querySelector('tbody');
-  if (!body) throw new Error('Could not render table rows');
-  const fragment = document.createDocumentFragment();
-  fragment.append(...body.childNodes);
-  return fragment;
-}
-
 function markdownSectionHeightMetrics() {
   const style = getComputedStyle(elements.markdownOutput);
   const fontSize = Number.parseFloat(style.fontSize) || 18;
@@ -3201,66 +2938,66 @@ function documentCoreFor(store) {
   return core;
 }
 
-// Reader pages are mounted only near the viewport. While a document streams in,
-// the first pages mount for first content; later pages register unmounted
-// unless the reader is already looking at the end of what has arrived.
-const READER_LEAD_MOUNTED_PAGES = 8;
-
-function decodeHtmlText(text) {
-  return text.replace(/&(?:#(\d+)|#x([\da-f]+)|(amp|lt|gt|quot|apos|nbsp));/gi, (_entity, decimal, hex, name) => {
-    if (decimal) return String.fromCodePoint(Number(decimal));
-    if (hex) return String.fromCodePoint(Number.parseInt(hex, 16));
-    return { amp: '&', lt: '<', gt: '>', quot: '"', apos: "'", nbsp: '\u00a0' }[name.toLowerCase()];
-  });
+// A Reader page's section, empty.
+function readerPageSection(page) {
+  const section = document.createElement('section');
+  section.className = 'large-markdown-section';
+  section.dataset.sourceStart = String(page.start);
+  section.dataset.sourceEnd = String(page.end);
+  section.dataset.sourceLength = String(page.end - page.start);
+  return section;
 }
 
-// Anchor ids and the accessible label of a page, read from its HTML without
-// building DOM. Extra matches are harmless: an anchor only selects a page.
-function readerPageSummaryFromHtml(html) {
-  const anchors = [];
-  for (const match of html.matchAll(/\s(?:id|data-section-anchor)="([^"]+)"/g)) anchors.push(decodeHtmlText(match[1]));
-  const heading = /<h([1-6])\b([^>]*)>([\s\S]*?)<\/h\1>/i.exec(html);
-  const plain = (fragment) => decodeHtmlText(fragment.replace(/<[^>]*>/g, ' ')).replace(/\s+/g, ' ').trim().slice(0, 160);
-  if (heading) {
-    const id = /\sid="([^"]*)"/.exec(heading[2])?.[1];
-    return { anchors, accessibility: { headingTag: `h${heading[1]}`, headingId: id ? decodeHtmlText(id) : '',
-      label: plain(heading[3]) } };
+// Marks the section of a page that is a piece of a longer block, so the pieces
+// look like one. block carries what the pieces of a code block share: its
+// first section, which holds the Copy button, learns where the code ends.
+function markReaderPart(section, page, block, readRange = null) {
+  const { part } = page;
+  if (!part || (part.first && part.done)) return;
+  section.classList.add('reader-part', ...(part.first ? ['reader-part-first'] : []), ...(part.done ? ['reader-part-last'] : []));
+  if (part.kind !== 'code') return;
+  section.classList.add('large-code-page', ...(part.first ? ['large-code-page-first'] : []), ...(part.done ? ['large-code-page-last'] : []));
+  if (part.first) {
+    block.codeStart = section;
+    section.dataset.codeBlockSourceStart = String(page.start + part.bodyOffset);
+    section.dataset.codeBlockIndent = String(part.indent || 0);
+    if (readRange) streamedCodeSourceReaders.set(section, readRange);
   }
-  return { anchors, accessibility: { headingTag: '', headingId: '', label: plain(html.slice(0, 2000)) } };
+  if (part.done && block.codeStart) {
+    block.codeStart.dataset.codeBlockSourceEnd = String(page.start + part.bodyOffset + part.bodyLength);
+    block.codeStart.dataset.codeBlockTerminalNewline = String(part.terminalNewline === true);
+    block.codeStart.dataset.codeBlockComplete = 'true';
+  }
 }
 
-function readerTailNearViewport() {
-  const last = elements.markdownOutput.lastElementChild;
-  if (!last) return true;
-  if (last.dataset?.readerOutsideWindow === 'true') return false;
-  const box = elements.readerShell.getBoundingClientRect();
-  const rect = last.getBoundingClientRect();
-  return rect.top < box.bottom + box.height * 2;
+// Completes a page that is a piece of a longer block (see parsePage in
+// markdown-scan-index.js): the sides of a code or list item that go on in the
+// next page stay open.
+function prepareReaderPart(page, part, section, sourceStart) {
+  if (part.first && part.done) return;
+  const pre = page.querySelector(':scope > pre.large-code-fragment');
+  if (pre) {
+    // Edit finds a selection's place from these. Sanitizing removes them from
+    // the page's HTML, where a document could also have written them.
+    const segment = pre.querySelector('.large-code-segment');
+    if (segment && Number.isSafeInteger(sourceStart) && segment.textContent.length === part.bodyLength) {
+      const start = sourceStart + part.bodyOffset;
+      Object.assign(segment.dataset, { sourceStart: start, sourceEnd: start + part.bodyLength,
+        visibleStart: part.visibleStart, visibleEnd: part.visibleStart + part.bodyLength });
+    }
+    sizeStreamedCodeSegment(pre);
+    if (part.first) addStreamedCodeCopyControl(pre, section);
+  }
 }
 
-function createReaderPageVirtualizer(store, revision, renderOptions = null, renderPages = null,
-  referenceStorageName = undefined, sharedStorage = null) {
-  const pageMetadata = record => renderPages?.get(record.sourceStart, record.sourceEnd);
+function createReaderPageVirtualizer(store, revision, renderOptions, renderPages, references, sharedStorage) {
   const ReaderPageVirtualizer = window.MarkdownVisionReaderPageVirtualizer?.ReaderPageVirtualizer;
   if (!ReaderPageVirtualizer) return null;
   let reconstruction = null;
   let reconstructionUnavailable = false;
-  let pendingProofs = 0;
   let readerStorage = null;
-  const openReaderStorage = () => {
-    if (!readerStorage && sharedStorage) readerStorage = sharedStorage.open();
-    if (!readerStorage) {
-      const locks = navigator.locks;
-      const name = `markdown-vision-references-${locks ? 'locked-' : ''}${crypto.randomUUID()}`;
-      readerStorage = window.MarkdownVisionMarkdownPageStream.MarkdownReferenceStorage.create(indexedDB, name, locks);
-    }
-    return readerStorage;
-  };
+  const openReaderStorage = () => (readerStorage ||= sharedStorage.open());
   let footerPage = 0;
-  const indexedReferences = store && readerMarkdownContextIndex?.store === store
-    ? readerMarkdownContextIndex.referencesAt(revision, { allowPartial: true }) : null;
-  const references = indexedReferences || (store && largeMarkdownReferences?.store === store
-    && largeMarkdownReferences.revision === revision ? largeMarkdownReferences.values : {});
   const reconstructionService = () => {
     if (!store || currentDocument?.documentStore !== store || store.revision !== revision) {
       throw new Error('The Markdown page source is no longer current');
@@ -3272,10 +3009,8 @@ function createReaderPageVirtualizer(store, revision, renderOptions = null, rend
       const pageWorker = new Worker('large-markdown-worker.js');
       try {
         reconstruction = new window.MarkdownVisionPageReconstruction.MarkdownPageReconstruction({
-          store, revision, documentId: String(currentDocument.documentId || 'reader'), references, referenceStorageName,
-          worker: pageWorker,
-          options: renderOptions || { locale: counterLocale, taskLabel: interfaceText('Task'),
-            backReferenceLabel: interfaceText('Back to footnote reference'), alertLabels: alertLabels() },
+          store, revision, documentId: String(currentDocument.documentId || 'reader'), references,
+          worker: pageWorker, options: renderOptions,
         });
       } catch (error) {
         pageWorker.terminate();
@@ -3310,9 +3045,8 @@ function createReaderPageVirtualizer(store, revision, renderOptions = null, rend
       const worker = new Worker('large-markdown-worker.js');
       try {
         searchPool.push(new Service({
-          store, revision, documentId: String(currentDocument.documentId || 'reader'), references, referenceStorageName,
-          worker, options: renderOptions || { locale: counterLocale, taskLabel: interfaceText('Task'),
-            backReferenceLabel: interfaceText('Back to footnote reference'), alertLabels: alertLabels() },
+          store, revision, documentId: String(currentDocument.documentId || 'reader'), references,
+          worker, options: renderOptions,
         }));
       } catch {
         worker.terminate();
@@ -3325,13 +3059,15 @@ function createReaderPageVirtualizer(store, revision, renderOptions = null, rend
     const metadata = await renderPages?.load(record.sourceStart, record.sourceEnd);
     if (!metadata) throw new Error('The Markdown page metadata is unavailable');
     const reconstruction = reconstructionService();
+    const { part = null } = metadata;
     const html = await reconstruction.reconstruct({ start: record.sourceStart, end: record.sourceEnd,
-      headings: metadata.headings, footnotes: metadata.footnotes, signal });
+      headings: metadata.headings, footnotes: metadata.footnotes, part, signal });
     if (currentDocument?.documentStore !== store || store.revision !== revision) {
       throw new Error('The Markdown page changed while it was being restored');
     }
     const page = document.createElement('div');
     appendMarkdownBatch(page, { html });
+    if (part) prepareReaderPart(page, part, record.section, record.sourceStart);
     containWideTables(page);
     addCodeCopyButtons(page);
     syncPictureSourcesToTheme(page);
@@ -3354,134 +3090,28 @@ function createReaderPageVirtualizer(store, revision, renderOptions = null, rend
     page.innerHTML = html;
     return page;
   };
-  const readPageSource = async (record, { signal } = {}) => {
-    if (store && currentDocument?.documentStore === store && store.revision === revision) {
-      return store.readTextRange(record.sourceStart, record.sourceEnd, {
-        revision,
-        maxChars: record.sourceLength, signal,
-      });
-    }
-    throw new Error('The source for this streamed code page is no longer available');
-  };
-  const readExactSourceFallback = async (record, { signal } = {}) => {
-    if (!store || currentDocument?.documentStore !== store || store.revision !== revision
-        || !Number.isSafeInteger(record.sourceStart) || !Number.isSafeInteger(record.sourceEnd)
-        || !Number.isSafeInteger(record.sourceLength) || record.sourceStart < 0
-        || record.sourceEnd - record.sourceStart !== record.sourceLength
-        || record.sourceLength <= 0 || record.sourceLength > window.MarkdownVisionMarkdownPageStream.MAX_CARRY_CHARS) {
-      throw new Error('This page no longer has an exact bounded source range');
-    }
-    const source = await store.readTextRange(record.sourceStart, record.sourceEnd, {
-      revision,
-      maxChars: record.sourceLength, signal,
-    });
-    if (currentDocument?.documentStore !== store || store.revision !== revision
-        || typeof source !== 'string' || source.length !== record.sourceLength) {
-      throw new Error('This page source changed while memory recovery was in progress');
-    }
-    return source;
-  };
-  const makeSourceFallbackPage = async (record, options) => {
-    const source = await readExactSourceFallback(record, options);
-    const page = document.createElement('div');
-    page.className = 'reader-page-memory-fallback';
-    page.setAttribute('role', 'note');
-    page.setAttribute('aria-label', interfaceText('Memory is limited. This section is shown as Markdown source.'));
-    if (record.accessibility.headingId) {
-      const headingAnchor = document.createElement('span');
-      headingAnchor.className = 'reader-virtual-anchor';
-      headingAnchor.id = record.accessibility.headingId;
-      headingAnchor.setAttribute('aria-hidden', 'true');
-      page.append(headingAnchor);
-    }
-    const notice = document.createElement('p');
-    notice.className = 'reader-page-memory-fallback-label';
-    notice.setAttribute('role', 'status');
-    notice.textContent = interfaceText('Memory is limited. This section is shown as Markdown source.');
-    const sourceView = document.createElement('pre');
-    sourceView.className = 'reader-page-source-fallback';
-    sourceView.setAttribute('aria-label', interfaceText('Markdown source'));
-    sourceView.dataset.mdStart = String(record.sourceStart);
-    sourceView.dataset.mdEnd = String(record.sourceEnd);
-    sourceView.textContent = source;
-    page.append(notice, sourceView);
-    return page;
-  };
-  const makeSourceBackedCodePage = async (record, options) => {
-    const text = await readPageSource(record, options);
-    if (typeof text !== 'string' || text.length > record.sourceLength) {
-      throw new Error('The streamed code page could not be recovered from its source');
-    }
-    const page = document.createElement('div');
-    const pre = createStreamedCodePage(text, record.sourceStart, record.sourceEnd,
-      record.section.dataset.codeInfo || '', record.section.querySelector('pre')
-        ?.dataset.codeTerminalNewline === 'true' || record.section.dataset.codeTerminalNewline === 'true',
-      Number(record.section.dataset.codeVisibleStart) || 0);
-    if (record.section.classList.contains('large-code-page-first')) {
-      addStreamedCodeCopyControl(pre, record.section);
-    }
-    page.append(pre);
-    return page;
-  };
   const virtualizer = new ReaderPageVirtualizer(elements.markdownOutput, {
     scrollRoot: elements.readerShell,
     isSourceCurrent: () => !store || store.revision === revision,
     maxResidentPages: 24,
-    maxPageChars: window.MarkdownVisionMarkdownPageStream.MAX_CARRY_CHARS,
+    maxPageChars: window.MarkdownVisionScanIndex.MAX_PAGE_SOURCE_CHARS,
     maxResidentEstimatedBytes: 16 * 1024 * 1024,
     uiState: documentCoreFor(store)?.uiState,
-    compressedStorage: store && typeof indexedDB !== 'undefined' ? openReaderStorage : null,
     onDispose: () => {
       disposeSearchPool();
       reconstruction?.dispose();
       // Shared storage ends with its last holder: the scan record for the
       // next Reader may still need it.
-      if (sharedStorage) sharedStorage.dispose();
-      else void readerStorage?.then(storage => storage.dispose()).catch(() => {});
-    },
-    // A page with recorded parser context is rebuilt from source when it comes
-    // back into view, so eviction keeps no copy of its HTML. Comparing the
-    // rebuilt page with the streamed one is a debug check, not a condition.
-    prepareSourceBackedPage: async (record) => {
-      const metadata = pageMetadata(record);
-      if (!metadata || currentDocument?.documentStore !== store || store.revision !== revision) return false;
-      if (globalThis.markdownVisionDebugPageReconstruction === true) {
-        if (metadata.proof) await metadata.proof;
-        if (!metadata.verified) {
-          const page = await makeReconstructedPage(record);
-          if (page.innerHTML !== record.section.innerHTML) {
-            console.error('Reader page reconstruction differs from the streamed page', record.sourceStart, record.sourceEnd);
-            return false;
-          }
-        }
-      }
-      return true;
+      sharedStorage.dispose();
     },
     readSourceBackedPage: (record, options) => record.footerPage !== null ? readStoredFooterPage(record, options)
-      : pageMetadata(record) ? makeReconstructedPage(record, options) : makeSourceBackedCodePage(record, options),
-    sourceFallbackLabel: interfaceText('Memory is limited. This section is shown as Markdown source.'),
-    isSourceFallbackCurrent: () => Boolean(store && currentDocument?.documentStore === store
-      && store.revision === revision),
-    validateSourceFallback: async (record) => {
-      const source = await readExactSourceFallback(record);
-      return source.length === record.sourceLength;
-    },
-    restoreSourceFallbackPage: makeSourceFallbackPage,
-    // Pages registered before they were mounted keep the parser's HTML; it is
-    // sanitized here, on the way into the DOM, exactly as on first render.
-    restoreUnsanitizedPage(target, html) {
-      appendMarkdownBatch(target, { html });
-      containWideTables(target);
-      syncPictureSourcesToTheme(target);
-      target.querySelectorAll('img').forEach((image) => { image.loading = 'lazy'; });
-    },
+      : makeReconstructedPage(record, options),
     async restoreSourceBackedPage(section, record) {
-      const page = record.footerPage !== null ? await readStoredFooterPage(record) : pageMetadata(record)
-        ? await makeReconstructedPage(record) : await makeSourceBackedCodePage(record);
+      const page = record.footerPage !== null ? await readStoredFooterPage(record) : await makeReconstructedPage(record);
       section.replaceChildren(...page.childNodes);
     },
     onRestore(section, record) {
-      if ((!record?.sourceBacked && !record?.sourceFallback) || record?.footerPage != null) {
+      if (record?.footerPage != null) {
         const renderedCodeBlocks = [...section.querySelectorAll(
           'pre:not(.large-code-fragment, .large-source-block-fragment, .reader-page-source-fallback)')];
         if (renderedCodeBlocks.length) {
@@ -3505,10 +3135,8 @@ function createReaderPageVirtualizer(store, revision, renderOptions = null, rend
         try {
           let source = null;
           if (store && currentDocument?.documentStore === store && store.revision === revision) {
-            source = await store.readTextRange(record.sourceStart, record.sourceEnd, {
-              revision,
-              maxChars: record.sourceLength,
-            });
+            source = await window.MarkdownVisionOpenDocumentStore.readPageText(store, record.sourceStart,
+              record.sourceEnd, { revision });
           }
           if (typeof source !== 'string' || source.length > record.sourceLength) {
             throw new Error('The Markdown source range could not be recovered');
@@ -3571,25 +3199,9 @@ function createReaderPageVirtualizer(store, revision, renderOptions = null, rend
     virtualizer.root.append(section);
     virtualizer.register(section, { footerPage: page, footnoteRange });
   };
-  virtualizer.scheduleReconstructionProof = (data) => {
-    const metadata = renderPages?.add(data);
-    if (!metadata || pendingProofs >= 2 || typeof data.verificationSource !== 'string'
-        || data.verificationSource.length !== data.sourceEnd - data.sourceStart) return;
-    pendingProofs += 1;
-    metadata.proof = Promise.resolve().then(() => reconstructionService().reconstruct({
-      start: data.sourceStart, end: data.sourceEnd, source: data.verificationSource,
-      headings: metadata.headings, footnotes: metadata.footnotes,
-    })).then((html) => {
-      if (currentDocument?.documentStore === store && store.revision === revision && !virtualizer.disposed) {
-        metadata.verified = html === data.html;
-      }
-    }).catch(() => {}).finally(() => { pendingProofs -= 1; metadata.proof = null; });
-  };
   // Resolves to a worker's search result for a source page, or null where
   // the page is searched in its DOM.
   virtualizer.searchSourcePage = async (pageIndex, request, { signal } = {}) => {
-    // A page with scan metadata for exactly its source range renders alone;
-    // a streamed code page holds a slice of one code block and does not.
     const record = virtualizer.byPageIndex?.get(pageIndex);
     const skip = (reason) => {
       const skips = virtualizer.searchSkips ||= {};
@@ -3598,9 +3210,7 @@ function createReaderPageVirtualizer(store, revision, renderOptions = null, rend
     };
     if (!record) return skip('no record');
     if (record.footerPage !== null) return skip('footer');
-    if (record.sourceFallback) return skip('fallback');
     if (!renderPages) return skip('no render pages');
-    if (record.section?.classList?.contains('large-code-page')) return skip('code page');
     if (!Number.isSafeInteger(record.sourceStart) || !(record.sourceEnd > record.sourceStart)) return skip('no range');
     if (virtualizer.disposed || currentDocument?.documentStore !== store || store.revision !== revision) return skip('stale');
     const metadata = await renderPages.load(record.sourceStart, record.sourceEnd);
@@ -3609,7 +3219,7 @@ function createReaderPageVirtualizer(store, revision, renderOptions = null, rend
     if (!pool.length) return null;
     const service = pool.reduce((best, candidate) => candidate.pendingCount < best.pendingCount ? candidate : best);
     return service.search({ start: record.sourceStart, end: record.sourceEnd, headings: metadata.headings,
-      footnotes: metadata.footnotes, signal, ...request }).finally(() => {
+      footnotes: metadata.footnotes, part: metadata.part || null, signal, ...request }).finally(() => {
       clearTimeout(searchPoolIdleTimer);
       searchPoolIdleTimer = setTimeout(releaseIdleSearchPool, 5000);
     });
@@ -3622,6 +3232,11 @@ function createReaderPageVirtualizer(store, revision, renderOptions = null, rend
         || currentDocument?.documentStore !== store || store.revision !== revision) return null;
     const metadata = await renderPages.load(record.sourceStart, record.sourceEnd);
     return metadata?.headings || null;
+  };
+  virtualizer.findAnchorPage = async (id) => {
+    const reference = /^fnref([1-9]\d*)(?::([1-9]\d*))?$/.exec(id);
+    if (!reference || !renderPages) return null;
+    return renderPages.findFootnoteReference(Number(reference[1]) - 1, Number(reference[2] || 0));
   };
   virtualizer.releaseIdleSearchWorkers = releaseIdleSearchPool;
   virtualizer.searchWorkerCount = () => searchPool?.length || searchWorkerLimit();
@@ -3638,28 +3253,55 @@ function createReaderPageVirtualizer(store, revision, renderOptions = null, rend
   return virtualizer;
 }
 
-// The paged worker limits parser memory for normal blocks. It falls back to the
-// existing full parser for a block that exceeds the bounded carry window.
-// A stored document without a page index (after an edit, say) is scanned
-// from the store first, so it renders through the same indexed pages as an
-// opened one. A scan that stops sends it to the render pass.
-function needsStoreScan(documentStore, collectedContext, renderOptions) {
-  return Boolean(documentStore && !collectedContext && !renderOptions.storeScanned
-    && documentStore.scanIndexAbandonedRevision !== documentStore.revision
-    && !/\.json$/i.test(currentDocument?.name || '') && typeof documentStore.readTextRange === 'function');
+// Scans a revision of a stored document from start to end. Everything that
+// shows a document starts here (or with the same scan of a file while it
+// opens): the Reader, Print and the editor's context. Resolves to the document's
+// facts, with its pages in pageIndex, or rejects; there is no other way to
+// render. The caller ends context.worker and context.pageIndex.
+async function scanStoredDocument(store, revision, { plainCode = null, signal = undefined, onCollector = null, onWords = null,
+  onProgress = null } = {}) {
+  const length = store.revision === revision ? store.length : store.lengthAtRevision(revision);
+  const read = (start, end) => store.readTextRange(start, end, { revision, maxChars: end - start, ...(signal ? { signal } : {}) });
+  let pageIndex = createDocumentPageIndex();
+  if (!pageIndex) throw new Error('This web view cannot show paged documents');
+  let stopped = null;
+  const collector = createIndexingContextCollector(length, { plainCode, onWords,
+    onIndexPage: (message) => {
+      if (!pageIndex.add(message)) return false;
+      onProgress?.(length ? message.sourceEnd / length : 1);
+      return true;
+    },
+    onIndexAbandoned: (message) => { stopped ||= new Error(`The document could not be indexed: ${message?.reason || 'a page was refused'}`); },
+  });
+  onCollector?.(collector);
+  let context = null;
+  try {
+    await collector.readThrough(length, read, () => !stopped);
+    if (stopped) throw stopped;
+    context = await collector.finish(length, { read, onRestart: () => {
+      pageIndex.dispose();
+      pageIndex = createDocumentPageIndex();
+    } });
+    if (stopped || !context) throw stopped || new Error('The document could not be indexed');
+    context.pageIndex = pageIndex;
+    return context;
+  } catch (error) {
+    collector.dispose();
+    context?.worker.terminate();
+    pageIndex.dispose();
+    throw error;
+  }
 }
 
 async function renderAfterStoreScan(renderOptions) {
   const store = renderOptions.documentStore;
   const revision = store.revision;
   const length = store.length;
-  const render = (collectedContext) => renderLargeMarkdown({ ...renderOptions, collectedContext, storeScanned: true });
   // The record is used once; the render takes a new one.
   const record = readerScanRecord?.store === store && scanRecordSpan(readerScanRecord, revision) !== undefined
     ? readerScanRecord : null;
   if (record) readerScanRecord = null;
   else setReaderScanRecord(null);
-  let abandoned = false;
   let collector = null;
   // The scan holds the render slot: a newer render stops it.
   const hold = { deferred: Boolean(markdownContextRebuild || markdownContextRebuildTimer) };
@@ -3668,7 +3310,8 @@ async function renderAfterStoreScan(renderOptions) {
     markdownContextScanHold = null;
     if (hold.deferred && currentDocument?.documentStore === store) scheduleMarkdownContextRebuild(store);
   };
-  const slot = { terminate() { abandoned = true; collector?.dispose(); releaseHold(); } };
+  const slot = { terminate() { collector?.dispose(); releaseHold(); } };
+  const isCurrent = () => largeMarkdownWorker === slot;
   stopLargeMarkdownRender();
   cancelMarkdownContextRebuild();
   markdownContextScanHold = hold;
@@ -3678,7 +3321,7 @@ async function renderAfterStoreScan(renderOptions) {
   if (currentDocument?.loading && !currentDocument?.preview) {
     const cancelButton = $('#cancelDocumentRead');
     const cancelScan = () => {
-      if (largeMarkdownWorker === slot) stopLargeMarkdownRender();
+      if (isCurrent()) stopLargeMarkdownRender();
       finishCurrentDocumentLoad(currentDocument?.documentId, false,
         { editablePartial: renderOptions.keepStoreOnFailure === true });
       if (renderOptions.disposeStoreOnCancel || renderOptions.keepStoreOnFailure !== true) {
@@ -3694,81 +3337,44 @@ async function renderAfterStoreScan(renderOptions) {
   setDocumentOpenPhase('indexing');
   updateDocumentOpenStatus();
   let scanError = null;
-  // Streams store text from start into the collector, a page of the
-  // store's size at a time, the next read overlapping the worker's parse.
-  // Stops early when a region scan converges.
-  const streamText = async (from) => {
-    const step = 256 * 1024;
-    let pending = Promise.resolve();
-    for (let start = from; start < length && !abandoned && !collector.converged; start += step) {
-      const end = Math.min(length, start + step);
-      let text;
-      // A read failure is the document's; a parse failure only ends the scan.
-      try { text = await store.readTextRange(start, end, { revision, maxChars: end - start }); }
-      catch (error) { scanError = error; break; }
-      if (largeMarkdownWorker !== slot) break;
-      await pending;
-      if (collector.converged) break;
-      pending = collector.append(text, start);
-    }
-    await pending;
-  };
   let collectedContext = null;
-  let pageIndex = null;
   if (record) {
+    // Only what changed since the Reader's last scan.
+    let abandoned = false;
     try {
-      ({ collectedContext, pageIndex } = await regionScanFromRecord(record, store, length, {
+      const region = await regionScanFromRecord(record, store, length, {
         createCollector: (options) => (collector = createIndexingContextCollector(length, {
           ...options, onIndexAbandoned: () => { abandoned = true; } })),
-        streamText, isCurrent: () => largeMarkdownWorker === slot && !abandoned,
-      }) || {});
-    } catch {
-      collectedContext = null;
-    }
-    if (!collectedContext) {
-      collector?.dispose();
-      pageIndex?.dispose();
-      pageIndex = null;
-      collector = null;
-      abandoned = largeMarkdownWorker !== slot;
-    }
+        streamText: () => collector.readThrough(length,
+          (start, end) => store.readTextRange(start, end, { revision, maxChars: end - start }), () => isCurrent() && !abandoned),
+        isCurrent: () => isCurrent() && !abandoned,
+      });
+      if (region) collectedContext = Object.assign(region.collectedContext, { pageIndex: region.pageIndex });
+    } catch { /* The whole document is scanned instead. */ }
+    if (!collectedContext) collector?.dispose();
   }
-  if (!collectedContext && !scanError && !abandoned && largeMarkdownWorker === slot) {
-    pageIndex = createDocumentPageIndex();
-    if (pageIndex) {
-      try {
-        collector = createIndexingContextCollector(length, {
-          onIndexPage: (message) => pageIndex.add(message),
-          onIndexAbandoned: () => { abandoned = true; },
-          onWords: (words) => { if (store.revision === revision) rememberScannedWords(store, revision, words); },
-        });
-        await streamText(0);
-        if (!abandoned && !scanError) collectedContext = await collector.finish(length);
-      } catch {
-        collectedContext = null;
-      }
-    }
+  if (!collectedContext && isCurrent()) {
+    try {
+      collectedContext = await scanStoredDocument(store, revision, { plainCode: plainCodeInfo(currentDocument?.name),
+        onCollector: (started) => { collector = started; },
+        onWords: (words) => { if (store.revision === revision) rememberScannedWords(store, revision, words); } });
+    } catch (error) { scanError = error; }
   }
-  if (largeMarkdownWorker !== slot) {
-    collectedContext?.worker?.terminate();
-    pageIndex?.dispose();
+  if (!isCurrent()) {
+    collectedContext?.worker.terminate();
+    collectedContext?.pageIndex.dispose();
     releaseHold();
     return false;
   }
   largeMarkdownWorker = null;
   releaseHold();
-  if (collectedContext?.indexed && pageIndex && store.revision === revision) {
-    collectedContext.pageIndex = pageIndex;
-    return render(collectedContext);
+  if (store.revision !== revision) {
+    // An edit came in meanwhile: the Reader shows the document with it.
+    collectedContext?.worker.terminate();
+    collectedContext?.pageIndex.dispose();
+    return renderAfterStoreScan(renderOptions);
   }
-  collector?.dispose();
-  collectedContext?.worker?.terminate();
-  pageIndex?.dispose();
-  if (scanError && store.revision === revision) {
-    return renderLargeMarkdown({ ...renderOptions, collectedContext: null, storeScanned: true, scanError });
-  }
-  if (store.revision === revision) store.scanIndexAbandonedRevision = revision;
-  return render(null);
+  return renderLargeMarkdown({ ...renderOptions, collectedContext, scanError, storeScanned: true });
 }
 
 // Rebuilds the Reader's page index for the store's revision from the scan
@@ -3799,7 +3405,8 @@ function regionChangesDefinitions(record, first, rest, regionPages) {
 
 async function regionScanPages(record, store, length, { createCollector, streamText, isCurrent }) {
   const Scan = window.MarkdownVisionScanIndex;
-  if (!Scan?.planRegionScan || !Scan.adoptHeadingIds) return null;
+  // (A record without aliases is of a document with more than a scan keeps.)
+  if (!Scan?.planRegionScan || !Scan.adoptHeadingIds || !record.aliases || plainCodeInfo(currentDocument?.name)) return null;
   // The footer is carried over, so it must have been shown whole, and in the
   // present interface language.
   if (record.footnoteCount && !(record.footer?.complete && record.footer.key === JSON.stringify(readerRenderLabels()))) {
@@ -3807,22 +3414,19 @@ async function regionScanPages(record, store, length, { createCollector, streamT
     return null;
   }
   const span = scanRecordSpan(record, store.revision) || { start: 0, end: 0, delta: 0 };
-  const light = record.pages.map((page) => ({ sourceStart: page.start, sourceEnd: page.end }));
-  const oldEnd = span.end - span.delta;
-  const plan = Scan.planRegionScan(light, span.start, oldEnd, span.end - span.start);
+  const light = record.pages.map((page) => ({ sourceStart: page.start, sourceEnd: page.end, part: page.part }));
+  const plan = Scan.planRegionScan(light, span.start, span.end - span.delta, span.end - span.start);
   if (!plan) return null;
-  const cuts = [];
-  for (const page of light) if (page.sourceStart > oldEnd) cuts.push(page.sourceStart + span.delta);
   const regionPages = [];
   const collector = createCollector({
     onIndexPage: (message) => { regionPages.push(message); },
     region: { start: plan.regionStart, references: record.references, aliases: record.aliases,
-      noteAliases: record.noteAliases, cutOffsets: Float64Array.from(cuts) },
+      noteAliases: record.noteAliases, cutOffsets: plan.cutOffsets() },
   });
-  await streamText(plan.regionStart);
+  await streamText();
   if (!isCurrent()) return null;
   const result = await collector.finish(collector.offset);
-  if (!result?.indexed) return null;
+  if (!result) return null;
   const regionWorker = result.worker;
   const fail = (reason) => {
     console.debug('Reader pages rescanned: full scan, region', reason);
@@ -3832,7 +3436,7 @@ async function regionScanPages(record, store, length, { createCollector, streamT
   const rest = result.convergedAt === null ? light.length : plan.oldIndexAt(result.convergedAt);
   if (rest < 0) return fail('did not join');
   if (regionChangesDefinitions(record, plan.first, rest, regionPages)) return fail('changed definitions or footnotes');
-  if (!Scan.mergeRegionAliases(record.aliases, record.pages, plan.first, rest, regionPages, record.headingTable)) {
+  if (!Scan.mergeRegionAliases(record.aliases, record.pages, plan.first, rest, regionPages, record.headingTable, record.noteHeadings)) {
     return fail('changed links that give headings their IDs');
   }
   // The region takes the old IDs when its headings are unchanged, or is
@@ -3852,8 +3456,9 @@ async function regionScanPages(record, store, length, { createCollector, streamT
     else oldHeadings = null;
   }
   if (!isCurrent()) return fail('was replaced');
+  // (Headings in footnotes take their IDs after all of these.)
   const numbered = (oldHeadings && Scan.adoptHeadingIds(oldHeadings, regionPages))
-    || Scan.assignRegionHeadingIds?.(record.headingTable, plan.first, rest, regionPages, oldHeadings);
+    || !record.noteHeadings && Scan.assignRegionHeadingIds?.(record.headingTable, plan.first, rest, regionPages, oldHeadings);
   if (!numbered) return fail(`changed headings that later headings depend on (${oldHeadings?.length ?? 'unknown'} before, `
     + `${regionPages.reduce((sum, page) => sum + (page.headingAssignments?.length || 0), 0)} now)`);
   const merged = Scan.mergeRegionScan(light, plan, regionPages, result.convergedAt);
@@ -3879,59 +3484,47 @@ async function regionScanPages(record, store, length, { createCollector, streamT
     pageIndex.dispose();
     return fail('does not cover the document');
   }
-  return { pageIndex, collectedContext: { worker: regionWorker, indexed: true,
-    references: record.references, referenceGeneration: null, footnoteIds: record.footnoteIds, footnoteCount: record.footnoteCount,
-    footer: record.footer, noteAliases: record.noteAliases, aliasMap: record.aliases } };
+  return { pageIndex, collectedContext: { worker: regionWorker,
+    references: record.references, footnoteIds: record.footnoteIds, footnoteCount: record.footnoteCount,
+    footer: record.footer, noteAliases: record.noteAliases, noteHeadings: record.noteHeadings, aliasMap: record.aliases } };
 }
 
+// Shows a document in the Reader. Every page is known from the scan: each one
+// is registered, and rendered from its source when it nears the viewport.
 function renderLargeMarkdown(renderOptions) {
-  if (needsStoreScan(renderOptions.documentStore, renderOptions.collectedContext, renderOptions)) {
-    return renderAfterStoreScan(renderOptions);
-  }
-  const { preserveUntilFirstBatch = false, onFirstBatch, documentStore,
-    sourceReadComplete = false, documentNeedsContext = null, keepStoreOnFailure = false,
-    disposeStoreOnCancel = false, collectedContext = null } = renderOptions;
+  const { preserveUntilFirstBatch = false, onFirstBatch, documentStore, sourceReadComplete = false,
+    keepStoreOnFailure = false, disposeStoreOnCancel = false, collectedContext = null, scanError = null } = renderOptions;
+  if (!collectedContext && !scanError) return renderAfterStoreScan(renderOptions);
   const { revision } = documentStore;
-  const previousIndex = readerMarkdownContextIndex?.store === documentStore
-    ? readerMarkdownContextIndex : null;
-  const savedContext = !collectedContext ? previousIndex?.contextAt(revision) : null;
-  const destinationEdit = previousIndex?.verifiedDestinationContext?.edit;
-  const renderPlan = savedContext && destinationEdit?.revision === revision
-    ? previousIndex.renderPages?.planRender(destinationEdit) : null;
+  const sourceLength = documentStore.length;
+  const indexedPages = collectedContext?.pageIndex ?? null;
+  const renderPages = indexedPages?.renderPages ?? null;
+  if (renderPages && !renderPages.bind(documentStore, revision)) {
+    // The pages are of another revision than the store's.
+    console.debug('Reader page index not used: it does not match the document revision');
+    collectedContext.worker.terminate();
+    indexedPages.dispose();
+    return renderOptions.storeScanned
+      ? renderLargeMarkdown({ ...renderOptions, collectedContext: null, scanError: new Error('The document index does not cover the document') })
+      : renderAfterStoreScan({ ...renderOptions, collectedContext: null });
+  }
+  const previousIndex = readerMarkdownContextIndex?.store === documentStore ? readerMarkdownContextIndex : null;
   cancelMarkdownContextRebuild();
   recentMarkdownContextIndices = [];
   readerPageVirtualizer?.dispose();
   readerPageVirtualizer = null;
   renderedReaderStore = null;
-  const sourceLength = documentStore.length;
-  const indexedPages = collectedContext?.indexed ? collectedContext.pageIndex : null;
-  // An indexed render knows every page: the editor's context comes from
-  // those pages, each classified when first needed.
-  const renderContextIndex = savedContext ? previousIndex : Number.isSafeInteger(revision)
-    && window.MarkdownVisionMarkdownContext?.MarkdownContextIndex
-    ? (indexedPages?.pages?.length && createScanContextIndex(documentStore, revision,
-      Float64Array.from(indexedPages.pages, (page) => page.start), sourceLength, collectedContext.references))
-      || new window.MarkdownVisionMarkdownContext.MarkdownContextIndex(documentStore, revision)
-    : null;
-  readerMarkdownContextIndex = renderContextIndex;
-  if (previousIndex && renderContextIndex !== previousIndex) void renderContextIndex?.adoptPagesFrom?.(previousIndex);
+  // The editor's context comes from the same pages, each classified when
+  // first needed.
+  readerMarkdownContextIndex = indexedPages
+    ? contextIndexForPages(documentStore, revision, indexedPages.pages, sourceLength, collectedContext.references) : null;
+  if (previousIndex) void readerMarkdownContextIndex?.adoptPagesFrom?.(previousIndex);
   sweepScanContextIndices();
-  const renderPages = indexedPages ? renderContextIndex?.adoptRenderPages(indexedPages.renderPages, revision)
-    : renderContextIndex?.beginRenderPages(revision);
-  if (renderPages && collectedContext?.indexed) renderPages.footnoteIds = collectedContext.footnoteIds;
-  if (collectedContext?.indexed && !renderPages) {
-    // The index does not match this revision. Render with a context pass.
-    console.debug('Reader page index not used: it does not match the document revision');
-    indexedPages?.dispose();
-    collectedContext.worker?.terminate();
-    return renderLargeMarkdown({ ...renderOptions, collectedContext: null, storeScanned: true });
-  }
   if (renderPages) {
-    const governor = documentCoreFor(documentStore)?.governor;
-    governor?.register('render-pages', { usage: () => renderPages.bytes });
+    renderPages.footnoteIds = collectedContext.footnoteIds;
+    documentCoreFor(documentStore)?.governor?.register('render-pages', { usage: () => renderPages.bytes });
     renderPages.maxBytes = Math.max(renderPages.maxBytes, READER_PAGE_METADATA_BYTES);
   }
-  let referenceStorageName = collectedContext?.referenceStorageName;
   const renderBinding = { store: documentStore, revision };
   const renderDocumentId = currentDocument?.documentId;
   const readRenderSourceRange = async (start, end) => {
@@ -3946,7 +3539,6 @@ function renderLargeMarkdown(renderOptions) {
     return documentStore.readTextRange(start, end, { revision: renderBinding.revision, maxChars: end - start });
   };
   const progressStart = sourceReadComplete ? DOCUMENT_READ_PROGRESS_SHARE : 0;
-  const contextRenderStart = progressStart + (0.99 - progressStart) * 0.2;
   let highestRenderProgress = progressStart;
   let lastRenderProgressWrite = Number.NEGATIVE_INFINITY;
   const flushRenderProgress = () => {
@@ -3970,13 +3562,9 @@ function renderLargeMarkdown(renderOptions) {
   let resolveFirstBatch;
   const renderComplete = new Promise((resolve) => { resolveFirstBatch = resolve; });
   largeMarkdownFirstBatchResolve = resolveFirstBatch;
-  let preservedReader = preserveUntilFirstBatch;
-  let firstBatch = true;
+  const preservedReader = preserveUntilFirstBatch;
   let cancelRender = null;
-  let streamPass = 'collect';
   let streamedAnyPage = false;
-  let streamedCodeBlock = null;
-  let sectionHeightMetrics = null;
   const pausedStreamMessages = [];
   const cancelButton = $('#cancelDocumentRead');
   const finishRenderStart = (ready) => {
@@ -4010,19 +3598,8 @@ function renderLargeMarkdown(renderOptions) {
       updateDocumentSearchAvailability();
     }).catch((error) => console.error('Could not show the source preview after a render failure:', error));
   };
-  let worker;
-  try {
-    worker = collectedContext?.worker || createMarkdownWorker();
-  } catch (error) {
-    elements.markdownOutput.textContent = interfaceText('Could not open document');
-    releaseDocumentStore();
-    finishCurrentDocumentLoad(currentDocument?.documentId, false, { editablePartial: keepStoreOnFailure });
-    leaveStoreRecoveryAvailable();
-    showStoreSourceFallback();
-    updateDocumentSearchAvailability();
-    finishRenderStart(false);
-    return renderComplete;
-  }
+  // The scan's worker goes on to make the footer.
+  const worker = collectedContext?.worker || { terminate() {} };
   largeMarkdownWorker = worker;
   updateRenderProgress(progressStart, true);
   updateDocumentOpenStatus();
@@ -4041,74 +3618,12 @@ function renderLargeMarkdown(renderOptions) {
     largeMarkdownCancelHandler = cancelRender;
     cancelButton.addEventListener('click', cancelRender, { once: true });
   }
-  let tableBody = null;
   let streamedFootnoteList = null;
   let streamedFootnoteItem = null;
   let readerFootnotePages = null;
   let footerRecord = null;
   const workerOptions = readerRenderLabels();
-  const isStoredJson = /\.json$/i.test(currentDocument?.name || '');
-  const needsDocumentContext = isStoredJson ? false : typeof documentNeedsContext === 'boolean'
-    ? documentNeedsContext
-    : documentStore.needsDocumentContext === true;
-  if (collectedContext) {
-    if (renderContextIndex) {
-      if (collectedContext.semanticContextJson) {
-        renderContextIndex.setSemanticContext(JSON.parse(collectedContext.semanticContextJson));
-      } else renderContextIndex.setDocumentReferences(collectedContext.references);
-      renderContextIndex.referencePages = collectedContext.candidateRanges ?? null;
-    }
-    else largeMarkdownReferences = { store: documentStore, revision, values: collectedContext.references };
-  } else if (!needsDocumentContext) {
-    renderContextIndex?.setDocumentReferences({});
-  }
-  const failOversizedBlock = () => {
-    readerPageVirtualizer?.dispose();
-    readerPageVirtualizer = null;
-    clearSearchHighlights();
-    elements.markdownOutput.replaceChildren();
-    streamedAnyPage = false;
-    streamedCodeBlock = null;
-    fail('A document block is larger than the bounded streaming window', 'MARKDOWN_BLOCK_TOO_LARGE');
-  };
-  const stream = new window.MarkdownVisionMarkdownContext.MarkdownSession({
-    worker, length: sourceLength, pageChars: LARGE_MARKDOWN_STREAM_CHARS,
-    current: () => largeMarkdownWorker === worker,
-    read: (start, end) => documentStore.readTextRange(start, end, { revision, maxChars: end - start }),
-    options: reuseContext => ({ ...workerOptions, returnContext: false,
-      semanticCacheBytes: READER_SEMANTIC_CACHE_BYTES,
-      shareSemanticSnapshot: true,
-      retainReferenceGeneration: true,
-      verifyPageReconstruction: Boolean(reuseContext || savedContext),
-      plainCode: isStoredJson, codeInfo: isStoredJson ? 'json' : '' }),
-    onContext: (data, mode, previousMode) => {
-      if (data.referenceStorageName) referenceStorageName = data.referenceStorageName;
-      if (previousMode === 'collect' && renderContextIndex) {
-        renderContextIndex.referencePages = data.candidateRanges ?? data.context?.candidateRanges ?? null;
-      }
-      const references = data.references ?? data.context?.references;
-      if (data.semanticContextJson && renderContextIndex) {
-        renderContextIndex.setSemanticContext(JSON.parse(data.semanticContextJson));
-      } else if (references) {
-        if (renderContextIndex) renderContextIndex.setDocumentReferences(references);
-        else largeMarkdownReferences = { store: documentStore, revision, values: references };
-      }
-      streamPass = mode;
-      if (mode === 'render') setDocumentOpenPhase('rendering');
-      if (previousMode === 'resolve') updateRenderProgress(contextRenderStart, true);
-    },
-    onProgress: (mode, offset) => {
-      const fraction = sourceLength ? offset / sourceLength : 1;
-      const midpoint = progressStart + (contextRenderStart - progressStart) / 2;
-      const start = mode === 'collect' ? progressStart
-        : mode === 'resolve' ? midpoint : (needsDocumentContext ? contextRenderStart : progressStart);
-      const end = mode === 'collect' ? midpoint : mode === 'resolve' ? contextRenderStart : 0.99;
-      updateRenderProgress(start + fraction * (end - start));
-    },
-    onRenderRecord: consumeReaderRecord,
-    onError: error => fail(error.message),
-  });
-  const fail = (message, code = null) => {
+  const fail = (message) => {
     if (largeMarkdownWorker !== worker) return;
     finishRenderStart(false);
     const hadPreview = currentDocument?.previewContent !== undefined || currentDocument?.partialContent !== undefined;
@@ -4144,337 +3659,123 @@ function renderLargeMarkdown(renderOptions) {
     stopLargeMarkdownRender();
     updateDocumentOpenStatus();
     document.dispatchEvent(new CustomEvent('markdownvision:largedocumentrenderfailed', {
-      detail: { message: String(message || ''), code: typeof code === 'string' ? code : null },
+      detail: { message: String(message || ''), code: null },
     }));
   };
-  const renderBatch = (data) => {
+  const finishRender = () => {
+    if (largeMarkdownWorker !== worker) return;
     if (largeMarkdownPaused) {
-      resumeLargeMarkdownBatch = () => renderBatch(data);
+      resumeLargeMarkdownBatch = finishRender;
       return;
     }
     try {
-      const firstRenderedBatch = firstBatch;
-      if (firstBatch) {
-        firstBatch = false;
-        if (preservedReader) {
-          clearSearchHighlights();
-          elements.markdownOutput.replaceChildren();
+      updateRenderProgress(1);
+      document.dispatchEvent(new CustomEvent('markdownvision:largedocumentbatch', { detail: { sourceEnd: sourceLength } }));
+      readerPageVirtualizer?.markComplete();
+      if (currentDocument?.documentStore === documentStore) renderedReaderStore = renderBinding;
+      finishRenderStart(true);
+      stopLargeMarkdownRender();
+      if (cancelRender) {
+        cancelButton.hidden = true;
+        cancelButton.removeEventListener('click', cancelRender);
+        largeMarkdownCancelHandler = null;
+        cancelRender = null;
+      }
+      const loadCompleted = !currentDocument?.preview
+        && finishCurrentDocumentLoad(currentDocument?.documentId, true);
+      const completedDocumentId = currentDocument?.documentId;
+      setTimeout(() => {
+        if (currentDocument?.documentId === completedDocumentId && !currentDocument?.loading) {
+          document.dispatchEvent(new Event('markdownvision:largedocumentrendered'));
         }
-        preservedReader = false;
-        readerPageVirtualizer = createReaderPageVirtualizer(documentStore, revision, workerOptions,
-          renderPages, referenceStorageName);
-        setDocumentOpenPhase('rendering');
-        onFirstBatch?.();
-        document.dispatchEvent(new Event('markdownvision:largefirstbatch'));
-      }
-      if (data.references) {
-        largeMarkdownReferences = { store: documentStore, revision, values: data.references };
-      }
-      const completionOnly = data.done && data.html === undefined && data.code === undefined
-        && data.codeChunk === undefined && data.paragraphChunk === undefined
-        && data.sourceBlockChunk === undefined && data.rows === undefined;
-      if (!savedContext && readerMarkdownContextIndex === renderContextIndex
-          && readerMarkdownContextIndex?.store === documentStore
-          && documentStore.revision === revision) {
-        if (data.done) {
-          readerMarkdownContextIndex.markComplete();
-        } else if (Number.isSafeInteger(data.sourceStart) && Number.isSafeInteger(data.sourceEnd)) {
-          let ranges = Array.isArray(data.contextRanges) ? data.contextRanges.slice() : [];
-          let overflow = data.contextOverflow === true;
-          if (data.contextMetadataRequired === true && !Array.isArray(data.contextRanges)) overflow = true;
-          if (data.tableStart) ranges.push({ start: data.sourceStart, end: data.sourceEnd, kind: 'table' });
-          else if (data.codeChunk) ranges.push({ start: data.sourceStart, end: data.sourceEnd, kind: 'code' });
-          else if (data.sourceBlockChunk && !Array.isArray(data.contextRanges)) {
-            ranges.push({ start: data.sourceStart, end: data.sourceEnd, kind: 'unknown' });
-          }
-          readerMarkdownContextIndex.addPage(data.sourceStart, data.sourceEnd, ranges, { overflow });
-        }
-      }
-      if (!completionOnly) {
-        if (data.codeChunk) {
-          const section = appendStreamedCodeChunk(elements.markdownOutput, streamedCodeBlock, data, true);
-          if (section) {
-            if (section.classList.contains('large-code-page-first')) {
-              streamedCodeSourceReaders.set(section, readRenderSourceRange);
-            }
-            readerPageVirtualizer?.register(section);
-          }
-        } else if (data.paragraphChunk) {
-          sectionHeightMetrics ||= markdownSectionHeightMetrics();
-          const section = appendStreamedParagraphChunk(elements.markdownOutput, data, sectionHeightMetrics);
-          if (section) readerPageVirtualizer?.register(section);
-        } else if (data.sourceBlockChunk) {
-          const section = appendStreamedSourceBlockChunk(elements.markdownOutput, data);
-          if (section) readerPageVirtualizer?.register(section);
-        } else if (data.rows !== undefined) {
-          const rows = markdownTableRows(data.rows);
-          syncPictureSourcesToTheme(rows);
-          rows.querySelectorAll('img').forEach((image) => { image.loading = 'lazy'; });
-          tableBody.append(rows);
-          if (data.tableDone) tableBody = null;
-        } else {
-          const section = document.createElement('section');
-          section.className = 'large-markdown-section';
-          section.dataset.sourceStart = String(data.sourceStart);
-          section.dataset.sourceEnd = String(data.sourceEnd);
-          section.dataset.sourceLength = String(Math.max(0, data.sourceEnd - data.sourceStart));
-          if (readerPageVirtualizer?.enabled && !data.tableStart && !data.code
-              && data.pageDescriptor?.kind === 'markdown' && typeof data.html === 'string'
-              && readerPageVirtualizer.records.length >= READER_LEAD_MOUNTED_PAGES && !readerTailNearViewport()) {
-            elements.markdownOutput.append(section);
-            readerPageVirtualizer.scheduleReconstructionProof(data);
-            sectionHeightMetrics ||= markdownSectionHeightMetrics();
-            const estimatedHeight = estimatedMarkdownSectionHeight(Number(section.dataset.sourceLength), sectionHeightMetrics);
-            section.style.containIntrinsicSize = `auto ${estimatedHeight}px`;
-            const summary = readerPageSummaryFromHtml(data.html);
-            if (readerPageVirtualizer.registerDeferred(section, { html: data.html, anchors: summary.anchors,
-              accessibility: summary.accessibility, estimatedHeight,
-              sourceBacked: Boolean(renderPages?.get(data.sourceStart, data.sourceEnd)) })) {
-              updateRenderProgress(data.progress);
-              document.dispatchEvent(new CustomEvent('markdownvision:largedocumentbatch', { detail: { sourceEnd: data.sourceEnd } }));
-              return;
-            }
-            section.remove();
-          }
-          appendMarkdownBatch(section, data);
-          if (data.tableStart) tableBody = section.querySelector('table > tbody');
-          containWideTables(section);
-          addCodeCopyButtons(section);
-          syncPictureSourcesToTheme(section);
-          section.querySelectorAll('img').forEach((image) => { image.loading = 'lazy'; });
-          if (!section.querySelector(':scope > .markdown-table-scroll, :scope > pre')) {
-            sectionHeightMetrics ||= markdownSectionHeightMetrics();
-            section.style.containIntrinsicSize = `auto ${estimatedMarkdownSectionHeight(
-              Number(section.dataset.sourceLength), sectionHeightMetrics,
-            )}px`;
-          }
-          elements.markdownOutput.append(section);
-          if (data.pageDescriptor?.kind === 'markdown' && !data.tableStart) {
-            readerPageVirtualizer?.scheduleReconstructionProof(data);
-          }
-          readerPageVirtualizer?.register(section);
-        }
-      }
-      if (firstRenderedBatch) {
-        updateDocumentSearchAvailability();
-        if (!data.done && elements.searchInput.value.trim()) runSearchAfterRender();
-      }
-      updateRenderProgress(data.progress);
-      if (!tableBody) {
-        document.dispatchEvent(new CustomEvent('markdownvision:largedocumentbatch', { detail: { sourceEnd: data.sourceEnd } }));
-      }
-      if (data.done) {
-        readerPageVirtualizer?.markComplete();
-        if (currentDocument?.documentStore === documentStore) {
-          renderedReaderStore = renderBinding;
-          if (data.referenceGeneration && retainDocumentReferenceGeneration(worker, documentStore, revision,
-            data.referenceGeneration)) {
-            largeMarkdownWorker = null;
-            document.dispatchEvent(new CustomEvent('markdownvision:markdowncontextready', {
-              detail: { documentId: currentDocument.documentId, revision },
-            }));
-          } else if (referenceGenerationFor(documentStore)) releaseDocumentReferenceGeneration();
-        }
-        finishRenderStart(true);
-        stopLargeMarkdownRender();
-        if (cancelRender) {
-          cancelButton.hidden = true;
-          cancelButton.removeEventListener('click', cancelRender);
-          largeMarkdownCancelHandler = null;
-          cancelRender = null;
-        }
-        const loadCompleted = !currentDocument?.preview
-          && finishCurrentDocumentLoad(currentDocument?.documentId, true);
-        const completedDocumentId = currentDocument?.documentId;
-        setTimeout(() => {
-          if (currentDocument?.documentId === completedDocumentId && !currentDocument?.loading) {
-            document.dispatchEvent(new Event('markdownvision:largedocumentrendered'));
-          }
-        }, 0);
-        if (!loadCompleted && elements.searchInput.value.trim()) runSearchAfterRender();
-      }
+      }, 0);
+      if (!loadCompleted && elements.searchInput.value.trim()) runSearchAfterRender();
     } catch (error) {
       fail(error.message || 'rendering error');
     }
   };
-  const processStreamMessage = (data) => {
-    if (largeMarkdownWorker !== worker) return;
-    if (largeMarkdownPaused) {
-      pausedStreamMessages.push(data);
-      resumeLargeMarkdownBatch = () => {
-        while (!largeMarkdownPaused && pausedStreamMessages.length) processStreamMessage(pausedStreamMessages.shift());
-      };
-      return;
-    }
-    if (!stream.accept(data)) void consumeReaderRecord(data).catch(error => fail(error.message));
-  };
-  async function consumeReaderRecord(data) {
-    if (data.type === 'stream-page' && streamPass === 'render') {
-      streamedAnyPage = true;
-      const renderProgressStart = needsDocumentContext ? contextRenderStart : progressStart;
-      if (data.reused) {
-        const cached = renderPlan?.cached.get(data.sourceStart);
-        if (!cached) throw new Error('The reusable Markdown page is unavailable');
-        // Reusable output contains only paragraph tags and escaped text.
-        // Translate the parser's source mapping without touching the text.
-        const html = cached.offsetShift
-          ? cached.html.replace(/<p data-md-start="(\d+)" data-md-end="(\d+)"(?: data-md-literal-start="(\d+)")?>/g,
-            (_tag, start, end, literal) => `<p data-md-start="${Number(start) + cached.offsetShift}" data-md-end="${Number(end) + cached.offsetShift}"${literal === undefined ? '' : ' data-md-literal-start="' + (Number(literal) + cached.offsetShift) + '"'}>`)
-          : cached.html;
-        data = { ...data, html };
-      }
-      renderBatch({ ...data, type: 'batch', contextMetadataRequired: true,
-        progress: Math.min(0.99, renderProgressStart + data.progress * (0.99 - renderProgressStart)), done: false });
-      return;
-    }
-    if (data.type === 'stream-code' && streamPass === 'render') {
-      streamedAnyPage = true;
-      const renderProgressStart = needsDocumentContext ? contextRenderStart : progressStart;
-      renderBatch({ type: 'batch', codeChunk: data.code,
-        contextRanges: data.contextRanges,
-        sourceStart: data.sourceStart, sourceEnd: data.sourceEnd,
-        progress: Math.min(0.99, renderProgressStart + data.progress * (0.99 - renderProgressStart)), done: false });
-      return;
-    }
-    if (data.type === 'stream-paragraph' && streamPass === 'render') {
-      streamedAnyPage = true;
-      const renderProgressStart = needsDocumentContext ? contextRenderStart : progressStart;
-      renderBatch({ type: 'batch', paragraphChunk: data.paragraph,
-        contextRanges: data.contextRanges, contextOverflow: data.contextOverflow,
-        sourceStart: data.sourceStart, sourceEnd: data.sourceEnd,
-        progress: Math.min(0.99, renderProgressStart + data.progress * (0.99 - renderProgressStart)), done: false });
-      return;
-    }
-    if (data.type === 'stream-source-block' && streamPass === 'render') {
-      streamedAnyPage = true;
-      const renderProgressStart = needsDocumentContext ? contextRenderStart : progressStart;
-      renderBatch({ type: 'batch', sourceBlockChunk: data.sourceBlock, contextRanges: data.contextRanges,
-        contextOverflow: data.contextOverflow, contextMetadataRequired: true,
-        sourceStart: data.sourceStart, sourceEnd: data.sourceEnd,
-        progress: Math.min(0.99, renderProgressStart + data.progress * (0.99 - renderProgressStart)), done: false });
-      return;
-    }
-    if (data.type === 'stream-footer-start' && (streamPass === 'render' || streamPass === 'footer')) {
-      if (readerPageVirtualizer?.enabled && typeof indexedDB !== 'undefined'
-          && typeof crypto?.randomUUID === 'function') {
+  async function consumeFooterRecord(data) {
+    if (data.type === 'stream-footer-start') {
+      if (typeof indexedDB !== 'undefined' && typeof crypto?.randomUUID === 'function') {
         appendFootnoteSeparator(elements.markdownOutput);
         readerFootnotePages = createReaderFootnotePages(readerPageVirtualizer);
       } else streamedFootnoteList = createStreamFootnoteList(elements.markdownOutput);
       updateRenderProgress(0.99);
       return;
     }
-    if (data.type === 'stream-footnote-item' && (streamPass === 'render' || streamPass === 'footer')) {
-      if (readerFootnotePages) {
-        const item = await readerFootnotePages.appendItem(data.html);
-        if (largeMarkdownWorker !== worker) return;
-        prepareReaderFootnoteItem(item);
-        updateRenderProgress(0.99 + 0.01 * data.progress);
-        return;
-      }
-      if (!streamedFootnoteList) throw new Error('The footnote list was not started');
-      streamedFootnoteItem = appendStreamFootnoteItem(streamedFootnoteList, data.html);
-      prepareReaderFootnoteItem(streamedFootnoteItem);
+    if (data.type === 'stream-footnote-item') {
+      const item = readerFootnotePages ? await readerFootnotePages.appendItem(data.html)
+        : appendStreamFootnoteItem(streamedFootnoteList, data.html);
+      if (largeMarkdownWorker !== worker) return;
+      streamedFootnoteItem = item;
+      containWideTables(item);
+      addCodeCopyButtons(item);
+      syncPictureSourcesToTheme(item);
+      item.querySelectorAll('img').forEach(image => { image.loading = 'lazy'; });
       updateRenderProgress(0.99 + 0.01 * data.progress);
       return;
     }
-    if (data.type === 'stream-footnote-backlinks' && (streamPass === 'render' || streamPass === 'footer')) {
-      if (readerFootnotePages) {
-        await readerFootnotePages.appendBacklinks(data.html, data.inParagraph);
-        if (largeMarkdownWorker === worker) updateRenderProgress(0.99 + 0.01 * data.progress);
-        return;
-      }
-      if (!streamedFootnoteItem) throw new Error('The footnote list item was not started');
-      appendStreamFootnoteBacklinks(streamedFootnoteItem, data.html, data.inParagraph);
-      updateRenderProgress(0.99 + 0.01 * data.progress);
+    if (data.type === 'stream-footnote-backlinks') {
+      if (readerFootnotePages) await readerFootnotePages.appendBacklinks(data.html, data.inParagraph);
+      else appendStreamFootnoteBacklinks(streamedFootnoteItem, data.html, data.inParagraph);
+      if (largeMarkdownWorker === worker) updateRenderProgress(0.99 + 0.01 * data.progress);
       return;
     }
-    if (data.type === 'stream-footer-end' && (streamPass === 'render' || streamPass === 'footer')) {
-      if (readerFootnotePages) {
-        const resident = await readerFootnotePages.finish();
-        readerFootnotePages = null;
-        if (footerRecord) {
-          footerRecord.resident = resident;
-          footerRecord.stored = readerPageVirtualizer?.storedFooterPages || [];
-          footerRecord.complete = true;
-        }
-        return;
-      }
-      streamedFootnoteList = null;
-      streamedFootnoteItem = null;
-      updateRenderProgress(1);
-      return;
-    }
-    if (data.type === 'stream-done' && (streamPass === 'render' || streamPass === 'footer')) {
-      renderBatch({ type: 'batch', sourceStart: sourceLength, sourceEnd: sourceLength, progress: 1, done: true,
-        referenceGeneration: data.referenceGeneration });
+    if (data.type === 'stream-footer-end' && readerFootnotePages) {
+      const resident = await readerFootnotePages.finish();
+      readerFootnotePages = null;
+      if (!footerRecord) return;
+      footerRecord.resident = resident;
+      footerRecord.stored = readerPageVirtualizer?.storedFooterPages || [];
+      footerRecord.complete = true;
     }
   }
-  function prepareReaderFootnoteItem(item) {
-    containWideTables(item);
-    addCodeCopyButtons(item);
-    syncPictureSourcesToTheme(item);
-    item.querySelectorAll('img').forEach(image => { image.loading = 'lazy'; });
-  }
-  worker.onerror = (event) => fail(event.message || 'worker error');
-  worker.onmessage = (event) => {
+  const footer = new window.MarkdownVisionMarkdownContext.MarkdownFooterSession({
+    worker, length: sourceLength, maxChars: LARGE_MARKDOWN_STREAM_CHARS,
+    current: () => largeMarkdownWorker === worker,
+    read: (start, end) => documentStore.readTextRange(start, end, { revision, maxChars: end - start }),
+    onRecord: consumeFooterRecord,
+    onError: error => fail(error.message || 'document footer rendering failed'),
+  });
+  const processFooterMessage = (data) => {
     if (largeMarkdownWorker !== worker) return;
-    const data = event.data;
-    if (data.type === 'error') {
-      if (data.code === 'MARKDOWN_BLOCK_TOO_LARGE') {
-        failOversizedBlock();
-      } else {
-        fail(data.message || 'worker error', data.code || null);
-      }
+    if (largeMarkdownPaused) {
+      pausedStreamMessages.push(data);
+      resumeLargeMarkdownBatch = () => {
+        while (!largeMarkdownPaused && pausedStreamMessages.length) processFooterMessage(pausedStreamMessages.shift());
+      };
       return;
     }
-    try { processStreamMessage(data); }
-    catch (error) { fail(error.message || 'document footer rendering failed'); }
+    if (data.type === 'error') fail(data.message || 'worker error');
+    else if (!footer.accept(data) && data.type === 'stream-done') finishRender();
   };
-  // Every page was indexed by the context pass: register each one to render
-  // from source and context when it nears the viewport.
-  const completeIndexedRender = () => {
-    streamPass = 'indexed';
+  worker.onerror = (event) => fail(event.message || 'worker error');
+  worker.onmessage = (event) => processFooterMessage(event.data);
+  const registerPages = () => {
     console.debug('Reader pages indexed:', indexedPages.pages.length);
-    if (!(renderContextIndex instanceof (window.MarkdownVisionMarkdownContext.ScanContextIndex || Object))) {
-      for (const page of indexedPages.pages) {
-        renderContextIndex.addPage(page.start, page.end, indexedPages.ranges(page), { overflow: page.overflow });
-      }
-    }
     if (preservedReader) {
       clearSearchHighlights();
       elements.markdownOutput.replaceChildren();
     }
-    preservedReader = false;
-    firstBatch = false;
     readerPageVirtualizer = createReaderPageVirtualizer(documentStore, revision, workerOptions, renderPages,
-      referenceStorageName, { open: indexedPages.openStorage, dispose: () => indexedPages.dispose() });
-    if (!readerPageVirtualizer?.enabled) throw new Error('The Reader cannot render indexed pages');
-    sectionHeightMetrics ||= markdownSectionHeightMetrics();
+      collectedContext.references || {}, { open: indexedPages.openStorage, dispose: () => indexedPages.dispose() });
+    if (!readerPageVirtualizer?.enabled) throw new Error('This web view cannot show paged documents');
+    const metrics = markdownSectionHeightMetrics();
+    const block = {};
     for (const page of indexedPages.pages) {
-      const section = document.createElement('section');
-      section.className = 'large-markdown-section';
-      section.dataset.sourceStart = String(page.start);
-      section.dataset.sourceEnd = String(page.end);
-      section.dataset.sourceLength = String(page.end - page.start);
+      const section = readerPageSection(page);
       elements.markdownOutput.append(section);
-      const estimatedHeight = estimatedMarkdownSectionHeight(page.end - page.start, sectionHeightMetrics);
+      markReaderPart(section, page, block, readRenderSourceRange);
+      let estimatedHeight = estimatedMarkdownSectionHeight(page.end - page.start, metrics);
+      if (section.classList.contains('large-code-page')) estimatedHeight = Math.min(estimatedHeight, 1200);
       section.style.containIntrinsicSize = `auto ${estimatedHeight}px`;
       if (!readerPageVirtualizer.registerDeferred(section, { anchors: page.anchors, accessibility: page.accessibility,
-        estimatedHeight, sourceBacked: true })) throw new Error('A Reader page could not be registered');
+        estimatedHeight })) throw new Error('A Reader page could not be registered');
     }
     streamedAnyPage = indexedPages.pages.length > 0;
-    if (typeof indexedPages.takeRecord === 'function') {
-      const footerKey = JSON.stringify(workerOptions);
-      footerRecord = collectedContext.footer?.key === footerKey ? collectedContext.footer : { key: footerKey, complete: false };
-      setReaderScanRecord({ ...indexedPages.takeRecord(), store: documentStore, revision,
-        references: collectedContext.references || {},
-        aliases: collectedContext.aliasMap || new Map(), noteAliases: collectedContext.noteAliases || null,
-        footnoteIds: collectedContext.footnoteIds || null, footnoteCount: collectedContext.footnoteCount || 0,
-        footer: footerRecord });
-    } else {
-      setReaderScanRecord(null);
-      indexedPages.release();
-    }
+    const footerKey = JSON.stringify(workerOptions);
+    footerRecord = collectedContext.footer?.key === footerKey ? collectedContext.footer : { key: footerKey, complete: false };
+    setReaderScanRecord(scanRecordFrom(collectedContext, documentStore, revision, footerRecord));
     // The first page mounts now rather than on its first intersection report,
     // which a hidden or occluded window may not deliver until it is shown.
     // When the Reader is showing, the render completes once it has, so a
@@ -4484,50 +3785,25 @@ function renderLargeMarkdown(renderOptions) {
     const firstPage = readerShowing && streamedAnyPage && elements.readerShell.scrollTop === 0
       ? readerPageVirtualizer.restorePageIndex(0).catch(() => {}) : Promise.resolve();
     updateDocumentSearchAvailability();
-    // Every page is in place before the first batch is announced, as the
-    // streamed path's first batch has content.
     setDocumentOpenPhase('rendering');
     onFirstBatch?.();
     document.dispatchEvent(new Event('markdownvision:largefirstbatch'));
-    const referenceGeneration = collectedContext.referenceGeneration;
     void firstPage.then(() => {
-      if (largeMarkdownWorker !== worker) return;
-      // Footnotes render into stored footer pages; the render completes
-      // when the worker's footer pass ends (stream-done).
-      if (collectedContext.footnoteCount > 0 && footerRecord?.complete) {
-        void readerPageVirtualizer.adoptFooter(footerRecord).then(() => {
-          if (largeMarkdownWorker !== worker) return;
-          renderBatch({ type: 'batch', sourceStart: sourceLength, sourceEnd: sourceLength, progress: 1, done: true,
-            referenceGeneration });
-        }).catch((error) => {
-          if (largeMarkdownWorker === worker) fail(error.message || 'document footer rendering failed');
-        });
-        return;
-      }
-      if (collectedContext.footnoteCount > 0) {
-        streamPass = 'footer';
-        stream.start('footer');
-        return;
-      }
-      renderBatch({ type: 'batch', sourceStart: sourceLength, sourceEnd: sourceLength, progress: 1, done: true,
-        referenceGeneration });
-    });
+      if (largeMarkdownWorker !== worker) return undefined;
+      // Footnotes render into stored footer pages; the render completes when
+      // they are all there.
+      if (!collectedContext.footnoteCount) return finishRender();
+      if (footerRecord.complete) return readerPageVirtualizer.adoptFooter(footerRecord).then(finishRender);
+      return footer.start(workerOptions);
+    }).catch((error) => fail(error.message || 'document footer rendering failed'));
   };
-  try {
-    // The store scan could not read the document: fail as a render would.
-    if (renderOptions.scanError) {
-      fail(renderOptions.scanError.message || 'document read failed');
-      return renderComplete;
-    }
-    if (indexedPages) completeIndexedRender();
-    else {
-      streamPass = savedContext ? 'render' : collectedContext ? (needsDocumentContext && collectedContext.needsResolution ? 'resolve' : 'render')
-        : (needsDocumentContext ? 'collect' : 'render');
-      stream.start(streamPass, savedContext || {}, Boolean(collectedContext),
-        renderPlan?.ranges ?? collectedContext?.candidateRanges, renderPlan?.cached);
-    }
+  // The scan could not read the document.
+  if (scanError) {
+    fail(scanError.message || 'document read failed');
+    return renderComplete;
   }
-  catch (error) { fail(error.message || 'page worker could not start'); }
+  try { registerPages(); }
+  catch (error) { fail(error.message || 'the document could not be shown'); }
   return renderComplete;
 }
 
@@ -4588,7 +3864,7 @@ async function readStreamedCodeForClipboard(section) {
     }
     parts.push(text);
   }
-  let code = parts.join('');
+  let code = window.MarkdownVisionScanIndex.withoutFenceIndent(parts.join(''), Number(section.dataset.codeBlockIndent) || 0);
   if (section.dataset.codeBlockTerminalNewline === 'true') code = code.replace(/\n$/, '');
   return code;
 }
@@ -4673,23 +3949,19 @@ function showDocument(markdown, name = interfaceText('Untitled.md'), documentId 
   readerPageVirtualizer?.dispose();
   readerPageVirtualizer = null;
   renderedReaderStore = null;
-  const { onFirstBatch, sourceReadComplete = false, documentNeedsContext = null,
+  const { onFirstBatch, sourceReadComplete = false,
     disposeStoreOnCancel = false, deferRender = false, collectedContext = null, ...documentLoadState } = loadState;
   // A new or text document is a stored document too: one engine, at every
   // size. Only the bounded preview shown while a file opens has no store.
   const documentStore = loadState.documentStore
     || (loadState.partialContent === undefined ? createTextDocumentStore(markdown) : null);
-  if (documentReferenceGeneration?.store !== documentStore) releaseDocumentReferenceGeneration();
   if (readerScanRecord && (readerScanRecord.store !== documentStore || !documentStore)) setReaderScanRecord(null);
-  if (preparedPrintDocument && (preparedPrintDocument.documentId !== documentId
-      || preparedPrintDocument.store !== documentStore)) clearPreparedPrintDocument();
   const nextContent = documentStore ? '' : markdown;
   if (activePrintController && (currentDocument?.documentId !== documentId
       || currentDocument?.content !== nextContent || currentDocument?.documentStore !== documentStore)) {
     activePrintController.abort();
   }
   stopLargeMarkdownRender();
-  largeMarkdownReferences = null;
   let replacedChars = 0;
   if (currentDocument?.documentStore && currentDocument.documentStore !== documentStore) {
     replacedChars = currentDocument.sourceLength || 0;
@@ -4722,7 +3994,6 @@ function showDocument(markdown, name = interfaceText('Untitled.md'), documentId 
       onFirstBatch,
       documentStore,
       sourceReadComplete: sourceReadComplete === true,
-      documentNeedsContext,
       keepStoreOnFailure: true,
       disposeStoreOnCancel,
       collectedContext,
@@ -4783,8 +4054,6 @@ function updatePrintButton() {
   // Leaving the editor makes getPrintDraft() return null before the reader
   // adopts the prepared tree. Keep that cache through the mode transition;
   // showDocument() and store revision changes invalidate it explicitly.
-  if (preparedPrintDocument && draft && (draft.documentStore !== preparedPrintDocument.store
-      || draft.documentStore.revision !== preparedPrintDocument.revision)) clearPreparedPrintDocument();
   const hasPrintableSource = Boolean(draft?.documentStore || draft?.content?.trim());
   elements.printButton.disabled = printBusy || currentDocument?.loading === true
     || window.markdownVisionReader?.isEditingDocumentBusy?.() === true || !hasPrintableSource;
@@ -4803,34 +4072,14 @@ async function releaseUnusedMemory({ replaced = false } = {}) {
   try { await window.desktop?.releaseMemory?.({ replaced }); } catch { /* Only an optimization. */ }
 }
 
-function clearPreparedPrintDocument() {
-  preparedPrintDocument = null;
+function clearPrintDocument() {
   elements.printDocument.replaceChildren();
   renderedForPrint = null;
 }
 
 function prepareSectionForPrint(root) {
-  root.querySelectorAll('details').forEach((details) => {
-    if (!printDetailOpenState.has(details)) printDetailOpenState.set(details, details.open);
-    details.open = true;
-  });
-  root.querySelectorAll('img').forEach((image) => {
-    if (!printImageLoadingState.has(image)) printImageLoadingState.set(image, image.loading);
-    image.loading = 'eager';
-  });
-}
-
-function restoreSectionReaderState(root) {
-  root.querySelectorAll('details').forEach((details) => {
-    if (!printDetailOpenState.has(details)) return;
-    details.open = printDetailOpenState.get(details);
-    printDetailOpenState.delete(details);
-  });
-  root.querySelectorAll('img').forEach((image) => {
-    if (!printImageLoadingState.has(image)) return;
-    image.loading = printImageLoadingState.get(image);
-    printImageLoadingState.delete(image);
-  });
+  root.querySelectorAll('details').forEach((details) => { details.open = true; });
+  root.querySelectorAll('img').forEach((image) => { image.loading = 'eager'; });
 }
 
 function setPrintPreparationProgress(progress = null, cancelable = true, label = 'Print document') {
@@ -4876,188 +4125,97 @@ function reportNativePrintPhase(phase) {
   catch { /* Optional native QA instrumentation must not affect Print. */ }
 }
 
-function renderLargeStoredPrintDocument(draft, signal, onProgress) {
-  return new Promise((resolve, reject) => {
-    const store = draft.documentStore;
-    const target = elements.printDocument;
-    const revision = draft.storeRevision ?? store.revision;
-    const savedContext = store.printSemanticContext
-      || (readerMarkdownContextIndex?.store === store ? readerMarkdownContextIndex.contextAt(revision) : null);
-    const sourceLength = store.lengthAtRevision(revision);
-    const isStoredJson = /\.json$/i.test(draft.name || '');
-    const needsContext = !isStoredJson && store.needsDocumentContext === true;
-    let worker;
-    try { worker = createMarkdownWorker(); }
-    catch (error) { reject(error); return; }
-    target.replaceChildren();
-    renderedForPrint = null;
-    let settled = false;
-    let sectionHeightMetrics = null;
-    let streamedCodeBlock = null;
-    let streamedFootnoteList = null;
-    let streamedFootnoteItem = null;
-    let lastProgressAt = 0;
-    const reportFooterProgress = (progress) => {
-      const now = performance.now();
-      if (progress < 1 && now - lastProgressAt < 100) return;
-      lastProgressAt = now;
-      onProgress?.(0.99 + 0.01 * progress);
-    };
-    const removeAbortListener = () => signal?.removeEventListener('abort', abort);
-    const fail = (error) => {
-      if (settled) return;
-      settled = true;
-      removeAbortListener();
-      worker.terminate();
-      target.replaceChildren();
-      reject(error instanceof Error ? error : new Error(String(error)));
-    };
-    const finish = () => {
-      if (settled) return;
-      settled = true;
-      removeAbortListener();
-      worker.terminate();
-      renderedForPrint = draft.content;
-      onProgress?.(1);
-      reportNativePrintPhase('stream-done');
-      resolve();
-    };
-    const abort = () => fail(new DOMException('Print preparation was cancelled', 'AbortError'));
-    if (signal?.aborted) { abort(); return; }
-    signal?.addEventListener('abort', abort, { once: true });
-    const updateProgress = (pass, offset) => {
-      const now = performance.now();
-      if (now - lastProgressAt < 100 && offset < sourceLength) return;
-      lastProgressAt = now;
-      const fraction = sourceLength ? offset / sourceLength : 1;
-      const value = pass === 'collect' ? fraction * 0.1
-        : pass === 'resolve' ? 0.1 + fraction * 0.1
-        : needsContext ? 0.2 + fraction * 0.79 : fraction * 0.99;
-      onProgress?.(Math.min(0.99, value));
-    };
-    const stream = new window.MarkdownVisionMarkdownContext.MarkdownSession({
-      worker, length: sourceLength, pageChars: LARGE_MARKDOWN_STREAM_CHARS,
-      current: () => !settled && !signal?.aborted,
-      read: (start, end) => store.readTextRange(start, end, { revision, signal, maxChars: end - start }),
-      readReferences: store.readPrintReferences?.bind(store),
-      options: () => ({
-        locale: counterLocale, backReferenceLabel: interfaceText('Back to footnote reference'),
-        taskLabel: interfaceText('Task'), alertLabels: alertLabels(), returnContext: 'ready-only',
-        plainCode: isStoredJson, codeInfo: isStoredJson ? 'json' : '', plainCodeFences: true,
-      }),
-      onContext: (_data, _mode, previousMode) => onProgress?.(previousMode === 'collect' ? 0.1 : 0.2),
-      onProgress: updateProgress, onError: fail, onRenderRecord: renderRecord,
-    });
-    worker.onerror = (event) => fail(new Error(event.message || 'Print preparation failed'));
-    worker.onmessage = ({ data }) => {
-      if (settled) return;
-      if (data.type === 'error') { fail(new Error(data.message)); return; }
-      try { if (stream.accept(data)) return; } catch (error) { fail(error); return; }
-      renderRecord(data);
-    };
-    function renderRecord(data) {
-      const pass = stream.mode;
-      if (data.type === 'stream-page' && pass === 'render') {
-        try {
-          const section = document.createElement('section');
-          section.className = 'large-markdown-section';
-          section.dataset.sourceStart = String(data.sourceStart);
-          section.dataset.sourceEnd = String(data.sourceEnd);
-          section.dataset.sourceLength = String(Math.max(0, data.sourceEnd - data.sourceStart));
-          appendMarkdownBatch(section, { html: data.html });
-          prepareSectionForPrint(section);
-          syncPictureSourcesToTheme(section, 'light');
-          target.append(section);
-        } catch (error) { fail(error); }
-        return;
-      }
-      if (data.type === 'stream-paragraph' && pass === 'render') {
-        try {
-          sectionHeightMetrics ||= markdownSectionHeightMetrics();
-          const section = appendStreamedParagraphChunk(target, {
-            paragraphChunk: data.paragraph,
-            sourceStart: data.sourceStart,
-            sourceEnd: data.sourceEnd,
-          }, sectionHeightMetrics);
-          if (section) {
-            section.style.containIntrinsicSize = 'none';
-            prepareSectionForPrint(section);
-          }
-        } catch (error) { fail(error); }
-        return;
-      }
-      if (data.type === 'stream-source-block' && pass === 'render') {
-        try {
-          const section = appendStreamedSourceBlockChunk(target, {
-            sourceBlockChunk: data.sourceBlock,
-            sourceStart: data.sourceStart,
-            sourceEnd: data.sourceEnd,
-          });
-          if (section) prepareSectionForPrint(section);
-        } catch (error) { fail(error); }
-        return;
-      }
-      if (data.type === 'stream-code' && pass === 'render') {
-        try {
-          const section = appendStreamedCodeChunk(target, streamedCodeBlock, {
-            codeChunk: data.code,
-            sourceStart: data.sourceStart,
-            sourceEnd: data.sourceEnd,
-          });
-          if (section) prepareSectionForPrint(section);
-        } catch (error) { fail(error); }
-        return;
-      }
-      if (data.type === 'stream-footer-start' && pass === 'render') {
-        try {
-          const separator = document.createElement('hr');
-          separator.className = 'footnotes-sep';
-          const section = document.createElement('section');
-          section.className = 'footnotes';
-          const list = document.createElement('ol');
-          list.className = 'footnotes-list';
-          section.append(list);
-          prepareSectionForPrint(section);
-          target.append(separator, section);
-          streamedFootnoteList = list;
-          reportFooterProgress(data.progress);
-        } catch (error) { fail(error); }
-        return;
-      }
-      if (data.type === 'stream-footnote-item' && pass === 'render') {
-        try {
-          if (!streamedFootnoteList) throw new Error('The print footnote list was not started');
-          streamedFootnoteItem = appendStreamFootnoteItem(streamedFootnoteList, data.html);
-          prepareSectionForPrint(streamedFootnoteItem);
-          syncPictureSourcesToTheme(streamedFootnoteItem, 'light');
-          reportFooterProgress(data.progress);
-        } catch (error) { fail(error); }
-        return;
-      }
-      if (data.type === 'stream-footnote-backlinks' && pass === 'render') {
-        try {
-          if (!streamedFootnoteItem) throw new Error('The print footnote item was not started');
-          appendStreamFootnoteBacklinks(streamedFootnoteItem, data.html, data.inParagraph);
-          reportFooterProgress(data.progress);
-        } catch (error) { fail(error); }
-        return;
-      }
-      if (data.type === 'stream-footer-end' && pass === 'render') {
-        streamedFootnoteList = null;
-        streamedFootnoteItem = null;
-        reportFooterProgress(data.progress);
-        return;
-      }
-      if (data.type === 'stream-done' && pass === 'render') {
-        if (streamedCodeBlock) {
-          fail(new Error('Print stream ended before its oversized code block was complete'));
-          return;
-        }
-        finish();
-      }
+// The whole document for Print: the same pages as the Reader's, rendered one
+// after the other into the print tree.
+async function renderLargeStoredPrintDocument(draft, signal, onProgress) {
+  const { documentStore } = draft;
+  const revision = draft.storeRevision ?? documentStore.revision;
+  // The printed revision, also while the document is edited further.
+  const store = { revision, length: documentStore.lengthAtRevision(revision),
+    readTextRange: (start, end, options = {}) => documentStore.readTextRange(start, end, { ...options, revision }),
+    retainRevision: () => documentStore.retainRevision(revision) };
+  const options = { ...readerRenderLabels(), plainCodeFences: true };
+  const target = elements.printDocument;
+  target.replaceChildren();
+  renderedForPrint = null;
+  let collector = null;
+  let context = null;
+  let pages = null;
+  const stop = () => { collector?.dispose(); pages?.dispose(); context?.worker.terminate(); };
+  signal.addEventListener('abort', stop, { once: true });
+  let reported = 0;
+  let lastProgressAt = 0;
+  // Only forward: a document may be scanned more than once.
+  const report = (progress) => {
+    const now = performance.now();
+    if (now - lastProgressAt < 100 || progress <= reported) return;
+    lastProgressAt = now;
+    reported = Math.min(0.99, progress);
+    onProgress?.(reported);
+  };
+  try {
+    signal.throwIfAborted();
+    context = await scanStoredDocument(store, revision, { plainCode: plainCodeInfo(draft.name), signal,
+      onCollector: (started) => { collector = started; }, onProgress: (done) => report(done * 0.1) });
+    signal.throwIfAborted();
+    const { pageIndex } = context;
+    const { renderPages } = pageIndex;
+    if (!renderPages.bind(store, revision)) throw new Error('The document index does not cover the document');
+    renderPages.footnoteIds = context.footnoteIds;
+    pages = new window.MarkdownVisionPageReconstruction.MarkdownPageReconstruction({ store, revision, documentId: 'print',
+      references: context.references || {}, worker: new Worker('large-markdown-worker.js'), options });
+    const block = {};
+    for (const page of pageIndex.pages) {
+      const { headings, footnotes } = await renderPages.load(page.start, page.end);
+      const html = await pages.reconstruct({ start: page.start, end: page.end, headings, footnotes, part: page.part || null, signal });
+      const section = readerPageSection(page);
+      markReaderPart(section, page, block);
+      appendMarkdownBatch(section, { html });
+      prepareSectionForPrint(section);
+      syncPictureSourcesToTheme(section, 'light');
+      target.append(section);
+      report(0.1 + 0.89 * page.end / store.length);
     }
-    try { stream.start(needsContext && !savedContext ? 'collect' : 'render', savedContext || {}); }
-    catch (error) { fail(error); }
+    if (context.footnoteCount) await appendPrintFootnotes(context.worker, store, target, options, signal);
+    renderedForPrint = draft.content;
+    onProgress?.(1);
+    reportNativePrintPhase('stream-done');
+  } catch (error) {
+    target.replaceChildren();
+    if (signal.aborted) throw new DOMException('Print preparation was cancelled', 'AbortError');
+    throw error;
+  } finally {
+    signal.removeEventListener('abort', stop);
+    stop();
+    context?.pageIndex.dispose();
+  }
+}
+
+// The footer of the document the worker has just scanned, for Print.
+function appendPrintFootnotes(worker, store, target, options, signal) {
+  return new Promise((resolve, reject) => {
+    let list = null;
+    let item = null;
+    signal.addEventListener('abort', () => reject(signal.reason), { once: true });
+    const session = new window.MarkdownVisionMarkdownContext.MarkdownFooterSession({
+      worker, length: store.length, maxChars: LARGE_MARKDOWN_STREAM_CHARS, current: () => !signal.aborted,
+      read: (start, end) => store.readTextRange(start, end, { signal, maxChars: end - start }),
+      onRecord: (data) => {
+        if (data.type === 'stream-footer-start') list = createStreamFootnoteList(target);
+        else if (data.type === 'stream-footnote-item') {
+          item = appendStreamFootnoteItem(list, data.html);
+          prepareSectionForPrint(item);
+          syncPictureSourcesToTheme(item, 'light');
+        } else if (data.type === 'stream-footnote-backlinks') appendStreamFootnoteBacklinks(item, data.html, data.inParagraph);
+      },
+      onError: reject,
+    });
+    worker.onerror = (event) => reject(new Error(event.message || 'Print preparation failed'));
+    worker.onmessage = ({ data }) => {
+      if (data.type === 'error') reject(new Error(data.message));
+      else if (!session.accept(data) && data.type === 'stream-done') resolve();
+    };
+    session.start(options);
   });
 }
 
@@ -5287,8 +4445,8 @@ async function printSectionStart(virtualizer, position, store) {
     const page = printPageInfo(virtualizer, pageIndex);
     const headings = await virtualizer.pageHeadings?.(pageIndex);
     if (page.start !== null && headings?.length) {
-      const before = await store.readTextRange(page.start, Math.max(page.start, position.caret),
-        { maxChars: Math.max(0, position.caret - page.start) });
+      const before = await window.MarkdownVisionOpenDocumentStore.readPageText(store, page.start,
+        Math.max(page.start, position.caret));
       let line = 0;
       for (let at = before.indexOf('\n'); at >= 0; at = before.indexOf('\n', at + 1)) line += 1;
       for (const heading of headings) if (heading.line <= line) id = heading.id;
@@ -5661,7 +4819,7 @@ async function saveReaderAsPdf(virtualizer, draft) {
     renderedForPrint = null;
     printSnapshot = null;
     releaseRevision?.();
-    clearPreparedPrintDocument();
+    clearPrintDocument();
     if (activePrintController === controller) activePrintController = null;
     printPreparing = false;
     updatePrintButton();
@@ -5884,11 +5042,6 @@ async function startIsolatedPrint() {
       const store = {
         length: snapshot.length,
         revision: snapshot.revision,
-        needsDocumentContext: snapshot.needsDocumentContext === true,
-        printSemanticContext: typeof snapshot.semanticContextJson === 'string'
-          ? JSON.parse(snapshot.semanticContextJson) : null,
-        ...(snapshot.hasReferenceIndex ? { readPrintReferences: keys =>
-          window.desktop.readIsolatedPrintReferences(snapshot.token, snapshot.revision, keys) } : {}),
         lengthAtRevision(revision) {
           if (revision !== this.revision) throw new Error('The Print snapshot revision changed.');
           return this.length;
@@ -5951,9 +5104,6 @@ async function prepareAndPrintCurrentDocument(choice = null) {
   if (!draft?.documentStore) return;
   const draftStoreRevision = draft.storeRevision ?? draft.documentStore.revision;
   const releasePrintRevision = await draft.documentStore?.retainRevision?.(draftStoreRevision);
-  const draftStoreLength = draft.documentStore?.lengthAtRevision?.(draftStoreRevision);
-  if (draftStoreLength > MAX_PRINT_TREE_CACHE_SOURCE_CODE_UNITS) clearPreparedPrintDocument();
-  let retainPrintOutputForReader = false;
   printPreparing = true;
   printSnapshot = { ...draft, storeRevision: draftStoreRevision };
   clearTimeout(printStatusTimer);
@@ -5977,7 +5127,6 @@ async function prepareAndPrintCurrentDocument(choice = null) {
         readerPageVirtualizer = null;
         renderedReaderStore = null;
         elements.markdownOutput.replaceChildren();
-        largeMarkdownReferences = null;
       }
       await renderLargeStoredPrintDocument(draft, controller.signal,
         (progress) => setPrintPreparationProgress(progress));
@@ -5995,13 +5144,6 @@ async function prepareAndPrintCurrentDocument(choice = null) {
     } else {
       window.print();
     }
-    if (choice?.kind !== 'part' && draft.documentStore && draftStoreLength <= MAX_PRINT_TREE_CACHE_SOURCE_CODE_UNITS
-        && document.body.classList.contains('is-editing')
-        && draft.documentStore.revision === draftStoreRevision) {
-      preparedPrintDocument = { documentId: draft.documentId, store: draft.documentStore,
-        revision: draftStoreRevision };
-      retainPrintOutputForReader = true;
-    }
     clearPrintPreparationStatus();
   } catch (error) {
     printSnapshot = null;
@@ -6016,7 +5158,7 @@ async function prepareAndPrintCurrentDocument(choice = null) {
     }
   } finally {
     releasePrintRevision?.();
-    if (!retainPrintOutputForReader) clearPreparedPrintDocument();
+    clearPrintDocument();
     if (activePrintController === controller) activePrintController = null;
     printPreparing = false;
     updatePrintButton();
@@ -6042,10 +5184,7 @@ window.addEventListener('beforeprint', () => {
   // empty output when Chromium enters its print compositor.
   const printStore = activePrintDocument?.documentStore;
   const hasPinnedPrintOutput = printStore && elements.printDocument.childElementCount > 0
-    && ((printSnapshot?.documentStore === printStore
-        && printSnapshot.storeRevision === printStore.revision)
-      || (preparedPrintDocument?.store === printStore
-        && preparedPrintDocument.revision === printStore.revision));
+    && printSnapshot?.documentStore === printStore && printSnapshot.storeRevision === printStore.revision;
   if (hasPinnedPrintOutput) return;
   renderPrintDocument(activePrintDocument);
 });
@@ -6172,27 +5311,13 @@ window.markdownVisionReader = {
       wordCounterFor(store, edit.previousRevision).edit({ ...edit, removedLength, insertedLength });
     }
     const previousEnd = edit.start + removedLength;
-    const covered = job?.mode === 'render' && job.store === store && job.revision === edit.previousRevision
-      && !job.index.invalid && previousEnd <= job.index.coveredThrough
-      && (removedLength > 0 || edit.start < job.index.coveredThrough);
-    const index = covered ? job.index : readerMarkdownContextIndex?.store === store ? readerMarkdownContextIndex : null;
-    if (covered && readerMarkdownContextIndex !== index) {
-      rememberMarkdownContextIndex(readerMarkdownContextIndex);
-      readerMarkdownContextIndex = index;
-    }
+    const index = readerMarkdownContextIndex?.store === store ? readerMarkdownContextIndex : null;
     const result = index ? index.recordEdit(edit) : false;
-    const generation = referenceGenerationFor(store);
-    if (generation?.revision === edit.previousRevision && result && index.complete && !index.invalid
-        && index.editOverflowFrom === null && edit.structural !== true && edit.global !== true
-        && !Number.isSafeInteger(edit.localUnsafeStart)) {
-      generation.revision = edit.revision;
-    }
     if (!result || !index.complete || index.invalid || edit.structural === true || edit.global === true
         || Number.isSafeInteger(edit.localUnsafeStart) || index.editOverflowFrom !== null
         || index.editCount >= Math.floor(index.maxEdits * 0.75)
         || markdownContextRebuild || markdownContextRebuildTimer) {
-      scheduleMarkdownContextRebuild(store, { start: edit.start, previousRevision: edit.previousRevision,
-        revision: edit.revision, removedLength, insertedLength });
+      scheduleMarkdownContextRebuild(store);
     }
     return result;
   },
@@ -6222,8 +5347,7 @@ window.markdownVisionReader = {
       recentMarkdownContextIndices = recentMarkdownContextIndices.filter((index) => index !== chosen);
       readerMarkdownContextIndex = chosen;
     }
-    if (!chosen?.complete || chosen.logicalRevisionByExternal.get(revision) !== chosen.baseRevision
-        || (referenceGenerationFor(store) && documentReferenceGeneration.revision !== revision)) {
+    if (!chosen?.complete || chosen.logicalRevisionByExternal.get(revision) !== chosen.baseRevision) {
       scheduleMarkdownContextRebuild(store);
     }
     return result;
@@ -6238,7 +5362,6 @@ window.markdownVisionReader = {
   updateCurrentDocumentMetadata,
   replaceCurrentDocumentStore,
   refreshCurrentDocumentStore,
-  referenceGenerationFor,
   // True when the Reader pages that hold a source range are in the DOM with
   // their content (always, for a Reader without paging).
   readerSourceRangeResident(start, end) {
@@ -6254,15 +5377,12 @@ window.markdownVisionReader = {
     if (!pages) return false;
     return virtualizer.mountPageRange(pages[0], pages[1], { alignPage: pages[0] }).catch(() => false);
   },
+  // The document's link definitions that the source names. Right after an edit
+  // they are the last scan's; 'markdownvision:markdowncontextready' follows.
   documentReferencesFor: (source) => {
-    if (largeMarkdownReferences?.source === source) return largeMarkdownReferences.values;
     const store = currentDocument?.documentStore;
-    if (store && readerMarkdownContextIndex?.store === store) {
-      const references = readerMarkdownContextIndex.referencesAt(store.revision);
-      if (references) return references;
-    }
-    return store && largeMarkdownReferences?.store === store && largeMarkdownReferences.revision === store.revision
-      ? largeMarkdownReferences.values : null;
+    const references = store && readerMarkdownContextIndex?.store === store ? readerMarkdownContextIndex.documentReferences : null;
+    return references && window.MarkdownVisionPageReconstruction.referencesIn(source, references);
   },
   readCodeFence,
   readListItem,
@@ -6281,40 +5401,22 @@ window.markdownVisionReader = {
       const token = crypto.randomUUID();
       const revision = ++isolatedPrintSnapshotSequence;
       isolatedPrintSnapshots.set(token, { content, revision, length: content.length, stagedImages });
-      return { kind: 'store', token, length: content.length, revision,
-        // Inline sources have no indexed context flag to pin. Collect context
-        // in the Print Worker so large inline references and footnotes resolve.
-        needsDocumentContext: true, name: draft?.name || interfaceText('Untitled.md'),
+      return { kind: 'store', token, length: content.length, revision, name: draft?.name || interfaceText('Untitled.md'),
         documentId: draft?.documentId || null, imageBase: draft?.imageBase || '', stagedImages: stagedImageInfo };
     }
     const store = draft.documentStore;
     const revision = draft.storeRevision ?? store.revision;
     const release = await store.retainRevision?.(revision);
     if (typeof release !== 'function') throw new Error('The source document cannot pin a Print revision.');
-    let referenceIndex = null;
     try {
       const length = store.lengthAtRevision(revision);
       const token = crypto.randomUUID();
-      const context = readerMarkdownContextIndex?.store === store
-        ? readerMarkdownContextIndex.contextAt(revision) : null;
-      const referenceGeneration = referenceGenerationFor(store);
-      const { MarkdownReferenceStorage, boundedSemanticContextJson } = window.MarkdownVisionMarkdownPageStream;
-      if (referenceGeneration?.revision === revision && !referenceGeneration.disposed
-          && referenceGeneration.storageName?.startsWith('markdown-vision-references-locked-') && navigator.locks) {
-        referenceIndex = await MarkdownReferenceStorage.openExisting(indexedDB, referenceGeneration.storageName,
-          navigator.locks).catch(() => null);
-      }
-      const semanticContextJson = referenceIndex && referenceGeneration.semanticContextRevision === revision
-        ? referenceGeneration.semanticContextJson : boundedSemanticContextJson(context);
-      isolatedPrintSnapshots.set(token, { store, revision, length, release, stagedImages, referenceIndex });
-      return { kind: 'store', token, length, revision, needsDocumentContext: store.needsDocumentContext === true,
+      isolatedPrintSnapshots.set(token, { store, revision, length, release, stagedImages });
+      return { kind: 'store', token, length, revision,
         ...(store.ownerSessionId ? { ownerSessionId: store.ownerSessionId } : {}),
-        ...(semanticContextJson ? { semanticContextJson } : {}),
-        ...(referenceIndex ? { hasReferenceIndex: true } : {}),
         name: draft.name || interfaceText('Untitled.md'), documentId: draft.documentId || null,
         imageBase: draft.imageBase || '', stagedImages: stagedImageInfo };
     } catch (error) {
-      referenceIndex?.close();
       release();
       throw error;
     }
@@ -6329,14 +5431,6 @@ window.markdownVisionReader = {
     return snapshot.store
       ? snapshot.store.readTextRange(start, end, { revision, maxChars: end - start })
       : snapshot.content.slice(start, end);
-  },
-  readIsolatedPrintReferences(token, revision, keys) {
-    const snapshot = isolatedPrintSnapshots.get(token);
-    if (snapshot?.revision !== revision || !snapshot?.referenceIndex
-        || !window.MarkdownVisionMarkdownPageStream.validReferenceLookupKeys(keys)) {
-      throw new RangeError('The isolated Print reference lookup is invalid.');
-    }
-    return snapshot.referenceIndex.readTransfer(keys);
   },
   async readIsolatedPrintImageRange(token, path, start, end) {
     const snapshot = isolatedPrintSnapshots.get(token);
@@ -6686,7 +5780,6 @@ function createBrowserPagedSaveHost(documentId, initialFile) {
 
 // Resident budgets the document core's Governor grants the Reader. Beyond
 // them, parser context and page metadata spill to IndexedDB.
-const READER_SEMANTIC_CACHE_BYTES = 64 * 1024 * 1024; // per semantic family, in the parser worker
 const READER_PAGE_METADATA_BYTES = 128 * 1024 * 1024; // heading and footnote assignments
 // MarkdownContextIndex keeps at most this many context ranges by default.
 const PAGE_INDEX_MAX_RANGES = Math.floor(32 * 1024 * 1024 / 26);
@@ -6704,8 +5797,7 @@ function createDocumentPageIndex({ sharedStorage = null, renderPages: derivedPag
   const Pages = window.MarkdownVisionMarkdownContext?.MarkdownRenderPages;
   const Storage = window.MarkdownVisionMarkdownPageStream?.MarkdownReferenceStorage;
   if (!Pages || !Storage || typeof indexedDB === 'undefined' || typeof crypto?.randomUUID !== 'function'
-      || typeof IntersectionObserver !== 'function'
-      || !window.MarkdownVisionReaderPageVirtualizer?.streamsAvailable?.()) return null;
+      || typeof IntersectionObserver !== 'function') return null;
   const shared = sharedStorage || {
     storage: null, holders: 0,
     open() {
@@ -6744,11 +5836,12 @@ function createDocumentPageIndex({ sharedStorage = null, renderPages: derivedPag
   const kindCodes = new Map();
   let rangeCount = 0;
   let aliasPairCount = 0;
-  // What a later region scan needs to know of a page's link aliases
-  // (mergeRegionAliases) and footnotes (sameFootnotes); most pages have none.
-  const aliasFields = ({ aliasSum, aliasPairs, aliasedHeadings, noteKeys }) => {
+  // What most pages do not have: the part (parsePage in markdown-scan-index.js),
+  // and what a later region scan needs to know of a page's link aliases
+  // (mergeRegionAliases) and footnotes (sameFootnotes).
+  const pageFields = ({ part, aliasSum, aliasPairs, aliasedHeadings, noteKeys }) => {
     aliasPairCount += aliasPairs?.length || 0;
-    return { ...(aliasSum ? { aliasSum, aliasPairs: aliasPairCount <= PAGE_INDEX_MAX_ALIAS_PAIRS ? aliasPairs : null } : {}),
+    return { ...(part ? { part } : {}), ...(aliasSum ? { aliasSum, aliasPairs: aliasPairCount <= PAGE_INDEX_MAX_ALIAS_PAIRS ? aliasPairs : null } : {}),
       ...(aliasedHeadings ? { aliasedHeadings } : {}), ...(noteKeys ? { noteKeys } : {}) };
   };
   let starts = new Float64Array(4096);
@@ -6794,7 +5887,9 @@ function createDocumentPageIndex({ sharedStorage = null, renderPages: derivedPag
       if (overflow) rangeCount = rangeOffset;
       pages.push({ start, end, anchors: Array.isArray(message.anchors) ? message.anchors : [],
         accessibility: message.accessibility || null, rangeOffset, rangeLength: rangeCount - rangeOffset, overflow,
-        referenceDefinitions: Number(message.referenceDefinitions) || 0, ...aliasFields(message) });
+        referenceDefinitions: Number(message.referenceDefinitions) || 0, ...pageFields(message) });
+      // (The render page shares the part.)
+      window.MarkdownVisionScanIndex.settlePart(pages);
       return true;
     },
     // Adds a page kept from a scan record, shifted by delta, copying its
@@ -6838,7 +5933,7 @@ function createDocumentPageIndex({ sharedStorage = null, renderPages: derivedPag
       if (overflow) rangeCount = rangeOffset;
       pages.push({ start, end, anchors: page.anchors, accessibility: page.accessibility,
         rangeOffset, rangeLength: rangeCount - rangeOffset, overflow, referenceDefinitions: page.referenceDefinitions,
-        ...aliasFields(page) });
+        ...pageFields(page) });
       return true;
     },
     // Hands the page list over as a scan record (see readerScanRecord), so
@@ -6902,7 +5997,8 @@ function createScanRecord(pages, starts, ends, codes, kinds) {
 // Collect document-wide Markdown references while the store is already
 // decoding the file. One bounded page is in flight, so a slow parser applies
 // backpressure instead of accumulating a second copy of the document.
-function createIndexingContextCollector(byteLength, { onIndexPage = null, onIndexAbandoned = null, onWords = null, region = null } = {}) {
+function createIndexingContextCollector(byteLength, { onIndexPage = null, onIndexAbandoned = null, onWords = null, region = null,
+  plainCode = null } = {}) {
   const worker = createMarkdownWorker();
   let pending = null;
   let closed = false;
@@ -6938,57 +6034,78 @@ function createIndexingContextCollector(byteLength, { onIndexPage = null, onInde
   const send = (message, type, id = null) => new Promise((resolve, reject) => {
     if (failure) return reject(failure);
     if (closed || pending) return reject(new Error('Markdown context collector is unavailable'));
-    const timer = setTimeout(() => fail(new Error('Markdown context collection timed out')), 30_000);
+    // Only for a worker that stopped without an error: a long block can take a while.
+    const timer = setTimeout(() => fail(new Error('Markdown context collection timed out')), 10 * 60_000);
     pending = { type, id, resolve, reject, timer };
     try { window.MarkdownVisionMarkdownPageStream.postSource(worker, message); } catch (error) { fail(error); }
   });
-  // Indexing scans the source for the few document-wide facts instead of
-  // parsing it (markdown-scan-index.js). A document the scan cannot index
-  // exactly takes the full context pass when it renders.
+  // The scan finds the few document-wide facts without parsing the whole
+  // source (markdown-scan-index.js).
   try {
-    worker.postMessage({ type: 'stream-start', mode: onIndexPage ? 'scan' : 'collect', sourceLength: byteLength,
-      sourceLengthUpperBound: true, pageChars: onIndexPage ? READER_PAGE_CHARS : LARGE_MARKDOWN_STREAM_CHARS,
-      maxCarryChars: 1024 * 1024,
-      ...(region ? { region } : {}),
-      options: { returnContext: false, shareSemanticSnapshot: true, semanticCacheBytes: READER_SEMANTIC_CACHE_BYTES,
-        segmentWords: Boolean(wordSegmenter) } });
+    worker.postMessage({ type: 'stream-start', mode: 'scan', sourceLength: byteLength,
+      sourceLengthUpperBound: true, pageChars: READER_PAGE_CHARS, maxCarryChars: 1024 * 1024,
+      ...(region ? { region } : {}), ...(plainCode ? { plainCode } : {}),
+      options: { segmentWords: Boolean(wordSegmenter) } });
   } catch (error) { worker.terminate(); throw error; }
+  const append = async (text, start) => {
+    if (start !== offset) throw new Error('Markdown context source ranges are out of order');
+    for (let position = 0; position < text.length && !converged;) {
+      let end = Math.min(text.length, position + LARGE_MARKDOWN_STREAM_CHARS);
+      if (end < text.length && /[\uDC00-\uDFFF]/.test(text[end])) end -= 1;
+      const source = text.slice(position, end);
+      const id = ++sequence;
+      const ack = await send({ type: 'stream-chunk', id, sourceStart: offset, source }, 'stream-ack', id);
+      offset += source.length;
+      position = end;
+      if (ack?.converged) converged = true;
+    }
+  };
+  // Scans from the present offset to length, each read overlapping the parse
+  // of the one before, until a region scan converges or going() says stop.
+  const readThrough = async (length, read, going = () => true) => {
+    let parsing = Promise.resolve();
+    for (let start = offset; start < length && going() && !converged; start += 256 * 1024) {
+      const text = await read(start, Math.min(length, start + 256 * 1024));
+      await parsing;
+      if (!going() || converged) break;
+      parsing = append(text, start);
+      // (Its failure shows when it is awaited, after the next read.)
+      parsing.catch(() => {});
+    }
+    await parsing;
+  };
   return {
     // A region scan that has converged takes no more source.
     get converged() { return converged; },
     get offset() { return offset; },
-    async append(text, start) {
-      if (start !== offset) throw new Error('Markdown context source ranges are out of order');
-      for (let position = 0; position < text.length && !converged;) {
-        let end = Math.min(text.length, position + LARGE_MARKDOWN_STREAM_CHARS);
-        if (end < text.length && /[\uDC00-\uDFFF]/.test(text[end])) end -= 1;
-        const source = text.slice(position, end);
-        const id = ++sequence;
-        const ack = await send({ type: 'stream-chunk', id, sourceStart: offset, source }, 'stream-ack', id);
-        offset += source.length;
-        position = end;
-        if (ack?.converged) converged = true;
-      }
-    },
-    async finish(length) {
+    append,
+    readThrough,
+    // A document whose headings or links depend on something further on is
+    // scanned again, read with `read`, after `onRestart` dropped its pages.
+    async finish(length, { read = null, onRestart = null } = {}) {
       if (offset !== length) throw new Error('Markdown context source length changed');
-      const result = await send({ type: 'stream-finish' }, ['stream-context-ready', 'stream-indexed', 'stream-scan-abandoned']);
+      let result;
+      for (;;) {
+        result = await send({ type: 'stream-finish' },
+          ['stream-indexed', 'stream-scan-abandoned', 'stream-scan-again']);
+        if (result.words) onWords?.(result.words);
+        if (result.type !== 'stream-scan-again') break;
+        if (!read) throw new Error('The document cannot be read again');
+        console.debug('Document scanned again:', result.reason);
+        onRestart?.();
+        offset = 0;
+        await readThrough(length, read);
+      }
       closed = true;
       worker.onmessage = worker.onerror = worker.onmessageerror = null;
-      if (result.words) onWords?.(result.words);
       if (result.type === 'stream-scan-abandoned') {
         worker.terminate();
         return null;
       }
-      if (result.type === 'stream-indexed') {
-        return { worker, indexed: true, references: result.references ?? null,
-          referenceStorageName: result.referenceStorageName, referenceGeneration: result.referenceGeneration ?? null,
-          footnoteIds: result.footnoteIds ?? null, footnoteCount: result.footnoteCount || 0,
-          aliasMap: result.aliasMap || null, noteAliases: result.noteAliases || null, convergedAt: Number.isSafeInteger(result.converged) ? result.converged : null };
-      }
-      return { worker, references: result.references ?? null, needsResolution: result.needsResolution === true,
-        candidateRanges: result.candidateRanges, referenceStorageName: result.referenceStorageName,
-        semanticContextJson: result.semanticContextJson };
+      return { worker, references: result.references ?? null,
+        footnoteIds: result.footnoteIds ?? null, footnoteCount: result.footnoteCount || 0,
+        aliasMap: result.aliasMap || null, noteAliases: result.noteAliases || null, noteHeadings: result.noteHeadings === true,
+        convergedAt: Number.isSafeInteger(result.converged) ? result.converged : null };
     },
     dispose() {
       if (closed) return;
@@ -7015,17 +6132,11 @@ async function loadOpenedDocumentIntoStore(entry, reportReadProgress, operation,
     const api = window.desktop.durableDocument;
     const button = $('#cancelDocumentRead');
     const openToken = crypto.randomUUID();
-    let collector = null;
-    if (!entry.recoveredSessionId && !/\.json$/i.test(entry.name || '')) {
-      try { collector = createIndexingContextCollector(entry.fileSession.byteLength); } catch { collector = null; }
-    }
     let cancelled = false;
     const cancel = () => {
       cancelled = true;
       if (operation) operation.cancelled = true;
       button.disabled = true;
-      collector?.dispose();
-      collector = null;
       finishCurrentDocumentLoad(entry.documentId, false);
       void api.cancelOpen().catch(() => {});
     };
@@ -7055,14 +6166,6 @@ async function loadOpenedDocumentIntoStore(entry, reportReadProgress, operation,
                 }
               }
             }
-            if (collector && Number.isSafeInteger(page.pageId)) {
-              const pageCollector = collector;
-              try { await pageCollector.append(page.text, page.textStart); }
-              catch {
-                pageCollector.dispose();
-                if (collector === pageCollector) collector = null;
-              }
-            }
           }
         } finally {
           if (Number.isSafeInteger(page?.pageId)) {
@@ -7073,13 +6176,12 @@ async function loadOpenedDocumentIntoStore(entry, reportReadProgress, operation,
       })().catch(() => { if (!cancelled && operation?.isCurrent()) void api.cancelOpen().catch(() => {}); });
     });
     let state;
-    let collectedContext = null;
     try {
       state = entry.recoveredSessionId
         ? { id: entry.recoveredSessionId, ...await (entry.recoveredOwnerFailed
           ? api.recover(entry.recoveredSessionId, openToken)
           : api.request(entry.recoveredSessionId, 'status', {})) }
-        : await api.open(entry.documentId, { streamPages: Boolean(collector), openToken });
+        : await api.open(entry.documentId, { streamPages: true, openToken });
       if (cancelled || operation?.cancelled || !operation?.isCurrent()) {
         await api.close(state.id);
         await closeDocumentReadSessionOnce(entry.fileSession);
@@ -7110,18 +6212,11 @@ async function loadOpenedDocumentIntoStore(entry, reportReadProgress, operation,
         close: async () => { await api.close(state.id); await closeDocumentReadSessionOnce(currentFileSession); },
       };
       const store = new window.MarkdownVisionRemoteDocumentStore.RemoteDocumentStore(bridge, state);
-      if (collector) {
-        const finishingCollector = collector;
-        try { collectedContext = await finishingCollector.finish(store.length); }
-        catch { finishingCollector.dispose(); }
-        if (collector === finishingCollector) collector = null;
-      }
       if (cancelled || operation?.cancelled || !operation?.isCurrent()) {
-        collectedContext?.worker.terminate();
         await store.dispose();
         return null;
       }
-      return { ...entry, content: '', documentStore: store, sourceLength: store.length, collectedContext };
+      return { ...entry, content: '', documentStore: store, sourceLength: store.length };
     } catch (error) {
       if (state) await api.close(state.id).catch(() => {});
       await closeDocumentReadSessionOnce(entry.fileSession);
@@ -7129,7 +6224,6 @@ async function loadOpenedDocumentIntoStore(entry, reportReadProgress, operation,
       if (cancelled || error?.name === 'AbortError') return null;
       throw error;
     } finally {
-      collector?.dispose();
       unsubscribe();
       unsubscribePage();
       button.removeEventListener('click', cancel);
@@ -7164,10 +6258,13 @@ async function loadOpenedDocumentIntoStore(entry, reportReadProgress, operation,
     pageIndex?.dispose();
     pageIndex = null;
   };
-  if (!/\.json$/i.test(entry.name || '')) {
-    pageIndex = createDocumentPageIndex();
+  // The scan overlaps the read. Should it stop, the document is scanned again
+  // from the store when it is shown.
+  pageIndex = createDocumentPageIndex();
+  if (pageIndex) {
     try {
-      collector = createIndexingContextCollector(byteLength, pageIndex ? {
+      collector = createIndexingContextCollector(byteLength, {
+        plainCode: plainCodeInfo(entry.name),
         onIndexPage: (message) => {
           if (!pageIndex || pageIndex.add(message)) return true;
           console.debug('Reader page index not used: page', message.sourceStart, 'could not be stored');
@@ -7175,7 +6272,7 @@ async function loadOpenedDocumentIntoStore(entry, reportReadProgress, operation,
         },
         onIndexAbandoned: abandonPageIndex,
         onWords: (words) => rememberScannedWords(store, store.revision, words),
-      } : {});
+      });
     } catch { collector = null; }
   }
   const cancel = () => {
@@ -7278,22 +6375,21 @@ async function loadOpenedDocumentIntoStore(entry, reportReadProgress, operation,
     }
     await writeRecoveryMeta(insertTextBuffer, store, fileSession, entry.name);
     if (collector) {
-      try { collectedContext = await collector.finish(store.length); }
-      catch { collector.dispose(); }
+      try {
+        collectedContext = await collector.finish(store.length, {
+          read: (start, end) => store.readTextRange(start, end, { maxChars: end - start }),
+          onRestart: () => {
+            pageIndex?.dispose();
+            pageIndex = createDocumentPageIndex();
+          },
+        });
+      } catch { collector.dispose(); }
     } else collector?.dispose();
     collector = null;
-    if (collectedContext?.indexed) {
-      // The worker has handed over its context. Without the page index the
-      // Reader needs a full context pass of its own.
-      if (pageIndex) collectedContext.pageIndex = pageIndex;
-      else {
-        collectedContext.worker.terminate();
-        collectedContext = null;
-      }
-    } else {
-      // The scan could not index this revision; the render pass need not
-      // try it again.
-      if (pageIndex) store.scanIndexAbandonedRevision = store.revision;
+    if (collectedContext && pageIndex) collectedContext.pageIndex = pageIndex;
+    else {
+      collectedContext?.worker.terminate();
+      collectedContext = null;
       abandonPageIndex();
     }
     pageIndex = null;
@@ -7305,7 +6401,7 @@ async function loadOpenedDocumentIntoStore(entry, reportReadProgress, operation,
     reportReadProgress(byteLength, byteLength);
     keepSession = true;
     return { ...entry, content: '', documentStore: store, sourceLength: store.length, collectedContext,
-      ...(savedRevision !== undefined ? { savedRevision, needsDocumentContext: store.needsDocumentContext } : {}) };
+      ...(savedRevision !== undefined ? { savedRevision } : {}) };
   } catch (error) {
     if (cancelled || error?.name === 'AbortError') return null;
     if (previewShown) finishCurrentDocumentLoad(entry.documentId, false);
@@ -7398,8 +6494,6 @@ function replaceCurrentDocumentStore(documentId, store, metadata = {}) {
   if (!currentDocument || currentDocument.documentId !== documentId || !currentDocument.documentStore
       || !store || !Number.isSafeInteger(store.length)) return false;
   const previous = currentDocument.documentStore;
-  const rebuildReferences = Boolean(referenceGenerationFor(previous));
-  if (rebuildReferences) releaseDocumentReferenceGeneration();
   const rebuildPending = Boolean(markdownContextRebuild || markdownContextRebuildTimer || markdownContextRebuildDeferred);
   cancelMarkdownContextRebuild();
   recentMarkdownContextIndices = []; sweepScanContextIndices();
@@ -7425,11 +6519,10 @@ function replaceCurrentDocumentStore(documentId, store, metadata = {}) {
       record.savedSpan = span;
     } else setReaderScanRecord(null);
   }
-  if (rebuildReferences || rebuildPending || !contextRebound || readerMarkdownContextIndex?.invalid) {
+  if (rebuildPending || !contextRebound || readerMarkdownContextIndex?.invalid) {
     scheduleMarkdownContextRebuild(store);
   }
   currentDocument.sourceLength = store.length;
-  currentDocument.needsDocumentContext = store.needsDocumentContext;
   currentDocument.content = '';
   if (typeof metadata.name === 'string' && metadata.name) currentDocument.name = metadata.name;
   if (typeof metadata.imageBase === 'string') currentDocument.imageBase = metadata.imageBase;
@@ -7464,8 +6557,6 @@ async function refreshCurrentDocumentStore(documentId) {
         || renderedReaderStore !== previousRender || readerPageVirtualizer !== view) return false;
     if (identical && view.rebindIdenticalSource(revision)) {
       view.sourceChanged?.();
-      const generation = referenceGenerationFor(store);
-      if (generation?.revision === previousRender.revision) generation.revision = revision;
       previousRender.revision = revision;
       clearSearchHighlights();
       updateDocumentSearchAvailability();
@@ -7477,34 +6568,6 @@ async function refreshCurrentDocumentStore(documentId) {
       return true;
     }
   }
-  const printCacheMatch = Boolean(preparedPrintDocument
-    && preparedPrintDocument.documentId === documentId
-    && preparedPrintDocument.store === currentDocument.documentStore
-    && preparedPrintDocument.revision === currentDocument.documentStore.revision);
-  if (printCacheMatch) {
-    readerPageVirtualizer?.dispose();
-    readerPageVirtualizer = null;
-    const readerFragment = document.createDocumentFragment();
-    while (elements.printDocument.firstChild) readerFragment.append(elements.printDocument.firstChild);
-    elements.markdownOutput.replaceChildren(readerFragment);
-    renderedReaderStore = { store, revision: store.revision };
-    preparedPrintDocument = null;
-    renderedForPrint = null;
-    restoreSectionReaderState(elements.markdownOutput);
-    syncPictureSourcesToTheme(elements.markdownOutput);
-    addCodeCopyButtons(elements.markdownOutput);
-    containWideTables(elements.markdownOutput);
-    readerPageVirtualizer = createReaderPageVirtualizer(store, store.revision);
-    readerPageVirtualizer?.registerExisting();
-    readerPageVirtualizer?.markComplete();
-    updateDocumentSearchAvailability();
-    updatePrintButton();
-    if (elements.searchInput.value.trim()) runSearchAfterRender();
-    document.dispatchEvent(new CustomEvent('markdownvision:largedocumentrendered', {
-      detail: { reusedPreparedPrintDocument: true },
-    }));
-    return true;
-  }
   stopLargeMarkdownRender();
   clearSearchHighlights();
   currentDocument.loading = true;
@@ -7514,7 +6577,6 @@ async function refreshCurrentDocumentStore(documentId) {
   const rendered = await renderLargeMarkdown({
     documentStore: currentDocument.documentStore,
     sourceReadComplete: true,
-    documentNeedsContext: currentDocument.documentStore.needsDocumentContext,
     keepStoreOnFailure: true,
   });
   return rendered && currentDocument?.documentId === documentId && currentDocument.loading !== true;
@@ -7563,7 +6625,6 @@ async function openDocumentEntry(entry, reportReadProgress, operation, { discard
         savedRevision: opened.savedRevision,
         saveHost: opened.fileSession?.saveHost || null,
         sourceReadComplete: true,
-        documentNeedsContext: opened.needsDocumentContext,
         collectedContext: opened.collectedContext,
         disposeStoreOnCancel: Boolean(opened.documentStore),
         onFirstBatch: () => operation?.releaseForBackground() } : {});

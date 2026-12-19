@@ -194,9 +194,10 @@ function verifyPages(source, pages, result, label, footer = null) {
           html += parser.renderer.render([token], parser.options, env);
         }
       } else if (part.kind === 'inline') {
-        if (/^\r?\n/.test(text)) open.text = open.text.trimEnd() + '\n';
-        else if (/^\s/.test(text) && !/\s$/.test(open.text)) open.text += ' ';
-        open.text += shown + (/\n *$/.test(text) ? '\n' : / $/.test(text) ? ' ' : '');
+        // The pieces join as they are, but for the spaces around a line's end
+        // that a cut beside it leaves; a browser shows those as nothing.
+        if (/^\r?\n/.test(text)) open.text = open.text.trimEnd();
+        open.text += open.text.endsWith('\n') ? shown.replace(/^ +/, '') : shown;
         if (part.done && !isWritten(page.sourceStart)) html += `<p>${escapeHtml(open.text.trim())}</p>\n`;
       } else {
         assert.equal(shown, text.replace(/\r/g, ''), `${label}: text is shown as written`);
@@ -643,6 +644,24 @@ function oversizedBlocksAreIndexed() {
   return outcomes;
 }
 
+// Beyond its budgets the scan still indexes every page.
+function budgetsDoNotStopTheScan() {
+  const count = 400;
+  const source = Array.from({ length: count }, (_, index) => `## Heading ${index % 7}\n\n[word ${index}][]\n\n[word ${index}]: https://example.test/${index}\n`).join('\n');
+  const pages = [];
+  const scanner = new MarkdownScanIndex({ parser, headingText, pageChars: 200, maxPageChars: 4096,
+    maxReferenceBytes: 20_000, maxHeadingIdBytes: 2_000, onPage: (page) => pages.push(page) });
+  scanner.push(source);
+  const result = scanner.finish();
+  assert.ok(result, `indexed: ${scanner.reason}`);
+  assert.equal(pages.at(-1).sourceEnd, source.length);
+  const ids = pages.flatMap((page) => page.headingAssignments.map((entry) => entry.id));
+  assert.equal(ids.length, count);
+  assert.equal(new Set(ids).size, count, 'every heading has its own ID');
+  const defined = Object.keys(result.references).length;
+  assert.ok(defined > 50 && defined < count, `the first definitions count: ${defined}`);
+}
+
 // A JSON file is one code block from start to end.
 function plainCodeIsOneBlock() {
   const next = random(11);
@@ -877,6 +896,7 @@ editSpansHoldEveryDifference();
 headingIdSetIsExact();
 notesInsideInlineNotesAreNumbered();
 plainCodeIsOneBlock();
+budgetsDoNotStopTheScan();
 const longBlocks = longBlocksMatchTheWholeDocument();
 const oversized = oversizedBlocksAreIndexed();
 const generated = generatedDocumentsMatchTheWholeDocument();

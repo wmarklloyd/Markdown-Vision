@@ -145,18 +145,10 @@ function htmlTextRules() {
 // text, count as the shared counter does, and leave document HTML to the DOM.
 async function workerSearchesPages() {
   const fs = require('node:fs');
-  const vm = require('node:vm');
   const root = path.resolve(__dirname, '../..');
-  const messages = [];
-  const context = vm.createContext({ Blob, TextEncoder, TextDecoder, Uint8Array, Uint32Array, Int32Array, Intl, performance });
-  context.self = context;
-  context.globalThis = context;
-  context.importScripts = (...scripts) => {
-    for (const script of scripts) vm.runInContext(fs.readFileSync(path.join(root, 'src/web', script), 'utf8'), context, { filename: script });
-  };
-  context.postMessage = (message) => messages.push(message);
-  vm.runInContext(fs.readFileSync(path.join(root, 'src/web/large-markdown-worker.js'), 'utf8'), context, { filename: 'worker' });
-  await context.onmessage({ data: { type: 'page-context-start', id: 1, documentId: 'doc', revision: 0, references: {} } });
+  const { createWorker } = require('./markdown-worker.cjs');
+  const { context, messages } = createWorker();
+  context.onmessage({ data: { type: 'page-context-start', id: 1, documentId: 'doc', revision: 0 } });
   assert.equal(messages.at(-1).type, 'page-context-ready');
   const { MarkdownScanIndex } = context.MarkdownVisionScanIndex;
   const { headingText } = context.markdownVisionRendering;
@@ -176,9 +168,9 @@ async function workerSearchesPages() {
     for (const page of pages) {
       for (const query of ['the', 'a', 'Markdown', '|', 'é']) {
         messages.length = 0;
-        await context.onmessage({ data: { type: 'search-page', id: 2, documentId: 'doc', revision: 0,
+        context.onmessage({ data: { type: 'search-page', id: 2, documentId: 'doc', revision: 0,
           sourceStart: page.sourceStart, source: source.slice(page.sourceStart, page.sourceEnd),
-          headings: page.headingAssignments || [], footnotes: page.footnoteAssignments || [],
+          headings: page.headingAssignments || [], footnotes: page.footnoteAssignments || [], references: {},
           options: { locale: 'en' }, query, locale: 'en', from: 0, returnText: true } });
         const result = messages.at(-1);
         // This test's scan does not allocate heading IDs across the document
@@ -204,9 +196,9 @@ async function workerSearchesPages() {
   }
   // A failed search answers with its id, or the caller waits forever.
   messages.length = 0;
-  await context.onmessage({ data: { type: 'search-page', id: 7, documentId: 'doc', revision: 0, sourceStart: 0,
-    source: '# Heading\n', headings: [{ line: 5, id: 'nowhere', level: 1 }], footnotes: [], options: { locale: 'en' },
-    query: 'x', locale: 'en', from: 0 } });
+  context.onmessage({ data: { type: 'search-page', id: 7, documentId: 'doc', revision: 0, sourceStart: 0,
+    source: '# Heading\n', headings: [{ line: 5, id: 'nowhere', level: 1 }], footnotes: [], references: {},
+    options: { locale: 'en' }, query: 'x', locale: 'en', from: 0 } });
   assert.equal(messages.at(-1).type, 'error');
   assert.equal(messages.at(-1).id, 7, 'a search-page error carries the request id');
   assert.ok(searched > 50 && leftToDom > 0 && unassigned < searched / 4,

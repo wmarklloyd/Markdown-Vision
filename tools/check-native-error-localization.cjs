@@ -22,10 +22,6 @@ const source = fs.readFileSync(path.join(root, 'src/web/app.js'), 'utf8');
 const block = /\/\/ BEGIN GENERATED LOCALE PREVIEW\s*([\s\S]*?)\/\/ END GENERATED LOCALE PREVIEW/.exec(source)?.[1];
 assert.ok(block, 'Missing generated application translations');
 const messages = vm.runInNewContext(`${block}\npreviewMessages`);
-const readerMemoryFallbackSource = 'Memory is limited. This section is shown as Markdown source.';
-const readerMemoryFallbackBlock = /\/\/ BEGIN GENERATED READER MEMORY FALLBACK\s*([\s\S]*?)\/\/ END GENERATED READER MEMORY FALLBACK/.exec(source)?.[1];
-assert.ok(readerMemoryFallbackBlock, 'Missing generated Reader memory fallback translations');
-const readerMemoryFallbackMessages = vm.runInNewContext(`${readerMemoryFallbackBlock}\nreaderMemoryFallbackMessages`);
 const isolatedPrintOutOfMemorySource = 'The isolated Print renderer ran out of memory.';
 const isolatedPrintOutOfMemoryBlock = /\/\/ BEGIN GENERATED ISOLATED PRINT OOM MESSAGE\s*([\s\S]*?)\/\/ END GENERATED ISOLATED PRINT OOM MESSAGE/.exec(source)?.[1];
 assert.ok(isolatedPrintOutOfMemoryBlock, 'Missing generated isolated Print OOM translations');
@@ -65,8 +61,6 @@ function conditionalInterfaceLiterals(text) {
 const catalog = fs.readFileSync(path.join(root, 'docs/LOCALIZATION.md'), 'utf8');
 const locales = [...catalog.matchAll(/^## Locale ([\w-]+)\s*$/gm)].map(match => match[1]);
 assert.deepEqual(Object.keys(messages).sort(), [...locales].sort(), 'Application translations and catalog differ');
-assert.deepEqual(Object.keys(readerMemoryFallbackMessages).sort(), [...locales].sort(),
-  'Reader memory fallback translations and catalog differ');
 assert.deepEqual(Object.keys(isolatedPrintOutOfMemoryMessages).sort(), [...locales].sort(),
   'Isolated Print OOM translations and catalog differ');
 assert.deepEqual(Object.keys(pagedSelectionMessages).sort(), [...locales].sort(), 'Paged selection translations and catalog differ');
@@ -177,7 +171,6 @@ for (const file of ['src/web/app.js', 'src/web/editor-ui.js']) {
     for (const literal of literals) {
       assert.ok(translation.ui?.[literal] || (literal === pagedSelectionSource && pagedSelectionMessages[locale])
           || (literal === pagedSelectionReplaceSource && pagedSelectionReplaceMessages[locale])
-          || (literal === readerMemoryFallbackSource && readerMemoryFallbackMessages[locale])
           || (literal === isolatedPrintOutOfMemorySource && isolatedPrintOutOfMemoryMessages[locale]),
         `${locale}: ${file} text is not translated: ${literal}`);
     }

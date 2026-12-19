@@ -187,18 +187,6 @@ function syncPreview({ messages, locales, wordForms, searchForms }, checkOnly = 
   const adjustedNoticeTo = revised.indexOf(noticeEnd);
   revised = revised.slice(0, adjustedNoticeFrom) + noticeBlock
     + revised.slice(adjustedNoticeTo + noticeEnd.length);
-  const memoryStart = '// BEGIN GENERATED READER MEMORY FALLBACK';
-  const memoryEnd = '// END GENERATED READER MEMORY FALLBACK';
-  const memoryFrom = revised.indexOf(memoryStart);
-  const memoryTo = revised.indexOf(memoryEnd);
-  if (memoryFrom < 0 || memoryTo <= memoryFrom) fail('Missing Reader memory fallback translation markers');
-  const memoryRows = locales.map(locale => {
-    const text = messages.reader_memory_source_fallback?.translations[locale];
-    if (!text) fail(`No Reader memory fallback translation for ${locale}`);
-    return `  ${JSON.stringify(locale)}: ${JSON.stringify(text)},`;
-  });
-  const memoryBlock = [memoryStart, 'const readerMemoryFallbackMessages = {', ...memoryRows, '};', memoryEnd].join(newline);
-  revised = revised.slice(0, memoryFrom) + memoryBlock + revised.slice(memoryTo + memoryEnd.length);
   const oomStart = '// BEGIN GENERATED ISOLATED PRINT OOM MESSAGE';
   const oomEnd = '// END GENERATED ISOLATED PRINT OOM MESSAGE';
   const oomFrom = revised.indexOf(oomStart);

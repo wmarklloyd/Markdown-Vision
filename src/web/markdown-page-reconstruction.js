@@ -5,14 +5,43 @@
 })(globalThis, root => {
   'use strict';
 
-  const MAX_PAGE_CHARS = root.MarkdownVisionMarkdownPageStream?.MAX_CARRY_CHARS ?? 1024 * 1024;
+  // Pages are small, but one with embedded pictures may hold their data
+  // (MAX_PAGE_SOURCE_CHARS in markdown-scan-index.js).
+  const MAX_PAGE_CHARS = 64 * 1024 * 1024;
   const MAX_PENDING_REQUESTS = 128;
+  const { readPageText } = root.MarkdownVisionOpenDocumentStore
+    ?? (typeof require === 'function' ? require('./open-document-store.js') : {});
   const postSource = root.MarkdownVisionMarkdownPageStream?.postSource
     ?? ((worker, message) => worker.postMessage(message));
+  // The definitions that text in square brackets in the source can name. Each
+  // request takes its own, so no worker holds all of a document's.
+  function referencesIn(source, references) {
+    const named = {};
+    const take = (label) => {
+      const key = label.trim().replace(/\s+/g, ' ').toLowerCase().toUpperCase();
+      if (Object.hasOwn(references, key)) named[key] = references[key];
+    };
+    const bracket = /[[\]\\]/g;
+    let open = -1;
+    for (let match = bracket.exec(source); match; match = bracket.exec(source)) {
+      if (match[0] === '\\') bracket.lastIndex += 1;
+      else if (match[0] === '[') open = match.index + 1;
+      else if (open >= 0) {
+        const label = source.slice(open, match.index);
+        open = -1;
+        take(label);
+        // Without the marks of a quote that goes on in the next line, and
+        // without the escapes of a table cell.
+        if (label.includes('\n')) take(label.replace(/\n[ \t>]*/g, ' '));
+        if (label.includes('\\|')) take(label.replaceAll('\\|', '|'));
+      }
+    }
+    return named;
+  }
   function abortError() { return new DOMException('The page request was canceled', 'AbortError'); }
 
   class MarkdownPageReconstruction {
-    constructor({ store, documentId, revision, references, referenceStorageName, worker, options = {} }) {
+    constructor({ store, documentId, revision, references, worker, options = {} }) {
       if (!store || typeof store.retainRevision !== 'function' || typeof store.readTextRange !== 'function'
           || typeof documentId !== 'string' || !documentId || !Number.isSafeInteger(revision) || revision < 0
           || store.revision !== revision || !worker || typeof worker.postMessage !== 'function'
@@ -23,6 +52,7 @@
       this.documentId = documentId;
       this.revision = revision;
       this.worker = worker;
+      this.references = references;
       this.options = options;
       this.disposed = false;
       this.pending = null;
@@ -32,8 +62,7 @@
       this.worker.onmessage = (event) => this._receive(event.data);
       this.worker.onerror = () => this._fail(new Error('The Markdown page worker stopped'));
       this.worker.onmessageerror = () => this._fail(new Error('The Markdown page worker response could not be read'));
-      this.ready = this._send({ type: 'page-context-start', documentId, revision, references, referenceStorageName },
-        'page-context-ready');
+      this.ready = this._send({ type: 'page-context-start', documentId, revision }, 'page-context-ready');
       this.ready.catch(() => this.dispose());
       this.queue = this.ready.then(() => undefined);
       // The queue always has a rejection handler even when no page was asked for.
@@ -89,7 +118,7 @@
         allowedTags, returnText }, 'page-searched'));
     }
 
-    _page({ start, end, headings = [], footnotes = [], source: suppliedSource = null, signal = null }, send) {
+    _page({ start, end, headings = [], footnotes = [], part = null, source: suppliedSource = null, signal = null }, send) {
       if (!Number.isSafeInteger(start) || !Number.isSafeInteger(end) || start < 0 || end <= start
           || end - start > MAX_PAGE_CHARS || !Array.isArray(headings) || !Array.isArray(footnotes)
           || (suppliedSource !== null && (typeof suppliedSource !== 'string' || suppliedSource.length !== end - start))) {
@@ -118,14 +147,15 @@
           }
           // Source from the pinned render can be verified without a reread.
           const readStarted = performance.now();
-          const source = suppliedSource ?? await this.store.readTextRange(start, end, {
-            revision: this.revision, maxChars: end - start, signal: combined?.signal || this.abort.signal,
+          const source = suppliedSource ?? await readPageText(this.store, start, end, {
+            revision: this.revision, signal: combined?.signal || this.abort.signal,
           });
           this._current();
           if (signal?.aborted) throw abortError();
           if (typeof source !== 'string' || source.length !== end - start) throw new Error('The Markdown page source is incomplete');
           const reply = send({ documentId: this.documentId, revision: this.revision, sourceStart: start, source,
-            headings, footnotes, options: this.options });
+            headings, footnotes, ...(part ? { part } : {}), references: referencesIn(source, this.references),
+            options: this.options });
           const readMs = performance.now() - readStarted;
           const result = await reply;
           if (result.timing) result.timing.read = readMs;
@@ -167,5 +197,5 @@
     }
   }
 
-  return { MarkdownPageReconstruction, MAX_PAGE_CHARS, MAX_PENDING_REQUESTS };
+  return { MarkdownPageReconstruction, referencesIn, MAX_PAGE_CHARS, MAX_PENDING_REQUESTS };
 });

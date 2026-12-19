@@ -212,13 +212,14 @@
       // Only these attributes change the search text; parse the tag's
       // attributes only when one of them may be there.
       if (rest.length > 1 && (rest.includes('hidden') || rest.includes('status') || rest.includes('code-block-controls')
-          || rest.includes('large-paragraph-fragment') || rest.includes('large-code-fragment'))) {
+          || rest.includes('large-paragraph-fragment') || rest.includes('large-code-fragment')
+          || rest.includes('large-source-block-fragment'))) {
         const attributes = attributesOf(rest);
         const classes = ` ${attributes.get('class') || ''} `.replace(/\s+/g, ' ');
         excluded = excluded || attributes.has('hidden') || attributes.get('role') === 'status'
           || classes.includes(' code-block-controls ');
         block = block && !classes.includes(' large-paragraph-fragment ')
-          && !(name === 'pre' && classes.includes(' large-code-fragment '));
+          && !(name === 'pre' && / large-(?:code|source-block)-fragment /.test(classes));
       }
       if (!excludedDepth && !excluded && block) addBoundary();
       if (VOID_TAGS.has(name) || rest.endsWith('/')) continue;

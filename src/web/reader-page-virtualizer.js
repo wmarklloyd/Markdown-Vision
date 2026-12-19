@@ -176,29 +176,6 @@
     };
   }
 
-  function streamsAvailable() {
-    return typeof CompressionStream === 'function'
-      && typeof DecompressionStream === 'function'
-      && typeof Blob !== 'undefined'
-      && typeof Response !== 'undefined';
-  }
-
-  async function transformStream(stream, Constructor) {
-    const transformed = stream.pipeThrough(new Constructor('gzip'));
-    return new Uint8Array(await new Response(transformed).arrayBuffer());
-  }
-
-  async function compressText(text) {
-    const source = new Blob([text]).stream();
-    return transformStream(source, CompressionStream);
-  }
-
-  async function decompressText(bytes) {
-    const source = new Blob([bytes]).stream();
-    const result = await transformStream(source, DecompressionStream);
-    return new TextDecoder().decode(result);
-  }
-
   function sectionAnchorElements(section, footnoteRange) {
     const elements = [...section.querySelectorAll('[id], [data-section-anchor]')];
     if (!footnoteRange) return elements;
@@ -271,19 +248,7 @@
         ? options.readSourceBackedPage : null;
       this.restoreSourceBackedPage = typeof options.restoreSourceBackedPage === 'function'
         ? options.restoreSourceBackedPage : null;
-      this.prepareSourceBackedPage = typeof options.prepareSourceBackedPage === 'function'
-        ? options.prepareSourceBackedPage : null;
       this.onDispose = typeof options.onDispose === 'function' ? options.onDispose : null;
-      this.compressedStorage = options.compressedStorage;
-      this.validateSourceFallback = typeof options.validateSourceFallback === 'function'
-        ? options.validateSourceFallback : null;
-      this.isSourceFallbackCurrent = typeof options.isSourceFallbackCurrent === 'function'
-        ? options.isSourceFallbackCurrent : null;
-      this.restoreSourceFallbackPage = typeof options.restoreSourceFallbackPage === 'function'
-        ? options.restoreSourceFallbackPage : null;
-      this.restoreUnsanitizedPage = typeof options.restoreUnsanitizedPage === 'function'
-        ? options.restoreUnsanitizedPage : null;
-      this.sourceFallbackLabel = typeof options.sourceFallbackLabel === 'string' ? options.sourceFallbackLabel : '';
       this.onError = typeof options.onError === 'function' ? options.onError : () => {};
       this.uiState = options.uiState || createLocalUiState();
       // Page offsets belong to one rendering of one revision, so each Reader
@@ -321,7 +286,7 @@
       this.trimTask = null;
       this.trimAgain = false;
       this.pendingRestores = new Set();
-      this.enabled = streamsAvailable() && typeof IntersectionObserver === 'function';
+      this.enabled = typeof IntersectionObserver === 'function';
       this.observer = this.enabled ? new IntersectionObserver((entries) => this._observe(entries), {
         root: this.scrollRoot,
         rootMargin: options.rootMargin || '900px 0px',
@@ -384,15 +349,10 @@
         sourceEnd: Number(section.dataset.sourceEnd),
         sourceLength,
         footerPage,
-        sourceBacked: footerPage !== null || section.dataset.readerSourceBacked === 'true',
-        sourceFallback: false,
-        sourceFallbackVisible: false,
         estimatedResidentBytes: metrics.estimatedResidentBytes,
         residentWeightBytes: metrics.estimatedResidentBytes,
         lastVirtualizedBytes: 0,
         estimatedHeight: windowSection?.estimatedHeight ?? metrics.estimatedHeight,
-        payload: null,
-        compressionFailed: false,
         virtualizationBlocked: false,
         inRange: false,
         wasSeen: false,
@@ -419,18 +379,15 @@
     }
 
     // Registers a streamed page that was never mounted. Its content comes back
-    // when it nears the viewport: rebuilt from source when the parser recorded
-    // its context (sourceBacked), otherwise from the page's HTML, which is
-    // compressed to storage here without building any DOM.
-    registerDeferred(section, { html = null, anchors = [], accessibility = null, estimatedHeight = 1200,
-      sourceBacked = false } = {}) {
+    // when it nears the viewport, rebuilt from source.
+    registerDeferred(section, { anchors = [], accessibility = null, estimatedHeight = 1200 } = {}) {
       if (!this.enabled || this.disposed || !section || section.parentElement !== this.root
           || this.byNode.has(section)) return false;
       const sourceStart = Number(section.dataset.sourceStart);
       const sourceEnd = Number(section.dataset.sourceEnd);
       const sourceLength = sourceEnd - sourceStart;
       if (!Number.isSafeInteger(sourceStart) || !Number.isSafeInteger(sourceEnd) || sourceLength <= 0
-          || sourceLength > this.maxPageChars || (!sourceBacked && typeof html !== 'string')) return false;
+          || sourceLength > this.maxPageChars) return false;
       const tailIndex = this.root.lastChild === section ? this.root.childNodes.length - 1 : -1;
       const pageIndex = tailIndex >= 0 ? tailIndex : Array.prototype.indexOf.call(this.root.childNodes, section);
       // A dense rendered page holds roughly 24 bytes of DOM per source character.
@@ -445,16 +402,14 @@
       section.dataset.readerVirtualizerRegistered = 'true';
       const record = {
         section, index: this.records.length, pageIndex, sourceStart, sourceEnd, sourceLength,
-        footerPage: null, sourceBacked: Boolean(sourceBacked), sourceFallback: false, sourceFallbackVisible: false,
-        estimatedResidentBytes, residentWeightBytes: estimatedResidentBytes, lastVirtualizedBytes: 0,
-        estimatedHeight, payload: null, deferredHtml: sourceBacked ? null : html, unsanitized: !sourceBacked,
-        compressionFailed: false, virtualizationBlocked: false, inRange: false, wasSeen: false, lastSeen: 0,
+        footerPage: null, estimatedResidentBytes, residentWeightBytes: estimatedResidentBytes, lastVirtualizedBytes: 0,
+        estimatedHeight, virtualizationBlocked: false, inRange: false, wasSeen: false, lastSeen: 0,
         pinned: false, virtual: true, pending: null,
         accessibility: accessibility || { headingTag: '', headingId: '', label: '' },
       };
       section.style.minHeight = `${Math.round(estimatedHeight)}px`;
-      section.replaceChildren(...this._createVirtualShell(record, false));
-      this._markVirtualShell(record, false);
+      section.replaceChildren(...this._createVirtualShell(record));
+      this._markVirtualShell(record);
       this.records.push(record);
       this.byNode.set(section, record);
       this.byPageIndex.set(pageIndex, record);
@@ -466,26 +421,7 @@
       } else if (this.estimatedDocumentHeight > this.windowActivationHeight) {
         this._scheduleWindowRefresh(pageIndex);
       }
-      if (record.deferredHtml !== null) this._storeDeferredHtml(record);
       return true;
-    }
-
-    // Compresses deferred page HTML one page at a time. Until it is stored the
-    // HTML stays in memory, so a page that scrolls into view early still opens.
-    _storeDeferredHtml(record) {
-      this.deferredStoreQueue = (this.deferredStoreQueue || Promise.resolve()).then(async () => {
-        if (this.disposed || record.deferredHtml === null) return;
-        let payload = await compressText(record.deferredHtml);
-        if (this.compressedStorage) {
-          const storage = await this.compressedStorage();
-          if (this.disposed || record.deferredHtml === null) return;
-          await storage.writeCompressedPage(record.pageIndex, payload);
-          payload = { stored: true, byteLength: payload.byteLength };
-        }
-        if (this.disposed || record.deferredHtml === null || !record.virtual) return;
-        record.payload = payload;
-        record.deferredHtml = null;
-      }).catch((error) => this.onError(error));
     }
 
     registerExisting() {
@@ -813,31 +749,15 @@
 
     getStats() {
       let virtualPages = 0;
-      let compressedBytes = 0;
-      let storedCompressedBytes = 0;
       let sourceChars = 0;
-      let sourceBackedVirtualPages = 0;
-      let sourceFallbackPages = 0;
-      let sourceFallbackVisiblePages = 0;
-      let compressionFailedPages = 0;
       for (const record of this.records) {
-        if (record.virtual) {
-          virtualPages += 1;
-          if (record.sourceBacked) sourceBackedVirtualPages += 1;
-          if (record.sourceFallback) sourceFallbackPages += 1;
-          if (record.payload?.stored) storedCompressedBytes += record.payload.byteLength;
-          else compressedBytes += record.payload?.byteLength || 0;
-        }
-        if (record.sourceFallbackVisible) sourceFallbackVisiblePages += 1;
-        if (record.compressionFailed) compressionFailedPages += 1;
+        if (record.virtual) virtualPages += 1;
         sourceChars += record.sourceLength;
       }
       return { pages: this.records.length, residentPages: this.residentRecords.size,
         residentEstimatedBytes: this.residentEstimatedBytes,
         peakResidentPages: this.peakResidentPages, peakResidentEstimatedBytes: this.peakResidentEstimatedBytes,
-        maxResidentEstimatedBytes: this.maxResidentEstimatedBytes, virtualPages, sourceBackedVirtualPages,
-        sourceFallbackPages, sourceFallbackVisiblePages,
-        compressionFailedPages, compressedBytes, storedCompressedBytes, sourceChars, trimRecordsVisited: this.trimRecordsVisited,
+        maxResidentEstimatedBytes: this.maxResidentEstimatedBytes, virtualPages, sourceChars, trimRecordsVisited: this.trimRecordsVisited,
         windowSectionVisits: this.windowSectionVisits };
     }
 
@@ -871,7 +791,13 @@
     async revealAnchor(id) {
       if (this.disposed || typeof id !== 'string') return null;
       const windowEntry = this.windowAnchorSections.get(id) || this._footnoteAnchorPage(id);
-      const record = this.anchors.get(id) || this.byPageIndex.get(windowEntry?.pageIndex);
+      let record = this.anchors.get(id) || this.byPageIndex.get(windowEntry?.pageIndex);
+      if (!record && !windowEntry) {
+        // Anchors that only a page's content shows: references to footnotes.
+        const sourceStart = await this.findAnchorPage?.(id);
+        if (this.disposed || !Number.isSafeInteger(sourceStart)) return null;
+        record = this.records.find((entry) => entry.footerPage === null && entry.sourceStart === sourceStart);
+      }
       const pageIndex = record?.pageIndex ?? windowEntry?.pageIndex;
       if (!Number.isSafeInteger(pageIndex)) return null;
       if (record) {
@@ -942,47 +868,15 @@
       // A search of an older revision stops, also when an edit lands while
       // it reads a page; the refreshed Reader runs it again.
       const staleSource = () => new DOMException('The Reader is refreshing after an edit', 'AbortError');
-      if ((record.sourceBacked || record.sourceFallback) && !this.isSourceCurrent()) throw staleSource();
-      if (record.sourceFallback && this.restoreSourceFallbackPage) {
-        try { const page = await this.restoreSourceFallbackPage(record, { signal }); checkCanceled(); return page; }
-        catch (error) {
-          if (signal?.aborted || error?.name === 'AbortError') throw error;
-          if (!this.isSourceCurrent()) throw staleSource();
-          this.onError(error);
-          return section;
-        }
-      }
-      if (record.sourceBacked && this.readSourceBackedPage) {
-        try {
-          const page = await this.readSourceBackedPage(record, { signal });
-          checkCanceled();
-          return page;
-        } catch (error) {
-          if (signal?.aborted || error?.name === 'AbortError') throw error;
-          if (!this.isSourceCurrent()) throw staleSource();
-          this.onError(error);
-          try { await this._restore(record); } catch {}
-          return this.root.contains(record.section) ? record.section : null;
-        }
-      }
-      if (!record.payload && record.deferredHtml == null) return section;
+      if (!this.isSourceCurrent()) throw staleSource();
+      if (!this.readSourceBackedPage) return section;
       try {
-        const payload = record.payload;
-        const html = record.deferredHtml ?? await this._readPayload(record, payload);
+        const page = await this.readSourceBackedPage(record, { signal });
         checkCanceled();
-        if (this.disposed || record.payload !== payload || !record.virtual) {
-          return this.root.childNodes[pageIndex] || null;
-        }
-        const detachedPage = this.root.ownerDocument.createElement('div');
-        // Deferred pages hold the parser's HTML before sanitization; it never
-        // reaches the DOM except through the Reader's sanitizer.
-        if (record.unsanitized) {
-          if (!this.restoreUnsanitizedPage) throw new Error('This page cannot be read before it is sanitized');
-          this.restoreUnsanitizedPage(detachedPage, html, record);
-        } else detachedPage.innerHTML = html;
-        return detachedPage;
+        return page;
       } catch (error) {
         if (signal?.aborted || error?.name === 'AbortError') throw error;
+        if (!this.isSourceCurrent()) throw staleSource();
         this.onError(error);
         try { await this._restore(record); } catch {}
         return this.root.contains(record.section) ? record.section : null;
@@ -1253,8 +1147,7 @@
       const candidates = [];
       for (const record of this.residentRecords) {
         this.trimRecordsVisited += 1;
-        if (!record.pending && !record.restoreFailed && (!record.compressionFailed || record.sourceFallbackVisible)
-            && !record.inRange && !this._isPinned(record)
+        if (!record.pending && !record.restoreFailed && !record.inRange && !this._isPinned(record)
             && (this.complete || record.index < this.records.length - this.tailPages)
             && record.index >= this.edgePages && this.root.contains(record.section)) candidates.push(record);
       }
@@ -1277,96 +1170,23 @@
       });
     }
 
-    async _readPayload(record, payload) {
-      if (!payload.stored) return decompressText(payload);
-      const storage = await this.compressedStorage();
-      const bytes = await storage.readCompressedPage(record.pageIndex);
-      if (this.disposed || bytes.byteLength !== payload.byteLength) throw new Error('Invalid Reader page');
-      return decompressText(bytes);
-    }
-
+    // Drops a page's content. It comes back from the source (see _restore).
     async _virtualize(record) {
       if (this.disposed || this.holdAll || this._isPaused() || record.virtual || record.pending
-          || record.restoreFailed || record.virtualizationBlocked
-          || (record.compressionFailed && !record.sourceFallbackVisible) || record.inRange
+          || record.restoreFailed || record.virtualizationBlocked || record.inRange || !this.restoreSourceBackedPage
           || this._isPinned(record) || !this.root.contains(record.section)) return false;
-      record.pending = 'compress';
-      try {
-        if (record.sourceFallback && record.sourceFallbackVisible) {
-          if (!this._canReplaceWithSourceShell(record)) return false;
-          record.lastVirtualizedBytes = record.residentWeightBytes;
-          this._holdShellHeight(record);
-          record.section.replaceChildren(...this._createVirtualShell(record, true));
-          this._markVirtualShell(record, true);
-          record.virtual = true;
-          record.sourceFallbackVisible = false;
-          this._untrackResident(record);
-          return true;
-        }
-        // Source-backed streamed code can be reconstructed from bounded file
-        // reads, so virtualize it without retaining a second copy of the text.
-        let sourceBacked = record.sourceBacked && this.readSourceBackedPage
-          && this.restoreSourceBackedPage;
-        if (!sourceBacked && this.prepareSourceBackedPage && this.readSourceBackedPage
-            && this.restoreSourceBackedPage) {
-          try { sourceBacked = await this.prepareSourceBackedPage(record) === true; }
-          catch { sourceBacked = false; }
-        }
-        let payload = sourceBacked ? null : await compressText(record.section.innerHTML);
-        if (payload && this.compressedStorage) {
-          if (this.disposed) return false;
-          const storage = await this.compressedStorage();
-          if (this.disposed) return false;
-          await storage.writeCompressedPage(record.pageIndex, payload);
-          payload = { stored: true, byteLength: payload.byteLength };
-        }
-        if (this.disposed || this.holdAll || this._isPaused() || record.inRange || this._isPinned(record)
-            || !this.root.contains(record.section)) return false;
-        if (!canSafelyVirtualizeSection(record.section)) {
-          record.virtualizationBlocked = true;
-          return false;
-        }
-        this.uiState.set(this._stateOffset(record), this.stateKey, captureSectionChanges(record.section));
-        record.sourceBacked = Boolean(sourceBacked);
-        record.payload = payload;
-        record.lastVirtualizedBytes = record.residentWeightBytes;
-        this._holdShellHeight(record);
-        record.section.replaceChildren(...this._createVirtualShell(record, false));
-        this._markVirtualShell(record, false);
-        record.virtual = true;
-        this._untrackResident(record);
-        return true;
-      } catch (error) {
-        // A failed compression may be memory pressure. Keep rich DOM for any
-        // page that became visible, focused, selected, pinned, or stale while
-        // the async operation ran. Otherwise replace it only after verifying
-        // an exact bounded source range from the same document revision.
-        record.compressionFailed = true;
-        if (this._canReplaceWithSourceShell(record) && this.validateSourceFallback
-            && this.restoreSourceFallbackPage) {
-          try {
-            const valid = await this.validateSourceFallback(record);
-            if (valid && this._canReplaceWithSourceShell(record)) {
-              record.lastVirtualizedBytes = record.residentWeightBytes;
-              record.payload = null;
-              record.sourceFallback = true;
-              record.sourceFallbackVisible = false;
-              this._holdShellHeight(record);
-          record.section.replaceChildren(...this._createVirtualShell(record, true));
-              this._markVirtualShell(record, true);
-              record.virtual = true;
-              this._untrackResident(record);
-              return true;
-            }
-          } catch (fallbackError) {
-            this.onError(fallbackError);
-          }
-        }
-        this.onError(error);
+      if (!canSafelyVirtualizeSection(record.section)) {
+        record.virtualizationBlocked = true;
         return false;
-      } finally {
-        record.pending = null;
       }
+      this.uiState.set(this._stateOffset(record), this.stateKey, captureSectionChanges(record.section));
+      record.lastVirtualizedBytes = record.residentWeightBytes;
+      this._holdShellHeight(record);
+      record.section.replaceChildren(...this._createVirtualShell(record));
+      this._markVirtualShell(record);
+      record.virtual = true;
+      this._untrackResident(record);
+      return true;
     }
 
     // An evicted page keeps its height. Otherwise a run of evicted pages
@@ -1382,19 +1202,7 @@
       return record.footerPage !== null ? `footer:${record.footerPage}` : record.sourceStart;
     }
 
-    _canReplaceWithSourceShell(record) {
-      return !this.disposed && !this.holdAll && !this._isPaused() && !record.inRange
-        && !this._isPinned(record) && this.root.contains(record.section)
-        && Number.isSafeInteger(record.sourceStart) && Number.isSafeInteger(record.sourceEnd)
-        && Number.isSafeInteger(record.sourceLength) && record.sourceStart >= 0
-        && record.sourceEnd >= record.sourceStart
-        && record.sourceEnd - record.sourceStart === record.sourceLength
-        && record.sourceLength > 0 && record.sourceLength <= this.maxPageChars
-        && (!this.isSourceFallbackCurrent || this.isSourceFallbackCurrent(record))
-        && canSafelyVirtualizeSection(record.section);
-    }
-
-    _createVirtualShell(record, sourceFallback) {
+    _createVirtualShell(record) {
       const shell = [];
       const document = record.section.ownerDocument;
       if (record.accessibility.headingTag) {
@@ -1404,78 +1212,41 @@
         heading.textContent = record.accessibility.label;
         shell.push(heading);
       }
-      if (sourceFallback) {
-        const notice = document.createElement('span');
-        notice.className = 'reader-source-fallback-shell-label';
-        notice.setAttribute('role', 'note');
-        notice.textContent = this.sourceFallbackLabel || 'Low memory: Markdown source will be shown for this section.';
-        shell.push(notice);
-      }
       return shell;
     }
 
-    _markVirtualShell(record, sourceFallback) {
+    _markVirtualShell(record) {
       record.section.setAttribute('role', 'group');
-      const label = sourceFallback
-        ? (this.sourceFallbackLabel || 'Low memory: Markdown source will be shown for this section.')
-        : record.accessibility.label;
-      if (label) record.section.setAttribute('aria-label', label);
+      if (record.accessibility.label) record.section.setAttribute('aria-label', record.accessibility.label);
       record.section.dataset.readerVirtualized = 'true';
-      if (sourceFallback) record.section.dataset.readerSourceFallback = 'true';
-      else record.section.removeAttribute('data-reader-source-fallback');
     }
 
     async _restore(record) {
-      if (this.disposed || !record.virtual || (!record.payload && record.deferredHtml == null
-          && !record.sourceBacked && !record.sourceFallback)) return;
+      if (this.disposed || !record.virtual || !this.restoreSourceBackedPage) return;
       if (record.restoreFailed) return;
-      if ((record.sourceBacked || record.sourceFallback) && !this.isSourceCurrent()) return;
+      if (!this.isSourceCurrent()) return;
       if (record.pending === 'restore') return record.pendingPromise;
       record.pending = 'restore';
       record.section.setAttribute('aria-busy', 'true');
       const task = (async () => {
         try {
           if (this.disposed || !this.root.contains(record.section)) return;
-          if (record.sourceFallback && this.restoreSourceFallbackPage) {
-            const page = await this.restoreSourceFallbackPage(record);
-            if (!page || page.nodeType !== 1) throw new Error('The Markdown source fallback could not be restored');
-            record.section.replaceChildren(page);
-          } else if (record.sourceBacked && this.restoreSourceBackedPage) {
-            await this.restoreSourceBackedPage(record.section, record);
-          } else {
-            const html = record.deferredHtml ?? await this._readPayload(record, record.payload);
-            if (this.disposed || !this.root.contains(record.section)) return;
-            if (record.unsanitized && this.restoreUnsanitizedPage) {
-              record.section.replaceChildren();
-              this.restoreUnsanitizedPage(record.section, html, record);
-            } else record.section.innerHTML = html;
-          }
-          record.deferredHtml = null;
-          record.unsanitized = false;
+          await this.restoreSourceBackedPage(record.section, record);
           record.section.style.removeProperty('min-height');
-          record.payload = null;
           record.virtual = false;
-          if (record.sourceFallback) {
-            record.sourceFallbackVisible = true;
-            record.residentWeightBytes = Math.min(record.estimatedResidentBytes,
-              Math.max(512, record.sourceLength * 2 + 1024));
-          }
           this._trackResident(record);
           record.section.removeAttribute('data-reader-virtualized');
           record.section.removeAttribute('role');
           record.section.removeAttribute('aria-label');
           record.section.removeAttribute('aria-busy');
-          record.section.removeAttribute('data-reader-source-fallback');
           this.onRestore(record.section, record);
-          if (!record.sourceFallback) {
-            applySectionChanges(record.section, this.uiState.get(this._stateOffset(record), this.stateKey));
-          }
+          applySectionChanges(record.section, this.uiState.get(this._stateOffset(record), this.stateKey));
         } catch (error) {
           record.section.removeAttribute('aria-busy');
           if (this.disposed || !this.root.contains(record.section)) throw error;
           // An edit landed while the page was being read: it stays a
           // placeholder until the Reader is refreshed (see isSourceCurrent).
-          if ((record.sourceBacked || record.sourceFallback) && !this.isSourceCurrent()) return;
+          if (!this.isSourceCurrent()) return;
           record.restoreFailed = true;
           try {
             const fallback = await this.onRestoreFailure?.(record, error);
@@ -1486,7 +1257,6 @@
               record.section.removeAttribute('data-reader-virtualized');
               record.section.removeAttribute('role');
               record.section.removeAttribute('aria-label');
-              record.payload = null;
               record.virtual = false;
               this._trackResident(record);
             }
@@ -1506,5 +1276,5 @@
     }
   }
 
-  return { ReaderPageVirtualizer, streamsAvailable, captureSectionChanges, applySectionChanges };
+  return { ReaderPageVirtualizer, captureSectionChanges, applySectionChanges };
 });

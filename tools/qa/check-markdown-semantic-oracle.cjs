@@ -1,10 +1,9 @@
 'use strict';
 
-// Release gate: compare the worker with the application's whole-document
-// parser, not with another consumer of the worker's own output. Keep failures
-// visible until the indexed parser provides equivalent semantics.
+// Release gate: whatever the size of its pages and of the pieces it arrives
+// in, a document shows what the application's whole-document parser makes of it.
 const assert = require('node:assert/strict');
-const { createWorker, sendSource, currentRender, streamedRender } = require('./test-markdown-page-worker.cjs');
+const { renderScanned, renderWhole, withoutPositions } = require('./markdown-worker.cjs');
 
 const fixtures = [
   {
@@ -169,39 +168,24 @@ async function run() {
   let failures = 0;
   for (const fixture of fixtures) {
     for (const pageChars of [64, 128, 2048]) {
-      for (const inputChunkChars of [17, 61]) {
-        const worker = await createWorker();
-        const options = { pageChars, maxCarryChars: 4096 };
-        const expected = fixture.check(currentRender(worker, fixture.source, {}));
-        assert.ok(Object.values(expected).every(value => value !== undefined && value !== null),
-          `${fixture.name}: fixture must exercise the intended syntax in the whole-document parser`);
-        const collected = await sendSource(worker, fixture.source, options, 'collect', {}, { inputChunkChars });
-        const collectedContext = collected.find(message => message.type === 'stream-context')?.context;
-        assert.ok(collectedContext, 'collection returns document context');
-        const resolved = await sendSource(worker, fixture.source, options, 'resolve', collectedContext, { inputChunkChars });
-        const context = resolved.find(message => message.type === 'stream-context')?.context;
-        assert.ok(context, 'collection returns document context');
-        const messages = await sendSource(worker, fixture.source, options, 'render', context, { inputChunkChars });
-        const ranges = messages.filter(message => ['stream-page', 'stream-paragraph', 'stream-source-block', 'stream-code'].includes(message.type));
+      for (const chunkChars of [17, 61]) {
         try {
-          let offset = 0;
-          for (const range of ranges) {
-            assert.equal(range.sourceStart, offset, 'source ranges must be contiguous');
-            assert.ok(range.sourceEnd >= range.sourceStart && range.sourceEnd <= fixture.source.length);
-            offset = range.sourceEnd;
-          }
-          assert.equal(offset, fixture.source.length, 'source ranges must cover the document');
-          const actual = fixture.check(streamedRender(messages, worker));
-          assert.deepEqual(actual, expected);
+          const { worker, pages, html } = await renderScanned(fixture.source, { pageChars, chunkChars });
+          const whole = renderWhole(worker, fixture.source);
+          const expected = fixture.check(withoutPositions(whole));
+          assert.ok(Object.values(expected).every(value => value !== undefined && value !== null),
+            'the fixture must exercise the intended syntax in the whole-document parser');
+          assert.deepEqual(fixture.check(withoutPositions(html)), expected);
+          if (!pages.some(page => page.part)) assert.equal(withoutPositions(html), withoutPositions(whole));
         } catch (error) {
           failures++;
-          console.error(`FAIL ${fixture.name} (page=${pageChars}, input=${inputChunkChars}): ${error.message}`);
+          console.error(`FAIL ${fixture.name} (page=${pageChars}, input=${chunkChars}): ${error.message.slice(0, 600)}`);
         }
       }
     }
   }
   if (failures) {
-    console.error(`Semantic oracle: ${failures} configuration(s) failed; the new engine is not ready for release.`);
+    console.error(`Semantic oracle: ${failures} configuration(s) failed.`);
     process.exitCode = 1;
   } else console.log('Semantic oracle passed for all tested chunk configurations.');
 }

@@ -1,7 +1,9 @@
 'use strict';
 
 const assert = require('node:assert/strict');
-const { MarkdownPageReconstruction } = require('../../src/web/markdown-page-reconstruction.js');
+const { MarkdownPageReconstruction, referencesIn } = require('../../src/web/markdown-page-reconstruction.js');
+const { OpenDocumentStore } = require('../../src/web/open-document-store.js');
+const { createTextSession } = require('../../src/web/document-core.js');
 
 async function main() {
   let leases = 0;
@@ -45,8 +47,11 @@ async function main() {
   assert.deepEqual(await Promise.all([first, second]), ['abcde', 'fghij']);
   assert.equal(maxReads, 1);
   assert.equal(worker.messages.filter(({ type }) => type === 'page-context-start').length, 1);
-  assert.ok(worker.messages.filter(({ type }) => type === 'reconstruct-page').every((message) => !('references' in message)),
-    'the global reference map is transferred only during context creation');
+  assert.ok(worker.messages.filter(({ type }) => type === 'reconstruct-page')
+    .every((message) => Object.keys(message.references).length === 0), 'a page without brackets takes no definitions');
+  const all = { A: { href: '1' }, 'B C': { href: '2' }, 'D|E': { href: '3' }, F: { href: '4' }, UNUSED: { href: '5' } };
+  assert.deepEqual(Object.keys(referencesIn('[a] [x][b\n> c] [d\\|e] \\[f] [toString]', all)).sort(),
+    ['A', 'B C', 'D|E'], 'a page takes the definitions its brackets name and no others');
   assert.equal(await service.reconstruct({ start: 0, end: 5, source: 'abcde' }), 'abcde');
   assert.equal(reads, 2, 'verification reuses the original bounded source without another host read');
   store.revision = 5;
@@ -184,6 +189,20 @@ async function main() {
   assert.equal(leases, 0, 'canceling a read releases the pinned revision');
   assert.equal(abortReadWorker.messages.filter(({ type }) => type === 'reconstruct-page').length, 0);
   abortReadService.dispose();
+
+  // A page longer than one store read (a long paragraph, or pictures in the
+  // source) is read whole from the real store, which refuses longer reads.
+  const longText = 'word \u{1F600} '.repeat(400000);
+  const longStore = OpenDocumentStore.open(createTextSession(longText));
+  await longStore.ready;
+  await assert.rejects(longStore.readTextRange(0, longStore.length, { maxChars: longStore.length }), RangeError);
+  const longWorker = { ...worker, messages: [], terminated: false };
+  const longService = new MarkdownPageReconstruction({ store: longStore, worker: longWorker,
+    documentId: 'long', revision: longStore.revision, references: {} });
+  await longService.ready;
+  assert.equal(await longService.reconstruct({ start: 0, end: longStore.length }), longText, 'a 3 MiB page is read whole');
+  longService.dispose();
+  await longStore.dispose();
 
   process.stdout.write('Markdown page reconstruction coordinator checks passed.\n');
 }

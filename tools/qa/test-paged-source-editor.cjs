@@ -595,12 +595,18 @@ async function main() {
   await repageEditor.undo(39_000);
   assert.equal(await wholeText(repageStore), repageSource,
     'undo after repaging restores the exact prior whole-document revision');
-  assert.ok(repageEditor.start <= 39_000 && repageEditor.end >= 39_000,
-    'undo reopens a bounded editing window around the requested global caret');
+  assert.ok(repageEditor.start <= insertedAt && repageEditor.end >= insertedAt,
+    'undo goes to the text it changed, wherever the caret was');
   await repageEditor.redo(insertedAt);
   assert.equal(await wholeText(repageStore), repageSource.slice(0, insertedAt) + '!'
     + repageSource.slice(insertedAt), 'redo after repaging restores the edit');
 
+  const caretAfter = async (step) => {
+    const state = await repageEditor[step](39_000);
+    return state.start + state.selectionStart;
+  };
+  assert.equal(await caretAfter('undo'), insertedAt, 'undo of typing puts the caret where the text was typed');
+  assert.equal(await caretAfter('redo'), insertedAt + 1, 'redo puts it after the text that came back');
   await repageEditor.undo(insertedAt);
   const freshWindow = await repageEditor.open(20_000);
   const freshInsertedAt = freshWindow.start + 1;

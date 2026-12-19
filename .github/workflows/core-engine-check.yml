@@ -37,9 +37,9 @@ jobs:
       - name: Run core component tests
         run: |
           failed=0
-          for test in test-markdown-page-stream test-markdown-page-worker test-markdown-context-index \
+          for test in test-markdown-page-stream test-markdown-context-index \
             test-paged-source-editor test-open-document-store test-markdown-page-reconstruction \
-            test-streaming-inline-format test-large-markdown-worker-blob \
+            test-streaming-inline-format \
             test-durable-session-registry test-experimental-durable-session test-experimental-owner \
             test-file-insert-storage test-electron-stream-save test-safe-console test-document-core test-markdown-page-index test-markdown-scan-index test-rendered-search test-word-count; do
             echo "::group::$test"
