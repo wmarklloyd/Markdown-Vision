@@ -4,6 +4,35 @@
     return value.replace(/[&<>"']/g, (char) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#039;' })[char]);
   }
 
+  // The parser searches all text for links without a scheme ("example.com")
+  // with a pattern that tries a whole domain name at every word. WebKit takes
+  // longer for that than for the rest of a page. Every such link has a dot
+  // followed by a top-level domain, so text without one needs no search, and
+  // other text is searched from the longest domain name before the first one.
+  const LONGEST_DOMAIN = 1300;
+  function guardBareLinkSearch(linkify) {
+    const { re } = linkify;
+    const original = re.get_fuzzy_link_search;
+    let guard = null;
+    re.get_fuzzy_link_search = function () {
+      const search = original.call(this);
+      if (guard?.search === search) return guard;
+      const ending = new RegExp(`\\.(?:${this.get_tld().source})`, 'ig');
+      guard = {
+        search, lastIndex: 0,
+        exec(text) {
+          ending.lastIndex = this.lastIndex;
+          const found = ending.exec(text);
+          search.lastIndex = found ? Math.max(this.lastIndex, found.index - LONGEST_DOMAIN) : 0;
+          const match = found && search.exec(text);
+          this.lastIndex = search.lastIndex;
+          return match;
+        },
+      };
+      return guard;
+    };
+  }
+
   function configureGfmLinks(parser) {
     parser.core.ruler.after('inline', 'gfm_nested_strong', (state) => {
       for (const token of state.tokens) {
@@ -61,6 +90,7 @@
       },
       normalize(match) { match.url = 'http://' + match.raw; },
     });
+    guardBareLinkSearch(parser.linkify);
     parser.core.ruler.after('linkify', 'gfm_fuzzy_links', (state) => {
       for (const token of state.tokens) {
         if (token.type !== 'inline' || !token.children) continue;

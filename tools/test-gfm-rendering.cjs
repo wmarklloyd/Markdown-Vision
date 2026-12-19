@@ -55,3 +55,29 @@ assert.doesNotMatch(render('> [!NOTE] same line'), /markdown-alert/);
 assert.doesNotMatch(render('- > [!NOTE]\n  > nested quote'), /markdown-alert/);
 assert.match(render('> [!NOTE]  \n> Text'), /markdown-alert-note/);
 console.log('GFM rendering checks passed.');
+
+// The guarded search for links without a scheme finds exactly what the
+// parser's own pattern finds.
+{
+  const { linkify } = require('../src/web/vendor/markdown-it.js')({ html: true, linkify: true });
+  linkify.set({ fuzzyLink: true });
+  const guarded = require('../src/web/vendor/markdown-it.js')({ html: true, linkify: true });
+  rendering.configureGfmLinks(guarded);
+  linkify.add('www.', guarded.linkify.__schemas__['www.']);
+  let seed = Number(process.env.LINK_SEED || 20261219);
+  const next = () => { seed = (seed * 1664525 + 1013904223) >>> 0; return seed / 2 ** 32; };
+  const pick = (list) => list[Math.floor(next() * list.length)];
+  const parts = ['example', 'a', 'x-y', 'café', '例え', '😀', 'xn--p1ai', 'xn--a', 'README', 'b'.repeat(63), 'c'.repeat(64), '_', '-', '--',
+    '.com', '.COM', '.org', '.md', '.рф', '.xn--p1ai', '.test', '.', '..', ',', ' ', ' ', ' ', '\n', '(', ')', '[', ']', '<', '>', '"', "'", '*', '`', '|', '｜',
+    '/', '/path?q=1', '#end', ':80', ':', '@', 'user@example.com', 'http://', 'https://example.com', '//', 'www.', 'www.example.com', 'ftp://', 'mailto:', '1.2.3.4', '\ud83d', '\u00a0', '&amp;'];
+  let found = 0;
+  for (let round = 0; round < 40_000; round += 1) {
+    let text = next() < 0.02 ? `${pick(parts)}`.repeat(Math.floor(next() * 1500)) : '';
+    for (let count = Math.floor(next() * 14); count >= 0; count -= 1) text += pick(parts);
+    const list = (matcher) => (matcher.test(text) ? matcher.match(text).map(({ schema, index, lastIndex, url }) => [schema, index, lastIndex, url]) : null);
+    const expected = list(linkify);
+    assert.deepEqual(list(guarded.linkify), expected, JSON.stringify(text));
+    if (expected?.some(([schema]) => !schema)) found += 1;
+  }
+  assert.ok(found > 1000, `links without a scheme were tried (${found})`);
+}

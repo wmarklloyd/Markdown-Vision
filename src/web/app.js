@@ -3790,7 +3790,8 @@ async function regionScanPages(record, store, length, { createCollector, streamT
   if (!isCurrent()) return fail('was replaced');
   const numbered = (oldHeadings && Scan.adoptHeadingIds(oldHeadings, regionPages))
     || Scan.assignRegionHeadingIds?.(record.headingTable, plan.first, rest, regionPages, oldHeadings);
-  if (!numbered) return fail('changed headings that later headings depend on');
+  if (!numbered) return fail(`changed headings that later headings depend on (${oldHeadings?.length ?? 'unknown'} before, `
+    + `${regionPages.reduce((sum, page) => sum + (page.headingAssignments?.length || 0), 0)} now)`);
   const merged = Scan.mergeRegionScan(light, plan, regionPages, result.convergedAt);
   if (!merged) return fail('did not join');
   console.debug('Reader pages rescanned:', `${regionPages.length} pages from ${plan.regionStart} to ${result.convergedAt ?? length}`);
@@ -5269,9 +5270,9 @@ async function planPrintParts(virtualizer, store, signal) {
   }
   if (pageIndex > lastSourcePage) documentEnd = true;
   if (start && !startHeading) return null;
-  // With no heading before the position, a heading less than half a page on
-  // starts the section.
-  if (!startHeading && headings[0]?.pageIndex === startPage && headings[0].at < PRINT_PAGE_HEIGHT_PX / 2) {
+  // With no heading before the top of the view, a heading less than half a
+  // page on starts the section. The text around a caret is always printed.
+  if (!startHeading && position.caret === undefined && headings[0]?.pageIndex === startPage && headings[0].at < PRINT_PAGE_HEIGHT_PX / 2) {
     const first = headings.shift();
     startHeading = first;
     for (const heading of headings) heading.at -= first.at;
@@ -5994,6 +5995,8 @@ window.markdownVisionReader = {
   isPartialDocument: () => currentDocument?.loading === true && currentDocument?.partial === true,
   cancelCurrentDocumentOpen: () => activeDocumentOpen?.cancel?.(),
   pauseLargeDocumentRendering(paused) {
+    // The editor has its own Find.
+    if (paused) readerPageVirtualizer?.releaseIdleSearchWorkers?.();
     largeMarkdownPaused = paused;
     updateDocumentOpenStatus();
     if (!paused && resumeLargeMarkdownBatch) {

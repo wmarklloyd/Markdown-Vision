@@ -70,6 +70,7 @@ for (const timeRules of [false, true]) {
   fs.writeFileSync(main, `globalThis.timeRules = ${timeRules};\n${rounds(web)}`);
   const inNode = spawnSync(process.execPath, ['-e', `const vm = require('node:vm'), fs = require('node:fs');
     globalThis.print = console.log;
+    globalThis.module = globalThis.exports = undefined;
     globalThis.load = (file) => vm.runInThisContext(fs.readFileSync(file, 'utf8'), { filename: file });
     load(${JSON.stringify(main)});`], { encoding: 'utf8' });
   notice(`node ${process.versions.node} ${process.platform}${timeRules ? ', by rule' : ''}`, `${inNode.stdout}${inNode.stderr.slice(0, 1500)}`);

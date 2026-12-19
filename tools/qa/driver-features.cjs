@@ -114,9 +114,14 @@ module.exports = async function runFeaturesStep({ evaluate, command, sample, sto
 
   // A link added at the start, to the heading at the end.
   if (!await openReader() || !await toStart() || !await openEditor('source')) return;
-  await evaluate(`(() => { const source = document.querySelector('#markdownSource'); source.focus(); source.setSelectionRange(0, 0); return true; })()`);
+  // The editor puts the caret where the Reader was as it opens; the caret goes
+  // to the start once it has.
+  if (!await waitFor('the caret at the start', `(async () => { const source = document.querySelector('#markdownSource');
+    source.focus(); source.setSelectionRange(0, 0); await new Promise((resolve) => setTimeout(resolve, 150));
+    return { ready: document.activeElement === source && source.selectionEnd === 0
+      && window.markdownVisionReader.getEditingCaretOffset() === 0, caret: source.selectionStart }; })()`)) return;
   await command('Input.insertText', { text: '[to the end](#fixture-end)\n\n' });
-  if (!await waitFor('the added link in the Markdown', `({ ready: document.querySelector('#markdownSource').value.includes('[to the end]') })`)) return;
+  if (!await waitFor('the added link in the Markdown', `({ ready: document.querySelector('#markdownSource').value.startsWith('[to the end]') })`)) return;
   if (!await openReader()) return;
   const linked = await waitFor('the added link in the Reader', `(() => { const link = [...document.querySelectorAll('#markdownOutput a[href="#fixture-end"]')].find((item) => item.textContent === 'to the end');
     if (!link) document.querySelector('#readerShell').scrollTop = 0;
