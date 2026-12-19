@@ -13,9 +13,15 @@ async function countWords(file) {
   const { WordStream } = require(path.join(__dirname, '../../src/web/word-count.js'));
   const stream = new WordStream({ segmenter: new Intl.Segmenter(undefined, { granularity: 'word' }) });
   for await (const text of fs.createReadStream(file, { encoding: 'utf8', highWaterMark: 1 << 20 })) stream.push(text);
+  // Chunks of six numbers: the second counts words, the fourth those of them
+  // that go on from the chunk before, and the sixth's bits 1 and 2 say that the
+  // chunk opens and ends inside a word.
   const chunks = stream.finish();
   let words = 0;
-  for (let at = 0; at < chunks.length; at += 6) words += chunks[at + 1];
+  for (let at = 0; at < chunks.length; at += 6) {
+    words += chunks[at + 1];
+    if (at && chunks[at - 1] & 2 && chunks[at + 5] & 1) words -= chunks[at + 3];
+  }
   return words;
 }
 

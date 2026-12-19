@@ -177,9 +177,12 @@ function checkOpenPdf(pdf) {
   }
   // Links: to a destination here (/Dest, or a GoTo action), to a destination
   // in another file (GoToR: counted by file and name), or out (URI).
-  const links = { internal: 0, resolved: 0, external: 0, unresolved: [], remote: new Map() };
+  // names lists the first destinations linked to, and unnamed counts links
+  // to a place that has no name.
+  const links = { internal: 0, resolved: 0, external: 0, unnamed: 0, names: [], unresolved: [], remote: new Map() };
   const internal = (name, index) => {
     links.internal += 1;
+    if (links.names.length < 100) links.names.push(name);
     if (destinations.has(name)) links.resolved += 1;
     else links.unresolved.push(`${name} on page ${index + 1}`);
   };
@@ -202,6 +205,7 @@ function checkOpenPdf(pdf) {
         const key = `${file}\n${action.get('/D')?.token}`;
         links.remote.set(key, (links.remote.get(key) || 0) + 1);
       } else if (action) links.external += 1;
+      else if (dest) links.unnamed += 1;
     }
   }
   return { pages: pageCount, objects: inUse, bytes: pdf.size, destinations: Object.fromEntries(destinations),

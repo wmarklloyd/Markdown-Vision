@@ -1568,7 +1568,7 @@ async function main() {
           // With --footnotes also to its note and back, within the PDF's pages.
           const expectedLinks = tauri && process.platform === 'linux' ? 0 : withFootnotes ? 4 + (bytes >= 100_000 ? require('../generate-large-document.cjs').unusualNotes.links : 0) : 2;
           if (structure.links.internal + structure.links.remote !== expectedLinks) {
-            result.failures.push(`pdf: ${structure.links.internal} links within the document, expected ${expectedLinks}`);
+            result.failures.push(`pdf: ${structure.links.internal} links within the document, expected ${expectedLinks}; unnamed ${structure.parts.map((part) => part.links.unnamed)}, named ${structure.parts.map((part) => part.links.names.join(' ')).join(' | ').slice(0, 900)}`);
           }
           if (check.estimatedPages && (check.pages > check.estimatedPages * 2 || check.pages < check.estimatedPages / 2)) {
             result.failures.push(`pdf: ${check.pages} pages, estimated ${check.estimatedPages}`);
@@ -1591,7 +1591,8 @@ async function main() {
               check.windows.push(read);
               if (read.pages !== pages) result.failures.push(`pdf: the system reads ${read.pages ?? read.error} pages of ${pages} in ${path.basename(file)}`);
               else if (read.letters.some((count) => !count)) result.failures.push(`pdf: the first or last page of ${path.basename(file)} has no text`);
-              if (read.links && files.length === 1 && JSON.stringify(read.links) !== JSON.stringify(['Fixture end', 'Sample section'])) {
+              // With footnotes the counts above cover the links.
+              if (read.links && !withFootnotes && files.length === 1 && JSON.stringify(read.links) !== JSON.stringify(['Fixture end', 'Sample section'])) {
                 result.failures.push(`pdf: the links on the first and last pages lead to ${JSON.stringify(read.links)}`);
               }
               continue;

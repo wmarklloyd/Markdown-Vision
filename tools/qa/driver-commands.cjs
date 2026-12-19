@@ -1,7 +1,8 @@
 'use strict';
 // The last part of the 'features' step: every toolbar command, and Visual
 // view's list, table and code edits, at the size being driven. The results
-// are those of 2.8.16; the UI suite checks more cases on small documents.
+// are those of 2.8.16, and of 2.8.81 for the video command, which came later;
+// the UI suite checks more cases on small documents.
 
 const LINE = 'alpha word omega';
 const inline = (text) => `alpha ${text} omega\n\nsecond line\n\n`;
@@ -15,7 +16,7 @@ const COMMANDS = [
   ['divider', block(`${LINE}\n\n---\n\n`)], ['link', inline('[word](https://example.invalid/new)'), { url: 'https://example.invalid/new' }],
   ['table', block(`${LINE}\n\n| Header 1 | Header 2 |\n| --- | --- |\n| Cell | Cell |\n`), null, '2'],
   ['alert', block(`> [!NOTE]\n> ${LINE}`), {}],
-  ['video', block(`${LINE.slice(0, 10)}\n\n<video controls src="https://example.invalid/a.mp4"></video>\n\n${LINE.slice(10)}`), null, 'https://example.invalid/a.mp4'],
+  ['video', block(`${LINE.slice(0, 6)}\n\n<video controls src="https://example.invalid/a.mp4"></video>\n\n${LINE.slice(10)}`), null, 'https://example.invalid/a.mp4'],
 ];
 
 // Runs in the page.
@@ -90,7 +91,9 @@ async function runInPage(commands, line) {
   };
   const visual = [
     ['list text', 'Nested taskEDIT\n', () => {
-      const field = [...preview.querySelectorAll('[data-editable-list-link], li')].filter((item) => item.textContent.trim() === 'Nested task').at(-1);
+      // The first one: only the document's start is read back.
+      const item = [...preview.querySelectorAll('li')].find((entry) => entry.textContent.trim() === 'Nested task');
+      const field = item?.querySelector('[data-editable-list-link]') || item;
       if (field) typeAtEnd(field, 'EDIT');
       return Boolean(field);
     }],
