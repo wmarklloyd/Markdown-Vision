@@ -143,7 +143,13 @@ module.exports = function createTauriHost({ port }) {
       if (mac) {
         const script = `ObjC.import('PDFKit'); const pdf = $.PDFDocument.alloc.initWithURL($.NSURL.fileURLWithPath(${JSON.stringify(file)}));
           const letters = (page) => pdf.pageAtIndex(page).string.js.trim().length;
-          JSON.stringify({ pages: Number(pdf.pageCount), letters: [letters(0), letters(Number(pdf.pageCount) - 1)] })`;
+          // The line of text at the place each link within the document leads to.
+          const links = (page) => pdf.pageAtIndex(page).annotations.js.map((item) => item.destination).filter((place) => !place.isNil() && !place.page.isNil())
+            .map((place) => { const { page, point } = place, box = page.boundsForBox(0);
+              const area = $.NSMakeRect(box.origin.x, point.y - 60, box.size.width, 62);
+              return page.selectionForRect(area).string.js.trim().split('\\n')[0].trim(); });
+          JSON.stringify({ pages: Number(pdf.pageCount), letters: [letters(0), letters(Number(pdf.pageCount) - 1)],
+            links: [...links(0), ...links(Number(pdf.pageCount) - 1)] })`;
         try { return JSON.parse(execFileSync('osascript', ['-l', 'JavaScript', '-e', script], { encoding: 'utf8' })); }
         catch (error) { return { error: String(error.stderr || error).slice(0, 300), letters: [] }; }
       }

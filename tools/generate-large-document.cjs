@@ -8,9 +8,9 @@ const sample = Buffer.from([
   '| Column A | Column B |', '| --- | --- |', '| Wrapped text | `value` |', '',
   '~~~js', 'const example = "text";', '~~~', '', ''
 ].join('\n'));
-const start = Buffer.from('# Fixture start\n\nMV-FIXTURE-FIRST\n\n');
+const start = Buffer.from('# Fixture start\n\nMV-FIXTURE-FIRST\n\n[Last section](#fixture-end)\n\n');
 const middle = Buffer.from('## Fixture midpoint\n\nMV-FIXTURE-MIDDLE\n\n');
-const end = Buffer.from('## Fixture end\n\nMV-FIXTURE-LAST\n\n[fixture-link]: https://example.invalid/\n');
+const end = Buffer.from('## Fixture end\n\nMV-FIXTURE-LAST\n\n[First section](#fixture-start)\n\n[fixture-link]: https://example.invalid/\n');
 const minimumSize = start.length + middle.length + end.length;
 const samplesPerBatch = Math.floor((256 * 1024) / sample.length);
 const batch = Buffer.from(sample.toString().repeat(samplesPerBatch));

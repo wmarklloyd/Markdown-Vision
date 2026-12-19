@@ -65,7 +65,7 @@ jobs:
       - name: Drive the app with a small document
         if: always() && steps.build.outcome == 'success'
         id: small
-        run: bash tools/qa/drive-tauri.sh --bytes 200000 --until pdf --limit-minutes 6
+        run: bash tools/qa/drive-tauri.sh --bytes 200000 --until pdf --pdf-batch-pages 20 --limit-minutes 6
       - name: Drive the app with 100 MB
         # On request: start the workflow by hand, or put [large] in the commit message.
         if: always() && steps.build.outcome == 'success' && (github.event_name == 'workflow_dispatch' || contains(github.event.head_commit.message, '[large]'))

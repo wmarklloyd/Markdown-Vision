@@ -198,7 +198,7 @@ function stopHost() {
 
 function ensureFixture() {
   fs.mkdirSync(fixtureDir, { recursive: true });
-  const file = path.join(fixtureDir, `mixed-gfm-${bytes}.md`);
+  const file = path.join(fixtureDir, `mixed-gfm-linked-${bytes}.md`);
   if (fs.existsSync(file) && fs.statSync(file).size === bytes) return file;
   if (fs.existsSync(file)) fs.rmSync(file);
   log(`Generating ${bytes.toLocaleString()} byte fixture at ${file}`);
@@ -1547,6 +1547,12 @@ async function main() {
           check.destinations = structure.parts.reduce((sum, part) => sum + Object.keys(part.destinations).length, 0);
           if (structure.problems.length) result.failures.push(`pdf: ${structure.problems.length} structure problems: ${structure.problems.slice(0, 5).join('; ')}`);
           if (structure.links.unresolved.length) result.failures.push(`pdf: ${structure.links.unresolved.length} links do not resolve`);
+          // The fixture's first page links to its last section and back.
+          // WebKitGTK writes no links into a PDF file.
+          const expectedLinks = tauri && process.platform === 'linux' ? 0 : 2;
+          if (structure.links.internal + structure.links.remote !== expectedLinks) {
+            result.failures.push(`pdf: ${structure.links.internal} links within the document, expected ${expectedLinks}`);
+          }
           if (check.estimatedPages && (check.pages > check.estimatedPages * 2 || check.pages < check.estimatedPages / 2)) {
             result.failures.push(`pdf: ${check.pages} pages, estimated ${check.estimatedPages}`);
           }
@@ -1568,6 +1574,9 @@ async function main() {
               check.windows.push(read);
               if (read.pages !== pages) result.failures.push(`pdf: the system reads ${read.pages ?? read.error} pages of ${pages} in ${path.basename(file)}`);
               else if (read.letters.some((count) => !count)) result.failures.push(`pdf: the first or last page of ${path.basename(file)} has no text`);
+              if (read.links && files.length === 1 && JSON.stringify(read.links) !== JSON.stringify(['Fixture end', 'Fixture start'])) {
+                result.failures.push(`pdf: the links on the first and last pages lead to ${JSON.stringify(read.links)}`);
+              }
               continue;
             }
             const windows = require('child_process').spawnSync('powershell.exe', ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File',

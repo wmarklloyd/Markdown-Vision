@@ -8,7 +8,7 @@ const path = require('node:path');
 const port = 9556;
 const host = require('./host-tauri.cjs')({ port });
 const say = (title, text, level = 'notice') => console.log(`::${level} title=${title}::${String(text).slice(0, 3900).replace(/%/g, '%25').replace(/\r?\n/g, '%0A')}`);
-setTimeout(() => { say('Typing probe stopped', host.output().slice(-1500), 'error'); process.exit(1); }, 150000).unref();
+setTimeout(() => { say('Typing probe stopped', host.output().slice(-1500), 'error'); process.exit(1); }, 240000).unref();
 (async () => {
   const file = path.join(os.tmpdir(), `typing-probe-${Date.now()}.md`);
   execFileSync(process.execPath, [path.join(__dirname, '../generate-large-document.cjs'), file, '200000']);
@@ -52,83 +52,40 @@ setTimeout(() => { say('Typing probe stopped', host.output().slice(-1500), 'erro
         times.push(Math.round(performance.now() - t)); await new Promise(requestAnimationFrame); if (wait) await pause(wait); }
       box.remove(); return times.join(' ');
     };
-    results.bareAtStart = await bareWith({ at: 0 });
-    results.bareWaiting = await bareWith({ wait: 150 });
-    results.bareAtStartWaiting = await bareWith({ at: 0, wait: 150 });
-    results.bareReselected = await bareWith({ before: (box) => box.setSelectionRange(box.selectionStart, box.selectionStart) });
-    results.bareLayoutFirst = await bareWith({ before: (box) => void box.scrollHeight });
-    // One keystroke of the app, in parts.
-    const spent = {};
-    const watch = (proto, name) => {
-      const own = Object.getOwnPropertyDescriptor(proto, name);
-      if (!own || !own.configurable) return;
-      const timed = (call, label) => function (...args) { const at = performance.now(); try { return call.apply(this, args); } finally {
-        const entry = spent[label] ||= { calls: 0, ms: 0 }; entry.calls += 1; entry.ms += performance.now() - at; } };
-      if (typeof own.value === 'function') Object.defineProperty(proto, name, { ...own, value: timed(own.value, name) });
-      else Object.defineProperty(proto, name, { ...own, ...(own.get ? { get: timed(own.get, 'get ' + name) } : {}), ...(own.set ? { set: timed(own.set, 'set ' + name) } : {}) });
-    };
-    for (const name of ['value', 'selectionStart', 'selectionEnd', 'selectionDirection', 'setSelectionRange', 'setRangeText']) watch(HTMLTextAreaElement.prototype, name);
-    for (const name of ['getBoundingClientRect', 'clientWidth', 'clientHeight', 'scrollHeight', 'scrollTop', 'scrollLeft', 'scrollIntoView', 'innerHTML', 'replaceChildren', 'setAttribute', 'removeAttribute', 'toggleAttribute']) watch(Element.prototype, name);
-    for (const name of ['offsetWidth', 'offsetHeight', 'offsetTop', 'offsetParent', 'innerText', 'hidden', 'focus']) watch(HTMLElement.prototype, name);
-    watch(Node.prototype, 'textContent'); watch(window, 'getComputedStyle'); watch(Document.prototype, 'getSelection'); watch(window, 'getSelection');
-    let marks = null;
-    window.addEventListener('beforeinput', () => { marks?.push(['beforeinput', performance.now()]); }, true);
-    window.addEventListener('input', () => { marks?.push(['input', performance.now()]); }, true);
-    window.addEventListener('input', () => { marks?.push(['handled', performance.now()]); });
-    const key = async () => {
-      marks = [['start', performance.now()]];
-      const own = marks;
-      document.execCommand('insertText', false, 'x');
-      own.push(['returned', performance.now()]);
-      const channel = new MessageChannel();
-      await new Promise((resolve) => { channel.port1.onmessage = resolve; channel.port2.postMessage(0); });
-      own.push(['idle', performance.now()]);
-      await new Promise(requestAnimationFrame);
-      own.push(['frame', performance.now()]);
-      const after = new MessageChannel();
-      await new Promise((resolve) => { after.port1.onmessage = resolve; after.port2.postMessage(0); });
-      own.push(['painted', performance.now()]);
-      marks = null;
-      return own.map(([name, at], index) => name + ' ' + Math.round(at - own[Math.max(0, index - 1)][1])).join(', ');
-    };
-    source.focus(); source.setSelectionRange(0, 0);
-    await pause(500);
-    for (const name of Object.keys(spent)) delete spent[name];
-    results.keys = [];
-    for (let i = 0; i < 6; i += 1) { results.keys.push(await key()); await pause(120); }
-    await pause(1200);
-    results.spent = Object.fromEntries(Object.entries(spent).filter(([, entry]) => entry.ms >= 2).map(([name, entry]) => [name, entry.calls + ' calls, ' + Math.round(entry.ms) + ' ms']));
-    // What changes on the page during one key.
-    const changes = {};
-    const seen = new MutationObserver((list) => { for (const entry of list) { const node = entry.target.nodeType === 1 ? entry.target : entry.target.parentElement;
-      const name = entry.type + ' ' + (entry.attributeName || '') + ' ' + (node ? node.tagName + '#' + node.id + '.' + String(node.className).slice(0, 30) : '?');
-      changes[name] = (changes[name] || 0) + 1; } });
-    seen.observe(document, { attributes: true, childList: true, characterData: true, subtree: true });
-    const sizes = []; const resized = new ResizeObserver(() => sizes.push(source.clientWidth + 'x' + source.clientHeight)); resized.observe(source);
-    await pause(200); await key(); await key(); await pause(600); seen.disconnect(); resized.disconnect();
-    results.changes = changes; results.sizes = sizes;
-    // The app's box with some of the app's handlers kept out.
-    const without = async (...names) => {
-      const block = (event) => event.stopImmediatePropagation();
-      for (const name of names) document.addEventListener(name, block, true);
-      await pause(300);
+    const keys = async (box) => {
       const times = [];
-      for (let i = 0; i < 4; i += 1) { const t = performance.now(); document.execCommand('insertText', false, 'x'); times.push(Math.round(performance.now() - t)); await pause(120); }
-      for (const name of names) document.removeEventListener(name, block, true);
-      await pause(300);
+      for (let i = 0; i < 4; i += 1) { const t = performance.now(); document.execCommand('insertText', false, 'x'); times.push(Math.round(performance.now() - t)); await new Promise(requestAnimationFrame); await pause(30); }
       return times.join(' ');
     };
-    results.with = await without('none');
-    results.noSelectionChange = await without('selectionchange');
-    source.setSelectionRange(10, 10); results.atTen = await without('none');
-    const copy = source.cloneNode(); copy.id = ''; copy.value = source.value; source.after(copy); copy.focus(); copy.setSelectionRange(10, 10);
-    results.copyWithout = await without('none'); copy.remove(); source.focus();
-    results.noInput = await without('input');
-    results.noBeforeInput = await without('input', 'beforeinput', 'selectionchange');
-    const clean = source.value; source.value = clean + ' '; source.setSelectionRange(10, 10);
-    results.valueSetAgain = await without('input', 'beforeinput', 'selectionchange');
-    const alone = source.cloneNode(); alone.value = clean; source.replaceWith(alone); alone.focus(); alone.setSelectionRange(10, 10);
-    results.replacedBox = await without('none');
+    const copy = async (change) => {
+      const box = source.cloneNode(); box.value = text; source.parentNode.append(box); await pause(50);
+      const undo = await change(box);
+      box.focus(); box.setSelectionRange(10, 10); await pause(50);
+      const times = await keys(); if (typeof undo === 'function') undo(); box.remove(); return times;
+    };
+    const nothing = () => {};
+    results.copies = { plain: await copy(nothing), observed: await copy((box) => { const o = new ResizeObserver(nothing); o.observe(box); return () => o.disconnect(); }),
+      readOnlyToggled: await copy(async (box) => { box.readOnly = true; await pause(50); box.readOnly = false; }),
+      hiddenParent: await copy(async (box) => { box.style.display = 'none'; await pause(50); box.value = text; await pause(50); box.style.display = ''; await pause(50); }),
+      setTwice: await copy(async (box) => { box.value = text + ' '; await pause(50); box.value = text; }),
+      shortFirst: await copy(async (box) => { box.value = ''; await pause(50); box.value = text; }),
+      selectedAll: await copy(async (box) => { box.focus(); box.setSelectionRange(0, text.length); await pause(50); }),
+      scrolled: await copy(async (box) => { box.scrollTop = 100000; await pause(100); box.scrollTop = 0; await pause(50); }) };
+    for (const type of ['scroll', 'compositionstart', 'beforeinput', 'input', 'focus', 'mousedown', 'click', 'keyup', 'select', 'mouseup', 'keydown']) {
+      results.copies['on ' + type] = await copy((box) => { box.addEventListener(type, nothing); });
+    }
+    const own = async (change) => { source.focus(); source.setSelectionRange(10, 10); await pause(80); await change?.(); source.focus(); source.setSelectionRange(10, 10); await pause(80); return keys(); };
+    const parent = source.parentNode;
+    results.own = { plain: await own(), again: await own() };
+    results.own.hiddenAndShown = await own(async () => { source.style.display = 'none'; await pause(80); source.style.display = ''; await pause(80); });
+    results.own.parentHidden = await own(async () => { parent.style.display = 'none'; await pause(80); parent.style.display = ''; await pause(80); });
+    results.own.movedBack = await own(async () => { source.remove(); await pause(80); parent.append(source); await pause(80); });
+    const other = document.createElement('div'); other.style.cssText = 'position:fixed;inset:100px;display:grid';
+    results.own.elsewhere = await own(async () => { document.body.append(other); other.append(source); await pause(80); });
+    results.own.home = await own(async () => { parent.append(source); other.remove(); await pause(80); });
+    results.own.valueEmptied = await own(async () => { const value = source.value; source.value = ''; await pause(80); source.value = value; await pause(80); });
+    results.own.attributes = source.getAttributeNames().map((name) => name + '=' + source.getAttribute(name)).join(' ');
+    results.own.adopted = await own(async () => { const page = document.implementation.createHTMLDocument(''); page.body.append(source); parent.append(source); await pause(80); });
     return results; })()`);
   say(`Typing probe ${process.platform}`, JSON.stringify(reply, null, 1));
   child.kill();

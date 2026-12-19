@@ -102,7 +102,7 @@ module.exports = async function runFeaturesStep({ evaluate, command, sample, sto
   await command('Input.insertText', { text: '[to the end](#fixture-end)\n\n' });
   if (!await waitFor('the added link in the Markdown', `({ ready: document.querySelector('#markdownSource').value.includes('[to the end]') })`)) return;
   if (!await openReader()) return;
-  const linked = await waitFor('the added link in the Reader', `(() => { const link = document.querySelector('#markdownOutput a[href="#fixture-end"]');
+  const linked = await waitFor('the added link in the Reader', `(() => { const link = [...document.querySelectorAll('#markdownOutput a[href="#fixture-end"]')].find((item) => item.textContent === 'to the end');
     if (!link) document.querySelector('#readerShell').scrollTop = 0;
     if (link) link.click(); return { ready: Boolean(link) }; })()`);
   const arrived = linked && await waitFor('the linked heading', `(() => { const shell = document.querySelector('#readerShell').getBoundingClientRect();
