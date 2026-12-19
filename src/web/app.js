@@ -3529,12 +3529,19 @@ function createReaderPageVirtualizer(store, revision, readSourceRange = null, re
     return reconstruction;
   };
   // Reader Find: a few page workers count matches in rendered pages.
+  // They hold about 550 MiB after a search of 100 MB, so they end once idle.
   let searchPool = null;
+  let searchPoolIdleTimer = 0;
   const disposeSearchPool = () => {
+    clearTimeout(searchPoolIdleTimer);
     for (const service of searchPool || []) service.dispose();
     searchPool = null;
   };
+  const releaseIdleSearchPool = () => {
+    if (searchPool?.every((service) => service.pendingCount === 0)) disposeSearchPool();
+  };
   const searchServices = () => {
+    clearTimeout(searchPoolIdleTimer);
     if (searchPool) return searchPool;
     searchPool = [];
     const Service = window.MarkdownVisionPageReconstruction?.MarkdownPageReconstruction;
@@ -3816,7 +3823,10 @@ function createReaderPageVirtualizer(store, revision, readSourceRange = null, re
     if (!pool.length) return null;
     const service = pool.reduce((best, candidate) => candidate.pendingCount < best.pendingCount ? candidate : best);
     return service.search({ start: record.sourceStart, end: record.sourceEnd, headings: metadata.headings,
-      footnotes: metadata.footnotes, signal, ...request });
+      footnotes: metadata.footnotes, signal, ...request }).finally(() => {
+      clearTimeout(searchPoolIdleTimer);
+      searchPoolIdleTimer = setTimeout(releaseIdleSearchPool, 5000);
+    });
   };
   // A source page's heading assignments ({line, id}, lines from the page's
   // first line), or null.
@@ -3827,6 +3837,7 @@ function createReaderPageVirtualizer(store, revision, readSourceRange = null, re
     const metadata = await renderPages.load(record.sourceStart, record.sourceEnd);
     return metadata?.headings || null;
   };
+  virtualizer.releaseIdleSearchWorkers = releaseIdleSearchPool;
   virtualizer.searchWorkerCount = () => searchPool?.length || Math.max(1, Math.min(4, (navigator.hardwareConcurrency || 2) - 2));
   virtualizer.rebindIdenticalSource = nextRevision => {
     if (virtualizer.disposed || store.revision !== nextRevision) return false;
@@ -5417,6 +5428,29 @@ async function waitForReaderPrintVirtualizer(draft, signal, limitMs = 5000) {
   }
 }
 
+// The Reader is not refreshed while the editor is open, so Print asks for the
+// edits before it plans from the Reader's pages. Behind the editor rendering
+// is paused; it runs for this refresh. An edit made meanwhile starts again.
+// Returns the draft to print.
+async function refreshReaderForPrint(draft) {
+  for (let attempt = 0; attempt < 3; attempt += 1) {
+    if (!draft?.documentStore || readerPrintVirtualizer(draft)
+        || !window.markdownVisionReader?.getPrintDraft?.()) return draft;
+    const paused = largeMarkdownPaused;
+    if (paused) window.markdownVisionReader.pauseLargeDocumentRendering(false);
+    try {
+      await refreshCurrentDocumentStore(draft.documentId);
+    } finally {
+      if (paused && document.body.classList.contains('is-editing')) {
+        window.markdownVisionReader.pauseLargeDocumentRendering(true);
+      }
+    }
+    if (await window.markdownVisionReader.waitForPendingEdits?.() === false) return printableDocument();
+    draft = printableDocument();
+  }
+  return draft;
+}
+
 // A copy of one Reader page, rendered in context, without Reader controls.
 async function readerPrintPage(virtualizer, pageIndex, signal) {
   const record = virtualizer.byPageIndex?.get(pageIndex);
@@ -5788,6 +5822,7 @@ async function saveReaderAsPdf(virtualizer, draft) {
   updatePrintButton();
   try {
     progress(0);
+    virtualizer.releaseIdleSearchWorkers?.();
     const linked = await pdfSourceLinkTargets(store, revision, signal, (value) => progress(value * 0.02));
     const count = elements.markdownOutput.childNodes.length;
     const sourcePages = [];
@@ -5977,7 +6012,7 @@ async function printCurrentDocument() {
     // A stored document prints what the dialog chooses, from the Reader's
     // pages. A draft held as a string (a small document being edited) prints
     // whole, as before.
-    const draft = printableDocument();
+    const draft = await refreshReaderForPrint(printableDocument());
     let choice = null;
     if (draft?.documentStore) {
       // Without current Reader pages (an edit not yet shown, say), a document

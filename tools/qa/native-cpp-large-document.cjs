@@ -845,6 +845,10 @@ async function main() {
     if (message.id && pending.has(message.id)) { pending.get(message.id)(message); pending.delete(message.id); }
     if (message.method === 'Target.attachedToTarget') workerSessions.set(message.params.sessionId, message.params.targetInfo.url);
     if (message.method === 'Target.detachedFromTarget') workerSessions.delete(message.params.sessionId);
+    if (showConsole && message.method === 'Runtime.exceptionThrown') {
+      const thrown = message.params.exceptionDetails;
+      log('uncaught', String(thrown?.exception?.description || thrown?.text || '').slice(0, 600));
+    }
     if (showConsole && message.method === 'Runtime.consoleAPICalled') {
       const text = (message.params.args || []).map((arg) => arg.value ?? arg.description ?? '').join(' ');
       log(`console.${message.params.type}: ${text.slice(0, 300)}`);
@@ -1112,9 +1116,21 @@ async function main() {
     // by a recorder that keeps the prepared print document in place while
     // Chromium paginates it (Page.printToPDF does the work of the dialog's
     // preview), then lets the app finish as if the dialog closed.
+    // Print is disabled while typing is stored and while the Reader takes in
+    // edits: wait as a person would. Resolves to the wait (at least 1 ms).
+    const printEnabled = async () => {
+      const from = Date.now();
+      while (Date.now() - from < 120000) {
+        if (await evaluate(`!document.querySelector('#printButton').disabled`) === true) return Math.max(1, Date.now() - from);
+        await sleep(50);
+      }
+      return null;
+    };
     if (result.checks.open && runs('print')) {
       result.checks.print = [];
       const runPrint = async (scope) => {
+        const enabled = await printEnabled();
+        if (!enabled) { result.failures.push(`print ${scope}: the Print button stayed disabled`); return null; }
         const opened = await evaluate(`(() => {
           window.__mvPrint = { calls: [] };
           window.desktop.printMarkdown = () => {
@@ -1123,7 +1139,7 @@ async function main() {
             window.__mvPrint.calls.push({ at: performance.now(), sections: target?.childElementCount ?? 0,
               elements: target?.getElementsByTagName('*').length ?? 0, textLength: text.length,
               firstHeading: target?.querySelector('h1, h2, h3, h4, h5, h6')?.textContent.trim() || '',
-              first: text.slice(0, 80), last: text.slice(-80) });
+              first: text.slice(0, 80), last: text.slice(-80), hasEdit: text.includes('MVPRINTEDIT') });
             return new Promise((resolve) => { window.__mvPrint.release = () => resolve(true); });
           };
           document.querySelector('#printButton').click();
@@ -1142,6 +1158,7 @@ async function main() {
               return { disabled: input.disabled, checked: input.checked };
             };
             return { open: dialog.open, note: document.querySelector('#printDialogNote').textContent,
+              busy: document.querySelector('#printButton').disabled,
               ready: [...dialog.querySelectorAll('input[name="printScope"]')].some((input) => !input.disabled),
               document: { ...choice('document'), estimate: document.querySelector('#printDocumentEstimate').textContent },
               section: { ...choice('section'), heading: document.querySelector('#printSectionHeading').textContent,
@@ -1151,6 +1168,19 @@ async function main() {
           if (dialog?.unresponsive) { result.failures.push(`print ${scope}: renderer unresponsive (${dialog.unresponsive})`); return null; }
           if (dialog.open && dialog.ready) break;
           if (dialog.open && /could not/i.test(dialog.note)) { result.failures.push(`print ${scope}: ${dialog.note}`); return null; }
+          if (!dialog.open && !dialog.busy && Date.now() - planned > 15000) {
+            const state = await evaluate(`(async () => ({ preparing: printPreparing, pending: printRequestPending,
+              saving: Boolean(window.markdownVisionReader.isSaving?.()), visualDialog: document.querySelector('#visualEditDialog').open,
+              editsReady: await window.markdownVisionReader.waitForPendingEdits?.(),
+              draft: (() => { const draft = printableDocument(); return draft && { store: Boolean(draft.documentStore),
+                revision: draft.storeRevision, chars: draft.content?.length ?? null }; })(),
+              readerReady: Boolean(readerPrintVirtualizer(printableDocument())), calls: window.__mvPrint.calls.length,
+              ran: await Promise.race([printCurrentDocument().then(() => 'returned', (error) => String(error?.stack || error)),
+                new Promise((resolve) => { setTimeout(() => resolve('running'), 3000); })]),
+              openNow: document.querySelector('#printDialog').open, callsNow: window.__mvPrint.calls.length }))()`, 60000);
+            result.failures.push(`print ${scope}: the dialog did not open (${JSON.stringify(state)})`);
+            return null;
+          }
           if (Date.now() - planned > 120000) { result.failures.push(`print ${scope}: the dialog found no choices (${dialog.note})`); return null; }
         }
         const check = { scope, planMs: Date.now() - planned, dialog };
@@ -1286,8 +1316,15 @@ async function main() {
       }
       if (!Number.isSafeInteger(caret)) result.failures.push('print: no caret offset while editing');
       else {
+        // An edit the Reader has not shown: Print must bring it in first.
+        await evaluate(`(() => { const source = document.querySelector('#markdownSource'); source.focus();
+          const line = source.value.indexOf('\\n', source.selectionStart);
+          const at = line < 0 ? source.value.length : line; source.setSelectionRange(at, at); return true; })()`);
+        await command('Input.insertText', { text: '\n\nMVPRINTEDIT\n\n' });
         const check = await runPrint('section');
+        if (!check) result.failures.push('print: nothing printed after an edit');
         if (check) {
+          if (!check.unavailable && !check.prepared?.hasEdit) result.failures.push('print: the section printed while editing lacks the edit');
           check.scope = 'section while editing';
           check.caret = caret;
           log('print', JSON.stringify(check));
@@ -1304,6 +1341,7 @@ async function main() {
     if (result.checks.open && runs('pdf')) {
       const check = {};
       result.checks.pdf = check;
+      check.enabledMs = await printEnabled();
       await evaluate(`(() => { document.querySelector('#printButton').click(); return true; })()`);
       const planned = Date.now();
       let dialog = null;
@@ -1314,13 +1352,20 @@ async function main() {
           return { open: dialog.open, shown: !document.querySelector('#printPdfChoice').hidden, disabled: input.disabled,
             ready: [...dialog.querySelectorAll('input[name="printScope"]')].some((item) => !item.disabled),
             estimate: Number(document.querySelector('#printPdfEstimate').textContent.replace(/[^0-9]/g, '')) || null,
-            note: document.querySelector('#printDialogNote').textContent }; })()`, 60000);
+            note: document.querySelector('#printDialogNote').textContent,
+            busy: document.querySelector('#printButton').disabled, saving: Boolean(window.markdownVisionReader?.isSaving?.()),
+            editing: document.body.classList.contains('is-editing'),
+            status: document.querySelector('#printStatus').hidden ? null : document.querySelector('#printStatusLabel').textContent,
+            dialogs: [...document.querySelectorAll('dialog[open]')].map((item) => item.id) }; })()`, 60000);
+        if (!dialog?.unresponsive && dialog.status && !(check.statuses ||= []).includes(dialog.status)) check.statuses.push(dialog.status);
         if (dialog?.unresponsive || (dialog.open && dialog.ready)) break;
+        // Print is neither preparing nor open: the click did nothing.
+        if (!dialog.open && !dialog.busy && Date.now() - planned > 15000) break;
       }
       check.planMs = Date.now() - planned;
       check.dialog = dialog;
       if (!dialog?.open || !dialog.ready || !dialog.shown || dialog.disabled) {
-        result.failures.push(`pdf: the PDF choice is unavailable (${JSON.stringify(dialog)})`);
+        result.failures.push(`pdf: the PDF choice is unavailable (${JSON.stringify({ ...dialog, statuses: check.statuses })})`);
       } else {
         check.estimatedPages = dialog.estimate;
         check.batchPages = pdfBatchPages || null;

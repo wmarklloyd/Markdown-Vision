@@ -2394,9 +2394,9 @@ void BeginPdfBatch(const std::wstring& id, const std::wstring& placeholders) {
     // Each batch leaves its print document and two style passes (to print
     // media and back) as garbage in Blink's heap, and with a large document's
     // JavaScript heap the renderer lets about 700 MiB of it build up before
-    // collecting. At 1 GB, collecting every 8 batches peaks at 1,845 MiB and
+    // collecting. The first batch collects what came before. At 1 GB, collecting every 8 batches peaks at 1,845 MiB and
     // costs no measurable time; every 16 peaks at 2,051, every 4 is 20% slower.
-    if (g_pdf->collectEvery && ++g_pdf->batches % g_pdf->collectEvery == 0) {
+    if (g_pdf->collectEvery && g_pdf->batches++ % g_pdf->collectEvery == 0) {
         const HRESULT collecting = g_webView->CallDevToolsProtocolMethod(L"HeapProfiler.collectGarbage", L"{}",
             Callback<ICoreWebView2CallDevToolsProtocolMethodCompletedHandler>(
                 [id](HRESULT, LPCWSTR) -> HRESULT {
