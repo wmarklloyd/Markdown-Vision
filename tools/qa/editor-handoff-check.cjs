@@ -1,5 +1,6 @@
 'use strict';
 // Run by the UI suite (renderer-ui-harness.cjs) and by MV_EDITOR_HANDOFF_ONLY=1.
+// The app checks (tools/qa/drive-tauri.sh) do not run it.
 // Two things a reader can do sooner than the app finishes: scroll away while
 // the Reader returns to the place last edited, and Select All while the last
 // edit is still being stored.
