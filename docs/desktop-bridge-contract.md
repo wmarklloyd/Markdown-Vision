@@ -6,7 +6,7 @@ The renderer uses `window.desktop` when a host supplies it. Methods that interac
 | --- | --- | --- | --- | --- | --- |
 | `getInitialDocument()` | None | Document or null. A startup document is consumed once. | Implemented | Implemented; Linux startup files are queued | Implemented in `tools/desktop-bridge-fixture.cjs` |
 | `openMarkdownFile()` | None | Document or null when canceled | Native file picker | Implemented | Implemented, including cancellation and rejection cases |
-| `saveMarkdownFile(id, text, saveAs)` | Opaque ID or null, Markdown text, boolean | Saved, canceled, or error result | Implemented | Implemented | Implemented, including Save As and canceled/error cases |
+| `beginSave`/`beginSaveAs`, then `writeSaveChunk` and `copySaveRange`, then `commitSave` or `cancelSave` | Opaque ID (null for a new document), encoded bytes, ranges of the open file | Saved, canceled, or error result | Implemented | Implemented | Implemented, including Save As and canceled/error cases |
 | `listSystemFonts()` | None | Array of font names | Implemented | Optional, with existing fallback | Implemented and omitted by the no-optional-capabilities fixture |
 | `printMarkdown()` | None | Boolean indicating print request accepted | Native print dialog | Implemented; macOS uses native WebView printing | Implemented and omitted by the no-optional-capabilities fixture |
 | `getPreferences()` | None | Preferences object or null | Absent, renderer uses local storage | Implemented with migration-safe initialization | Implemented |

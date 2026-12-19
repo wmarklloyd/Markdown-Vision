@@ -20,11 +20,14 @@ async function main() {
   const closedSessions = [];
   const fileDialogs = [];
   const saveChunks = [];
+  const reads = [];
+  const SLICE = 256 * 1024;
+  const file = Uint8Array.from({ length: SLICE * 40 + 7 }, (_, index) => (index * 31 + (index >> 8)) & 255);
   let releaseFirstLargeOpen;
   let releaseWhitespaceLargeOnFirstBatch;
   let load;
   const window = {
-    __TAURI__: { core: { invoke: async (command, args) => {
+    __TAURI__: { core: { invoke: async (command, args, options) => {
       if (command === 'initial_document') return null;
       if (command === 'has_pending_document') return pending.length > 0;
       if (command === 'confirm_discard') { confirmActions.push(args.action); confirmLabels.push(args.labels); return accept; }
@@ -35,9 +38,15 @@ async function main() {
       }
       if (command === 'close_document_read_session') { closedSessions.push(args.id); return; }
       if (command === 'show_open_error') { errors.push(args.description); errorDialogs.push(args); return; }
-      if (command === 'open_document' || command === 'save_document') { fileDialogs.push([command, args]); return null; }
+      if (command === 'open_document') { fileDialogs.push([command, args]); return null; }
+      if (command === 'begin_document_save_as') { fileDialogs.push([command, args]); return { status: 'ready', saveId: 'save-2' }; }
+      if (command === 'read_document_range') {
+        reads.push([args.offset, args.length]);
+        if (args.id !== 'file') throw new Error('Markdown Vision could not read this file.');
+        return file.slice(args.offset, args.offset + args.length).buffer;
+      }
       if (command === 'begin_document_save') return { status: 'ready', saveId: 'save-1' };
-      if (command === 'write_document_save_chunk') { saveChunks.push(args); return; }
+      if (command === 'write_document_save_chunk') { saveChunks.push([args, options]); return; }
       if (command === 'commit_document_save') return { status: 'saved' };
       if (command === 'cancel_document_save') return;
       if (command === 'close_window' || command === 'quit_application') { closeCommands.push(command); return; }
@@ -51,7 +60,7 @@ async function main() {
     },
     addEventListener: (name, callback) => { if (name === 'load') load = callback; },
   };
-  vm.runInNewContext(fs.readFileSync('native-tauri/bridge.js', 'utf8'), { window, setTimeout, console, btoa });
+  vm.runInNewContext(fs.readFileSync('native-tauri/bridge.js', 'utf8'), { window, setTimeout, console, Uint8Array });
   window.desktop.onOpenDocument(document => {
     opened.push(document.name);
     if (document.name === 'large-first.md') {
@@ -63,19 +72,28 @@ async function main() {
     if (document.name === 'broken-large.md') return Promise.reject(new Error('preview failed'));
   });
   await window.desktop.openMarkdownFile();
-  await window.desktop.saveMarkdownFile('document-id', 'text', true);
+  await window.desktop.beginSaveAs({ documentId: null, bom: false, lineEnding: '\n', labels: { save: 'ignored' } });
   const save = await window.desktop.beginSave({ documentId: 'document-id', bom: false, lineEnding: '\n' });
   assert.deepEqual(save, { status: 'ready', saveId: 'save-1' });
   await window.desktop.writeSaveChunk(save.saveId, 0, new Uint8Array([0, 1, 127, 128, 255]));
-  assert.equal(saveChunks[0].bytesBase64, 'AAF/gP8=', 'Tauri streams binary chunks as compact base64');
+  assert.deepEqual([...saveChunks[0][0]], [0, 1, 127, 128, 255], 'chunks go to the host as raw bytes');
+  assert.deepEqual({ ...saveChunks[0][1].headers }, { 'mv-save-id': 'save-1', 'mv-sequence': '0' });
+  for (let offset = 0; offset < file.length; offset += SLICE) {
+    const bytes = await window.desktop.readDocumentRange('file', offset);
+    assert.deepEqual(Buffer.from(bytes), Buffer.from(file.subarray(offset, offset + SLICE)), `range at ${offset}`);
+  }
+  assert.deepEqual(reads.map(([, length]) => length / SLICE), [1, 2, 4, 8, 16, 16], 'sequential reads are fetched ahead, up to 4 MiB');
+  reads.length = 0;
+  await window.desktop.readDocumentRange('file', SLICE * 3);
+  await window.desktop.readDocumentRange('file', SLICE * 9);
+  assert.deepEqual(reads, [[SLICE * 3, SLICE], [SLICE * 9, SLICE]], 'a jump fetches one range');
+  await assert.rejects(window.desktop.readDocumentRange('closed', 0));
   await window.desktop.commitSave(save.saveId, { chunkCount: 1, writtenBytes: 5 });
   assert.equal(fileDialogs[0][1].labels.open, 'translated:Open Markdown file');
   assert.equal(fileDialogs[0][1].labels.markdown, 'translated:Markdown files');
   assert.equal(fileDialogs[1][1].labels.save, 'translated:Save Markdown file');
   assert.equal(fileDialogs[1][1].labels.untitled, 'translated:Untitled.md');
-  assert.equal(fileDialogs[1][1].documentId, 'document-id');
-  assert.equal(fileDialogs[1][1].content, 'text');
-  assert.equal(fileDialogs[1][1].saveAs, true);
+  assert.equal(fileDialogs[1][1].documentId, null, 'a new document is saved without an identifier');
   pending.push({ name: 'startup.md' });
   await window.__markdownVisionProcessOpenQueue();
   assert.deepEqual(opened, []);

@@ -8092,6 +8092,7 @@ window.addEventListener('load', async () => {
               // A recovered document is open instead of the startup file.
               const startup = await window.desktop.getInitialDocument();
               if (startup?.fileSession) await closeDocumentReadSessionOnce(startup.fileSession);
+              if (startup?.rendererRecoveryOnly) await window.desktop.acknowledgeRendererRecovery?.();
               return;
             }
           }

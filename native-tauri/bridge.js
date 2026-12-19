@@ -1,11 +1,36 @@
 (() => {
   const invoke = window.__TAURI__.core.invoke;
-  const encodeChunk = (bytes) => {
-    let binary = '';
-    for (let offset = 0; offset < bytes.length; offset += 32768) {
-      binary += String.fromCharCode(...bytes.subarray(offset, Math.min(bytes.length, offset + 32768)));
+  // The store reads 256 KiB ranges (its hash unit). While reads are
+  // sequential the bridge fetches up to 16 of them at once and serves the
+  // rest from memory; a jump fetches one.
+  const READ_SLICE = 256 * 1024;
+  const READ_BATCH_SLICES = 16;
+  const readAhead = new Map();
+  const readDocumentRange = async (id, offset) => {
+    let state = readAhead.get(id);
+    if (!state) {
+      state = { start: 0, bytes: null, atEnd: false, next: -1, slices: 1 };
+      readAhead.set(id, state);
     }
-    return btoa(binary);
+    if (state.bytes && offset >= state.start) {
+      const end = state.start + state.bytes.length;
+      if (offset < end && (offset + READ_SLICE <= end || state.atEnd)) {
+        state.next = Math.min(end, offset + READ_SLICE);
+        const slice = state.bytes.slice(offset - state.start, state.next - state.start);
+        if (state.next === end) state.bytes = null;
+        return slice;
+      }
+    }
+    state.slices = offset === state.next ? Math.min(READ_BATCH_SLICES, state.slices * 2) : 1;
+    const length = state.slices * READ_SLICE;
+    const bytes = new Uint8Array(await invoke('read_document_range', { id, offset, length }));
+    if (bytes.length <= READ_SLICE) {
+      state.bytes = null;
+      state.next = offset + bytes.length;
+      return bytes;
+    }
+    Object.assign(state, { start: offset, bytes, atEnd: bytes.length < length, next: offset + READ_SLICE });
+    return bytes.slice(0, READ_SLICE);
   };
   let closing = false;
   let openCallback = null;
@@ -139,22 +164,29 @@
       try { return await invoke('open_document', { labels: fileDialogLabels() }); }
       finally { delete window.__markdownVisionDocumentSelected; }
     },
-    readDocumentRange: async (id, offset) => {
-      const binary = atob(await invoke('read_document_range', { id, offset }));
-      const bytes = new Uint8Array(binary.length);
-      for (let index = 0; index < binary.length; index += 1) bytes[index] = binary.charCodeAt(index);
-      return bytes;
+    // Reopens a file from its recovery ticket (fileSession.recoveryTicket).
+    openRecoveryDocument: (ticket) => invoke('open_recovery_document', { ticket }),
+    readDocumentRange,
+    closeDocumentReadSession: (id) => {
+      readAhead.delete(id);
+      return invoke('close_document_read_session', { id });
     },
-    closeDocumentReadSession: (id) => invoke('close_document_read_session', { id }),
     beginSave: ({ documentId, bom, lineEnding }) => invoke('begin_document_save', {
       documentId, bom, lineEnding,
     }),
-    beginSaveAs: ({ documentId, bom, lineEnding, labels }) => invoke('begin_document_save_as', {
-      documentId, bom, lineEnding, labels,
+    // A new document has no documentId: its first save returns one.
+    beginSaveAs: ({ documentId, bom, lineEnding }) => invoke('begin_document_save_as', {
+      documentId: documentId ?? null, bom, lineEnding, labels: fileDialogLabels(),
     }),
-    writeSaveChunk: (saveId, sequence, bytes) => invoke('write_document_save_chunk', {
-      saveId, sequence, bytesBase64: encodeChunk(bytes),
+    saveChunkBytes: 4 * 1024 * 1024,
+    supportsSavedIndex: true,
+    writeSaveChunk: (saveId, sequence, bytes) => invoke('write_document_save_chunk', bytes, {
+      headers: { 'mv-save-id': saveId, 'mv-sequence': String(sequence) },
     }),
+    // Copies a range of the open file into the save (pages the document
+    // holds unchanged), numbered with the written chunks.
+    copySaveRange: (saveId, sequence, sessionId, start, length) =>
+      invoke('copy_document_save_range', { saveId, sequence, sessionId, start, length }),
     commitSave: (saveId, { chunkCount, writtenBytes, imageReferences, requiredImageReferences }) =>
       invoke('commit_document_save', { saveId, chunkCount, writtenBytes, imageReferences, requiredImageReferences }),
     cancelSave: (saveId) => invoke('cancel_document_save', { saveId }),
@@ -167,11 +199,9 @@
         mixedLineEndings: encoding.mixedLineEndings,
       });
     },
-    stageImage: (name, bytes) => invoke('stage_image', { name, bytes: Array.from(bytes) }),
+    stageImage: (name, bytes) => invoke('stage_image', bytes, { headers: { 'mv-image-name': name } }),
     clearStagedImages: () => invoke('clear_staged_images'),
     discardStagedImage: (name) => invoke('discard_staged_image', { name }),
-    saveMarkdownFile: (documentId, content, saveAs, imageReferences = []) =>
-      invoke('save_document', { documentId, content, saveAs, imageReferences, labels: fileDialogLabels() }),
     onOpenDocument: (callback) => {
       openCallback = callback;
     },
