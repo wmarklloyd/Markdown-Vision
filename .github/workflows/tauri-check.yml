@@ -61,10 +61,15 @@ jobs:
         run: |
           if [ "$(uname)" = Linux ]; then xvfb-run -a -s '-screen 0 1400x1000x24' dbus-run-session -- node tools/qa/sample-webkit-pdf.cjs
           else node tools/qa/sample-webkit-pdf.cjs; fi
+      - name: Probe typing
+        if: always() && steps.build.outcome == 'success'
+        run: |
+          if [ "$(uname)" = Linux ]; then xvfb-run -a -s '-screen 0 1400x1000x24' dbus-run-session -- node tools/qa/probe-webkit-typing.cjs
+          else node tools/qa/probe-webkit-typing.cjs; fi
       - name: Drive the app with a small document
         if: always() && steps.build.outcome == 'success'
         id: small
-        run: bash tools/qa/drive-tauri.sh --bytes 200000 --until print --limit-minutes 5
+        run: bash tools/qa/drive-tauri.sh --bytes 200000 --until pdf --limit-minutes 6
       - name: Drive the app with 100 MB
         # On request: start the workflow by hand, or put [large] in the commit message.
         if: always() && steps.build.outcome == 'success' && (github.event_name == 'workflow_dispatch' || contains(github.event.head_commit.message, '[large]'))

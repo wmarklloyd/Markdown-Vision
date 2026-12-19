@@ -150,9 +150,9 @@
     printMarkdown: () => invoke('print_document'),
     // Save as PDF: the page renders each batch, then the host prints it.
     savePdfBegin: (name) => invoke('pdf_begin', { name, title: translate('Save as PDF') }),
-    // Where WebKit leaves the names out of links, a list of them at the end
-    // of each batch tells where they go.
-    listsPdfLinks: true,
+    // macOS writes links without the names of their targets: a list of them
+    // at the end of each batch tells where they go. (WebKitGTK writes none.)
+    listsPdfLinks: /Mac/.test(globalThis.navigator?.platform),
     savePdfBatch: (placeholders = [], listed = []) => invoke('pdf_batch', { placeholders, listed }),
     savePdfFinish: (title, partPattern = '') => invoke('pdf_finish', { title, partPattern }),
     savePdfCancel: () => invoke('pdf_cancel'),

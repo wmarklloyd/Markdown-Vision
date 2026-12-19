@@ -116,8 +116,10 @@ module.exports = async function runFeaturesStep({ evaluate, command, sample, sto
     if (item && !item.disabled && !item.checked) { item.click(); return { ready: true }; } return { ready: false, found: Boolean(item) }; })()`);
   if (box) await sleep(300);
   const typed = await waitFor('text in Visual view', `(() => { const paragraph = [...document.querySelectorAll('#editorPreview p')]
-      .find((item) => item.isContentEditable && item.textContent.startsWith('Multilingual text'));
-    if (!paragraph) return { ready: false, paragraphs: document.querySelectorAll('#editorPreview p').length };
+      .find((item) => item.isContentEditable && item.textContent.startsWith('MV-FIXTURE-FIRST'));
+    if (!paragraph) { const near = [...document.querySelectorAll('#editorPreview p')].find((item) => item.textContent.includes('MV-FIXTURE-FIRST'));
+      return { ready: false, paragraphs: document.querySelectorAll('#editorPreview p').length, editable: document.querySelector('#editorPreview').contentEditable,
+        near: near?.closest('[data-visual-block], [contenteditable]')?.outerHTML.slice(0, 400) }; }
     paragraph.focus(); document.querySelector('#editorPreview').contains(document.activeElement) || paragraph.closest('[contenteditable="true"]')?.focus();
     const range = document.createRange(); range.selectNodeContents(paragraph); range.collapse(false);
     const selection = getSelection(); selection.removeAllRanges(); selection.addRange(range);
