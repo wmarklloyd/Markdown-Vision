@@ -1,0 +1,52 @@
+name: Tauri host
+
+# Compiles and tests the macOS and Linux host on every push. It publishes no
+# packages; linux-build, fedora-build and macos-build do that.
+on:
+  push:
+    paths:
+      - 'src/web/**'
+      - 'native-tauri/**'
+      - 'tools/stage-tauri.cjs'
+      - 'tools/test-tauri-open-queue.cjs'
+      - 'tools/qa/**'
+      - '.github/workflows/tauri-check.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: tauri-check-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  host:
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [ubuntu-24.04, macos-15]
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: tauri-check-${{ matrix.runner }}
+          workspaces: native-tauri -> target
+          cache-on-failure: true
+      - name: Install WebKitGTK
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libxdo-dev libssl-dev libayatana-appindicator3-dev librsvg2-dev pkg-config xvfb xauth dbus-x11
+      - name: Stage the interface
+        run: bash tools/qa/run-annotated.sh 'Staging' node tools/stage-tauri.cjs
+      - name: Test the bridge
+        run: bash tools/qa/run-annotated.sh 'Bridge test' node tools/test-tauri-open-queue.cjs
+      - name: Compile and test the host
+        run: bash tools/qa/run-annotated.sh 'Host tests' cargo test --locked --manifest-path native-tauri/Cargo.toml
