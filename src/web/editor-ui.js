@@ -57,6 +57,8 @@
         && window.MarkdownVisionIndexedDbInsertBuffer?.IndexedDbInsertBuffer);
   }
   let pagedActivation = false;
+  // Opening a file cancels an editor that is still opening.
+  let pagedActivationSequence = 0;
   let pagedRepageSequence = 0;
   let pagedSelectionExpansionSequence = 0;
   let pagedRebindRequired = false;
@@ -144,7 +146,7 @@
   }
   function canSaveCurrentDocument() {
     return !window.markdownVisionReader.isPrintBusy?.()
-      && (typeof window.desktop?.saveMarkdownFile === 'function' || hasPagedSaveBridge());
+      && hasPagedSaveBridge();
   }
   const isSplit = (view) => view === 'split' || view === 'split-vertical';
   const isLargeMarkdownDocument = () => batchedMarkdown;
@@ -195,19 +197,10 @@
   jsonErrorOverlay.setAttribute('aria-hidden', 'true');
   document.body.append(jsonErrorOverlay);
   let counterpartFieldMark = null;
-  const wordSegmenter = typeof Intl.Segmenter === 'function'
-    ? new Intl.Segmenter(undefined, { granularity: 'word' })
-    : null;
-  const scriptWithoutWordSpaces = /[\p{sc=Han}\p{sc=Hiragana}\p{sc=Katakana}\p{sc=Thai}\p{sc=Lao}\p{sc=Khmer}\p{sc=Myanmar}]/u;
-  const maxWordSegmentRun = 64 * 1024;
-  const wordCountSyncLimit = 128 * 1024;
   const jsonIndentSampleChars = 256 * 1024;
   const codeEditorMaxRows = 40;
   const codeEditorRowScanChars = 64 * 1024;
   const whitespaceCodeUnit = /\s/;
-  let lastCountedSource = null;
-  let wordCountResult = null;
-  let wordCountTimer = null;
   const sourceHistoryByteBudget = 8 * 1024 * 1024;
   const sourceHistoryEntryLimit = 1000;
   let sourceHistory = [];
@@ -216,7 +209,6 @@
   let sourceHistoryApplying = false;
   let sourceHistoryOwnsNativeStack = false;
   let pendingSourceHistoryEdit = null;
-  let pendingWordEdit = null;
 
   function longestBacktickRun(text) {
     let longest = 0;
@@ -1297,7 +1289,7 @@
         && (typeof saveHost?.beginSave === 'function' || typeof saveHost?.beginSaveAs === 'function')
         && typeof saveHost?.writeSaveChunk === 'function' && typeof saveHost?.commitSave === 'function'
         && typeof saveHost?.cancelSave === 'function';
-      toggle.disabled = pagedInputPending || window.markdownVisionReader.isOpeningDocument()
+      toggle.disabled = !!pagedFormatController || window.markdownVisionReader.isOpeningDocument()
         || pagedInputError || pagedRebindRequired || Boolean(store && !canSafelyEditPagedStore);
     } else {
       dirty = knownChanged || source.value !== original;
@@ -1307,14 +1299,13 @@
     dirtyLabel.textContent = saving && pagedSavePercent !== null
       ? `${interfaceText(pagedSavePhase === 'reopening' ? 'Loading document…' : 'Saving…')} ${pagedSavePercent}%`
       : status ? window.markdownVisionReader.saveStatusLabel(status) : '';
-    saveButton.disabled = saving || pictureBusy || pagedInputPending || pagedInputError || window.markdownVisionReader.isPrintBusy?.()
+    saveButton.disabled = saving || pictureBusy || !!pagedFormatController || pagedInputError || window.markdownVisionReader.isPrintBusy?.()
       || (!dirty && !!documentId);
-    saveAsButton.disabled = saving || pictureBusy || pagedInputPending || window.markdownVisionReader.isPrintBusy?.()
+    saveAsButton.disabled = saving || pictureBusy || !!pagedFormatController || window.markdownVisionReader.isPrintBusy?.()
       || (pagedStoreMode && typeof getPagedSaveHost(true)?.beginSaveAs !== 'function');
     cancelSaveButton.hidden = !(pagedFormatController || (saving && pagedStoreMode && saveAbortController && pagedSavePhase === 'saving'));
     cancelSaveButton.textContent = interfaceText('Cancel');
     $('#editorSaveActions').hidden = !canSaveCurrentDocument();
-    if (active && !pagedStoreMode) updateWordCount();
     window.markdownVisionReader.updatePrintButton();
     if (searchQuery && (knownChanged || source.value !== searchDraft)) {
       clearTimeout(searchRefreshTimer);
@@ -1323,155 +1314,10 @@
     }
   }
 
-  function addWordRun(totals, run) {
-    if (!scriptWithoutWordSpaces.test(run)) {
-      totals.count++;
-    } else if (!wordSegmenter) {
-      totals.count++;
-      totals.approximateRuns++;
-    } else {
-      for (const segment of wordSegmenter.segment(run)) if (segment.isWordLike) totals.count++;
-    }
-  }
-
-  function addWordRunRange(totals, text, start, end) {
-    const length = end - start;
-    if (!length) return;
-    if (length <= maxWordSegmentRun) {
-      addWordRun(totals, text.slice(start, end));
-      return;
-    }
-    let requiresSegmentation = false;
-    for (let offset = start; offset < end; offset += maxWordSegmentRun) {
-      if (scriptWithoutWordSpaces.test(text.slice(offset, Math.min(end, offset + maxWordSegmentRun)))) {
-        requiresSegmentation = true;
-        break;
-      }
-    }
-    // A pathologically long no-space run is counted without giving
-    // Intl.Segmenter an unbounded string. Mark script-specific counts as
-    // approximate because word boundaries may span the bounded segments.
-    totals.count++;
-    if (requiresSegmentation) totals.approximateRuns++;
-  }
-
-  function isWordSeparator(code) {
-    return (code >= 0x09 && code <= 0x0d) || code === 0x20 || code === 0xa0 || code === 0x1680
-      || (code >= 0x2000 && code <= 0x200a) || code === 0x2028 || code === 0x2029 || code === 0x202f
-      || code === 0x205f || code === 0x3000 || code === 0xfeff;
-  }
-
-  function countWords(text) {
-    const totals = { count: 0, approximateRuns: 0 };
-    for (const match of text.matchAll(/\S+/g)) {
-      addWordRunRange(totals, text, match.index, match.index + match[0].length);
-    }
-    return totals;
-  }
-
-  function publishWordCount(text, totals) {
-    wordCountResult = { text, ...totals };
-    editorStats.textContent = totals.approximateRuns
-      ? interfaceText('Approximate word count: {count}', { count: totals.count })
-      : window.markdownVisionReader.wordCountLabel(totals.count);
-  }
-
-  function updateWordCount() {
-    const text = source.value;
-    if (text === lastCountedSource) return;
-    clearTimeout(wordCountTimer);
-    wordCountTimer = null;
-    lastCountedSource = text;
-    wordCountResult = null;
-    if (text.length <= wordCountSyncLimit) {
-      publishWordCount(text, countWords(text));
-      return;
-    }
-    const totals = { count: 0, approximateRuns: 0 };
-    let offset = 0;
-    let runStart = -1;
-    // Let typing, selection and painting run between batches.
-    function countBatch() {
-      if (lastCountedSource !== text) return;
-      const deadline = performance.now() + 5;
-      while (offset < text.length) {
-        if (isWordSeparator(text.charCodeAt(offset))) {
-          if (runStart >= 0) {
-            addWordRunRange(totals, text, runStart, offset);
-            runStart = -1;
-          }
-        } else if (runStart < 0) {
-          runStart = offset;
-        }
-        offset += 1;
-        if ((offset & 4095) === 0 && performance.now() >= deadline) break;
-      }
-      if (offset >= text.length) {
-        if (runStart >= 0) addWordRunRange(totals, text, runStart, offset);
-        wordCountTimer = null;
-        publishWordCount(text, totals);
-        return;
-      }
-      wordCountTimer = setTimeout(countBatch, 0);
-    }
-    wordCountTimer = setTimeout(countBatch, 120);
-  }
-
-  function captureWordEdit(event) {
-    pendingWordEdit = null;
-    if (event.isComposing) return;
-    const { inputType } = event;
-    const insertion = inputType === 'insertText';
-    if (insertion ? !event.data || /[\r\n]/.test(event.data)
-      : inputType !== 'deleteContentBackward' && inputType !== 'deleteContentForward') return;
-    const result = wordCountResult;
-    if (!result || result.text.length <= wordCountSyncLimit || source.value !== result.text) return;
-    let start = source.selectionStart;
-    let end = source.selectionEnd;
-    const inserted = insertion ? event.data : '';
-    if (!insertion && start === end) {
-      const backspace = inputType === 'deleteContentBackward';
-      const target = backspace ? start - 1 : end;
-      // Leave grapheme deletion to the browser and recount when the affected
-      // range cannot be inferred from one ordinary ASCII character.
-      if (!/^[\x00-\x7F]$/.test(result.text.charAt(target))) return;
-      if (backspace) start--;
-      else end++;
-    }
-    // The word counter segments non-whitespace runs independently. Include
-    // both adjacent runs to account for words being joined or split.
-    const localBudget = 4096;
-    if (end - start + inserted.length > localBudget) return;
-    let from = start;
-    let to = end;
-    while (from > 0 && !/\s/.test(result.text[from - 1])) {
-      if (to - from === localBudget) return;
-      from--;
-    }
-    while (to < result.text.length && !/\s/.test(result.text[to])) {
-      if (to - from === localBudget) return;
-      to++;
-    }
-    const before = result.text.slice(from, to);
-    const after = before.slice(0, start - from) + inserted + before.slice(end - from);
-    pendingWordEdit = { result, from, before, after, inputType, caret: start + inserted.length };
-  }
-
-  function applyWordEdit(event) {
-    const edit = pendingWordEdit;
-    pendingWordEdit = null;
-    if (!edit || event.isComposing || event.inputType !== edit.inputType || edit.result !== wordCountResult) return;
-    const text = source.value;
-    if (text.length !== edit.result.text.length + edit.after.length - edit.before.length
-        || source.selectionStart !== edit.caret || source.selectionEnd !== edit.caret
-        || text.slice(edit.from, edit.from + edit.after.length) !== edit.after) return;
-    const before = countWords(edit.before);
-    const after = countWords(edit.after);
-    lastCountedSource = text;
-    publishWordCount(text, {
-      count: edit.result.count - before.count + after.count,
-      approximateRuns: edit.result.approximateRuns - before.approximateRuns + after.approximateRuns
-    });
+  function publishWordCount({ count, approximate }) {
+    editorStats.textContent = approximate
+      ? interfaceText('Approximate word count: {count}', { count })
+      : window.markdownVisionReader.wordCountLabel(count);
   }
 
   function showDraftInReader() {
@@ -1481,6 +1327,22 @@
     } finally {
       showingDraft = false;
     }
+  }
+
+  // Visual view shows the whole document when the editor window holds all of
+  // it, unless it has more lines than one editable view should lay out.
+  // Larger documents are shown a section at a time.
+  const visualLineLimit = 8000;
+  const visualDenseChars = 128_000;
+  function visualShowsWholeDocument() {
+    if (pagedStoreMode && (!pagedEditor || pagedEditor.start > 0 || pagedEditor.end < pagedEditor.length)) return false;
+    if (source.value.length < visualDenseChars) return true;
+    let offset = -1;
+    for (let lines = 0; lines < visualLineLimit; lines += 1) {
+      offset = source.value.indexOf('\n', offset + 1);
+      if (offset < 0) return true;
+    }
+    return false;
   }
 
   function largeVisualSections() {
@@ -1581,6 +1443,25 @@
     }
     sourceRevision += 1;
     visualScope.end += delta;
+    visualScope.sourceLength = nextSource.length;
+  }
+
+  // Text edited in the Markdown pane moves the section Visual view shows, or
+  // joins it when the edit overlaps it.
+  function followSourceEditInScope(before, after) {
+    if (visualScope.sourceLength !== before.length || before.length === after.length) return;
+    const limit = Math.min(before.length, after.length);
+    let start = 0;
+    while (start < limit && before.charCodeAt(start) === after.charCodeAt(start)) start += 1;
+    let kept = 0;
+    while (kept < limit - start
+      && before.charCodeAt(before.length - 1 - kept) === after.charCodeAt(after.length - 1 - kept)) kept += 1;
+    const end = before.length - kept;
+    const delta = after.length - before.length;
+    if (start > visualScope.end) return;
+    visualScope = end < visualScope.start
+      ? { start: visualScope.start + delta, end: visualScope.end + delta, sourceLength: after.length }
+      : { start: Math.min(visualScope.start, start), end: Math.max(visualScope.end, end) + delta, sourceLength: after.length };
   }
 
   function referencesForVisualSource(markdown) {
@@ -1869,6 +1750,13 @@
     return map;
   }
 
+  // Where a fenced block's code starts in its source, or -1.
+  function fencedCodeStart(text) {
+    if (!isCodeFenceOpenerText(text)) return -1;
+    const newline = text.indexOf('\n');
+    return newline < 0 ? -1 : newline + 1;
+  }
+
   function largeVisualEndpointForSourceOffset(offset, preferEnd = false) {
     const pageBase = pagedStoreMode && pagedEditor ? pagedEditor.start : 0;
     offset = Math.max(0, Math.min(source.value.length, offset - pageBase));
@@ -1893,6 +1781,10 @@
     if (preferEnd && offset === range.end) return { blockIndex: Number(id), within: textLength,
       nodeText: '', nodeOffset: 0, sourceOffset: offset, preferEnd };
     if (!preferEnd && offset === range.start) return { blockIndex: Number(id), within: 0,
+      nodeText: '', nodeOffset: 0, sourceOffset: offset, preferEnd };
+    const codeStart = block.kind === 'code' ? fencedCodeStart(source.value.slice(range.start, range.end)) : -1;
+    if (codeStart >= 0) return { blockIndex: Number(id),
+      within: Math.max(0, Math.min(textLength, offset - range.start - codeStart)),
       nodeText: '', nodeOffset: 0, sourceOffset: offset, preferEnd };
     const sourceLength = Math.max(1, range.end - range.start);
     const target = Math.max(0, Math.min(textLength, (offset - range.start) / sourceLength * textLength));
@@ -1962,11 +1854,39 @@
     }
   }
 
-  async function savePagedStoreAs() {
+  function showSaveFailure(message = '') {
+    const explanation = interfaceText('Could not save the draft. Your edits are still open.');
+    const detail = message ? window.markdownVisionReader.localizedNativeError(message) : '';
+    if (detail && detail === message) {
+      // System-provided errors may not follow the app language. Preserve the
+      // details, but lead with an explanation the user can understand.
+      const detailText = document.createElement('bdi');
+      detailText.lang = '';
+      detailText.textContent = detail;
+      saveError.replaceChildren(document.createTextNode(`${explanation}\n`), detailText);
+    } else {
+      saveError.textContent = detail || explanation;
+    }
+    saveError.hidden = false;
+  }
+
+  // Save and Save As stream one immutable revision through the host. A new
+  // document has no file yet, so Save asks where to put it.
+  async function savePagedStore(saveAs) {
     const editor = pagedEditor;
     const store = editor?.store;
-    const saveHost = getPagedSaveHost(true);
-    if (!editor || !store || pagedInputError || typeof saveHost?.beginSaveAs !== 'function') return;
+    const saveHost = getPagedSaveHost(saveAs);
+    if (!editor || !store || pagedInputError) return;
+    if (typeof (saveAs ? saveHost?.beginSaveAs : saveHost?.beginSave) !== 'function') {
+      showSaveFailure();
+      return;
+    }
+    if (!saveAs && store.savesInPlace === false) {
+      showSaveFailure(store.encoding.validUtf8
+        ? 'This file uses mixed line endings. Use Save As to create a copy with consistent line endings.'
+        : 'Use Save As to create a UTF-8 copy of this file.');
+      return;
+    }
     const generation = documentGeneration;
     window.markdownVisionReader.suspendMarkdownContextRebuild?.();
     let revision = store.revision;
@@ -1986,16 +1906,18 @@
     let committedResult = null;
     let replacement = null;
     let startedSave = null;
-    const references = createManagedImageReferenceCollector();
+    const references = saveAs ? createManagedImageReferenceCollector() : null;
     try {
-      if (saveHost.requiresUserGesture) {
+      if (saveAs && saveHost.requiresUserGesture) {
         const encoding = store.encoding;
         startedSave = await saveHost.beginSaveAs({ documentId, revision, bom: encoding.bom, lineEnding: encoding.lineEnding,
           labels: { save: interfaceText('Save Markdown file'), markdown: interfaceText('Markdown files'),
             text: interfaceText('Text files') } });
         if (startedSave?.status === 'cancelled' || startedSave?.status === 'canceled') return;
       }
+      await storePendingEdits();
       await editor.drain();
+      if (pagedInputError) return;
       const stageHistory = editor.hasStreamedHistory && typeof store.acceptSavedFileSession !== 'function';
       await editor.prepareForSave({ signal: abortController.signal, onProgress: ({ completed, total }) => {
         const percent = total ? Math.floor(20 * completed / total) : 20;
@@ -2006,24 +1928,27 @@
       const streamed = await store.saveRevision(saveHost, {
         documentId,
         buildSavedIndex: saveHost.supportsSavedIndex === true,
-        saveAs: true,
+        saveAs,
         startedSave,
         signal: abortController.signal,
-        beginMetadata: { labels: {
-          save: interfaceText('Save'),
-          markdown: interfaceText('Markdown files'),
-          text: interfaceText('Text files'),
-        } },
-        onTextChunk: (text) => {
-          if (generation !== documentGeneration || store.revision !== revision) {
-            throw new Error('The document changed while preparing Save As.');
-          }
-          references.push(text);
-        },
-        commitMetadata: () => ({
-          imageReferences: references.all(),
-          requiredImageReferences: references.current(),
-        }),
+        // Save As also copies the managed images the text refers to.
+        ...(saveAs ? {
+          beginMetadata: { labels: {
+            save: interfaceText('Save'),
+            markdown: interfaceText('Markdown files'),
+            text: interfaceText('Text files'),
+          } },
+          onTextChunk: (text) => {
+            if (generation !== documentGeneration || store.revision !== revision) {
+              throw new Error('The document changed while preparing Save As.');
+            }
+            references.push(text);
+          },
+          commitMetadata: () => ({
+            imageReferences: references.all(),
+            requiredImageReferences: references.current(),
+          }),
+        } : {}),
         onProgress: ({ writtenChars, totalChars }) => {
           const fraction = totalChars ? writtenChars / totalChars : 1;
           const percent = Math.min(100, Math.floor((stageHistory ? 20 : 0) + fraction * (stageHistory ? 80 : 100)));
@@ -2040,14 +1965,15 @@
       const result = streamed.result;
       if (generation !== documentGeneration || result?.status === 'canceled' || result?.status === 'cancelled') return;
       if (result?.status !== 'saved') {
-        const explanation = interfaceText('Could not save the draft. Your edits are still open.');
-        const detail = result?.message ? window.markdownVisionReader.localizedNativeError(result.message) : '';
-        saveError.textContent = detail && detail !== result.message ? detail : explanation;
-        saveError.hidden = false;
+        showSaveFailure(result?.message);
         return;
       }
       committed = true;
       committedResult = result;
+      if (!documentId && result.documentId) {
+        window.markdownVisionReader.updateCurrentDocumentMetadata?.(documentId, { documentId: result.documentId });
+        documentId = result.documentId;
+      }
       if (result.fileSession && typeof store.acceptSavedFileSession === 'function') {
         await store.acceptSavedFileSession(result.fileSession, revision);
         retainCommittedPagedSaveMetadata(result, store);
@@ -2109,12 +2035,10 @@
           saved = true;
           source.readOnly = true;
           saveError.textContent = `${interfaceText('Saved')} — ${interfaceText('Could not open document')}`;
+          saveError.hidden = false;
           if (replacement && replacement !== editor.store) await replacement.dispose();
         } else if (error?.name !== 'AbortError') {
-          const explanation = interfaceText('Could not save the draft. Your edits are still open.');
-          const detail = error?.message ? window.markdownVisionReader.localizedNativeError(error.message) : '';
-          saveError.textContent = detail && detail !== error.message ? detail : explanation;
-          saveError.hidden = false;
+          showSaveFailure(error?.message);
         }
       }
     } finally {
@@ -2136,194 +2060,7 @@
   async function saveDraft(saveAs = false) {
     if (window.markdownVisionReader.isOpeningDocument() || window.markdownVisionReader.isPrintBusy?.()) return;
     if (!active || saving || pictureBusy || (!saveAs && !dirty && documentId) || !canSaveCurrentDocument()) return;
-    if (pagedStoreMode) {
-      if (saveAs) {
-        await savePagedStoreAs();
-        return;
-      }
-      const saveHost = getPagedSaveHost();
-      if (typeof saveHost?.beginSave !== 'function') {
-        if (typeof saveHost?.beginSaveAs === 'function') {
-          await savePagedStoreAs();
-          return;
-        }
-        saveError.textContent = interfaceText('Could not save the draft. Your edits are still open.');
-        saveError.hidden = false;
-        return;
-      }
-      if (!pagedEditor || !documentId || pagedInputError) return;
-      const generation = documentGeneration;
-      const store = pagedEditor.store;
-      if (!saveHost.writeSaveChunk || !saveHost.commitSave || !saveHost.cancelSave) {
-        saveError.textContent = interfaceText('Could not save the draft. Your edits are still open.');
-        saveError.hidden = false;
-        return;
-      }
-      window.markdownVisionReader.suspendMarkdownContextRebuild?.();
-      saveError.hidden = true;
-      const abortController = new AbortController();
-      saveAbortController = abortController;
-      saving = true;
-      pagedSavePhase = 'saving';
-      pagedSavePercent = 0;
-      source.readOnly = true;
-      updateDirty();
-      updateTools();
-      let committed = false;
-      let committedResult = null;
-      let replacement = null;
-      try {
-        await pagedEditor.drain();
-        const stageHistory = pagedEditor.hasStreamedHistory && typeof store.acceptSavedFileSession !== 'function';
-        await pagedEditor.prepareForSave({ signal: abortController.signal, onProgress: ({ completed, total }) => {
-          const percent = total ? Math.floor(20 * completed / total) : 20;
-          if (percent !== pagedSavePercent) { pagedSavePercent = percent; updateDirty(); }
-        } });
-        let lastSavePercent = -1;
-        const result = await store.saveRevision(saveHost, { documentId,
-          signal: abortController.signal, buildSavedIndex: saveHost.supportsSavedIndex === true,
-          onCommit: () => { pagedSavePhase = 'committing'; updateDirty(); },
-          onProgress: ({ writtenChars, totalChars }) => {
-          const fraction = totalChars ? writtenChars / totalChars : 1;
-          const percent = Math.min(100, Math.floor((stageHistory ? 20 : 0) + fraction * (stageHistory ? 80 : 100)));
-          if (percent === lastSavePercent) return;
-          lastSavePercent = percent;
-          pagedSavePercent = percent;
-          updateDirty();
-        } });
-        if (generation !== documentGeneration || result.result?.status !== 'saved') return;
-        committed = true;
-        committedResult = result.result;
-        if (result.result.fileSession && typeof store.acceptSavedFileSession === 'function') {
-          await store.acceptSavedFileSession(result.result.fileSession, result.revision);
-          retainCommittedPagedSaveMetadata(result.result, store);
-          pagedSavedRevision = result.revision;
-          pagedRebindRequired = false;
-          saved = true;
-          updateDirty();
-          updateTools();
-          return;
-        }
-        pagedSavePhase = 'reopening';
-        pagedSavePercent = 0;
-        updateDirty();
-        let lastIndexPercent = -1;
-        replacement = result.result.fileSession
-          ? await window.markdownVisionReader.openSavedDocumentStore(result.result.fileSession, documentId, {
-            requirePersistentInserts: pagedEditor.hasStreamedHistory,
-            savedIndex: result.result.fileSession.committedIndexEligible === true ? result.savedIndex : null,
-            onProgress: ({ loadedBytes, totalBytes }) => {
-              const percent = totalBytes ? Math.min(100, Math.floor(loadedBytes * 100 / totalBytes)) : 100;
-              if (percent === lastIndexPercent) return;
-              lastIndexPercent = percent;
-              pagedSavePercent = percent;
-              updateDirty();
-            },
-          })
-          : null;
-        if (!replacement) {
-          retainCommittedPagedSaveMetadata(result.result, store);
-          pagedSavedRevision = store.revision;
-          pagedRebindRequired = true;
-          saved = true;
-          source.readOnly = true;
-          saveError.textContent = `${interfaceText('Saved')} — ${interfaceText('Could not open document')}`;
-          saveError.hidden = false;
-          return;
-        }
-        await pagedEditor.rebind(replacement);
-        if (!window.markdownVisionReader.replaceCurrentDocumentStore(documentId, replacement,
-          { savedRevision: result.revision })) {
-          await replacement.dispose();
-          throw new Error('The open document changed while saving.');
-        }
-        pagedSavedRevision = replacement.revision;
-        pagedRebindRequired = false;
-        saved = true;
-      } catch (error) {
-        if (generation === documentGeneration) {
-          if (committed) {
-            retainCommittedPagedSaveMetadata(committedResult, store);
-            pagedSavedRevision = store.revision;
-            pagedRebindRequired = true;
-            saved = true;
-            source.readOnly = true;
-            saveError.textContent = `${interfaceText('Saved')} — ${interfaceText('Could not open document')}`;
-            if (replacement && replacement !== pagedEditor?.store) await replacement.dispose();
-          } else if (error?.name !== 'AbortError') {
-            saveError.textContent = interfaceText('Could not save the draft. Your edits are still open.');
-          }
-          if (committed || error?.name !== 'AbortError') saveError.hidden = false;
-        }
-      } finally {
-        if (generation === documentGeneration) {
-          if (saveAbortController === abortController) saveAbortController = null;
-          saving = false;
-          pagedSavePhase = '';
-          pagedSavePercent = null;
-          source.readOnly = pagedRebindRequired;
-          updateDirty();
-          updateTools();
-        }
-        window.markdownVisionReader.resumeMarkdownContextRebuild?.(window.markdownVisionReader.getDocument()?.documentStore);
-        window.__markdownVisionProcessOpenQueue?.();
-      }
-      return;
-    }
-    const snapshot = source.value;
-    const generation = documentGeneration;
-    const imageReferences = saveAs || !documentId ? managedImageReferences() : [];
-    saveError.hidden = true;
-    pictureErrorVisible = false;
-    saving = true;
-    updateDirty();
-    updateTools();
-    try {
-      const result = await window.desktop.saveMarkdownFile(documentId, snapshot, saveAs, imageReferences);
-      if (generation !== documentGeneration || result?.status === 'canceled') return;
-      if (result?.status !== 'saved') {
-        const explanation = interfaceText('Could not save the draft. Your edits are still open.');
-        const detail = result?.message ? window.markdownVisionReader.localizedNativeError(result.message) : '';
-        if (detail && detail === result.message) {
-          // System-provided errors may not follow the app language. Preserve the
-          // details, but lead with an explanation the user can understand.
-          const detailText = document.createElement('bdi');
-          detailText.lang = '';
-          detailText.textContent = detail;
-          saveError.replaceChildren(document.createTextNode(`${explanation}\n`), detailText);
-        } else {
-          saveError.textContent = detail || explanation;
-        }
-        saveError.hidden = false;
-        return;
-      }
-      original = snapshot;
-      const previousImageBase = imageBase;
-      documentId = result.documentId;
-      imageBase = result.imageBase || '';
-      fileName = result.name;
-      saved = true;
-      document.title = fileName;
-      if (!active || imageBase !== previousImageBase) showDraftInReader();
-      if (active) {
-        reader.hidden = true;
-        previewSource = null;
-        updatePreview(false);
-      }
-    } catch {
-      if (generation === documentGeneration) {
-        saveError.textContent = interfaceText('Could not save the draft. Your edits are still open.');
-        saveError.hidden = false;
-      }
-    } finally {
-      saving = false;
-      updateDirty();
-      updateTools();
-      if (generation !== documentGeneration) {
-        void Promise.resolve(window.desktop?.clearStagedImages?.()).catch(() => {});
-      }
-      window.__markdownVisionProcessOpenQueue?.();
-    }
+    await savePagedStore(saveAs || !documentId || typeof getPagedSaveHost()?.beginSave !== 'function');
   }
 
   function needsMarkdown(text, referenceLabels, table = false) {
@@ -2349,7 +2086,8 @@
     selectJsonField(null);
     hideRestriction();
     const nextSource = source.value;
-    let scoped = isLargeMarkdownDocument();
+    let scoped = isLargeMarkdownDocument() && !visualShowsWholeDocument();
+    if (scoped && visualScope && previewSource !== null) followSourceEditInScope(previewSource, nextSource);
     let scope = scoped ? (visualScope || largeVisualScope(readerPosition)) : { start: 0, end: nextSource.length };
     if (scoped && nextSource.length <= 1_000_000 && scope.end - scope.start > visualSourceLimit) {
       // A dense document may use the worker for reading while remaining eligible
@@ -2357,7 +2095,7 @@
       scoped = false;
       scope = { start: 0, end: nextSource.length };
     }
-    visualScope = scoped ? scope : null;
+    visualScope = scoped ? { ...scope, sourceLength: nextSource.length } : null;
     if (scoped && scope.end <= scope.start) {
       if (window.markdownVisionReader.isLargeDocumentRendering()) {
         waitingForVisualSection = true;
@@ -2367,18 +2105,18 @@
         window.markdownVisionReader.pauseLargeDocumentRendering(false);
         return;
       }
-      editorStats.textContent = interfaceText('Markdown source');
       selectView('source', source);
       return;
     }
     const renderSource = scoped ? nextSource.slice(scope.start, scope.end) : nextSource;
     if (scoped && renderSource.length > visualSourceLimit) {
-      editorStats.textContent = interfaceText('Markdown source');
       selectView('source', source);
       return;
     }
     const normalizedSource = renderSource.replace(/\r\n?/g, '\n');
-    const generation = normalizedSource.includes('[') && pagedEditor
+    // A source holding the whole document has its own reference definitions.
+    const wholeDocument = !scoped && !(pagedEditor?.start > 0) && !(pagedEditor?.end < pagedEditor?.length);
+    const generation = !wholeDocument && normalizedSource.includes('[') && pagedEditor
       ? window.markdownVisionReader.referenceGenerationFor(pagedEditor.store) : null;
     let documentReferences = scoped ? referencesForVisualSource(nextSource) : null;
     if (generation && !generation.disposed) {
@@ -4118,7 +3856,7 @@
   }
 
   function showEditorSearch(index, center) {
-    if (pagedStoreMode) {
+    if (searchesStore()) {
       void showPagedEditorSearch(index, center).catch((error) => {
         if (String(error?.message || error).includes('superseded')) return;
         document.dispatchEvent(new CustomEvent('markdownvision:editorsearchfailed', {
@@ -4336,8 +4074,12 @@
     updateCursor();
   }
 
+  // Find covers the Markdown and what Visual view shows while the editor holds
+  // the whole document; otherwise it reads the Markdown from the store.
+  function searchesStore() { return pagedStoreMode && !visualShowsWholeDocument(); }
+
   function findEditorSearch(query, preserve) {
-    if (pagedStoreMode) return findPagedEditorSearch(query, preserve);
+    if (searchesStore()) return findPagedEditorSearch(query, preserve);
     clearTimeout(searchRefreshTimer);
     let previous = null;
     if (preserve && query === searchQuery) {
@@ -4438,13 +4180,13 @@
     find: findEditorSearch,
     show: showEditorSearch,
     remeasure: () => scheduleSearchPaint(true),
-    isStale: () => pagedStoreMode
+    isStale: () => searchesStore()
       ? !pagedSearchIndex || pagedSearchIndex.store !== pagedEditor?.store
         || pagedSearchIndex.revision !== pagedEditor?.store.revision
         || pagedSearchIndex.query !== searchQuery
       : searchDraft !== source.value || searchView !== panes.dataset.view,
     scope(index) {
-      if (pagedStoreMode && searchMatches.length === 1 && (panes.dataset.view === 'visual' || isSplit(panes.dataset.view))) {
+      if (searchesStore() && searchMatches.length === 1 && (panes.dataset.view === 'visual' || isSplit(panes.dataset.view))) {
         return searchMatches[0].visual ? '' : 'sourceOnly';
       }
       if (virtualSearchIndex && supportsVirtualSearchView(searchView)) return searchView === 'source' ? '' : 'sourceOnly';
@@ -4510,6 +4252,23 @@
     focusSource({ start, end }, field, lineOffset);
   }
 
+  // The code field offset nearest a source offset: the inverse of
+  // codeSelectionSourceOffset, which grows with the field offset.
+  function codeFieldOffset(block, field, sourceOffset) {
+    const range = visualRanges.get(field.closest('[data-visual-block]')?.dataset.visualBlock) || block;
+    const span = { start: range.start, end: range.end, text: source.value.slice(range.start, range.end) };
+    let low = 0;
+    let high = field.value.length;
+    while (low < high) {
+      const middle = (low + high) >> 1;
+      const mapped = codeSelectionSourceOffset(span, field, middle);
+      if (mapped === null) return 0;
+      if (mapped < sourceOffset) low = middle + 1;
+      else high = middle;
+    }
+    return low;
+  }
+
   function codeSelectionSourceOffset(span, field, offset) {
     if (isCodeFenceOpenerText(span.text)) {
       const firstLineEnd = span.text.indexOf('\n');
@@ -4528,6 +4287,24 @@
     return span.start + lineStart + indent + offset - fieldLineStart;
   }
 
+  // Visual edits take the same path into the store, and the same undo
+  // history, as Markdown edits.
+  function storeVisualEdit(selectionStart, selectionEnd, direction = 'forward') {
+    source.setSelectionRange(selectionStart, selectionEnd, direction);
+    pagedVisualInputDispatch = true;
+    try { source.dispatchEvent(new Event('input', { bubbles: true })); }
+    finally { pagedVisualInputDispatch = false; }
+  }
+
+  // Resolves once no edit is on its way into the store. A command given just
+  // after an edit waits for it here.
+  async function storePendingEdits() {
+    while (active && pagedInputPending) {
+      await pagedInputPromise?.catch(() => {});
+      if (pagedInputPending) await new Promise((resolve) => setTimeout(resolve, 4));
+    }
+  }
+
   function applyVisualPatch(start, end, text) {
     if (source.value.slice(start, end) === text) return;
     const before = visualSnapshot();
@@ -4535,6 +4312,7 @@
     const nextSource = source.value.slice(0, start) + text + source.value.slice(end);
     resizeVisualScope(nextSource);
     source.value = nextSource;
+    if (pagedStoreMode && pagedEditor) storeVisualEdit(start + text.length, start + text.length);
     updatePreview(false);
     preview.scrollTop = top;
     preview.focus();
@@ -5452,13 +5230,7 @@
           (pagedSelection?.start?.sourceOffset ?? pageBase + previousSelectionStart) - pageBase));
         const end = Math.max(start, Math.min(source.value.length,
           (pagedSelection?.end?.sourceOffset ?? pageBase + previousSelectionEnd) - pageBase));
-        source.setSelectionRange(start, end, pagedSelection?.backward ? 'backward' : 'forward');
-        // Visual edits share the same revisioned patch/history pipeline as
-        // Markdown edits. Keep the source window bounded and let the store
-        // capture the diff asynchronously.
-        pagedVisualInputDispatch = true;
-        try { source.dispatchEvent(new Event('input', { bubbles: true })); }
-        finally { pagedVisualInputDispatch = false; }
+        storeVisualEdit(start, end, pagedSelection?.backward ? 'backward' : 'forward');
       }
     }
     previewSource = source.value;
@@ -6058,6 +5830,11 @@
         if (exact >= 0) return { blockIndex, within, nodeText, nodeOffset, sourceOffset: exact + nodeOffset };
         const word = wordNear(nodeText, nodeOffset);
         const found = word ? nearestOccurrence(source.value, word.text, guess - word.within, radius) : -1;
+        // The editor holds no text yet: resolvePagedReaderEndpoint reads it.
+        if (found < 0 && pagedStoreMode && !sourceMaterialized) {
+          return { blockIndex, within, nodeText, nodeOffset, mappedStart: sourceStart, mappedEnd: sourceEnd,
+            mappedWithin: within, mappedLength: visibleLength };
+        }
         return { blockIndex, within, nodeText, nodeOffset,
           sourceOffset: found >= 0 ? found + word.within : guess };
       }
@@ -6295,6 +6072,16 @@
       const startRoot = startVisual?.locked ? startVisual.node.firstElementChild : startVisual?.node;
       const endRoot = endVisual?.locked ? endVisual.node.firstElementChild : endVisual?.node;
       if (!startRoot || !endRoot) return;
+      const codeField = startRoot === endRoot ? startRoot.querySelector('.visual-code-editor') : null;
+      if (codeField) {
+        const pageBase = pagedStoreMode && pagedEditor ? pagedEditor.start : 0;
+        const from = codeFieldOffset(startVisual, codeField, startOffset - pageBase);
+        const to = codeFieldOffset(startVisual, codeField, endOffset - pageBase);
+        codeField.focus({ preventScroll: true });
+        codeField.setSelectionRange(from, to, position.backward ? 'backward' : 'forward');
+        codeField.scrollIntoView({ block: 'center', inline: 'nearest' });
+        return;
+      }
       const [startNode, mappedStartOffset] = visiblePointAtTextOffset(startRoot, start.within);
       const [endNode, mappedEndOffset] = visiblePointAtTextOffset(endRoot, end.within, true);
       preview.focus({ preventScroll: true });
@@ -6407,6 +6194,7 @@
   async function hydratePagedSourceEditor(document) {
     if (pagedActivation || !document?.documentStore) return;
     pagedActivation = true;
+    const activation = ++pagedActivationSequence;
     const generation = documentGeneration;
     toggle.disabled = true;
     try {
@@ -6455,8 +6243,11 @@
         : Number.isSafeInteger(positionStart) ? positionStart : largeReaderViewportOffset();
       const windowState = keepReaderRange
         ? await editor.openSelection(anchor, focus, direction) : await editor.open(offset);
-      if (generation !== documentGeneration
-          || window.markdownVisionReader.getDocument()?.documentStore !== document.documentStore) return;
+      if (generation !== documentGeneration || activation !== pagedActivationSequence
+          || window.markdownVisionReader.getDocument()?.documentStore !== document.documentStore) {
+        void editor.dispose();
+        return;
+      }
       pagedEditor = editor;
       source.value = windowState.text;
       source.setSelectionRange(windowState.selectionStart, windowState.selectionEnd,
@@ -6601,7 +6392,12 @@
     editor.setSelection(editor.start + anchorLocal, editor.start + focusLocal, direction);
   }
 
+  let openingNewDocument = false; // opened by starting to edit with nothing open
   function setActive(value) {
+    if (value && !window.markdownVisionReader.getDocument()) {
+      openingNewDocument = true;
+      window.markdownVisionReader.showDocument('', interfaceText('Untitled.md'));
+    }
     if (value && !sourceMaterialized) {
       const document = window.markdownVisionReader.getDocument();
       if (document?.documentStore) {
@@ -6650,7 +6446,9 @@
         const focus = savedSelection
           ? (savedSelection.direction === 'backward' ? savedSelection.start : savedSelection.end) : focusLocal;
         const savedDirection = savedSelection?.direction || direction;
-        pagedEditor.setSelection(anchor, focus, anchor === focus ? 'none' : savedDirection);
+        // An edit that could not be stored can leave the caret past the text.
+        const stored = pagedEditor.length;
+        pagedEditor.setSelection(Math.min(anchor, stored), Math.min(focus, stored), anchor === focus ? 'none' : savedDirection);
         readerPosition = {
           start: { sourceOffset: Math.min(anchor, focus) },
           end: { sourceOffset: Math.max(anchor, focus) },
@@ -6685,14 +6483,13 @@
         }
         : readerPosition
       : null;
-    const newDocument = value && !window.markdownVisionReader.getDocument();
-    if (newDocument) {
-      window.markdownVisionReader.showDocument('', interfaceText('Untitled.md'));
-    }
+    const newDocument = value && openingNewDocument;
+    openingNewDocument = false;
     active = value;
     window.markdownVisionReader.pauseLargeDocumentRendering(value);
     if (!value) selectJsonField(null);
     if (!value) clearCounterpart();
+    if (!value) window.markdownVisionReader.pauseWordCount();
     toggle.setAttribute('aria-pressed', String(value));
     const modeAction = interfaceText(value ? 'Return to reader' : 'Edit Markdown');
     toggle.setAttribute('aria-label', modeAction);
@@ -6708,7 +6505,7 @@
     reader.hidden = value || !window.markdownVisionReader.getDocument();
     document.body.classList.toggle('is-editing', value);
     if (value) {
-      if (!pagedStoreMode) updateWordCount();
+      window.markdownVisionReader.startWordCount(publishWordCount);
       if (standaloneJson) createJsonTools(source, $('#standaloneJsonTools'));
       selectView(standaloneJson ? 'source' : newDocument ? 'visual' : panes.dataset.view,
         undefined, !deferLargeVisualFocus);
@@ -7071,7 +6868,6 @@
   }
 
   function dispatchSourceHistoryInput(inputType) {
-    pendingWordEdit = null;
     pendingSourceHistoryEdit = null;
     sourceHistoryApplying = true;
     try {
@@ -7153,14 +6949,6 @@
   };
   const listPrefix = /^([ \t]*)(?:[-+*]|\d+[.)])[ \t]+(?:\[[ xX]\][ \t]+)?/;
   const sourceMarkers = { bold: '**', italic: '*', strike: '~~', code: '\x60' };
-  const sourceHtmlWrappers = {
-    superscript: ['<sup>', '</sup>'], subscript: ['<sub>', '</sub>'],
-    underline: ['<ins>', '</ins>'], highlight: ['<mark>', '</mark>'],
-    spoiler: ['<span class="markdown-spoiler">', '</span>'],
-  };
-  const sourceInlineCommands = new Set([
-    'bold', 'italic', 'strike', 'code', 'link', 'superscript', 'subscript', 'underline', 'highlight', 'spoiler'
-  ]);
   const pagedSafeInlineCommands = new Set(['bold', 'italic', 'strike']);
   const markerExpressions = {
     bold: /(?<![\\*])\*\*[^*\n]+\*\*(?!\*)|(?<![\\_])__[^_\n]+__(?!_)/g,
@@ -8786,28 +8574,17 @@
     const range = editingSurface === preview ? visualRange() : null;
     const inCode = document.activeElement.matches('.visual-code-editor');
     const inTable = tableCellAt(document.activeElement) || tableCellAt(range?.startContainer);
-    const sourceMarkdownContext = editingSurface === source && pagedStoreMode
-      ? sourceSelectionMarkdownContext() : null;
-    // Why the toolbar allows or blocks formatting at the caret (QA reads it).
-    tools.dataset.contextReason = sourceMarkdownContext?.reason || '';
-    const documentSelectionContext = pagedDocumentSelection && pagedEditor
-      && pagedDocumentSelection.revision === pagedEditor.revision
-      ? window.markdownVisionReader.getMarkdownSourceContext(pagedDocumentSelection.start,
-        pagedDocumentSelection.end, pagedEditor.store, pagedEditor.revision) : null;
-    tools.dataset.selectionReason = documentSelectionContext
-      ? documentSelectionContext.reason || (documentSelectionContext.safe ? 'safe' : documentSelectionContext.kind || '') : '';
     const sourceWindowEdgeBlocked = editingSurface === source && pagedStoreMode
       && sourceSelectionTouchesUnknownWindowEdge();
     for (const button of tools.querySelectorAll('[data-command]')) {
       const { command } = button.dataset;
       const history = command === 'undo' || command === 'redo';
-      const largeSelectionAllowed = pagedDocumentSelection && pagedEditor
-        && pagedDocumentSelection.revision === pagedEditor.revision
-        && ['bold', 'italic', 'strike', 'code'].includes(command)
-        && documentSelectionContext?.safe;
-      const sourceContextBlocked = editingSurface === source && pagedStoreMode && !history
-        && (pagedInputPending || (pagedDocumentSelection ? !largeSelectionAllowed
-          : sourceWindowEdgeBlocked || sourceMarkdownContextBlocksCommand(sourceMarkdownContext, command)));
+      // A selection larger than the editing window takes inline formats only.
+      const sourceWindowBlocked = editingSurface === source && pagedStoreMode && !history
+        && (pagedDocumentSelection
+          ? pagedDocumentSelection.revision !== pagedEditor?.revision
+            || !['bold', 'italic', 'strike', 'code'].includes(command)
+          : sourceWindowEdgeBlocked);
       const previewCommandBlocked = editingSurface === preview && (!preview.isContentEditable
         || (!history && ((inCode && command !== 'codeblock')
           || (inTable && (!tableFormatCell(range) || !tableInlineCommands.includes(command)
@@ -8816,20 +8593,7 @@
             || command === 'task' || command === 'video' || command === 'alert'))));
       const pagedHistoryBlocked = pagedStoreMode && history
         && !pagedEditor?.[command === 'undo' ? 'canUndo' : 'canRedo'];
-      button.disabled = sourceContextBlocked || previewCommandBlocked || pagedHistoryBlocked || !!pagedFormatController;
-      if (!button.hasAttribute('data-source-context-title')) {
-        button.dataset.sourceContextTitle = button.getAttribute('title') || '';
-      }
-      if (sourceContextBlocked && !history) {
-        const explanation = interfaceText('Formatting is disabled because Markdown structure is uncertain in this source range.');
-        button.title = explanation;
-        button.setAttribute('aria-description', explanation);
-      } else {
-        const originalTitle = button.dataset.sourceContextTitle;
-        if (originalTitle) button.setAttribute('title', originalTitle);
-        else button.removeAttribute('title');
-        button.removeAttribute('aria-description');
-      }
+      button.disabled = sourceWindowBlocked || previewCommandBlocked || pagedHistoryBlocked || !!pagedFormatController;
       if (editingSurface === preview && command === 'video' && !acceptablePictureRange(range)) button.disabled = true;
       if (command in visualMarks || command in visualBlocksByCommand || command in sourceBlockFormats) {
         if (editingSurface === preview && !button.disabled) {
@@ -8847,8 +8611,11 @@
   }
 
   async function stepPagedHistory(command) {
-    if (!pagedEditor || saving || pagedInputError || pagedInputPending) return;
+    if (!pagedEditor || saving || pagedInputError) return;
     const editor = pagedEditor;
+    // An edit still being stored is the first one to undo.
+    await storePendingEdits();
+    if (editor !== pagedEditor || saving || pagedInputError) return;
     const preserveVisual = editingSurface === preview && panes.dataset.view !== 'source';
     if (!preserveVisual) source.focus();
     try {
@@ -8891,8 +8658,6 @@
     const editor = pagedEditor;
     const selection = pagedDocumentSelection;
     if (!editor || !selection || pagedInputPending || saving || selection.revision !== editor.revision) return;
-    if (!window.markdownVisionReader.getMarkdownSourceContext(selection.start, selection.end,
-      editor.store, editor.revision)?.safe) return;
     const controller = new AbortController();
     pagedFormatController = controller;
     pagedInputPending = true;
@@ -8959,11 +8724,10 @@
         void stepPagedHistory(command);
         return;
       }
-      if (pagedStoreMode && command !== 'undo' && command !== 'redo'
-          && (pagedInputPending || sourceSelectionTouchesUnknownWindowEdge()
-            || sourceMarkdownContextBlocksCommand(sourceSelectionMarkdownContext(), command))) return;
+      if (pagedStoreMode && sourceSelectionTouchesUnknownWindowEdge()) return;
       source.focus();
-      const safeInlineIntent = pagedStoreMode && pagedSafeInlineCommands.has(command);
+      const safeInlineIntent = pagedStoreMode && pagedSafeInlineCommands.has(command)
+        && sourceSelectionMarkdownContext().safe;
       if (safeInlineIntent) pagedInputContextOverride = 'safe-inline';
       try {
         if (command === 'alert') insertAlert();
@@ -9082,172 +8846,6 @@
     return window.markdownVisionReader.getMarkdownSourceContext(start, end, store, editor.revision);
   }
 
-  function sourceSelectionInsideCompleteFence() {
-    const editor = pagedEditor;
-    const store = window.markdownVisionReader.getDocument()?.documentStore;
-    if (!editor || !store) return false;
-    const selectionStart = Math.min(source.selectionStart, source.selectionEnd);
-    const selectionEnd = Math.max(source.selectionStart, source.selectionEnd);
-    const contextAtLine = (start, end) => window.markdownVisionReader.getMarkdownSourceContext(
-      editor.start + start, editor.start + end, store, editor.revision);
-    let open = null;
-    for (let lineStart = 0; lineStart <= source.value.length;) {
-      const newline = source.value.indexOf('\n', lineStart);
-      const lineEnd = newline < 0 ? source.value.length : newline;
-      const line = source.value.slice(lineStart, lineEnd);
-      if (!open) {
-        const opener = readCodeFenceAt(source.value, lineStart, lineEnd);
-        if (opener && contextAtLine(lineStart, lineEnd).kind === 'fence-open') {
-          open = { start: lineStart, delimiter: opener[1] };
-        }
-      } else {
-        const closer = readCodeFenceAt(source.value, lineStart, lineEnd, open.delimiter);
-        if (closer && contextAtLine(lineStart, lineEnd).kind === 'fence-close') {
-          const closeEnd = newline < 0 ? lineEnd : lineEnd + 1;
-          if (selectionStart >= open.start && selectionEnd <= closeEnd) return true;
-          open = null;
-        }
-      }
-      if (newline < 0) break;
-      lineStart = newline + 1;
-    }
-    return false;
-  }
-
-  function sourceMarkdownContextBlocksCommand(context, command) {
-    if (context?.safe) return false;
-    if (['code', 'fence-open', 'fence-close'].includes(context?.kind)
-        && command === 'codeblock' && sourceSelectionInsideCompleteFence()) return false;
-    const selectionStart = Math.min(source.selectionStart, source.selectionEnd);
-    const selectionEnd = Math.max(source.selectionStart, source.selectionEnd);
-    const locallyUncertain = context?.reason === 'local-syntax-edit';
-    if ((context?.kind === 'link' || locallyUncertain) && command === 'link') {
-      const selectedLink = window.markdownVisionReader.readInlineAssets(source.value)
-        .filter((asset) => asset.type === 'link' && (selectionStart === selectionEnd
-          ? selectionStart >= asset.start && selectionStart <= asset.end
-          : asset.start < selectionEnd && asset.end > selectionStart));
-      // The Link editor can safely edit or remove one parser-backed inline
-      // link (including a caret inside it). Text elsewhere in the paragraph
-      // and reference-style links remain blocked.
-      if (selectedLink.length === 1) return false;
-    }
-    if ((context?.kind === 'inline-code' || locallyUncertain) && command === 'code') {
-      const editor = pagedEditor;
-      const paragraphStart = (() => {
-        let line = source.value.lastIndexOf('\n', Math.max(0, selectionStart - 1)) + 1;
-        while (line > 0) {
-          const previousEnd = line - 1;
-          const previousStart = source.value.lastIndexOf('\n', previousEnd - 1) + 1;
-          if (source.value.slice(previousStart, previousEnd).trim() === '') break;
-          line = previousStart;
-        }
-        return line;
-      })();
-      let paragraphEnd = source.value.length;
-      let lineStart = paragraphStart;
-      while (lineStart < source.value.length) {
-        const newline = source.value.indexOf('\n', lineStart);
-        if (newline < 0) break;
-        const nextStart = newline + 1;
-        const nextEnd = source.value.indexOf('\n', nextStart);
-        const boundedEnd = nextEnd < 0 ? source.value.length : nextEnd;
-        if (source.value.slice(nextStart, boundedEnd).trim() === '') {
-          paragraphEnd = newline;
-          break;
-        }
-        lineStart = nextStart;
-      }
-      if ((paragraphStart === 0 && editor?.start > 0)
-          || (paragraphEnd === source.value.length && editor?.end < editor?.length)) return true;
-      const paragraph = source.value.slice(paragraphStart, paragraphEnd);
-      const supportedSpans = [...paragraph.matchAll(markerExpressions.code)];
-      const supportedDelimiters = new Set();
-      for (const match of supportedSpans) {
-        supportedDelimiters.add(match.index);
-        supportedDelimiters.add(match.index + match[0].length - 1);
-      }
-      for (let offset = 0; offset < paragraph.length; offset += 1) {
-        if (paragraph[offset] === '`' && !supportedDelimiters.has(offset)) return true;
-      }
-      let overlapping = 0;
-      let selectionInsideSupportedBody = false;
-      for (const match of supportedSpans) {
-        const spanStart = paragraphStart + match.index;
-        const spanEnd = spanStart + match[0].length;
-        const intersects = selectionStart === selectionEnd
-          ? selectionStart >= spanStart && selectionStart <= spanEnd
-          : spanStart < selectionEnd && spanEnd > selectionStart;
-        if (!intersects) continue;
-        overlapping += 1;
-        const bodyStart = spanStart + 1;
-        const bodyEnd = spanEnd - 1;
-        if ((selectionStart >= bodyStart && selectionEnd <= bodyEnd)
-            || (selectionStart === spanStart && selectionEnd === spanEnd)) selectionInsideSupportedBody = true;
-      }
-      // `sourceInlineToggle` can unwrap its supported single-backtick span
-      // when the selected text/caret stays inside the content (or exactly
-      // covers the span), or wrap prose
-      // when the selection is disjoint from all parsed spans. Reject partial
-      // delimiters and any paragraph containing unsupported backtick syntax.
-      if ((context?.kind === 'inline-code' && overlapping === 0)
-          || (overlapping === 1 && selectionInsideSupportedBody)) return false;
-    }
-    if ((context?.kind === 'html' || locallyUncertain) && sourceHtmlWrappers[command]) {
-      const [open, close] = sourceHtmlWrappers[command];
-      const selected = source.value.slice(selectionStart, selectionEnd);
-      if (selectionStart < selectionEnd && !selected.includes('\n')
-          && selected.startsWith(open) && selected.endsWith(close)
-          && selected.length > open.length + close.length) return false;
-    }
-    if (context?.kind === 'footnote-body' && sourceInlineCommands.has(command)) {
-      const start = selectionStart;
-      const end = selectionEnd;
-      const lineStart = source.value.lastIndexOf('\n', Math.max(0, start - 1)) + 1;
-      const lineEnd = source.value.indexOf('\n', start);
-      const boundedLineEnd = lineEnd < 0 ? source.value.length : lineEnd;
-      const line = source.value.slice(lineStart, boundedLineEnd);
-      const prefix = line.match(/^[ \t]{0,3}(?:(?:>[ \t]?)+)?(?:[-+*]|\d+[.)])?[ \t]*\[\^[^\]]+\]:[ \t]*/)?.[0];
-      if (!prefix || end > boundedLineEnd || source.value.slice(start, end).includes('\n')) return true;
-      const bodyStart = lineStart + prefix.length;
-      return start === end ? start < bodyStart : start < bodyStart;
-    }
-    if (['quote', 'list', 'table'].includes(context?.kind) && sourceInlineCommands.has(command)) {
-      const start = selectionStart;
-      const end = selectionEnd;
-      const selected = source.value.slice(start, end);
-      if (context.kind === 'table') {
-        const containsUnescapedPipe = (text) => {
-          for (let index = 0; index < text.length; index += 1) {
-            if (text[index] !== '|') continue;
-            let slashes = 0;
-            for (let prior = index - 1; prior >= 0 && text[prior] === '\\'; prior -= 1) slashes += 1;
-            if (slashes % 2 === 0) return true;
-          }
-          return false;
-        };
-        const lineStart = source.value.lastIndexOf('\n', Math.max(0, start - 1)) + 1;
-        const lineEnd = source.value.indexOf('\n', Math.max(start, end));
-        const line = source.value.slice(lineStart, lineEnd < 0 ? source.value.length : lineEnd);
-        const caretOnPipe = start === end && (source.value[start] === '|' || source.value[start - 1] === '|');
-        const delimiterRow = /^\s*\|?\s*:?-{3,}:?\s*(?:\|\s*:?-{3,}:?\s*)+\|?\s*$/.test(line);
-        if (containsUnescapedPipe(selected) || /[\r\n]/.test(selected) || caretOnPipe || delimiterRow) return true;
-      }
-      if (context.kind === 'quote' || context.kind === 'list') {
-        if (selected.includes('\n')) return true;
-        const lineStart = source.value.lastIndexOf('\n', Math.max(0, start - 1)) + 1;
-        const lineEnd = source.value.indexOf('\n', start);
-        const line = source.value.slice(lineStart, lineEnd < 0 ? source.value.length : lineEnd);
-        const prefix = context.kind === 'quote'
-          ? line.match(/^[ \t]{0,3}(?:>[ \t]?)+/)?.[0]
-          : line.match(/^(?:[ \t]{0,3}>[ \t]?)*[ \t]*(?:[-+*]|\d+[.)])[ \t]+(?:\[[ xX]\][ \t]+)?/)?.[0];
-        const prefixEnd = prefix?.length || 0;
-        if (start === end ? start - lineStart < prefixEnd : start - lineStart < prefixEnd && end > lineStart) return true;
-      }
-      return false;
-    }
-    return true;
-  }
-
   restrictionSource.addEventListener('click', () => {
     const target = restrictionAnchor;
     if (!target) return;
@@ -9321,7 +8919,17 @@
     if (!active && selection?.focusNode) rememberReaderPosition(selection);
     else if (active) positionInEditor(selection);
   });
-  toggle.addEventListener('click', () => setActive(!active));
+  let leavingEditor = false;
+  toggle.addEventListener('click', async () => {
+    if (leavingEditor) return;
+    if (active && pagedInputPending) {
+      const generation = documentGeneration;
+      leavingEditor = true;
+      try { await storePendingEdits(); } finally { leavingEditor = false; }
+      if (generation !== documentGeneration || !active || pagedInputError || saving) return;
+    }
+    setActive(!active);
+  });
   async function requestCloseConfirmation() {
     if (saving || window.markdownVisionReader.isPrintBusy?.()) return false;
     if (!dirty) return true;
@@ -9376,7 +8984,10 @@
   $('#editorSaveActions').hidden = !canSaveCurrentDocument();
   window.markdownVisionReader.isSaving = () => saving;
   window.markdownVisionReader.hasUnsavedChanges = () => dirty;
-  window.markdownVisionReader.returnToReader = () => { if (active) setActive(false); };
+  window.markdownVisionReader.returnToReader = () => {
+    pagedActivationSequence += 1;
+    if (active) setActive(false);
+  };
   window.markdownVisionReader.getPrintDraft = () => {
     if (!active) return null;
     if (pagedStoreMode) {
@@ -9396,11 +9007,7 @@
   window.markdownVisionReader.waitForPendingEdits = async () => {
     if (!active) return true;
     if (saving) return false;
-    while (active && pagedInputPending) {
-      const pending = pagedInputPromise;
-      if (!pending) return false;
-      await pending.catch(() => {});
-    }
+    await storePendingEdits();
     return !active || (!saving && !pagedInputError);
   };
   saveButton.addEventListener('click', () => saveDraft());
@@ -9672,6 +9279,9 @@
     });
   }
 
+  // One input-method composition is one undo step.
+  let sourceComposition = 0;
+  source.addEventListener('compositionstart', () => { sourceComposition += 1; });
   source.addEventListener('beforeinput', (event) => {
     if (pagedDocumentSelection && (event.inputType === 'historyUndo' || event.inputType === 'historyRedo')) {
       pagedDocumentSelection = null;
@@ -9719,12 +9329,12 @@
       pagedInputHistoryGroup = event.inputType === 'insertText' && event.data && !/[\r\n]/.test(event.data)
         ? 'typing'
         : event.inputType === 'deleteContentBackward' ? 'delete-backward'
-          : event.inputType === 'deleteContentForward' ? 'delete-forward' : null;
+          : event.inputType === 'deleteContentForward' ? 'delete-forward'
+            : event.inputType === 'insertCompositionText' ? `composition:${sourceComposition}` : null;
       pagedInputHistoryStart = pagedInputHistoryGroup
         ? Math.min(pagedEditor.length, pagedEditor.start + source.selectionStart) : null;
     }
     captureSourceHistoryEdit(event);
-    captureWordEdit(event);
   });
   source.addEventListener('input', (event) => {
     if (pagedDocumentSelection && pagedEditor && !pagedInputPending) {
@@ -9788,8 +9398,6 @@
         saveError.hidden = false;
         updateDirty();
       });
-    } else {
-      applyWordEdit(event);
     }
     if (/\.json$/i.test(fileName)) { selectJsonField(source); scheduleJsonValidation(source); updateStandaloneJsonColors(); }
     else selectJsonField(null);
@@ -10198,9 +9806,7 @@
     pagedInputError = false;
     pagedInputSequence += 1;
     if (showingDraft) return;
-    clearTimeout(wordCountTimer);
-    wordCountTimer = null;
-    lastCountedSource = wordCountResult = pendingWordEdit = null;
+    editorStats.textContent = '';
     clearSourceHistory();
     sourceHistoryOwnsNativeStack = true;
     window.markdownVisionReader.clearStagedImagePreviews?.();

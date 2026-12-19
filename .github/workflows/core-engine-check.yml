@@ -41,7 +41,7 @@ jobs:
             test-paged-source-editor test-open-document-store test-markdown-page-reconstruction \
             test-streaming-inline-format test-large-markdown-worker-blob test-editor-virtual-search \
             test-durable-session-registry test-experimental-durable-session test-experimental-owner \
-            test-file-insert-storage test-electron-stream-save test-safe-console test-document-core test-markdown-page-index test-markdown-scan-index test-rendered-search; do
+            test-file-insert-storage test-electron-stream-save test-safe-console test-document-core test-markdown-page-index test-markdown-scan-index test-rendered-search test-word-count; do
             echo "::group::$test"
             # Name the failed test in an annotation, which is readable without log access.
             node "tools/qa/$test.cjs" || { failed=1; echo "::error title=$test failed::See the job log."; }

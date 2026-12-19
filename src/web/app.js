@@ -4378,6 +4378,9 @@ function renderLargeMarkdown(markdown, renderOptions = {}) {
       cancelButton.removeEventListener('click', cancelRender);
       largeMarkdownCancelHandler = null;
     }
+    // A document that rendered without a loading state stops the same way as
+    // one being opened: marked incomplete, still editable.
+    if (currentDocument && keepStoreOnFailure) currentDocument.loading = true;
     finishCurrentDocumentLoad(currentDocument?.documentId, false, { editablePartial: keepStoreOnFailure });
     leaveStoreRecoveryAvailable();
     if (!hadPreview) showStoreSourceFallback();
@@ -4400,6 +4403,7 @@ function renderLargeMarkdown(markdown, renderOptions = {}) {
       releaseDocumentStore();
     }
     stopLargeMarkdownRender();
+    updateDocumentOpenStatus();
     document.dispatchEvent(new CustomEvent('markdownvision:largedocumentrenderfailed', {
       detail: { message: String(message || ''), code: typeof code === 'string' ? code : null },
     }));
@@ -4886,6 +4890,15 @@ document.addEventListener('click', async (event) => {
   codeCopyStatusTimer = setTimeout(() => { status.hidden = true; }, 2500);
 }, true);
 
+// The open document's word count, kept for as long as the document is open.
+let documentWordCount = null;
+const wordSegmenter = typeof Intl.Segmenter === 'function' ? new Intl.Segmenter(undefined, { granularity: 'word' }) : null;
+
+function createTextDocumentStore(text) {
+  const { createTextSession } = window.MarkdownVisionDocumentCore;
+  return window.MarkdownVisionOpenDocumentStore.OpenDocumentStore.open(createTextSession(text), { cacheBytes: 8 * 1024 * 1024 });
+}
+
 function showDocument(markdown, name = interfaceText('Untitled.md'), documentId = null, imageBase = '', preserveStagedImages = false, loadState = {}) {
   if (window.desktop?.printInIsolatedWindow && !window.desktop?.isIsolatedPrintWindow
       && (printPreparing || printRequestPending)
@@ -4897,7 +4910,11 @@ function showDocument(markdown, name = interfaceText('Untitled.md'), documentId 
   renderedReaderStore = null;
   const { onFirstBatch, sourceReadComplete = false, documentNeedsContext = null,
     disposeStoreOnCancel = false, deferRender = false, collectedContext = null, ...documentLoadState } = loadState;
-  const documentStore = loadState.documentStore || null;
+  // A new or text document is a stored document too: one engine, at every
+  // size. Only the bounded preview shown while a file opens has no store.
+  const documentStore = loadState.documentStore
+    || (loadState.partialContent === undefined && !window.desktop?.isIsolatedPrintWindow
+      ? createTextDocumentStore(markdown) : null);
   if (documentReferenceGeneration?.store !== documentStore) releaseDocumentReferenceGeneration();
   if (readerScanRecord && (readerScanRecord.store !== documentStore || !documentStore)) setReaderScanRecord(null);
   if (preparedPrintDocument && (preparedPrintDocument.documentId !== documentId
@@ -4923,6 +4940,9 @@ function showDocument(markdown, name = interfaceText('Untitled.md'), documentId 
     sourceLength: documentStore?.length ?? markdown.length,
     name, documentId, imageBase, batched,
     ...documentLoadState,
+    ...(documentStore ? { documentStore } : {}),
+    ...(documentStore && !loadState.saveHost && typeof window.desktop?.beginSaveAs !== 'function'
+      ? { saveHost: createBrowserPagedSaveHost(documentId, { name, size: documentStore.byteLength }) } : {}),
     ...(preserveReaderUntilBatch ? { previewContent } : {}),
   };
   renderedForPrint = null;
@@ -6419,6 +6439,19 @@ window.markdownVisionReader = {
     }
     return readerMarkdownContextIndex.query(start, end, revision, { dependenciesOnly: true });
   },
+  // Counts the document's words while it is edited; onChange gets
+  // { count, approximate } when a count is complete.
+  startWordCount(onChange) {
+    const store = currentDocument?.documentStore;
+    if (!store) return;
+    if (documentWordCount?.store !== store) {
+      documentWordCount?.pause();
+      documentWordCount = new window.MarkdownVisionWordCount.DocumentWordCount(store, { segmenter: wordSegmenter });
+    }
+    documentWordCount.onChange = onChange;
+    documentWordCount.start();
+  },
+  pauseWordCount() { documentWordCount?.pause(); },
   recordMarkdownSourceEdit(store, edit) {
     const job = markdownContextRebuild;
     const removedLength = Number.isSafeInteger(edit.removedLength) && edit.removedLength >= 0
@@ -6426,6 +6459,7 @@ window.markdownVisionReader = {
     const insertedLength = Number.isSafeInteger(edit.insertedLength) && edit.insertedLength >= 0
       ? edit.insertedLength : edit.insertedText.length;
     noteScanRecordEdit(store, edit, removedLength, insertedLength);
+    if (documentWordCount?.store === store) documentWordCount.edit({ ...edit, removedLength, insertedLength });
     const previousEnd = edit.start + removedLength;
     const covered = job?.mode === 'render' && job.store === store && job.revision === edit.previousRevision
       && !job.index.invalid && previousEnd <= job.index.coveredThrough
@@ -6856,17 +6890,18 @@ function createBrowserPagedSaveHost(documentId, initialFile) {
   const sessions = new Map();
   const supportsFilePicker = typeof window.showSaveFilePicker === 'function';
   const maxFallbackBytes = BROWSER_SAVE_FALLBACK_LIMIT_BYTES;
+  let savedId = documentId; // a new document gets its id from its first save
   let currentName = initialFile.name || 'Untitled.md';
   const newId = () => window.crypto?.randomUUID?.()
     || `browser-save-${Date.now()}-${Math.random().toString(36).slice(2)}`;
-  const readSession = (file) => createBrowserFileSession(file, `${documentId}:${newId()}`);
+  const readSession = (file) => createBrowserFileSession(file, `${savedId}:${newId()}`);
   return {
     requiresUserGesture: supportsFilePicker,
     canSaveFile(byteLength) {
       return supportsFilePicker || (Number.isSafeInteger(byteLength) && byteLength <= maxFallbackBytes);
     },
     async beginSaveAs(options = {}) {
-      if (options.documentId !== documentId || !this.canSaveFile(initialFile.size)) {
+      if ((options.documentId ?? null) !== (savedId ?? null) || !this.canSaveFile(initialFile.size)) {
         return { status: 'error', message: interfaceText('The save request could not be completed.') };
       }
       const saveId = newId();
@@ -6921,9 +6956,10 @@ function createBrowserPagedSaveHost(documentId, initialFile) {
         session.chunks.length = 0;
       }
       currentName = file.name;
+      savedId ??= newId();
       const fileSession = readSession(file);
       fileSession.saveHost = this;
-      return { status: 'saved', documentId, name: file.name, imageBase: '', fileSession };
+      return { status: 'saved', documentId: savedId, name: file.name, imageBase: '', fileSession };
     },
     async cancelSave(saveId) {
       const session = sessions.get(saveId);
@@ -7627,6 +7663,8 @@ async function openSavedDocumentStore(fileSession, documentId, options = {}) {
 
 function updateCurrentDocumentMetadata(documentId, metadata = {}) {
   if (!currentDocument || currentDocument.documentId !== documentId || !currentDocument.documentStore) return false;
+  // A new document's first save gives it an id.
+  if (!documentId && metadata.documentId) currentDocument.documentId = metadata.documentId;
   if (typeof metadata.name === 'string' && metadata.name) currentDocument.name = metadata.name;
   if (typeof metadata.imageBase === 'string') currentDocument.imageBase = metadata.imageBase;
   elements.fileName.textContent = currentDocument.name;
@@ -7648,6 +7686,7 @@ function replaceCurrentDocumentStore(documentId, store, metadata = {}) {
     contextRebound = readerMarkdownContextIndex.rebind(previous, store);
   }
   currentDocument.documentStore = store;
+  if (documentWordCount?.store === previous) documentWordCount.rebind(store, metadata.savedRevision);
   // The saved file holds exactly the saved revision, so the Reader's page
   // record carries over: the next refresh rescans only what changed since
   // the Reader last rendered, instead of the whole document.
@@ -7776,6 +7815,7 @@ async function openDocumentEntry(entry, reportReadProgress, operation, { discard
     // Every accepted file path (picker, OS association, startup queue) returns
     // to Reader before progressive loading begins. A dismissed picker never
     // reaches here, so Edit remains active in that case.
+    await window.markdownVisionReader.waitForPendingEdits?.();
     window.markdownVisionReader.returnToReader?.();
     if (entry.fileSession) cancelOlderDocumentOpens(operation);
     const opened = await loadOpenedDocument(entry, reportReadProgress, operation, (preview) => {

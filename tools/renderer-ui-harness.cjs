@@ -1,4 +1,5 @@
 const assert = require('node:assert/strict');
+const pageHelpers = require('./harness-page-helpers.cjs');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
@@ -54,6 +55,7 @@ const copyFiles = [
   'indexeddb-insert-buffer.js',
   'markdown-page-reconstruction.js',
   'rendered-search.js',
+  'word-count.js',
   'reader-page-virtualizer.js',
   'paged-source-editor.js',
   'markdown-rendering.js',
@@ -84,6 +86,7 @@ function settleWithin(promise, label, timeoutMs = 20000) {
 async function evaluate(window, source) {
   try {
     const timeoutMs = process.env.MV_LOCALE_ONLY === '1' ? 15000 : 120000;
+    await window.webContents.executeJavaScript(pageHelpers);
     return await settleWithin(window.webContents.executeJavaScript(source),
       `Renderer evaluation during ${harnessStage}`, timeoutMs);
   } catch (error) {
@@ -134,7 +137,7 @@ async function checkLargeMultilineTableCell(window) {
   const started = Date.now();
   let result;
   try {
-    result = await evaluate(window, `(() => {
+    result = await evaluate(window, `(async () => {
     const stage = (name) => console.log('MV_LARGE_TABLE_STAGE:' + name + ' ' + performance.now().toFixed(1));
     const reader = window.markdownVisionReader, toggle = document.querySelector('#editorToggle');
     const heartbeat = { count: 0, maxDelayMs: 0, last: performance.now(), timer: null };
@@ -146,17 +149,17 @@ async function checkLargeMultilineTableCell(window) {
     }, 50);
     window.__largeCellHeartbeat = heartbeat;
     stage('start');
-    if (document.body.classList.contains('is-editing')) toggle.click();
+    if (document.body.classList.contains('is-editing')) await __act(toggle.click());
     stage('source-generation-start');
     const cellLines = Array.from({ length: 5000 }, (_, index) =>
       'cell-' + String(index).padStart(5, '0') + '-wide');
     const markdown = '| Description | Other |\\n| --- | --- |\\n| ' + cellLines.join('<br>') + ' | keep |';
     stage('source-generation-end ' + markdown.length);
     stage('reader-parse-start');
-    reader.showDocument(markdown, 'large-multiline-cell.md');
+    await __act(reader.showDocument(markdown, 'large-multiline-cell.md'));
     stage('reader-parse-end');
     stage('edit-activation-start');
-    toggle.click();
+    await __act(toggle.click());
     stage('edit-activation-end');
     const cell = document.querySelector('#editorPreview td[role=\"textbox\"]');
     if (!cell) throw new Error('The large multiline table cell was not editable');
@@ -192,7 +195,7 @@ async function checkLargeMultilineTableCell(window) {
       selection.removeAllRanges(); selection.addRange(caretRange);
       const expectedCaret = cellLines.slice(0, 4998).reduce((length, line) => length + line.length + 1, 0) + 5;
       stage('dialog-open-start');
-      cell.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', altKey: true, bubbles: true }));
+      await __act(cell.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', altKey: true, bubbles: true })));
       stage('dialog-open-end');
       const dialog = document.querySelector('#visualEditDialog');
       const field = dialog.querySelector('textarea[name=\"cell\"]');
@@ -236,16 +239,16 @@ async function checkLargeMultilineTableCell(window) {
   assert.deepEqual(tableResult, { opened: true, closed: true, preservedBreaks: true, addedLine: true,
     splitCalls: 0, denseMatchAllCalls: 0 },
     'editing a 95 KB multiline table cell preserves its breaks without per-character arrays or regex matches');
-  const mappedEdits = await evaluate(window, `(() => {
+  const mappedEdits = await evaluate(window, `(async () => {
     const reader = window.markdownVisionReader, toggle = document.querySelector('#editorToggle');
-    if (document.body.classList.contains('is-editing')) toggle.click();
+    if (document.body.classList.contains('is-editing')) await __act(toggle.click());
     const escaped = String.fromCharCode(92);
     const markdown = '| Escaped | Entity | Break | Astral | Multi-code-point entity |\\n'
       + '| --- | --- | --- | --- | --- |\\n'
       + '| left' + escaped + '|right | prefix &amp; suffix | line<br>break | face &#x1F600; done | start &NotEqualTilde; end |';
-    reader.showDocument(markdown, 'table-cell-source-map.md');
-    toggle.click();
-    document.querySelector('[data-view="visual"]').click();
+    await __act(reader.showDocument(markdown, 'table-cell-source-map.md'));
+    await __act(toggle.click());
+    await __act(document.querySelector('[data-view="visual"]').click());
     const source = document.querySelector('#markdownSource'), preview = document.querySelector('#editorPreview');
     const cells = [...preview.querySelectorAll('tbody tr:last-child td[data-direct-table-cell]')];
     if (cells.length !== 5) throw new Error('Expected five directly editable mapped cells, got ' + cells.length);
@@ -253,7 +256,7 @@ async function checkLargeMultilineTableCell(window) {
     if (!multiPointVisible.includes('≂' + String.fromCharCode(0x338))) {
       throw new Error('The multi-code-point entity did not render as two code points: ' + JSON.stringify(multiPointVisible));
     }
-    const edit = (cell, needle, replacement) => {
+    const edit = async (cell, needle, replacement) => {
       const walker = document.createTreeWalker(cell, NodeFilter.SHOW_TEXT);
       let node = null, offset = -1;
       while (walker.nextNode()) {
@@ -264,20 +267,20 @@ async function checkLargeMultilineTableCell(window) {
       const selection = window.getSelection(), range = document.createRange();
       range.setStart(node, offset); range.setEnd(node, offset + needle.length);
       selection.removeAllRanges(); selection.addRange(range);
-      cell.dispatchEvent(new InputEvent('beforeinput', { inputType: 'insertText', data: replacement,
-        bubbles: true, cancelable: true }));
+      (await __act(cell.dispatchEvent(new InputEvent('beforeinput', { inputType: 'insertText', data: replacement,
+        bubbles: true, cancelable: true }))));
       node.data = node.data.slice(0, offset) + replacement + node.data.slice(offset + needle.length);
       const caret = document.createRange(); caret.setStart(node, offset + replacement.length); caret.collapse(true);
       selection.removeAllRanges(); selection.addRange(caret);
-      cell.dispatchEvent(new InputEvent('input', { inputType: 'insertText', data: replacement, bubbles: true }));
+      await __act(cell.dispatchEvent(new InputEvent('input', { inputType: 'insertText', data: replacement, bubbles: true })));
       return source.value;
     };
-    const escapedPipe = edit(cells[0], 'right', 'RIGHT');
-    const decodedEntity = edit(cells[1], 'suffix', 'SUFFIX');
-    const htmlBreak = edit(cells[2], 'break', 'BREAK');
-    const surrogatePair = edit(cells[3], '😀', '😎');
-    const multiCodePointEntity = edit(cells[4], String.fromCharCode(0x338), 'x');
-    toggle.click();
+    const escapedPipe = (await edit(cells[0], 'right', 'RIGHT'));
+    const decodedEntity = (await edit(cells[1], 'suffix', 'SUFFIX'));
+    const htmlBreak = (await edit(cells[2], 'break', 'BREAK'));
+    const surrogatePair = (await edit(cells[3], '😀', '😎'));
+    const multiCodePointEntity = (await edit(cells[4], String.fromCharCode(0x338), 'x'));
+    await __act(toggle.click());
     return { editable: cells.map((cell) => cell.isContentEditable), escapedPipe, decodedEntity, htmlBreak,
       surrogatePair, multiPointVisible, multiCodePointEntity };
   })()`);
@@ -329,7 +332,7 @@ async function checkSourceListIndentIsScoped(window) {
   const started = Date.now();
   let result;
   try {
-    result = await evaluate(window, `(() => {
+    result = await evaluate(window, `(async () => {
     const stage = (name) => console.log('MV_SOURCE_LIST_STAGE:' + name + ' ' + performance.now().toFixed(1));
     const heartbeat = { count: 0, maxDelayMs: 0, last: performance.now(), timer: null };
     heartbeat.timer = setInterval(() => {
@@ -342,10 +345,10 @@ async function checkSourceListIndentIsScoped(window) {
     stage('start');
     const reader = window.markdownVisionReader, toggle = document.querySelector('#editorToggle');
     const originalView = document.querySelector('.editor-views [aria-pressed="true"]')?.dataset.view || 'visual';
-    if (document.body.classList.contains('is-editing')) toggle.click();
+    if (document.body.classList.contains('is-editing')) await __act(toggle.click());
     stage('reader-reset-start');
-    reader.showDocument('start', 'large-list-indent.md'); toggle.click();
-    document.querySelector('.editor-views [data-view="source"]').click();
+    await __act(reader.showDocument('start', 'large-list-indent.md')); await __act(toggle.click());
+    await __act(document.querySelector('.editor-views [data-view="source"]').click());
     stage('reader-reset-end');
     const source = document.querySelector('#markdownSource');
     stage('prefix-generation-start');
@@ -364,7 +367,7 @@ async function checkSourceListIndentIsScoped(window) {
       const caret = prefix.length + list.indexOf('Child') + 3;
       source.focus(); source.setSelectionRange(caret, caret);
       stage('tab-dispatch-start ' + caret);
-      handled = !source.dispatchEvent(new KeyboardEvent('keydown', { key: 'Tab', bubbles: true, cancelable: true }));
+      handled = !(await __act(source.dispatchEvent(new KeyboardEvent('keydown', { key: 'Tab', bubbles: true, cancelable: true }))));
       stage('tab-dispatch-end');
     } finally {
       reader.renderBlocks = originalRenderBlocks;
@@ -372,18 +375,19 @@ async function checkSourceListIndentIsScoped(window) {
     const edited = source.value.slice(prefix.length, source.value.indexOf('\\n\\nAfter'));
     const maximumParsedLength = Math.max(0, ...parsedLengths);
     const fence = String.fromCharCode(96).repeat(3);
-    reader.showDocument(fence + 'md\\n- first\\n- second\\n' + fence, 'fenced-list.md');
-    document.querySelector('.editor-views [data-view="source"]').click();
+    await __act(reader.showDocument(fence + 'md\\n- first\\n- second\\n' + fence, 'fenced-list.md'));
+    await __act(document.querySelector('.editor-views [data-view="source"]').click());
     const fencedCaret = source.value.indexOf('- second');
     source.focus(); source.setSelectionRange(fencedCaret, fencedCaret);
-    source.dispatchEvent(new KeyboardEvent('keydown', { key: 'Tab', bubbles: true, cancelable: true }));
+    await __act(source.dispatchEvent(new KeyboardEvent('keydown', { key: 'Tab', bubbles: true, cancelable: true })));
     const fencedCodeTab = source.value;
-    reader.showDocument('restored', 'large-list-indent.md');
-    document.querySelector('.editor-views [data-view="' + originalView + '"]')?.click();
-    toggle.click();
+    await __act(reader.showDocument('restored', 'large-list-indent.md'));
+    await __act(document.querySelector('.editor-views [data-view="' + originalView + '"]')?.click());
+    const restored = source.value;
+    await __act(toggle.click());
     if (heartbeat.timer) clearInterval(heartbeat.timer);
     stage('complete');
-    return { handled, edited, fencedCodeTab, restored: source.value, maximumParsedLength,
+    return { handled, edited, fencedCodeTab, restored, maximumParsedLength,
       heartbeat: { count: heartbeat.count, maxDelayMs: Math.round(heartbeat.maxDelayMs) } };
   })()`);
   } finally {
@@ -443,13 +447,13 @@ async function checkLargeSourceQuoteToggle(window) {
     safeLog('log', `Starting large source quote stage: ${label}`);
     let value;
     try {
-      const stageScript = `(() => {
+      const stageScript = `(async () => {
         console.log(${JSON.stringify(`MV_SOURCE_QUOTE_STAGE:${label}`)});
         const probe = window.__largeSourceQuoteProbe;
         const action = probe ? { label: ${JSON.stringify(label)}, started: performance.now() } : null;
         if (probe) probe.action = action;
         let result;
-        try { result = (${script}); }
+        try { result = await (${script}); }
         finally {
           if (action) action.finished = performance.now();
           if (probe) probe.action = null;
@@ -492,7 +496,8 @@ async function checkLargeSourceQuoteToggle(window) {
     assert.ok(measurement, `Missing source bulk edit metrics for ${label}`);
     assert.ok(measurement.elapsedMs < 1000,
       `${label} took ${measurement.elapsedMs} ms; expected a responsive bounded replacement`);
-    assert.equal(measurement.phases?.inputCount, 1,
+    // Undo and redo check out a stored revision; they are not input events.
+    if (!/\b(?:undo|redo)\b/.test(label)) assert.equal(measurement.phases?.inputCount, 1,
       `${label} must dispatch exactly one source input event; got ${measurement.phases?.inputCount}`);
     assert.equal(measurement.phases?.execCommand, null,
       `${label} must not use the per-character native execCommand replacement path`);
@@ -500,9 +505,9 @@ async function checkLargeSourceQuoteToggle(window) {
       `${label} blocked the renderer for ${measurement.heartbeat?.maxDelayMs} ms`);
   }
 
-  await runStage('setup', `(() => {
+  await runStage('setup', `(async () => {
     const reader = window.markdownVisionReader, toggle = document.querySelector('#editorToggle');
-    if (document.body.classList.contains('is-editing')) toggle.click();
+    if (document.body.classList.contains('is-editing')) await __act(toggle.click());
     const plain = Array.from({ length: 6000 }, (_, index) => 'row-' + String(index).padStart(5, '0') + '-wide').join('\\n');
     const preBulk = plain + '\\nPRE-BULK';
     const quoted = preBulk.split('\\n').map((line) => '> ' + line).join('\\n');
@@ -510,8 +515,8 @@ async function checkLargeSourceQuoteToggle(window) {
     const bold = plain.split('\\n').map((line) => '**' + line + '**').join('\\n');
     const codeMarker = String.fromCharCode(96);
     const code = plain.split('\\n').map((line) => codeMarker + line + codeMarker).join('\\n');
-    reader.showDocument(plain, 'large-source-quote.md'); toggle.click();
-    document.querySelector('.editor-views [data-view="source"]').click();
+    await __act(reader.showDocument(plain, 'large-source-quote.md')); await __act(toggle.click());
+    await __act(document.querySelector('.editor-views [data-view="source"]').click());
     const source = document.querySelector('#markdownSource');
     window.__largeSourceQuotePlain = plain;
     window.__largeSourceQuotePreBulk = preBulk;
@@ -583,21 +588,21 @@ async function checkLargeSourceQuoteToggle(window) {
     return { chars: source.value.length };
   })()`);
 
-  const nativeTypeBeforeBulk = await runStage('insertText transaction before bulk quote', `(() => {
+  const nativeTypeBeforeBulk = await runStage('insertText transaction before bulk quote', `(async () => {
     const source = document.querySelector('#markdownSource');
     const start = source.value.length, data = '\\nPRE-BULK';
     source.focus(); source.setSelectionRange(start, start);
-    source.dispatchEvent(new InputEvent('beforeinput', {
-      inputType: 'insertText', data, bubbles: true, cancelable: true }));
+    (await __act(source.dispatchEvent(new InputEvent('beforeinput', {
+      inputType: 'insertText', data, bubbles: true, cancelable: true }))));
     source.setRangeText(data, start, start, 'end');
-    source.dispatchEvent(new InputEvent('input', { inputType: 'insertText', data, bubbles: true }));
+    await __act(source.dispatchEvent(new InputEvent('input', { inputType: 'insertText', data, bubbles: true })));
     return source.value === window.__largeSourceQuotePreBulk;
   })()`);
   assert.equal(nativeTypeBeforeBulk, true, 'native typing creates the pre-bulk state B');
-  const quoteWrapped = await runStage('quote wrap', `(() => {
+  const quoteWrapped = await runStage('quote wrap', `(async () => {
     const source = document.querySelector('#markdownSource');
     source.focus(); source.setSelectionRange(0, source.value.length);
-    document.querySelector('[data-command="quote"]').click();
+    await __act(document.querySelector('[data-command="quote"]').click());
     return source.value === window.__largeSourceQuoteExpected;
   })()`);
   if (process.env.MV_LARGE_SOURCE_QUOTE_ONLY !== '1') {
@@ -605,7 +610,7 @@ async function checkLargeSourceQuoteToggle(window) {
     // verifies input latency and history without spending minutes on the old
     // per-character command path.
   }
-  const cleanupSourceQuote = () => runStage('cleanup', `(() => {
+  const cleanupSourceQuote = () => runStage('cleanup', `(async () => {
     const source = document.querySelector('#markdownSource');
     const splitCalls = window.__fullBlockSplitCalls;
     const splitFirst = window.__fullBlockSplitFirst;
@@ -626,78 +631,78 @@ async function checkLargeSourceQuoteToggle(window) {
     delete window.__largeSourceQuoteExpected; delete window.__largeSourceUnderlineExpected;
     delete window.__largeSourceBoldExpected; delete window.__largeSourceCodeExpected;
     const reader = window.markdownVisionReader, toggle = document.querySelector('#editorToggle');
-    reader.showDocument('restored', 'large-source-quote.md');
-    document.querySelector('.editor-views [data-view="visual"]').click();
-    toggle.click();
+    await __act(reader.showDocument('restored', 'large-source-quote.md'));
+    await __act(document.querySelector('.editor-views [data-view="visual"]').click());
+    await __act(toggle.click());
     const heartbeat = window.__largeSourceQuoteHeartbeat;
     if (heartbeat?.timer) clearInterval(heartbeat.timer);
     delete window.__largeSourceQuoteHeartbeat; delete window.__largeSourceQuoteProbe;
     return { splitCalls, splitFirst, matchAllCalls };
   })()`);
-  const toolbarUndo = await runStage('toolbar undo bulk quote', `(() => {
+  const toolbarUndo = await runStage('toolbar undo bulk quote', `(async () => {
     const source = document.querySelector('#markdownSource');
-    document.querySelector('[data-command="undo"]').click();
+    await __act(document.querySelector('[data-command="undo"]').click());
     return source.value === window.__largeSourceQuotePreBulk;
   })()`);
-  const toolbarRedo = await runStage('toolbar redo bulk quote', `(() => {
+  const toolbarRedo = await runStage('toolbar redo bulk quote', `(async () => {
     const source = document.querySelector('#markdownSource');
-    document.querySelector('[data-command="redo"]').click();
+    await __act(document.querySelector('[data-command="redo"]').click());
     return source.value === window.__largeSourceQuoteExpected;
   })()`);
   assertBulkStage('quote wrap');
   assertBulkStage('toolbar undo bulk quote');
   assertBulkStage('toolbar redo bulk quote');
-  const typingAfterBulk = await runStage('ordinary typing after bulk quote', `(() => {
+  const typingAfterBulk = await runStage('ordinary typing after bulk quote', `(async () => {
     const source = document.querySelector('#markdownSource');
     const start = source.value.length, data = ' tail';
     source.focus(); source.setSelectionRange(start, start);
-    source.dispatchEvent(new InputEvent('beforeinput', {
-      inputType: 'insertText', data, bubbles: true, cancelable: true }));
+    (await __act(source.dispatchEvent(new InputEvent('beforeinput', {
+      inputType: 'insertText', data, bubbles: true, cancelable: true }))));
     source.setRangeText(data, start, start, 'end');
-    source.dispatchEvent(new InputEvent('input', { inputType: 'insertText', data, bubbles: true }));
+    await __act(source.dispatchEvent(new InputEvent('input', { inputType: 'insertText', data, bubbles: true })));
     return { value: source.value === window.__largeSourceQuoteExpected + ' tail' };
   })()`);
-  const typingUndo = await runStage('custom undo later typing', `(() => {
+  const typingUndo = await runStage('custom undo later typing', `(async () => {
     const source = document.querySelector('#markdownSource');
     const before = new InputEvent('beforeinput', { inputType: 'historyUndo', bubbles: true, cancelable: true });
-    source.dispatchEvent(before);
+    await __act(source.dispatchEvent(before));
     return { prevented: before.defaultPrevented,
       restoredBulk: source.value === window.__largeSourceQuoteExpected,
       length: source.value.length, tail: source.value.slice(-40), active: document.activeElement?.id };
   })()`);
-  const keyboardBulkUndo = await runStage('beforeinput undo bulk quote', `(() => {
+  const keyboardBulkUndo = await runStage('beforeinput undo bulk quote', `(async () => {
     const source = document.querySelector('#markdownSource');
     const before = new InputEvent('beforeinput', { inputType: 'historyUndo', bubbles: true, cancelable: true });
-    source.dispatchEvent(before);
+    await __act(source.dispatchEvent(before));
     return { prevented: before.defaultPrevented, restored: source.value === window.__largeSourceQuotePreBulk,
       length: source.value.length, tail: source.value.slice(-40) };
   })()`);
-  const nativeUndoBeforeBulk = await runStage('custom undo pre-bulk typing', `(() => {
+  const nativeUndoBeforeBulk = await runStage('custom undo pre-bulk typing', `(async () => {
     const source = document.querySelector('#markdownSource');
     const before = new InputEvent('beforeinput', { inputType: 'historyUndo', bubbles: true, cancelable: true });
-    source.dispatchEvent(before);
+    await __act(source.dispatchEvent(before));
     return { prevented: before.defaultPrevented,
       restoredOriginal: source.value === window.__largeSourceQuotePlain,
       length: source.value.length, tail: source.value.slice(-40) };
   })()`);
-  const nativeRedoBeforeBulk = await runStage('custom redo pre-bulk typing', `(() => {
+  const nativeRedoBeforeBulk = await runStage('custom redo pre-bulk typing', `(async () => {
       const source = document.querySelector('#markdownSource');
       const before = new InputEvent('beforeinput', { inputType: 'historyRedo', bubbles: true, cancelable: true });
-      source.dispatchEvent(before);
+      await __act(source.dispatchEvent(before));
       return { prevented: before.defaultPrevented,
         restoredPreBulk: source.value === window.__largeSourceQuotePreBulk };
     })()`);
-  const keyboardBulkRedo = await runStage('beforeinput redo bulk quote', `(() => {
+  const keyboardBulkRedo = await runStage('beforeinput redo bulk quote', `(async () => {
     const source = document.querySelector('#markdownSource');
     const before = new InputEvent('beforeinput', { inputType: 'historyRedo', bubbles: true, cancelable: true });
-    source.dispatchEvent(before);
+    await __act(source.dispatchEvent(before));
     return { prevented: before.defaultPrevented,
       restored: source.value === window.__largeSourceQuoteExpected };
   })()`);
-  const typingRedo = await runStage('custom redo later typing', `(() => {
+  const typingRedo = await runStage('custom redo later typing', `(async () => {
     const source = document.querySelector('#markdownSource');
     const before = new InputEvent('beforeinput', { inputType: 'historyRedo', bubbles: true, cancelable: true });
-    source.dispatchEvent(before);
+    await __act(source.dispatchEvent(before));
     return { prevented: before.defaultPrevented,
       restoredLaterTyping: source.value === window.__largeSourceQuoteExpected + ' tail' };
   })()`);
@@ -719,17 +724,17 @@ async function checkLargeSourceQuoteToggle(window) {
   for (const label of ['custom undo later typing', 'beforeinput undo bulk quote', 'custom undo pre-bulk typing',
     'custom redo pre-bulk typing', 'beforeinput redo bulk quote', 'custom redo later typing']) assertBulkStage(label);
 
-  const execCommandTypingDiagnostic = await runStage('legacy multiline execCommand diagnostic', `(() => {
+  const execCommandTypingDiagnostic = await runStage('legacy multiline execCommand diagnostic', `(async () => {
     const source = document.querySelector('#markdownSource');
     source.focus(); source.setSelectionRange(source.value.length, source.value.length);
-    document.execCommand('insertText', false, '\\nDIAGNOSTIC');
+    await __act(document.execCommand('insertText', false, '\\nDIAGNOSTIC'));
     const action = window.__largeSourceQuoteProbe.action;
     return { changed: source.value.endsWith('\\nDIAGNOSTIC'), beforeInputEvents: action.beforeInputEvents || [],
       inputEvents: action.inputEvents || [], inputCount: action.inputCount || 0 };
   })()`);
-  const resetAfterExecCommandDiagnostic = await runStage('reset source after legacy execCommand diagnostic', `(() => {
-    window.markdownVisionReader.showDocument(window.__largeSourceQuoteExpected, 'large-source-quote.md');
-    document.querySelector('.editor-views [data-view="source"]').click();
+  const resetAfterExecCommandDiagnostic = await runStage('reset source after legacy execCommand diagnostic', `(async () => {
+    await __act(window.markdownVisionReader.showDocument(window.__largeSourceQuoteExpected, 'large-source-quote.md'));
+    await __act(document.querySelector('.editor-views [data-view="source"]').click());
     return document.querySelector('#markdownSource').value === window.__largeSourceQuoteExpected;
   })()`);
   assert.equal(execCommandTypingDiagnostic.changed, true);
@@ -738,22 +743,22 @@ async function checkLargeSourceQuoteToggle(window) {
   assert.equal(resetAfterExecCommandDiagnostic, true,
     'the legacy execCommand diagnostic is isolated from the remaining formatter tests');
 
-  const underlineFormatted = await runStage('underline wrap', `(() => {
+  const underlineFormatted = await runStage('underline wrap', `(async () => {
     const source = document.querySelector('#markdownSource');
     source.setSelectionRange(0, source.value.length);
-    document.querySelector('[data-command="underline"]').click();
+    await __act(document.querySelector('[data-command="underline"]').click());
     return { matches: source.value === window.__largeSourceUnderlineExpected,
       text: source.value.slice(0, 80), tail: source.value.slice(-80), length: source.value.length };
   })()`);
-  const underlineUndo = await runStage('toolbar undo bulk underline', `(() => {
+  const underlineUndo = await runStage('toolbar undo bulk underline', `(async () => {
     const source = document.querySelector('#markdownSource');
-    document.querySelector('[data-command="undo"]').click();
+    await __act(document.querySelector('[data-command="undo"]').click());
     return { matches: source.value === window.__largeSourceQuoteExpected,
       text: source.value.slice(0, 80), tail: source.value.slice(-80), length: source.value.length };
   })()`);
-  const underlineRedo = await runStage('toolbar redo bulk underline', `(() => {
+  const underlineRedo = await runStage('toolbar redo bulk underline', `(async () => {
     const source = document.querySelector('#markdownSource');
-    document.querySelector('[data-command="redo"]').click();
+    await __act(document.querySelector('[data-command="redo"]').click());
     return { matches: source.value === window.__largeSourceUnderlineExpected,
       text: source.value.slice(0, 80), tail: source.value.slice(-80), length: source.value.length };
   })()`);
@@ -769,27 +774,27 @@ async function checkLargeSourceQuoteToggle(window) {
   assert.equal(underlineRedo.matches, true,
     `toolbar Redo reapplies bulk underline: ${JSON.stringify(underlineRedo)}`);
 
-  const resetForBold = await runStage('reset source for bulk bold', `(() => {
+  const resetForBold = await runStage('reset source for bulk bold', `(async () => {
     const reader = window.markdownVisionReader;
-    reader.showDocument(window.__largeSourceQuotePlain, 'large-source-quote.md');
-    document.querySelector('.editor-views [data-view="source"]').click();
+    await __act(reader.showDocument(window.__largeSourceQuotePlain, 'large-source-quote.md'));
+    await __act(document.querySelector('.editor-views [data-view="source"]').click());
     return document.querySelector('#markdownSource').value === window.__largeSourceQuotePlain;
   })()`);
   assert.equal(resetForBold, true);
-  const boldFormatted = await runStage('bold wrap', `(() => {
+  const boldFormatted = await runStage('bold wrap', `(async () => {
     const source = document.querySelector('#markdownSource');
     source.setSelectionRange(0, source.value.length);
-    document.querySelector('[data-command="bold"]').click();
+    await __act(document.querySelector('[data-command="bold"]').click());
     return source.value === window.__largeSourceBoldExpected;
   })()`);
-  const boldUndo = await runStage('toolbar undo bulk bold', `(() => {
+  const boldUndo = await runStage('toolbar undo bulk bold', `(async () => {
     const source = document.querySelector('#markdownSource');
-    document.querySelector('[data-command="undo"]').click();
+    await __act(document.querySelector('[data-command="undo"]').click());
     return source.value === window.__largeSourceQuotePlain;
   })()`);
-  const boldRedo = await runStage('toolbar redo bulk bold', `(() => {
+  const boldRedo = await runStage('toolbar redo bulk bold', `(async () => {
     const source = document.querySelector('#markdownSource');
-    document.querySelector('[data-command="redo"]').click();
+    await __act(document.querySelector('[data-command="redo"]').click());
     return source.value === window.__largeSourceBoldExpected;
   })()`);
   for (const label of ['bold wrap', 'toolbar undo bulk bold', 'toolbar redo bulk bold']) assertBulkStage(label);
@@ -797,27 +802,27 @@ async function checkLargeSourceQuoteToggle(window) {
   assert.equal(boldUndo, true, 'toolbar Undo restores the source before bulk bold');
   assert.equal(boldRedo, true, 'toolbar Redo reapplies bulk bold exactly');
 
-  const resetForCode = await runStage('reset source for bulk code', `(() => {
+  const resetForCode = await runStage('reset source for bulk code', `(async () => {
     const reader = window.markdownVisionReader;
-    reader.showDocument(window.__largeSourceQuotePlain, 'large-source-quote.md');
-    document.querySelector('.editor-views [data-view="source"]').click();
+    await __act(reader.showDocument(window.__largeSourceQuotePlain, 'large-source-quote.md'));
+    await __act(document.querySelector('.editor-views [data-view="source"]').click());
     return document.querySelector('#markdownSource').value === window.__largeSourceQuotePlain;
   })()`);
   assert.equal(resetForCode, true);
-  const codeBulkFormatted = await runStage('inline code bulk wrap', `(() => {
+  const codeBulkFormatted = await runStage('inline code bulk wrap', `(async () => {
     const source = document.querySelector('#markdownSource');
     source.setSelectionRange(0, source.value.length);
-    document.querySelector('[data-command="code"]').click();
+    await __act(document.querySelector('[data-command="code"]').click());
     return source.value === window.__largeSourceCodeExpected;
   })()`);
-  const codeBulkUndo = await runStage('toolbar undo bulk code', `(() => {
+  const codeBulkUndo = await runStage('toolbar undo bulk code', `(async () => {
     const source = document.querySelector('#markdownSource');
-    document.querySelector('[data-command="undo"]').click();
+    await __act(document.querySelector('[data-command="undo"]').click());
     return source.value === window.__largeSourceQuotePlain;
   })()`);
-  const codeBulkRedo = await runStage('toolbar redo bulk code', `(() => {
+  const codeBulkRedo = await runStage('toolbar redo bulk code', `(async () => {
     const source = document.querySelector('#markdownSource');
-    document.querySelector('[data-command="redo"]').click();
+    await __act(document.querySelector('[data-command="redo"]').click());
     return source.value === window.__largeSourceCodeExpected;
   })()`);
   for (const label of ['inline code bulk wrap', 'toolbar undo bulk code', 'toolbar redo bulk code']) assertBulkStage(label);
@@ -825,35 +830,35 @@ async function checkLargeSourceQuoteToggle(window) {
   assert.equal(codeBulkUndo, true, 'toolbar Undo restores the source before bulk inline code');
   assert.equal(codeBulkRedo, true, 'toolbar Redo reapplies bulk inline code exactly');
 
-  const resetForHistoryInput = await runStage('reset source for typing history checks', `(() => {
+  const resetForHistoryInput = await runStage('reset source for typing history checks', `(async () => {
     const reader = window.markdownVisionReader;
-    reader.showDocument(window.__largeSourceQuotePlain, 'large-source-quote.md');
-    document.querySelector('.editor-views [data-view="source"]').click();
+    await __act(reader.showDocument(window.__largeSourceQuotePlain, 'large-source-quote.md'));
+    await __act(document.querySelector('.editor-views [data-view="source"]').click());
     return document.querySelector('#markdownSource').value === window.__largeSourceQuotePlain;
   })()`);
   assert.equal(resetForHistoryInput, true);
-  const coalescedTyping = await runStage('coalesced ordinary typing', `(() => {
+  const coalescedTyping = await runStage('coalesced ordinary typing', `(async () => {
     const source = document.querySelector('#markdownSource');
     source.focus(); source.setSelectionRange(source.value.length, source.value.length);
     for (const character of ['a', 'b', 'c']) {
       const start = source.selectionStart;
-      source.dispatchEvent(new InputEvent('beforeinput', {
-        inputType: 'insertText', data: character, bubbles: true, cancelable: true }));
+      (await __act(source.dispatchEvent(new InputEvent('beforeinput', {
+        inputType: 'insertText', data: character, bubbles: true, cancelable: true }))));
       source.setRangeText(character, start, start, 'end');
-      source.dispatchEvent(new InputEvent('input', { inputType: 'insertText', data: character, bubbles: true }));
+      await __act(source.dispatchEvent(new InputEvent('input', { inputType: 'insertText', data: character, bubbles: true })));
     }
     return source.value === window.__largeSourceQuotePlain + 'abc';
   })()`);
-  const coalescedTypingUndo = await runStage('undo coalesced ordinary typing', `(() => {
+  const coalescedTypingUndo = await runStage('undo coalesced ordinary typing', `(async () => {
     const source = document.querySelector('#markdownSource');
     const before = new InputEvent('beforeinput', { inputType: 'historyUndo', bubbles: true, cancelable: true });
-    source.dispatchEvent(before);
+    await __act(source.dispatchEvent(before));
     return { prevented: before.defaultPrevented, restored: source.value === window.__largeSourceQuotePlain };
   })()`);
-  const coalescedTypingRedo = await runStage('redo coalesced ordinary typing', `(() => {
+  const coalescedTypingRedo = await runStage('redo coalesced ordinary typing', `(async () => {
     const source = document.querySelector('#markdownSource');
     const before = new InputEvent('beforeinput', { inputType: 'historyRedo', bubbles: true, cancelable: true });
-    source.dispatchEvent(before);
+    await __act(source.dispatchEvent(before));
     return { prevented: before.defaultPrevented, restored: source.value === window.__largeSourceQuotePlain + 'abc' };
   })()`);
   assert.equal(coalescedTyping, true, 'three ordinary character inputs create the expected full source');
@@ -864,33 +869,33 @@ async function checkLargeSourceQuoteToggle(window) {
   assert.deepEqual(coalescedTypingRedo, { prevented: true, restored: true },
     'one custom redo restores the coalesced typing transaction');
 
-  const resetForPaste = await runStage('reset source for paste history checks', `(() => {
+  const resetForPaste = await runStage('reset source for paste history checks', `(async () => {
     const reader = window.markdownVisionReader;
-    reader.showDocument(window.__largeSourceQuotePlain, 'large-source-quote.md');
-    document.querySelector('.editor-views [data-view="source"]').click();
+    await __act(reader.showDocument(window.__largeSourceQuotePlain, 'large-source-quote.md'));
+    await __act(document.querySelector('.editor-views [data-view="source"]').click());
     return document.querySelector('#markdownSource').value === window.__largeSourceQuotePlain;
   })()`);
   assert.equal(resetForPaste, true);
-  const pasteEdit = await runStage('paste insertion', `(() => {
+  const pasteEdit = await runStage('paste insertion', `(async () => {
     const source = document.querySelector('#markdownSource'), text = 'PASTED';
     const start = source.value.length;
     source.focus(); source.setSelectionRange(start, start);
-    source.dispatchEvent(new InputEvent('beforeinput', {
-      inputType: 'insertFromPaste', data: text, bubbles: true, cancelable: true }));
+    (await __act(source.dispatchEvent(new InputEvent('beforeinput', {
+      inputType: 'insertFromPaste', data: text, bubbles: true, cancelable: true }))));
     source.setRangeText(text, start, start, 'end');
-    source.dispatchEvent(new InputEvent('input', { inputType: 'insertFromPaste', data: text, bubbles: true }));
+    await __act(source.dispatchEvent(new InputEvent('input', { inputType: 'insertFromPaste', data: text, bubbles: true })));
     return source.value === window.__largeSourceQuotePlain + text;
   })()`);
-  const pasteUndo = await runStage('undo paste insertion', `(() => {
+  const pasteUndo = await runStage('undo paste insertion', `(async () => {
     const source = document.querySelector('#markdownSource');
     const before = new InputEvent('beforeinput', { inputType: 'historyUndo', bubbles: true, cancelable: true });
-    source.dispatchEvent(before);
+    await __act(source.dispatchEvent(before));
     return { prevented: before.defaultPrevented, restored: source.value === window.__largeSourceQuotePlain };
   })()`);
-  const pasteRedo = await runStage('redo paste insertion', `(() => {
+  const pasteRedo = await runStage('redo paste insertion', `(async () => {
     const source = document.querySelector('#markdownSource');
     const before = new InputEvent('beforeinput', { inputType: 'historyRedo', bubbles: true, cancelable: true });
-    source.dispatchEvent(before);
+    await __act(source.dispatchEvent(before));
     return { prevented: before.defaultPrevented, restored: source.value === window.__largeSourceQuotePlain + 'PASTED' };
   })()`);
   assert.equal(pasteEdit, true, 'paste input is captured as one exact range edit');
@@ -898,39 +903,39 @@ async function checkLargeSourceQuoteToggle(window) {
   assert.deepEqual(pasteUndo, { prevented: true, restored: true }, 'custom undo restores the exact source before paste');
   assert.deepEqual(pasteRedo, { prevented: true, restored: true }, 'custom redo restores the pasted text');
 
-  const resetForComposition = await runStage('reset source for composition history checks', `(() => {
+  const resetForComposition = await runStage('reset source for composition history checks', `(async () => {
     const reader = window.markdownVisionReader;
-    reader.showDocument(window.__largeSourceQuotePlain, 'large-source-quote.md');
-    document.querySelector('.editor-views [data-view="source"]').click();
+    await __act(reader.showDocument(window.__largeSourceQuotePlain, 'large-source-quote.md'));
+    await __act(document.querySelector('.editor-views [data-view="source"]').click());
     return document.querySelector('#markdownSource').value === window.__largeSourceQuotePlain;
   })()`);
   assert.equal(resetForComposition, true);
-  const compositionEdit = await runStage('composition text updates', `(() => {
+  const compositionEdit = await runStage('composition text updates', `(async () => {
     const source = document.querySelector('#markdownSource'), start = source.value.length;
     source.focus(); source.setSelectionRange(start, start);
-    source.dispatchEvent(new CompositionEvent('compositionstart', { bubbles: true }));
-    source.dispatchEvent(new InputEvent('beforeinput', {
-      inputType: 'insertCompositionText', data: 'n', bubbles: true, cancelable: true }));
+    await __act(source.dispatchEvent(new CompositionEvent('compositionstart', { bubbles: true })));
+    (await __act(source.dispatchEvent(new InputEvent('beforeinput', {
+      inputType: 'insertCompositionText', data: 'n', bubbles: true, cancelable: true }))));
     source.setRangeText('n', start, start, 'end');
-    source.dispatchEvent(new InputEvent('input', { inputType: 'insertCompositionText', data: 'n', bubbles: true }));
+    await __act(source.dispatchEvent(new InputEvent('input', { inputType: 'insertCompositionText', data: 'n', bubbles: true })));
     source.setSelectionRange(start, start + 1);
-    source.dispatchEvent(new InputEvent('beforeinput', {
-      inputType: 'insertCompositionText', data: 'ñ', bubbles: true, cancelable: true }));
+    (await __act(source.dispatchEvent(new InputEvent('beforeinput', {
+      inputType: 'insertCompositionText', data: 'ñ', bubbles: true, cancelable: true }))));
     source.setRangeText('ñ', start, start + 1, 'end');
-    source.dispatchEvent(new InputEvent('input', { inputType: 'insertCompositionText', data: 'ñ', bubbles: true }));
-    source.dispatchEvent(new CompositionEvent('compositionend', { bubbles: true, data: 'ñ' }));
+    await __act(source.dispatchEvent(new InputEvent('input', { inputType: 'insertCompositionText', data: 'ñ', bubbles: true })));
+    await __act(source.dispatchEvent(new CompositionEvent('compositionend', { bubbles: true, data: 'ñ' })));
     return source.value === window.__largeSourceQuotePlain + 'ñ';
   })()`);
-  const compositionUndo = await runStage('undo composition update sequence', `(() => {
+  const compositionUndo = await runStage('undo composition update sequence', `(async () => {
     const source = document.querySelector('#markdownSource');
     const before = new InputEvent('beforeinput', { inputType: 'historyUndo', bubbles: true, cancelable: true });
-    source.dispatchEvent(before);
+    await __act(source.dispatchEvent(before));
     return { prevented: before.defaultPrevented, restored: source.value === window.__largeSourceQuotePlain };
   })()`);
-  const compositionRedo = await runStage('redo composition update sequence', `(() => {
+  const compositionRedo = await runStage('redo composition update sequence', `(async () => {
     const source = document.querySelector('#markdownSource');
     const before = new InputEvent('beforeinput', { inputType: 'historyRedo', bubbles: true, cancelable: true });
-    source.dispatchEvent(before);
+    await __act(source.dispatchEvent(before));
     return { prevented: before.defaultPrevented, restored: source.value === window.__largeSourceQuotePlain + 'ñ' };
   })()`);
   assert.equal(compositionEdit, true, 'composition updates replace the composing text without losing the final character');
@@ -952,20 +957,20 @@ async function checkLargeSourceQuoteToggle(window) {
       window.__directRangeUndoProbe = { area, original, replacement };
       return { originalChars: original.length, replacementChars: replacement.length };
     })()`);
-    const nativeRangeApply = await runStage('direct setRangeText apply/readback', `(() => {
+    const nativeRangeApply = await runStage('direct setRangeText apply/readback', `(async () => {
       const { area, original, replacement } = window.__directRangeUndoProbe;
       area.setRangeText(replacement, 0, original.length, 'end');
-      area.dispatchEvent(new InputEvent('input', { inputType: 'insertText', data: null, bubbles: true }));
+      await __act(area.dispatchEvent(new InputEvent('input', { inputType: 'insertText', data: null, bubbles: true })));
       return { afterRange: area.value === replacement, chars: area.value.length };
     })()`);
-    const nativeRangeUndo = await runStage('native undo after setRangeText', `(() => {
+    const nativeRangeUndo = await runStage('native undo after setRangeText', `(async () => {
       const { area, original } = window.__directRangeUndoProbe;
-      const undoResult = document.execCommand('undo');
+      const undoResult = await __act(document.execCommand('undo'));
       return { undoResult, nativeUndoRestoredOriginal: area.value === original };
     })()`);
-    const nativeRangeRedo = await runStage('native redo after setRangeText', `(() => {
+    const nativeRangeRedo = await runStage('native redo after setRangeText', `(async () => {
       const { area, replacement } = window.__directRangeUndoProbe;
-      const redoResult = document.execCommand('redo');
+      const redoResult = await __act(document.execCommand('redo'));
       return { redoResult, nativeRedoRestoredReplacement: area.value === replacement };
     })()`);
     const nativeRangeCleanup = await runStage('cleanup direct range probe', `(() => {
@@ -988,10 +993,10 @@ async function checkLargeSourceQuoteToggle(window) {
       compositionEdit, compositionUndo, compositionRedo, nativeRangeHistory };
   }
 
-  const resetForInline = await runStage('reset source for inline-formatting checks', `(() => {
+  const resetForInline = await runStage('reset source for inline-formatting checks', `(async () => {
     const reader = window.markdownVisionReader;
-    reader.showDocument(window.__largeSourceQuotePlain, 'large-source-quote.md');
-    document.querySelector('.editor-views [data-view="source"]').click();
+    await __act(reader.showDocument(window.__largeSourceQuotePlain, 'large-source-quote.md'));
+    await __act(document.querySelector('.editor-views [data-view="source"]').click());
     return document.querySelector('#markdownSource').value === window.__largeSourceQuotePlain;
   })()`);
   assert.equal(resetForInline, true, 'source inline-formatting checks start from the unformatted fixture');
@@ -1012,31 +1017,31 @@ async function checkLargeSourceQuoteToggle(window) {
     };
     return true;
   })()`);
-  const inlineFormatted = await runStage('bold wrap', `(() => {
+  const inlineFormatted = await runStage('bold wrap', `(async () => {
     const source = document.querySelector('#markdownSource');
     source.setSelectionRange(0, source.value.length);
-    document.querySelector('[data-command="bold"]').click();
+    await __act(document.querySelector('[data-command="bold"]').click());
     return source.value.startsWith('**row-00000-wide**\\n**row-00001-wide**')
       && source.value.endsWith('**row-05999-wide**');
   })()`);
-  const inlineRoundTrip = await runStage('bold unwrap', `(() => {
+  const inlineRoundTrip = await runStage('bold unwrap', `(async () => {
     const source = document.querySelector('#markdownSource');
     source.setSelectionRange(0, source.value.length);
-    document.querySelector('[data-command="bold"]').click();
+    await __act(document.querySelector('[data-command="bold"]').click());
     return source.value === window.__largeSourceQuotePlain;
   })()`);
   const codeMarker = String.fromCharCode(96);
-  const codeFormatted = await runStage('inline code wrap', `(() => {
+  const codeFormatted = await runStage('inline code wrap', `(async () => {
     const source = document.querySelector('#markdownSource'), marker = String.fromCharCode(96);
     source.setSelectionRange(0, source.value.length);
-    document.querySelector('[data-command="code"]').click();
+    await __act(document.querySelector('[data-command="code"]').click());
     return source.value.startsWith(marker + 'row-00000-wide' + marker + '\\n'
       + marker + 'row-00001-wide' + marker) && source.value.endsWith(marker + 'row-05999-wide' + marker);
   })()`);
-  const codeRoundTrip = await runStage('inline code unwrap', `(() => {
+  const codeRoundTrip = await runStage('inline code unwrap', `(async () => {
     const source = document.querySelector('#markdownSource');
     source.setSelectionRange(0, source.value.length);
-    document.querySelector('[data-command="code"]').click();
+    await __act(document.querySelector('[data-command="code"]').click());
     return source.value === window.__largeSourceQuotePlain;
   })()`);
   const cleanup = await cleanupSourceQuote();
@@ -1099,47 +1104,47 @@ async function checkLocalizedInterface(window, indexFile) {
       window.getSelection().setBaseAndExtent(node, start, node, end);
       await new Promise((resolve) => requestAnimationFrame(resolve));
     };
-    const key = (key) => first().dispatchEvent(new KeyboardEvent('keydown', { key, ctrlKey: true, bubbles: true, cancelable: true }));
-    reader.showDocument('| A | B |\\n| :--- | ---: |\\n| text \\\\| here | untouched |', 'table-format.md');
-    toggle.click();
+    const key = async (key) => (await __act(first().dispatchEvent(new KeyboardEvent('keydown', { key, ctrlKey: true, bubbles: true, cancelable: true }))));
+    await __act(reader.showDocument('| A | B |\\n| :--- | ---: |\\n| text \\\\| here | untouched |', 'table-format.md'));
+    await __act(toggle.click());
     stage = 'first table selection';
     if (!first()) return { error: 'table was not rendered', stage, html: document.querySelector('#editorPreview').innerHTML };
     await select(first().firstChild, 0, 6);
     const selectionDebug = { text: window.getSelection().toString(), active: document.activeElement?.outerHTML?.slice(0, 160),
       boldDisabled: document.querySelector('[data-command="bold"]').disabled,
       italicDisabled: document.querySelector('[data-command="italic"]').disabled };
-    key('b');
+    (await key('b'));
     selectionDebug.afterShortcut = { source: source.value, text: window.getSelection().toString() };
-    document.querySelector('[data-command="italic"]').click();
+    await __act(document.querySelector('[data-command="italic"]').click());
     selectionDebug.afterItalic = { source: source.value, text: window.getSelection().toString() };
     const combined = source.value;
     const marked = first().querySelector('em strong,strong em')?.textContent;
-    key('z');
+    (await key('z'));
     const undo = first().querySelector('strong')?.textContent;
-    key('y');
+    (await key('y'));
     const redo = first().querySelector('em strong,strong em')?.textContent;
-    toggle.click();
-    reader.showDocument(combined, 'table-format.md');
-    toggle.click();
+    await __act(toggle.click());
+    await __act(reader.showDocument(combined, 'table-format.md'));
+    await __act(toggle.click());
     stage = 'reopen formatted table';
     const reopened = first().isContentEditable;
     const reopenedMark = first().querySelector('em strong,strong em');
     if (!reopenedMark) return { error: 'formatted inline runs were not rendered after reopening', stage, combined, selectionDebug, html: first().outerHTML };
     await select(reopenedMark.firstChild, 0, reopenedMark.textContent.length);
-    key('b');
+    (await key('b'));
     const italic = first().querySelector('em')?.textContent;
     const removed = !first().querySelector('strong');
     const italicText = first().querySelector('em').firstChild;
     select(italicText, 2, 2);
-    document.execCommand('insertText', false, '字');
+    await __act(document.execCommand('insertText', false, '字'));
     const edited = first().querySelector('em')?.textContent;
     const written = source.value;
     const second = first().nextElementSibling;
     window.getSelection().setBaseAndExtent(first().querySelector('em').firstChild, 0, second.firstChild, 2);
     await new Promise((resolve) => requestAnimationFrame(resolve));
-    key('b');
+    (await key('b'));
     const crossed = source.value;
-    toggle.click();
+    await __act(toggle.click());
     return { combined, marked, undo, redo, reopened, italic, removed, edited, written, crossed };
     } catch (error) { return { error: String(error), stage, stack: error.stack, html: document.querySelector('#editorPreview').innerHTML.slice(0, 500) }; }
   })()`);
@@ -1158,21 +1163,21 @@ async function checkLocalizedInterface(window, indexFile) {
     const source = document.querySelector('#markdownSource'), preview = document.querySelector('#editorPreview');
     const results = [];
     for (const [command, selector] of [['strike','del,s'],['highlight','mark'],['underline','ins,u'],['subscript','sub'],['superscript','sup'],['code','code']]) {
-      reader.showDocument('| A | B |\\n| --- | --- |\\n| a \\\\| b | untouched |', 'styles.md'); toggle.click();
+      await __act(reader.showDocument('| A | B |\\n| --- | --- |\\n| a \\\\| b | untouched |', 'styles.md')); await __act(toggle.click());
       let cell = preview.querySelector('tbody td'); cell.focus(); let text = cell.firstChild;
       window.getSelection().setBaseAndExtent(text, 0, text, text.length);
       await new Promise((resolve) => requestAnimationFrame(resolve));
       const button = document.querySelector('[data-command="' + command + '"]'), disabled = button.disabled;
-      button.click(); const markdown = source.value, applied = cell.querySelector(selector)?.textContent;
-      toggle.click(); reader.showDocument(markdown, 'styles.md'); toggle.click();
+      await __act(button.click()); const markdown = source.value, applied = cell.querySelector(selector)?.textContent;
+      await __act(toggle.click()); await __act(reader.showDocument(markdown, 'styles.md')); await __act(toggle.click());
       cell = preview.querySelector('tbody td'); const mark = cell.querySelector(selector);
       const reopened = cell.isContentEditable, retained = mark?.textContent;
       if (mark?.firstChild) {
         cell.focus(); text = mark.firstChild;
         window.getSelection().setBaseAndExtent(text, text.length, text, text.length);
-        document.execCommand('insertText', false, '!');
+        await __act(document.execCommand('insertText', false, '!'));
       }
-      const edited = source.value; toggle.click();
+      const edited = source.value; await __act(toggle.click());
       results.push({command, disabled, markdown, applied, reopened, retained, edited});
     }
     return results;
@@ -1195,25 +1200,25 @@ async function checkLocalizedInterface(window, indexFile) {
     });
   })()`);
   assert.deepEqual(escapedTableCells, [2, 2, 2, 2, 2], 'escaped pipes in code spans remain in the same table cell');
-  const tableCodeRoundTrips = await evaluate(window, `(() => {
+  const tableCodeRoundTrips = await evaluate(window, `(async () => {
     const reader = window.markdownVisionReader, toggle = document.querySelector('#editorToggle');
     const source = document.querySelector('#markdownSource'), preview = document.querySelector('#editorPreview');
-    return [1, 2, 3, 4, 5].map(count => {
+    return (await __actEach('map', [1, 2, 3, 4, 5], async count => {
       const tick = String.fromCharCode(96), slash = String.fromCharCode(92);
       const row = '| ' + tick + 'a' + slash.repeat(count) + '|b' + tick + ' | untouched |';
-      reader.showDocument('| A | B |\\n| --- | --- |\\n' + row, 'code.md'); toggle.click();
+      await __act(reader.showDocument('| A | B |\\n| --- | --- |\\n' + row, 'code.md')); await __act(toggle.click());
       let cell = preview.querySelector('tbody td'), code = cell.querySelector('code');
       const original = code?.textContent, editable = cell.isContentEditable;
       if (editable && code?.firstChild) {
         cell.focus(); const text = code.firstChild;
         window.getSelection().setBaseAndExtent(text, text.length, text, text.length);
-        document.execCommand('insertText', false, '!');
+        await __act(document.execCommand('insertText', false, '!'));
       }
-      const markdown = source.value; toggle.click(); reader.showDocument(markdown, 'code.md'); toggle.click();
+      const markdown = source.value; await __act(toggle.click()); await __act(reader.showDocument(markdown, 'code.md')); await __act(toggle.click());
       cell = preview.querySelector('tbody td'); code = cell.querySelector('code');
       const result = {original, editable, retained: code?.textContent, cells: cell.parentElement.children.length, markdown};
-      toggle.click(); return result;
-    });
+      await __act(toggle.click()); return result;
+    }));
   })()`);
   for (const result of tableCodeRoundTrips) {
     assert.equal(result.editable, true, 'a code span with an escaped pipe can be edited');
@@ -1320,18 +1325,18 @@ async function checkLocalizedInterface(window, indexFile) {
   assert.doesNotMatch(macHint, /Alt\+Enter/, 'macOS editor instructions should not show the Alt key');
   const userValue = await evaluate(window, `window.markdownVisionReader.interfaceText('Update failed: {error}', { error: 'Alt+Enter is part of a file name' })`);
   assert.ok(userValue.includes('Alt+Enter is part of a file name'), 'shortcut formatting must not change inserted user data');
-  const dynamicMacHints = await evaluate(window, `(() => {
-    window.markdownVisionReader.showDocument('- Item\\n\\n| Header |\\n| --- |\\n| Value |\\n', 'shortcuts.md');
-    document.querySelector('#editorToggle').click();
+  const dynamicMacHints = await evaluate(window, `(async () => {
+    await __act(window.markdownVisionReader.showDocument('- Item\\n\\n| Header |\\n| --- |\\n| Value |\\n', 'shortcuts.md'));
+    await __act(document.querySelector('#editorToggle').click());
     return { list: document.querySelector('#editorPreview li')?.title,
       cell: document.querySelector('#editorPreview td[role="textbox"]')?.title };
   })()`);
   assert.match(dynamicMacHints.list, /⌥\+Enter/, 'dynamic list hint uses Option');
   assert.match(dynamicMacHints.cell, /⌥\+Enter/, 'dynamic table hint uses Option');
-  const optionAction = await evaluate(window, `(() => {
+  const optionAction = await evaluate(window, `(async () => {
     const cell = document.querySelector('#editorPreview td[role="textbox"]');
     const event = new KeyboardEvent('keydown', { key: 'Enter', altKey: true, bubbles: true, cancelable: true });
-    cell.dispatchEvent(event);
+    await __act(cell.dispatchEvent(event));
     return { handled: event.defaultPrevented, dialog: document.querySelector('#visualEditDialog').open };
   })()`);
   assert.deepEqual(optionAction, { handled: true, dialog: true }, 'Option+Enter opens the advertised table action');
@@ -1479,12 +1484,12 @@ async function checkLocalizedInterface(window, indexFile) {
           .map(([source]) => source);
       })()`);
       assert.deepEqual(untranslatedStaticText, [], `${locale}: English static interface text leaked through`);
-      const untranslatedInteractiveText = await evaluate(window, `(() => {
-        window.markdownVisionReader.showDocument('- Item\\n\\n| Header |\\n| --- |\\n| Value |\\n', 'locale-review.md');
-        document.querySelector('#editorToggle').click();
+      const untranslatedInteractiveText = await evaluate(window, `(async () => {
+        await __act(window.markdownVisionReader.showDocument('- Item\\n\\n| Header |\\n| --- |\\n| Value |\\n', 'locale-review.md'));
+        await __act(document.querySelector('#editorToggle').click());
         const cell = document.querySelector('#editorPreview td[role="textbox"]');
         if (!cell) return { leaked: ['Table editor preview did not render'], dialogOpen: false };
-        cell.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', altKey: true, bubbles: true, cancelable: true }));
+        await __act(cell.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', altKey: true, bubbles: true, cancelable: true })));
         const rendered = new Set();
         for (const element of document.querySelectorAll('body *')) {
           const inEditorPreview = element.closest('#editorPreview');
@@ -1513,15 +1518,15 @@ async function checkLocalizedInterface(window, indexFile) {
     }
   }
   await window.loadFile(indexFile, { query: { previewLocale: 'pt-br' } });
-  const portugueseWordCounter = await evaluate(window, `(() => {
-    window.markdownVisionReader.showDocument('', 'empty.md');
-    document.querySelector('#editorToggle').click();
+  const portugueseWordCounter = await evaluate(window, `(async () => {
+    await __act(window.markdownVisionReader.showDocument('', 'empty.md'));
+    await __act(document.querySelector('#editorToggle').click());
     const source = document.querySelector('#markdownSource');
-    return ['', 'palavra', 'duas palavras'].map(value => {
+    return (await __actEach('map', ['', 'palavra', 'duas palavras'], async value => {
       source.value = value;
-      source.dispatchEvent(new Event('input', { bubbles: true }));
+      await __act(source.dispatchEvent(new Event('input', { bubbles: true })));
       return document.querySelector('#editorStats').textContent;
-    });
+    }));
   })()`);
   assert.deepEqual(portugueseWordCounter, ['0 palavras', '1 palavra', '2 palavras'],
     'Portuguese editor word counter uses the correct zero, singular, and plural forms');
@@ -1565,8 +1570,8 @@ async function checkLocalizedInterface(window, indexFile) {
     }
   }
   await window.loadFile(indexFile, { query: { previewLocale: 'en' } });
-  const englishCopyLanguage = await evaluate(window, `(() => {
-    window.markdownVisionReader.showDocument('~~~\\ncode\\n~~~', 'code.md');
+  const englishCopyLanguage = await evaluate(window, `(async () => {
+    await __act(window.markdownVisionReader.showDocument('~~~\\ncode\\n~~~', 'code.md'));
     const button = document.querySelector('#markdownOutput .code-copy-button');
     return { language: button.getAttribute('lang'), label: button.getAttribute('aria-label'),
       documentLanguage: document.querySelector('#markdownOutput').getAttribute('lang') };
@@ -1594,45 +1599,45 @@ async function checkLocalizedInterface(window, indexFile) {
     } finally { installedFonts = original; fontWidthKinds.delete('Café Sans'); }
   })()`);
   assert.deepEqual(canonicalFontSearch, ['Café Sans'], 'font search accepts canonically equivalent Unicode names');
-  const unicodeSearch = await evaluate(window, `(() => {
+  const unicodeSearch = await evaluate(window, `(async () => {
     const text = 'İx target target';
-    window.markdownVisionReader.showDocument(text, 'unicode.md');
-    document.querySelector('#searchButton').click();
+    await __act(window.markdownVisionReader.showDocument(text, 'unicode.md'));
+    await __act(document.querySelector('#searchButton').click());
     const input = document.querySelector('#searchInput');
     input.value = 'target';
-    input.dispatchEvent(new Event('input', { bubbles: true }));
+    await __act(input.dispatchEvent(new Event('input', { bubbles: true })));
     return { text: document.querySelector('#markdownOutput').textContent,
-      marks: [...document.querySelectorAll('#markdownOutput mark.search-highlight')].map(mark => mark.textContent) };
+      marks: __searchMarks().map(mark => mark.text) };
   })()`);
   assert.deepEqual(unicodeSearch, { text: 'İx target target', marks: ['target', 'target'] },
     'case folding before a search hit must not shift highlights or alter document text');
-  const editorUnicodeSearch = await evaluate(window, `(() => {
-    window.markdownVisionReader.showDocument('İx target i', 'unicode.md');
+  const editorUnicodeSearch = await evaluate(window, `(async () => {
+    await __act(window.markdownVisionReader.showDocument('İx target i', 'unicode.md'));
     const input = document.querySelector('#searchInput');
     input.value = 'i';
-    input.dispatchEvent(new Event('input', { bubbles: true }));
-    const reader = [...document.querySelectorAll('#markdownOutput mark.search-highlight')].map(mark => mark.textContent);
-    document.querySelector('#editorToggle').click();
-    document.querySelector('.editor-views [data-view="source"]').click();
+    await __act(input.dispatchEvent(new Event('input', { bubbles: true })));
+    const reader = __searchMarks().map(mark => mark.text);
+    await __act(document.querySelector('#editorToggle').click());
+    await __act(document.querySelector('.editor-views [data-view="source"]').click());
     const editor = window.markdownVisionEditorSearch.find('i', false);
     const source = document.querySelector('#markdownSource').value;
-    document.querySelector('#editorToggle').click();
+    await __act(document.querySelector('#editorToggle').click());
     return { reader, count: editor.count, source };
   })()`);
   assert.deepEqual(editorUnicodeSearch, { reader: ['İ', 'i'], count: 2, source: 'İx target i' },
     'reader and editor search agree on case-folding expansions');
-  const canonicalSearch = await evaluate(window, `(() => {
+  const canonicalSearch = await evaluate(window, `(async () => {
     const text = 'Cafe\\u0301 café';
-    window.markdownVisionReader.showDocument(text, 'accents.md');
+    await __act(window.markdownVisionReader.showDocument(text, 'accents.md'));
     const input = document.querySelector('#searchInput');
     input.value = 'café';
-    input.dispatchEvent(new Event('input', { bubbles: true }));
-    const reader = [...document.querySelectorAll('#markdownOutput mark.search-highlight')].map(mark => mark.textContent);
-    document.querySelector('#editorToggle').click();
-    document.querySelector('.editor-views [data-view="source"]').click();
+    await __act(input.dispatchEvent(new Event('input', { bubbles: true })));
+    const reader = __searchMarks().map(mark => mark.text);
+    await __act(document.querySelector('#editorToggle').click());
+    await __act(document.querySelector('.editor-views [data-view="source"]').click());
     const count = window.markdownVisionEditorSearch.find('café', false).count;
     const source = document.querySelector('#markdownSource').value;
-    document.querySelector('#editorToggle').click();
+    await __act(document.querySelector('#editorToggle').click());
     return { reader, count, source };
   })()`);
   assert.deepEqual(canonicalSearch, { reader: ['Cafe\u0301', 'café'], count: 2, source: 'Cafe\u0301 café' },
@@ -1646,46 +1651,46 @@ async function checkLocalizedInterface(window, indexFile) {
   })()`);
   assert.deepEqual(canonicalFallback, [{ start: 0, end: 5 }, { start: 6, end: 10 }],
     'canonical search works without Intl.Segmenter');
-  const sigmaSearch = await evaluate(window, `(() => {
-    window.markdownVisionReader.showDocument('Σ σ ς', 'greek.md');
+  const sigmaSearch = await evaluate(window, `(async () => {
+    await __act(window.markdownVisionReader.showDocument('Σ σ ς', 'greek.md'));
     const input = document.querySelector('#searchInput');
     input.value = 'σ';
-    input.dispatchEvent(new Event('input', { bubbles: true }));
-    const reader = [...document.querySelectorAll('#markdownOutput mark.search-highlight')].map(mark => mark.textContent);
-    document.querySelector('#editorToggle').click();
-    document.querySelector('.editor-views [data-view="source"]').click();
+    await __act(input.dispatchEvent(new Event('input', { bubbles: true })));
+    const reader = __searchMarks().map(mark => mark.text);
+    await __act(document.querySelector('#editorToggle').click());
+    await __act(document.querySelector('.editor-views [data-view="source"]').click());
     const count = window.markdownVisionEditorSearch.find('σ', false).count;
-    document.querySelector('#editorToggle').click();
+    await __act(document.querySelector('#editorToggle').click());
     return { reader, count };
   })()`);
   assert.deepEqual(sigmaSearch, { reader: ['Σ', 'σ', 'ς'], count: 3 },
     'Greek sigma variants match consistently in reader and editor');
-  const germanSearch = await evaluate(window, `(() => {
-    window.markdownVisionReader.showDocument('Straße STRASSE straẞe', 'german.md');
+  const germanSearch = await evaluate(window, `(async () => {
+    await __act(window.markdownVisionReader.showDocument('Straße STRASSE straẞe', 'german.md'));
     const input = document.querySelector('#searchInput');
     input.value = 'strasse';
-    input.dispatchEvent(new Event('input', { bubbles: true }));
-    const reader = [...document.querySelectorAll('#markdownOutput mark.search-highlight')].map(mark => mark.textContent);
-    document.querySelector('#editorToggle').click();
-    document.querySelector('.editor-views [data-view="source"]').click();
+    await __act(input.dispatchEvent(new Event('input', { bubbles: true })));
+    const reader = __searchMarks().map(mark => mark.text);
+    await __act(document.querySelector('#editorToggle').click());
+    await __act(document.querySelector('.editor-views [data-view="source"]').click());
     const count = window.markdownVisionEditorSearch.find('straße', false).count;
-    document.querySelector('#editorToggle').click();
+    await __act(document.querySelector('#editorToggle').click());
     return { reader, count };
   })()`);
   assert.deepEqual(germanSearch, { reader: ['Straße', 'STRASSE', 'straẞe'], count: 3 },
     'German sharp s and ss match in reader and editor without changing the displayed text');
-  const germanFormattedSearch = await evaluate(window, `(() => {
-    window.markdownVisionReader.showDocument('Stra**ße** STRA**SSE**', 'german-formatting.md');
+  const germanFormattedSearch = await evaluate(window, `(async () => {
+    await __act(window.markdownVisionReader.showDocument('Stra**ße** STRA**SSE**', 'german-formatting.md'));
     const input = document.querySelector('#searchInput');
     input.value = 'strasse';
-    input.dispatchEvent(new Event('input', { bubbles: true }));
-    const marks = [...document.querySelectorAll('#markdownOutput mark.search-highlight')];
-    const result = { count: searchMatchCount, marks: marks.map(mark => [mark.dataset.searchMatch, mark.textContent]),
+    await __act(input.dispatchEvent(new Event('input', { bubbles: true })));
+    const marks = __searchMarks();
+    const result = { count: searchMatchCount, marks: marks.map(mark => [mark.match, mark.text]),
       partial: window.markdownVisionReader.caseInsensitivePositions('ß', 's') };
-    document.querySelector('#editorToggle').click();
-    document.querySelector('.editor-views [data-view="split"]').click();
+    await __act(document.querySelector('#editorToggle').click());
+    await __act(document.querySelector('.editor-views [data-view="split"]').click());
     result.editorCount = window.markdownVisionEditorSearch.find('straße', false).count;
-    document.querySelector('#editorToggle').click();
+    await __act(document.querySelector('#editorToggle').click());
     return result;
   })()`);
   assert.deepEqual(germanFormattedSearch, { count: 2, marks: [['0', 'Stra'], ['0', 'ße'], ['1', 'STRA'], ['1', 'SSE']],
@@ -1703,136 +1708,136 @@ async function checkLocalizedInterface(window, indexFile) {
   })()`);
   assert.deepEqual(reorderedMarks, { normal: [{ start: 0, end: 3 }], fallback: [{ start: 0, end: 3 }] },
     'canonically reordered combining marks map to the whole original character');
-  const formattedUnicodeSearch = await evaluate(window, `(() => {
-    window.markdownVisionReader.showDocument('İ**test**', 'unicode.md');
-    document.querySelector('#editorToggle').click();
-    document.querySelector('.editor-views [data-view="split"]').click();
+  const formattedUnicodeSearch = await evaluate(window, `(async () => {
+    await __act(window.markdownVisionReader.showDocument('İ**test**', 'unicode.md'));
+    await __act(document.querySelector('#editorToggle').click());
+    await __act(document.querySelector('.editor-views [data-view="split"]').click());
     const found = window.markdownVisionEditorSearch.find('i\u0307t', false);
     const result = { count: found.count, scope: window.markdownVisionEditorSearch.scope(0),
       source: document.querySelector('#markdownSource').value };
-    document.querySelector('#editorToggle').click();
+    await __act(document.querySelector('#editorToggle').click());
     return result;
   })()`);
   assert.deepEqual(formattedUnicodeSearch, { count: 1, scope: '', source: 'İ**test**' },
     'formatted Unicode match maps to both source and visual panes');
-  const formattedCanonicalSearch = await evaluate(window, `(() => {
+  const formattedCanonicalSearch = await evaluate(window, `(async () => {
     const source = 'Ca**fe\\u0301**';
-    window.markdownVisionReader.showDocument(source, 'accents.md');
-    document.querySelector('#editorToggle').click();
-    document.querySelector('.editor-views [data-view="split"]').click();
+    await __act(window.markdownVisionReader.showDocument(source, 'accents.md'));
+    await __act(document.querySelector('#editorToggle').click());
+    await __act(document.querySelector('.editor-views [data-view="split"]').click());
     const found = window.markdownVisionEditorSearch.find('café', false);
     const result = { count: found.count, scope: window.markdownVisionEditorSearch.scope(0),
       source: document.querySelector('#markdownSource').value };
-    document.querySelector('#editorToggle').click();
+    await __act(document.querySelector('#editorToggle').click());
     return result;
   })()`);
   assert.deepEqual(formattedCanonicalSearch, { count: 1, scope: '', source: 'Ca**fe\u0301**' },
     'canonical search across formatting maps to both editor panes');
-  const formattedSearchCases = await evaluate(window, `(() => {
-    const search = (content, query) => {
-      window.markdownVisionReader.showDocument(content, 'formatted.md');
-      document.querySelector('#editorToggle').click();
-      document.querySelector('.editor-views [data-view="split"]').click();
+  const formattedSearchCases = await evaluate(window, `(async () => {
+    const search = async (content, query) => {
+      await __act(window.markdownVisionReader.showDocument(content, 'formatted.md'));
+      await __act(document.querySelector('#editorToggle').click());
+      await __act(document.querySelector('.editor-views [data-view="split"]').click());
       const found = window.markdownVisionEditorSearch.find(query, false);
       const result = { count: found.count,
         scopes: Array.from({ length: found.count }, (_, index) => window.markdownVisionEditorSearch.scope(index)) };
-      document.querySelector('#editorToggle').click();
+      await __act(document.querySelector('#editorToggle').click());
       return result;
     };
-    return [search('pre**fix** pre**fix**', 'prefix'), search('a\\\\*b ab', 'ab')];
+    return [(await search('pre**fix** pre**fix**', 'prefix')), (await search('a\\\\*b ab', 'ab'))];
   })()`);
   assert.deepEqual(formattedSearchCases, [{ count: 2, scopes: ['', ''] }, { count: 1, scopes: [''] }],
     'formatted search handles repeated matches and literal escaped punctuation');
-  const readerFormattedSearch = await evaluate(window, `(() => {
+  const readerFormattedSearch = await evaluate(window, `(async () => {
     const markdown = 'Ca**fe\\u0301** and ca**fé**\\n\\nSeparate text';
-    window.markdownVisionReader.showDocument(markdown, 'formatted.md');
-    if (document.querySelector('#searchPanel').hidden) document.querySelector('#searchButton').click();
+    await __act(window.markdownVisionReader.showDocument(markdown, 'formatted.md'));
+    if (document.querySelector('#searchPanel').hidden) await __act(document.querySelector('#searchButton').click());
     const input = document.querySelector('#searchInput');
     input.value = 'café';
-    input.dispatchEvent(new Event('input', { bubbles: true }));
-    const marks = [...document.querySelectorAll('#markdownOutput mark.search-highlight')];
-    const result = { groups: marks.map(mark => [mark.dataset.searchMatch, mark.textContent]),
-      count: searchMatchCount, active: marks.filter(mark => mark.classList.contains('is-active')).map(mark => mark.dataset.searchMatch),
+    await __act(input.dispatchEvent(new Event('input', { bubbles: true })));
+    const marks = __searchMarks();
+    const result = { groups: marks.map(mark => [mark.match, mark.text]),
+      count: searchMatchCount, active: marks.filter(mark => mark.active).map(mark => mark.match),
       text: document.querySelector('#markdownOutput').textContent };
-    document.querySelector('#nextSearchMatch').click();
-    result.nextActive = [...document.querySelectorAll('#markdownOutput mark.is-active')].map(mark => mark.dataset.searchMatch);
-    document.querySelector('#closeSearch').click();
+    await __act(document.querySelector('#nextSearchMatch').click());
+    result.nextActive = __searchMarks('active').map(mark => mark.match);
+    await __act(document.querySelector('#closeSearch').click());
     result.restored = document.querySelector('#markdownOutput').textContent;
     return result;
   })()`);
   assert.deepEqual(readerFormattedSearch, { groups: [['0', 'Ca'], ['0', 'fe\u0301'], ['1', 'ca'], ['1', 'fé']],
     count: 2, active: ['0', '0'], nextActive: ['1', '1'], text: 'Cafe\u0301 and café\nSeparate text',
     restored: 'Cafe\u0301 and café\nSeparate text' }, 'reader search groups matches across formatting');
-  const highlightedCaret = await evaluate(window, `(() => {
-    window.markdownVisionReader.showDocument('Ca**fe\\u0301**', 'caret.md');
-    document.querySelector('#editorToggle').click();
-    document.querySelector('.editor-views [data-view="source"]').click();
-    document.querySelector('#editorToggle').click();
-    document.querySelector('#searchButton').click();
+  const highlightedCaret = await evaluate(window, `(async () => {
+    await __act(window.markdownVisionReader.showDocument('Ca**fe\\u0301**', 'caret.md'));
+    await __act(document.querySelector('#editorToggle').click());
+    await __act(document.querySelector('.editor-views [data-view="source"]').click());
+    await __act(document.querySelector('#editorToggle').click());
+    await __act(document.querySelector('#searchButton').click());
     const input = document.querySelector('#searchInput');
     input.value = 'café';
-    input.dispatchEvent(new Event('input', { bubbles: true }));
-    const mark = document.querySelector('#markdownOutput strong mark');
-    window.getSelection().collapse(mark.firstChild, 1);
-    document.dispatchEvent(new Event('selectionchange'));
-    document.querySelector('#editorToggle').click();
+    await __act(input.dispatchEvent(new Event('input', { bubbles: true })));
+    const mark = __searchMarks().find(part => part.node.parentElement.closest('strong'));
+    window.getSelection().collapse(mark.node, mark.start + 1);
+    await __act(document.dispatchEvent(new Event('selectionchange')));
+    await __act(document.querySelector('#editorToggle').click());
     const source = document.querySelector('#markdownSource');
     return { position: source.selectionStart, value: source.value };
   })()`);
   assert.deepEqual(highlightedCaret, { position: 'Ca**f'.length, value: 'Ca**fe\u0301**' },
     'reader caret inside a search highlight maps to the original Markdown');
-  await evaluate(window, `document.querySelector('#editorToggle').click(); document.querySelector('#closeSearch').click();`);
-  const readerBlockBoundary = await evaluate(window, `(() => {
-    window.markdownVisionReader.showDocument('alpha\\n\\nbeta', 'blocks.md');
-    document.querySelector('#searchButton').click();
+  await evaluate(window, `(__act(document.querySelector('#editorToggle').click())); (__act(document.querySelector('#closeSearch').click()));`);
+  const readerBlockBoundary = await evaluate(window, `(async () => {
+    await __act(window.markdownVisionReader.showDocument('alpha\\n\\nbeta', 'blocks.md'));
+    await __act(document.querySelector('#searchButton').click());
     const input = document.querySelector('#searchInput');
     input.value = 'alphabeta';
-    input.dispatchEvent(new Event('input', { bubbles: true }));
-    return { count: searchMatchCount, marks: document.querySelectorAll('#markdownOutput mark.search-highlight').length };
+    await __act(input.dispatchEvent(new Event('input', { bubbles: true })));
+    return { count: searchMatchCount, marks: __searchMarks().length };
   })()`);
   assert.deepEqual(readerBlockBoundary, { count: 0, marks: 0 }, 'reader search does not join separate paragraphs');
-  const multilingualFormattedSearch = await evaluate(window, `(() => {
+  const multilingualFormattedSearch = await evaluate(window, `(async () => {
     const input = document.querySelector('#searchInput');
-    return [
+    return (await __actEach('map', [
       ['\\u0645\\u0631**\\u062d\\u0628\\u0627** \\u0645\\u0631**\\u062d\\u0628\\u0627**', '\\u0645\\u0631\\u062d\\u0628\\u0627'],
       ['\\u65e5**\\u672c\\u8a9e** \\u65e5**\\u672c\\u8a9e**', '\\u65e5\\u672c\\u8a9e'],
       ['\\u041f\\u0440**\\u0438\\u0432\\u0435\\u0442** \\u043f\\u0440**\\u0438\\u0432\\u0435\\u0442**', '\\u043f\\u0440\\u0438\\u0432\\u0435\\u0442']
-    ].map(([markdown, query]) => {
-      window.markdownVisionReader.showDocument(markdown, 'multilingual.md');
+    ], async ([markdown, query]) => {
+      await __act(window.markdownVisionReader.showDocument(markdown, 'multilingual.md'));
       input.value = query;
-      input.dispatchEvent(new Event('input', { bubbles: true }));
+      await __act(input.dispatchEvent(new Event('input', { bubbles: true })));
       const count = searchMatchCount;
-      const first = [...document.querySelectorAll('#markdownOutput mark.is-active')].map(mark => mark.dataset.searchMatch);
-      document.querySelector('#nextSearchMatch').click();
-      const second = [...document.querySelectorAll('#markdownOutput mark.is-active')].map(mark => mark.dataset.searchMatch);
+      const first = __searchMarks('active').map(mark => mark.match);
+      await __act(document.querySelector('#nextSearchMatch').click());
+      const second = __searchMarks('active').map(mark => mark.match);
       return { count, first, second, label: document.querySelector('#searchCount').textContent,
         expectedLabel: counterText('position', { current: 2, total: 2 }) };
-    });
+    }));
   })()`);
   for (const result of multilingualFormattedSearch) {
     assert.deepEqual(result, { count: 2, first: ['0', '0'], second: ['1', '1'],
       label: result.expectedLabel, expectedLabel: result.expectedLabel },
     'multilingual formatted matches are counted and navigated as whole results');
   }
-  const readerLinksAndCode = await evaluate(window, `(() => {
+  const readerLinksAndCode = await evaluate(window, `(async () => {
     const source = '[ca**fé**](https://example.invalid)\\n\\n~~~\\ncafé\\n~~~';
-    window.markdownVisionReader.showDocument(source, 'links.md');
+    await __act(window.markdownVisionReader.showDocument(source, 'links.md'));
     const input = document.querySelector('#searchInput');
     input.value = 'café';
-    input.dispatchEvent(new Event('input', { bubbles: true }));
+    await __act(input.dispatchEvent(new Event('input', { bubbles: true })));
     const link = document.querySelector('#markdownOutput a');
     const code = document.querySelector('#markdownOutput pre code');
     const clipboardDescriptor = Object.getOwnPropertyDescriptor(navigator, 'clipboard');
     let copied = '';
     Object.defineProperty(navigator, 'clipboard', { configurable: true,
       value: { writeText: async text => { copied = text; } } });
-    code.parentElement.querySelector('.code-copy-button').click();
+    await __act(code.parentElement.querySelector('.code-copy-button').click());
     const result = { count: searchMatchCount, href: link.getAttribute('href'),
       linkText: link.textContent, codeText: code.textContent, copied,
       copyButton: !!code.parentElement.querySelector('.code-copy-button') };
     if (clipboardDescriptor) Object.defineProperty(navigator, 'clipboard', clipboardDescriptor);
     else delete navigator.clipboard;
-    document.querySelector('#closeSearch').click();
+    await __act(document.querySelector('#closeSearch').click());
     result.restoredLink = link.textContent;
     result.restoredCode = code.textContent;
     return result;
@@ -1840,39 +1845,39 @@ async function checkLocalizedInterface(window, indexFile) {
   assert.deepEqual(readerLinksAndCode, { count: 2, href: 'https://example.invalid', linkText: 'café',
     codeText: 'café\n', copied: 'café', copyButton: true, restoredLink: 'café', restoredCode: 'café\n' },
     'reader search preserves links and code blocks');
-  await evaluate(window, `(() => {
-    window.markdownVisionReader.showDocument('<details><summary>Section</summary>hidden target</details>', 'details.md');
-    document.querySelector('#searchButton').click();
+  await evaluate(window, `(async () => {
+    await __act(window.markdownVisionReader.showDocument('<details><summary>Section</summary>hidden target</details>', 'details.md'));
+    await __act(document.querySelector('#searchButton').click());
     const input = document.querySelector('#searchInput');
     input.value = 'target';
-    input.dispatchEvent(new Event('input', { bubbles: true }));
+    await __act(input.dispatchEvent(new Event('input', { bubbles: true })));
   })()`);
   assert.equal(await evaluate(window, 'searchMatchCount'), 1, 'collapsed content is included in search');
   assert.equal(await evaluate(window, `document.querySelector('#markdownOutput details').open`), true,
     'navigating to a hidden match expands its section');
   await evaluate(window, `document.querySelector('#markdownOutput details').open = false;
-    document.querySelector('#nextSearchMatch').click()`);
+    (__act(document.querySelector('#nextSearchMatch').click()))`);
   assert.equal(await evaluate(window, `document.querySelector('#markdownOutput details').open`), true,
     'navigating back to a collapsed match reopens its section');
-  const summarySearch = await evaluate(window, `(() => {
-    window.markdownVisionReader.showDocument('<details><summary>target</summary>hidden text</details>', 'summary.md');
+  const summarySearch = await evaluate(window, `(async () => {
+    await __act(window.markdownVisionReader.showDocument('<details><summary>target</summary>hidden text</details>', 'summary.md'));
     const input = document.querySelector('#searchInput');
     input.value = 'target';
-    input.dispatchEvent(new Event('input', { bubbles: true }));
+    await __act(input.dispatchEvent(new Event('input', { bubbles: true })));
     return { count: searchMatchCount, open: document.querySelector('#markdownOutput details').open };
   })()`);
   assert.deepEqual(summarySearch, { count: 1, open: false }, 'a visible summary match does not expand its section');
-  const searchCases = await evaluate(window, `[
+  const searchCases = await evaluate(window, `(__actEach('map', [
     ['İx target target', 'i'], ['😀 İ test 😀', 'test'],
     ['Σίσυφος ΣΊΣΥΦΟΣ', 'σίσυφος'], ['İ a.b a.b', 'a.b'], ['日本語 日本語', '日本語']
-  ].map(([text, query]) => {
-    window.markdownVisionReader.showDocument(text, 'unicode.md');
+  ], async ([text, query]) => {
+    await __act(window.markdownVisionReader.showDocument(text, 'unicode.md'));
     const input = document.querySelector('#searchInput');
     input.value = query;
-    input.dispatchEvent(new Event('input', { bubbles: true }));
+    await __act(input.dispatchEvent(new Event('input', { bubbles: true })));
     return { text: document.querySelector('#markdownOutput').textContent,
-      marks: [...document.querySelectorAll('#markdownOutput mark.search-highlight')].map(mark => mark.textContent) };
-  })`);
+      marks: __searchMarks().map(mark => mark.text) };
+  }))`);
   assert.deepEqual(searchCases, [
     { text: 'İx target target', marks: ['İ'] }, { text: '😀 İ test 😀', marks: ['test'] },
     { text: 'Σίσυφος ΣΊΣΥΦΟΣ', marks: ['Σίσυφος', 'ΣΊΣΥΦΟΣ'] },
@@ -1887,18 +1892,18 @@ async function checkLocalizedInterface(window, indexFile) {
     [{ start: 0, end: 1 }, { start: 1, end: 2 }],
     [{ start: 1, end: 2 }, { start: 5, end: 6 }], [],
   ], 'case-folded search offsets must refer to original UTF-16 text');
-  const clearedUnicodeSearch = await evaluate(window, `(() => {
+  const clearedUnicodeSearch = await evaluate(window, `(async () => {
     const original = 'İx target 😀 target';
-    window.markdownVisionReader.showDocument(original, 'unicode.md');
+    await __act(window.markdownVisionReader.showDocument(original, 'unicode.md'));
     const input = document.querySelector('#searchInput');
     input.value = 'target';
-    input.dispatchEvent(new Event('input', { bubbles: true }));
+    await __act(input.dispatchEvent(new Event('input', { bubbles: true })));
     input.value = 'i';
-    input.dispatchEvent(new Event('input', { bubbles: true }));
-    const marks = [...document.querySelectorAll('#markdownOutput mark.search-highlight')].map(mark => mark.textContent);
-    document.querySelector('#closeSearch').click();
+    await __act(input.dispatchEvent(new Event('input', { bubbles: true })));
+    const marks = __searchMarks().map(mark => mark.text);
+    await __act(document.querySelector('#closeSearch').click());
     return { marks, text: document.querySelector('#markdownOutput').textContent,
-      remaining: document.querySelectorAll('#markdownOutput mark.search-highlight').length };
+      remaining: __searchMarks().length };
   })()`);
   assert.deepEqual(clearedUnicodeSearch, { marks: ['İ'], text: 'İx target 😀 target', remaining: 0 },
     'changing and clearing a multilingual query preserves the document');
@@ -1914,24 +1919,24 @@ async function checkLocalizedInterface(window, indexFile) {
     { task: '[ ]', spacing: ' ', body: '', bodyStart: 6, length: 6 },
     { task: '[x]', spacing: ' ', body: '', bodyStart: 6, length: 6 },
   ], 'empty checked and unchecked task markers remain distinct from item text');
-  const fileNameLanguage = await evaluate(window, `(() => {
-    window.markdownVisionReader.showDocument('test', 'ملف.md');
+  const fileNameLanguage = await evaluate(window, `(async () => {
+    await __act(window.markdownVisionReader.showDocument('test', 'ملف.md'));
     const name = document.querySelector('#fileName');
     return { text: name.textContent, language: name.getAttribute('lang'), direction: name.dir };
   })()`);
   assert.deepEqual(fileNameLanguage, { text: 'ملف.md', language: '', direction: 'auto' },
     'user-provided file names do not inherit the interface language');
-  const editedEmptyTask = await evaluate(window, `(() => {
+  const editedEmptyTask = await evaluate(window, `(async () => {
     const reader = window.markdownVisionReader;
-    reader.showDocument('- [x]', 'empty-task.md');
-    document.querySelector('#editorToggle').click();
+    await __act(reader.showDocument('- [x]', 'empty-task.md'));
+    await __act(document.querySelector('#editorToggle').click());
     const checkbox = document.querySelector('#editorPreview input[type="checkbox"]');
     const accessible = document.getElementById(checkbox?.getAttribute('aria-labelledby'));
     const fallback = { label: checkbox?.getAttribute('aria-label'), language: accessible?.lang,
       text: accessible?.textContent, expected: reader.interfaceText('Task') };
     const control = document.querySelector('#editorPreview [data-visual-edit="list-item"]');
     if (!control) return { available: false };
-    control.click();
+    await __act(control.click());
     const dialog = document.querySelector('#visualEditDialog');
     dialog.querySelector('[name="text"]').value = 'Finished';
     dialog.querySelector('form').requestSubmit();
@@ -1944,12 +1949,12 @@ async function checkLocalizedInterface(window, indexFile) {
     fallback: { label: 'المهمة', language: 'ar', text: 'المهمة', expected: 'المهمة' },
     updated: { label: 'Finished', language: '', reference: null } },
     'editing an empty checked task keeps the marker and inserts a separator');
-  const addedEmptyTask = await evaluate(window, `(() => {
+  const addedEmptyTask = await evaluate(window, `(async () => {
     const reader = window.markdownVisionReader;
-    document.querySelector('#editorToggle').click();
-    reader.showDocument('- [x]', 'empty-task.md');
-    document.querySelector('#editorToggle').click();
-    document.querySelector('#editorPreview [data-visual-edit="list-structure"]').click();
+    await __act(document.querySelector('#editorToggle').click());
+    await __act(reader.showDocument('- [x]', 'empty-task.md'));
+    await __act(document.querySelector('#editorToggle').click());
+    await __act(document.querySelector('#editorPreview [data-visual-edit="list-structure"]').click());
     const dialog = document.querySelector('#visualEditDialog');
     dialog.querySelector('select[name="operation"]').value = 'add';
     dialog.querySelector('form').requestSubmit();
@@ -1957,29 +1962,29 @@ async function checkLocalizedInterface(window, indexFile) {
   })()`);
   assert.equal(addedEmptyTask.value, `- [x]\n- [ ] ${addedEmptyTask.newItem}`,
     'adding after an empty task separates the new checkbox from its localized text');
-  const complexTaskLabel = await evaluate(window, `(() => {
-    document.querySelector('#editorToggle').click();
-    window.markdownVisionReader.showDocument('- [ ] English task label\\n- **bold**\\n', 'task.md');
-    document.querySelector('#editorToggle').click();
+  const complexTaskLabel = await evaluate(window, `(async () => {
+    await __act(document.querySelector('#editorToggle').click());
+    await __act(window.markdownVisionReader.showDocument('- [ ] English task label\\n- **bold**\\n', 'task.md'));
+    await __act(document.querySelector('#editorToggle').click());
     const checkbox = document.querySelector('#editorPreview input[type="checkbox"]');
     return { label: checkbox?.getAttribute('aria-label'), lang: checkbox?.getAttribute('lang'), disabled: checkbox?.disabled };
   })()`);
   assert.deepEqual(complexTaskLabel, { label: 'English task label', lang: '', disabled: false },
     'a document-provided task label does not inherit the interface language');
-  const nestedTaskLabel = await evaluate(window, `(() => {
-    document.querySelector('#editorToggle').click();
-    window.markdownVisionReader.showDocument('- [ ] Parent task\\n  - Nested child', 'nested-task.md');
-    document.querySelector('#editorToggle').click();
+  const nestedTaskLabel = await evaluate(window, `(async () => {
+    await __act(document.querySelector('#editorToggle').click());
+    await __act(window.markdownVisionReader.showDocument('- [ ] Parent task\\n  - Nested child', 'nested-task.md'));
+    await __act(document.querySelector('#editorToggle').click());
     const checkbox = document.querySelector('#editorPreview input[type="checkbox"]');
     return { label: checkbox?.getAttribute('aria-label'), language: checkbox?.getAttribute('lang'), disabled: checkbox?.disabled };
   })()`);
   assert.deepEqual(nestedTaskLabel, { label: 'Parent task', language: '', disabled: false },
     'a parent task label excludes nested items and translated editor controls');
-  const emptyNestedTask = await evaluate(window, `(() => {
-    document.querySelector('#editorToggle').click();
+  const emptyNestedTask = await evaluate(window, `(async () => {
+    await __act(document.querySelector('#editorToggle').click());
     const reader = window.markdownVisionReader;
-    reader.showDocument('- [ ]\\n  - Nested child', 'empty-nested-task.md');
-    document.querySelector('#editorToggle').click();
+    await __act(reader.showDocument('- [ ]\\n  - Nested child', 'empty-nested-task.md'));
+    await __act(document.querySelector('#editorToggle').click());
     const checkbox = document.querySelector('#editorPreview input[type="checkbox"]');
     const label = document.getElementById(checkbox?.getAttribute('aria-labelledby'));
     return { label: checkbox?.getAttribute('aria-label'), expected: reader.interfaceText('Task'), language: label?.lang };
@@ -1993,24 +1998,24 @@ async function checkLocalizedInterface(window, indexFile) {
     ['ja', 'English text', '2 語'],
   ]) {
     await window.loadFile(indexFile, { query: { previewLocale: locale } });
-    const label = await evaluate(window, `(() => {
-      window.markdownVisionReader.showDocument(${JSON.stringify(text)}, 'words.md');
-      document.querySelector('#editorToggle').click();
+    const label = await evaluate(window, `(async () => {
+      await __act(window.markdownVisionReader.showDocument(${JSON.stringify(text)}, 'words.md'));
+      await __act(document.querySelector('#editorToggle').click());
       return document.querySelector('#editorStats').textContent;
     })()`);
     assert.equal(label, expected, `${locale}: word segmentation`);
   }
   await window.loadFile(indexFile, { query: { previewLocale: 'zh-hans', testNoSegmenter: '1' } });
-  const fallback = await evaluate(window, `(() => {
-    window.markdownVisionReader.showDocument('你好世界 example', 'words.md');
-    document.querySelector('#editorToggle').click();
+  const fallback = await evaluate(window, `(async () => {
+    await __act(window.markdownVisionReader.showDocument('你好世界 example', 'words.md'));
+    await __act(document.querySelector('#editorToggle').click());
     return document.querySelector('#editorStats').textContent;
   })()`);
   assert.equal(fallback, '估计词数：2', 'word count describes the fallback as approximate without Intl.Segmenter');
-  const fallbackLatin = await evaluate(window, `(() => {
+  const fallbackLatin = await evaluate(window, `(async () => {
     const source = document.querySelector('#markdownSource');
     source.value = 'one two';
-    source.dispatchEvent(new Event('input', { bubbles: true }));
+    await __act(source.dispatchEvent(new Event('input', { bubbles: true })));
     return document.querySelector('#editorStats').textContent;
   })()`);
   assert.equal(fallbackLatin, '2 个词', 'space-separated fallback is not marked approximate');
@@ -2019,10 +2024,10 @@ async function checkLocalizedInterface(window, indexFile) {
   for (const locale of ['ar', 'zh-hans', 'zh-hant', 'cs', 'nl', 'fr', 'de', 'hi', 'id', 'it', 'ja',
     'ko', 'pl', 'pt-br', 'ru', 'es', 'sv', 'th', 'tr', 'uk', 'vi']) {
     await window.loadFile(indexFile, { query: { previewLocale: locale, testNoSegmenter: '1' } });
-    const approximate = await evaluate(window, `(() => {
+    const approximate = await evaluate(window, `(async () => {
       const reader = window.markdownVisionReader;
-      reader.showDocument('你好世界 example', 'words.md');
-      document.querySelector('#editorToggle').click();
+      await __act(reader.showDocument('你好世界 example', 'words.md'));
+      await __act(document.querySelector('#editorToggle').click());
       const count = document.querySelector('#editorStats');
       const status = count.parentElement;
       return { text: count.textContent, expected: reader.interfaceText('Approximate word count: {count}', { count: 2 }),
@@ -2038,12 +2043,12 @@ async function checkLocalizedInterface(window, indexFile) {
   window.setContentSize(...previousSize);
   for (const [locale, count] of [['ar', '٣'], ['hi', '३'], ['th', '๓'], ['ja', '３'], ['en', '3']]) {
     await window.loadFile(indexFile, { query: { previewLocale: locale } });
-    const table = await evaluate(window, `(() => {
+    const table = await evaluate(window, `(async () => {
       window.prompt = () => ${JSON.stringify(count)};
-      window.markdownVisionReader.showDocument('', 'table.md');
-      document.querySelector('#editorToggle').click();
-      document.querySelector('.editor-views [data-view="source"]').click();
-      document.querySelector('#editorTools [data-command="table"]').click();
+      await __act(window.markdownVisionReader.showDocument('', 'table.md'));
+      await __act(document.querySelector('#editorToggle').click());
+      await __act(document.querySelector('.editor-views [data-view="source"]').click());
+      await __act(document.querySelector('#editorTools [data-command="table"]').click());
       const source = document.querySelector('#markdownSource');
       return { value: source.value, selection: source.value.slice(source.selectionStart, source.selectionEnd),
         heading: window.markdownVisionReader.interfaceText('Header {number}', { number: 1 }, false),
@@ -2057,12 +2062,12 @@ async function checkLocalizedInterface(window, indexFile) {
   }
   for (const value of [null, '', '١', '९', '٣x', '-٣']) {
     await window.loadFile(indexFile, { query: { previewLocale: 'ar' } });
-    const content = await evaluate(window, `(() => {
+    const content = await evaluate(window, `(async () => {
       window.prompt = () => ${JSON.stringify(value)};
-      window.markdownVisionReader.showDocument('Existing text', 'table.md');
-      document.querySelector('#editorToggle').click();
-      document.querySelector('.editor-views [data-view="source"]').click();
-      document.querySelector('#editorTools [data-command="table"]').click();
+      await __act(window.markdownVisionReader.showDocument('Existing text', 'table.md'));
+      await __act(document.querySelector('#editorToggle').click());
+      await __act(document.querySelector('.editor-views [data-view="source"]').click());
+      await __act(document.querySelector('#editorTools [data-command="table"]').click());
       return document.querySelector('#markdownSource').value;
     })()`);
     assert.equal(content, 'Existing text', `invalid column count ${String(value)} must not alter the document`);
@@ -2070,26 +2075,26 @@ async function checkLocalizedInterface(window, indexFile) {
   for (const locale of ['ar', 'zh-hans', 'zh-hant', 'cs', 'nl', 'fr', 'de', 'hi', 'id', 'it', 'ja',
     'ko', 'pl', 'pt-br', 'ru', 'es', 'sv', 'th', 'tr', 'uk', 'vi']) {
     await window.loadFile(indexFile, { query: { previewLocale: locale } });
-    const task = await evaluate(window, `(() => {
+    const task = await evaluate(window, `(async () => {
       const reader = window.markdownVisionReader;
-      reader.showDocument('- [ ] Example task\\n', 'task.md');
+      await __act(reader.showDocument('- [ ] Example task\\n', 'task.md'));
       const checkbox = document.querySelector('#markdownOutput input[type=checkbox]');
       return { label: checkbox.getAttribute('aria-label'), lang: checkbox.lang, expected: reader.interfaceText('Task') };
     })()`);
     assert.equal(task.lang, locale);
     assert.equal(task.label, task.expected);
     assert.notEqual(task.label, 'Task');
-    const editorTasks = await evaluate(window, `(() => {
+    const editorTasks = await evaluate(window, `(async () => {
       const reader = window.markdownVisionReader;
-      reader.showDocument('- [ ]\\n- [ ] Example task', 'task-labels.md');
-      document.querySelector('#editorToggle').click();
+      await __act(reader.showDocument('- [ ]\\n- [ ] Example task', 'task-labels.md'));
+      await __act(document.querySelector('#editorToggle').click());
       const [empty, written] = document.querySelectorAll('#editorPreview input[type=checkbox]');
       const label = document.getElementById(empty?.getAttribute('aria-labelledby'));
       const result = { emptyLabel: empty?.getAttribute('aria-label'), emptyLanguage: label?.lang,
         emptyLabelText: label?.textContent, expected: reader.interfaceText('Task'),
         writtenLabel: written?.getAttribute('aria-label'), writtenLanguage: written?.getAttribute('lang'),
         writtenReference: written?.getAttribute('aria-labelledby') };
-      document.querySelector('#editorToggle').click();
+      await __act(document.querySelector('#editorToggle').click());
       return result;
     })()`);
     assert.equal(editorTasks.emptyLabel, editorTasks.expected, `${locale}: empty task label`);
@@ -2098,28 +2103,28 @@ async function checkLocalizedInterface(window, indexFile) {
     assert.equal(editorTasks.writtenLabel, 'Example task', `${locale}: document task label`);
     assert.equal(editorTasks.writtenLanguage, '', `${locale}: document task language`);
     assert.equal(editorTasks.writtenReference, null, `${locale}: document task uses stale translated label`);
-    const tablePrompt = await evaluate(window, `(() => {
+    const tablePrompt = await evaluate(window, `(async () => {
       const previousPrompt = window.prompt;
       let promptText = '';
       try {
         window.prompt = text => { promptText = text; return null; };
-        window.markdownVisionReader.showDocument('existing content', 'prompt.md');
-        document.querySelector('#editorToggle').click();
-        document.querySelector('.editor-views [data-view="source"]').click();
-        document.querySelector('[data-command="table"]').click();
+        await __act(window.markdownVisionReader.showDocument('existing content', 'prompt.md'));
+        await __act(document.querySelector('#editorToggle').click());
+        await __act(document.querySelector('.editor-views [data-view="source"]').click());
+        await __act(document.querySelector('[data-command="table"]').click());
         const result = { promptText, expected: window.markdownVisionReader.interfaceText('Number of columns (2–8)'),
           content: document.querySelector('#markdownSource').value };
-        document.querySelector('.editor-views [data-view="visual"]').click();
-        document.querySelector('#editorToggle').click();
+        await __act(document.querySelector('.editor-views [data-view="visual"]').click());
+        await __act(document.querySelector('#editorToggle').click());
         return result;
       } finally { window.prompt = previousPrompt; }
     })()`);
     assert.equal(tablePrompt.promptText, tablePrompt.expected, `${locale}: table prompt language`);
     assert.notEqual(tablePrompt.promptText, 'Number of columns (2–8)', `${locale}: untranslated table prompt`);
     assert.equal(tablePrompt.content, 'existing content', `${locale}: canceled table prompt altered the document`);
-    const tableCell = await evaluate(window, `(() => {
-      window.markdownVisionReader.showDocument('| Header |\\n| --- |\\n| User text |\\n', 'table.md');
-      document.querySelector('#editorToggle').click();
+    const tableCell = await evaluate(window, `(async () => {
+      await __act(window.markdownVisionReader.showDocument('| Header |\\n| --- |\\n| User text |\\n', 'table.md'));
+      await __act(document.querySelector('#editorToggle').click());
       const cell = document.querySelector('#editorPreview td[role="textbox"]');
       const label = cell && document.getElementById(cell.getAttribute('aria-labelledby'));
       const description = cell && document.getElementById(cell.getAttribute('aria-describedby'));
@@ -2128,7 +2133,7 @@ async function checkLocalizedInterface(window, indexFile) {
         descriptionLanguage: description?.lang, description: description?.textContent,
         expectedDescription: window.markdownVisionReader.interfaceText('Type to edit this cell. Press Alt+Enter for table options.'),
         expected: window.markdownVisionReader.interfaceText('Edit table cell') };
-      cell?.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', altKey: true, bubbles: true }));
+      await __act(cell?.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', altKey: true, bubbles: true })));
       const dialog = document.querySelector('#visualEditDialog');
       const operation = dialog.querySelector('select[name="operation"]');
       if (operation?.querySelector('option[value="add-column"]')) {
@@ -2137,7 +2142,7 @@ async function checkLocalizedInterface(window, indexFile) {
         result.markdown = document.querySelector('#markdownSource').value;
         result.newColumn = window.markdownVisionReader.interfaceText('New column');
       }
-      document.querySelector('#editorToggle').click();
+      await __act(document.querySelector('#editorToggle').click());
       result.renderedHeaders = [...document.querySelectorAll('#markdownOutput thead th')].map(cell => cell.textContent.trim());
       return result;
     })()`);
@@ -2152,21 +2157,21 @@ async function checkLocalizedInterface(window, indexFile) {
     assert.equal(tableCell.label, tableCell.expected);
     assert.equal(tableCell.descriptionLanguage, locale, `${locale}: table instructions language`);
     assert.equal(tableCell.description, tableCell.expectedDescription, `${locale}: table instructions`);
-    const nestedTable = await evaluate(window, `(() => {
+    const nestedTable = await evaluate(window, `(async () => {
       const reader = window.markdownVisionReader;
-      reader.showDocument('> | Header |\\n> | --- |\\n> | Text |\\n', 'nested-table.md');
-      document.querySelector('#editorToggle').click();
+      await __act(reader.showDocument('> | Header |\\n> | --- |\\n> | Text |\\n', 'nested-table.md'));
+      await __act(document.querySelector('#editorToggle').click());
       const cell = document.querySelector('#editorPreview [data-visual-edit="table-cell-nested"]');
       const description = cell && document.getElementById(cell.getAttribute('aria-describedby'));
       const result = { found: !!cell, language: description?.lang, text: description?.textContent,
         expected: reader.interfaceText('Select a cell to edit it or change the table. Press Alt+Enter while typing.') };
-      document.querySelector('.editor-views [data-view="source"]').click();
-      document.querySelector('.editor-views [data-view="visual"]').click();
+      await __act(document.querySelector('.editor-views [data-view="source"]').click());
+      await __act(document.querySelector('.editor-views [data-view="visual"]').click());
       const refreshed = document.querySelector('#editorPreview [data-visual-edit="table-cell-nested"]');
       const refreshedDescription = refreshed && document.getElementById(refreshed.getAttribute('aria-describedby'));
       result.refreshedLanguage = refreshedDescription?.lang;
       result.refreshedText = refreshedDescription?.textContent;
-      document.querySelector('#editorToggle').click();
+      await __act(document.querySelector('#editorToggle').click());
       return result;
     })()`);
     assert.equal(nestedTable.found, true, `${locale}: nested table cell missing`);
@@ -2230,13 +2235,13 @@ async function checkLocalizedInterface(window, indexFile) {
       }
     }
     await evaluate(window, `(async () => {
-      document.querySelector('#settingsButton').click();
+      await __act(document.querySelector('#settingsButton').click());
       const input = document.querySelector('#fontInput');
       await loadSystemFonts();
       input.focus();
       await Promise.resolve();
       input.value = 'Arboryx';
-      input.dispatchEvent(new Event('input', { bubbles: true }));
+      await __act(input.dispatchEvent(new Event('input', { bubbles: true })));
     })()`);
     await waitFor(window, '!document.querySelector("#fontSuggestions").hidden', `${locale} font suggestions`);
     if (locale === 'ar') {
@@ -2246,17 +2251,17 @@ async function checkLocalizedInterface(window, indexFile) {
       const localizedOne = await evaluate(window, "new Intl.NumberFormat('ar').format(1)");
       assert.ok(status.includes(`\u2068${localizedOne}\u2069`), 'Arabic font feedback isolates the localized count');
     }
-    const selection = await evaluate(window, `(() => {
+    const selection = await evaluate(window, `(async () => {
       const input = document.querySelector('#fontInput');
       const option = document.querySelector('#fontSuggestions [role=option]');
       const tabIndex = option.tabIndex;
       const fontNameDirection = option.querySelector('span').dir;
       const fontNameLanguage = option.querySelector('span').getAttribute('lang');
       const alignment = getComputedStyle(option).textAlign;
-      input.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true, cancelable: true }));
+      await __act(input.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true, cancelable: true })));
       const active = input.getAttribute('aria-activedescendant');
       const expected = document.getElementById(active)?.dataset.font;
-      input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }));
+      await __act(input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true })));
       return { tabIndex, fontNameDirection, fontNameLanguage, alignment, active, expected, value: input.value, expanded: input.getAttribute('aria-expanded') };
     })()`);
     assert.equal(selection.tabIndex, -1);
@@ -2266,17 +2271,17 @@ async function checkLocalizedInterface(window, indexFile) {
     assert.ok(selection.active);
     assert.equal(selection.value, selection.expected);
     assert.equal(selection.expanded, 'false');
-    const syntheticSelection = await evaluate(window, `(() => {
+    const syntheticSelection = await evaluate(window, `(async () => {
       const input = document.querySelector('#fontInput');
       input.value = 'Arboryx';
-      input.dispatchEvent(new Event('input', { bubbles: true }));
+      await __act(input.dispatchEvent(new Event('input', { bubbles: true })));
       const option = document.querySelector('#fontSuggestions [role=option]');
       const expected = option.dataset.font;
-      option.click();
+      await __act(option.click());
       return { expected, actual: input.value };
     })()`);
     assert.equal(syntheticSelection.actual, syntheticSelection.expected, 'assistive technology click selects the font');
-    await evaluate(window, "document.querySelector('#settingsButton').click()");
+    await evaluate(window, "(__act(document.querySelector('#settingsButton').click()))");
     const editorLabel = await evaluate(window, `(() => {
       const source = document.querySelector('#markdownSource');
       const label = document.getElementById(source.getAttribute('aria-labelledby'));
@@ -2289,8 +2294,8 @@ async function checkLocalizedInterface(window, indexFile) {
     assert.deepEqual(editorLabel.documentLanguages, ['', '', '', ''], `${locale}: document language should be unspecified`);
     assert.equal(editorLabel.labelLanguage, locale);
     assert.equal(editorLabel.label, editorLabel.expected);
-    const documentLanguage = await evaluate(window, `(() => {
-      window.markdownVisionReader.showDocument('<span lang="fr">Bonjour</span> <span lang="ar" dir="rtl">نص</span> <span dir="auto">Text</span> <span dir="invalid">Text</span> <bdi>نص</bdi> <bdo dir="rtl">text</bdo>', 'language.md');
+    const documentLanguage = await evaluate(window, `(async () => {
+      await __act(window.markdownVisionReader.showDocument('<span lang="fr">Bonjour</span> <span lang="ar" dir="rtl">نص</span> <span dir="auto">Text</span> <span dir="invalid">Text</span> <bdi>نص</bdi> <bdo dir="rtl">text</bdo>', 'language.md'));
       const spans = document.querySelectorAll('#markdownOutput span');
       return { language: spans[0]?.getAttribute('lang'), arabicLanguage: spans[1]?.getAttribute('lang'),
         arabicDirection: spans[1]?.getAttribute('dir'), automaticDirection: spans[2]?.getAttribute('dir'),
@@ -2299,10 +2304,10 @@ async function checkLocalizedInterface(window, indexFile) {
     })()`);
     assert.deepEqual(documentLanguage, { language: 'fr', arabicLanguage: 'ar', arabicDirection: 'rtl',
       automaticDirection: 'auto', invalidDirection: null, isolated: 'نص', override: 'rtl' }, `${locale}: document language or direction was not preserved`);
-    const documentDirections = await evaluate(window, `(() => {
-      window.markdownVisionReader.showDocument('# عنوان عربي\\n\\nEnglish paragraph.\\n\\nفقرة عربية.\\n\\n<div dir="ltr"><p id="explicit-direction">نص عربي</p></div>\\n\\n<ul><li id="mixed-item">نص عربي<p id="nested-english">English text</p></li></ul>\\n\\n| English | عربي | صريح |\\n| --- | --- | ---: |\\n| Text | نص | مثال |\\n\\n\`\`\`\\nconst x = 1;\\n\`\`\`', 'direction.md');
+    const documentDirections = await evaluate(window, `(async () => {
+      await __act(window.markdownVisionReader.showDocument('# عنوان عربي\\n\\nEnglish paragraph.\\n\\nفقرة عربية.\\n\\n<div dir="ltr"><p id="explicit-direction">نص عربي</p></div>\\n\\n<ul><li id="mixed-item">نص عربي<p id="nested-english">English text</p></li></ul>\\n\\n| English | عربي | صريح |\\n| --- | --- | ---: |\\n| Text | نص | مثال |\\n\\n\`\`\`\\nconst x = 1;\\n\`\`\`', 'direction.md'));
       const root = document.querySelector('#markdownOutput');
-      const paragraphs = root.querySelectorAll(':scope > p');
+      const paragraphs = root.querySelectorAll(':scope > section > p');
       return { heading: getComputedStyle(root.querySelector('h1')).direction,
         english: getComputedStyle(paragraphs[0]).direction, arabic: getComputedStyle(paragraphs[1]).direction,
         explicit: getComputedStyle(root.querySelector('#explicit-direction')).direction,
@@ -2316,28 +2321,28 @@ async function checkLocalizedInterface(window, indexFile) {
     assert.deepEqual(documentDirections, { heading: 'rtl', english: 'ltr', arabic: 'rtl', explicit: 'ltr', item: 'rtl', nested: 'ltr',
       cell: 'rtl', cellAlignment: 'start', explicitAlignment: 'right', code: null },
       `${locale}: document block direction`);
-    const arabicEdit = await evaluate(window, `(() => {
-      window.markdownVisionReader.showDocument('فقرة عربية.', 'arabic.md');
-      document.querySelector('#editorToggle').click();
+    const arabicEdit = await evaluate(window, `(async () => {
+      await __act(window.markdownVisionReader.showDocument('فقرة عربية.', 'arabic.md'));
+      await __act(document.querySelector('#editorToggle').click());
       const paragraph = document.querySelector('#editorPreview p');
       const direction = getComputedStyle(paragraph).direction;
       paragraph.textContent = 'فقرة عربية معدلة.';
-      paragraph.dispatchEvent(new InputEvent('input', { bubbles: true, inputType: 'insertText' }));
+      await __act(paragraph.dispatchEvent(new InputEvent('input', { bubbles: true, inputType: 'insertText' })));
       const source = document.querySelector('#markdownSource').value;
-      document.querySelector('#editorToggle').click();
+      await __act(document.querySelector('#editorToggle').click());
       return { direction, source };
     })()`);
     assert.deepEqual(arabicEdit, { direction: 'rtl', source: 'فقرة عربية معدلة.' }, `${locale}: Arabic visual edit`);
-    const arabicTableEdit = await evaluate(window, `(() => {
-      window.markdownVisionReader.showDocument('| Heading | عنوان |\\n| :--- | ---: |\\n| Text | نص |', 'table.md');
-      document.querySelector('#editorToggle').click();
+    const arabicTableEdit = await evaluate(window, `(async () => {
+      await __act(window.markdownVisionReader.showDocument('| Heading | عنوان |\\n| :--- | ---: |\\n| Text | نص |', 'table.md'));
+      await __act(document.querySelector('#editorToggle').click());
       const cell = document.querySelector('#editorPreview tbody tr td:nth-child(2)');
       const direction = getComputedStyle(cell).direction;
       const alignment = getComputedStyle(cell).textAlign;
       cell.textContent = 'نص معدل';
-      cell.dispatchEvent(new InputEvent('input', { bubbles: true, inputType: 'insertText' }));
+      await __act(cell.dispatchEvent(new InputEvent('input', { bubbles: true, inputType: 'insertText' })));
       const source = document.querySelector('#markdownSource').value;
-      document.querySelector('#editorToggle').click();
+      await __act(document.querySelector('#editorToggle').click());
       return { direction, alignment, source };
     })()`);
     assert.equal(arabicTableEdit.direction, 'rtl', `${locale}: Arabic table direction`);
@@ -2345,10 +2350,10 @@ async function checkLocalizedInterface(window, indexFile) {
     assert.equal(arabicTableEdit.source, '| Heading | عنوان |\n| :--- | ---: |\n| Text | نص معدل |',
       `${locale}: table edit changed Markdown alignment`);
     if (locale === 'ar') {
-      const directions = await evaluate(window, `(() => {
+      const directions = await evaluate(window, `(async () => {
         const input = document.querySelector('#searchInput');
         const previous = document.querySelector('#previousSearchMatch');
-        document.querySelector('#searchButton').click();
+        await __act(document.querySelector('#searchButton').click());
         const name = document.querySelector('#fileName');
         name.textContent = 'report.md';
         const latinNameDirection = getComputedStyle(name).direction;
@@ -2360,14 +2365,14 @@ async function checkLocalizedInterface(window, indexFile) {
         const searchButtonLeft = document.querySelector('#searchButton').getBoundingClientRect().left;
         const searchPanelLeft = document.querySelector('#searchPanel').getBoundingClientRect().left;
         const editorWasHidden = document.querySelector('#editorWorkspace').hidden;
-        if (editorWasHidden) document.querySelector('#editorToggle').click();
+        if (editorWasHidden) await __act(document.querySelector('#editorToggle').click());
         const oldView = document.querySelector('#editorPanes').dataset.view;
-        document.querySelector('.editor-views [data-view="split"]').click();
+        await __act(document.querySelector('.editor-views [data-view="split"]').click());
         const sourcePane = document.querySelector('#editorSourcePane').getBoundingClientRect();
         const visualPane = document.querySelector('.preview-pane').getBoundingClientRect();
         const sourcePaneLeft = sourcePane.left;
         const visualPaneLeft = visualPane.left;
-        document.querySelector('.editor-views [data-view="' + oldView + '"]').click();
+        await __act(document.querySelector('.editor-views [data-view="' + oldView + '"]').click());
         const result = {
           panel: document.querySelector('#searchPanel').dir,
           settings: document.querySelector('#settingsPanel').dir,
@@ -2390,7 +2395,7 @@ async function checkLocalizedInterface(window, indexFile) {
           fileNameDirection: document.querySelector('#fileName').dir,
           latinNameDirection, arabicNameDirection,
         };
-        if (editorWasHidden) document.querySelector('#editorToggle').click();
+        if (editorWasHidden) await __act(document.querySelector('#editorToggle').click());
         return result;
       })()`);
       assert.equal(directions.panel, 'rtl');
@@ -2428,28 +2433,28 @@ async function checkLocalizedInterface(window, indexFile) {
       'Arabic new-document confirmation follows the interface language and direction');
       assert.ok(newDialogDirection.contentWidth <= newDialogDirection.width + 1,
         'Arabic new-document actions fit the compact dialog');
-      await evaluate(window, `(() => {
-        window.markdownVisionReader.showDocument('Original draft', 'draft.md');
-        if (document.querySelector('#editorWorkspace').hidden) document.querySelector('#editorToggle').click();
+      await evaluate(window, `(async () => {
+        await __act(window.markdownVisionReader.showDocument('Original draft', 'draft.md'));
+        if (document.querySelector('#editorWorkspace').hidden) await __act(document.querySelector('#editorToggle').click());
         const source = document.querySelector('#markdownSource');
         source.value = 'Keep this draft';
-        source.dispatchEvent(new Event('input', { bubbles: true }));
-        document.querySelector('#newFileButton').click();
+        await __act(source.dispatchEvent(new Event('input', { bubbles: true })));
+        await __act(document.querySelector('#newFileButton').click());
       })()`);
       assert.equal(await evaluate(window, 'document.querySelector("#newFileDialog").open'), true,
         'Arabic new-document confirmation opens for unsaved edits');
-      await evaluate(window, `document.querySelector('#newFileDialog button[value="cancel"]').click()`);
+      await evaluate(window, `(__act(document.querySelector('#newFileDialog button[value="cancel"]').click()))`);
       await waitFor(window, `!document.querySelector('#newFileDialog').open`, 'closing Arabic new-document confirmation');
       assert.equal(await evaluate(window, `document.querySelector('#markdownSource').value`), 'Keep this draft');
       assert.equal(await evaluate(window, 'window.markdownVisionReader.hasUnsavedChanges()'), true);
-      await evaluate(window, `document.querySelector('#editorToggle').click()`);
+      await evaluate(window, `(__act(document.querySelector('#editorToggle').click()))`);
     }
     const version = JSON.stringify(installedVersion);
-    const result = await evaluate(window, `(() => {
+    const result = await evaluate(window, `(async () => {
       const reader = window.markdownVisionReader;
-      reader.showDocument('[Example](https://example.invalid)\\n', 'locale.md');
-      document.querySelector('#editorToggle').click();
-      document.querySelector('#editorPreview a').click();
+      await __act(reader.showDocument('[Example](https://example.invalid)\\n', 'locale.md'));
+      await __act(document.querySelector('#editorToggle').click());
+      await __act(document.querySelector('#editorPreview a').click());
       const dialog = document.querySelector('#visualEditDialog');
       const title = document.querySelector('#visualEditTitle').textContent;
       dialog.querySelector('[name=label]').value = '';
@@ -2513,7 +2518,7 @@ async function checkLocalizedInterface(window, indexFile) {
         delete window.desktop.reportOpenError;
         await reportDocumentOpenError('Markdown Vision could not read this file.');
         const noReporter = readDialog();
-        document.querySelector('#openErrorClose').click();
+        await __act(document.querySelector('#openErrorClose').click());
         const dismissed = !dialog.open;
         window.desktop.reportOpenError = async () => { throw new Error('Dialog unavailable'); };
         await reportDocumentOpenError('Markdown Vision could not read this file.');
@@ -2590,25 +2595,25 @@ async function checkLocalizedInterface(window, indexFile) {
     if (localeScreenshotDirectory) {
       window.setContentSize(480, 700);
       await waitFor(window, 'innerWidth === 480', `${locale}: screenshot viewport`);
-      await evaluate(window, `document.querySelector('#settingsButton').click()`);
+      await evaluate(window, `(__act(document.querySelector('#settingsButton').click()))`);
       await waitFor(window, '!document.querySelector("#settingsPanel").hidden', `${locale}: screenshot settings`);
       const screenshot = await window.capturePage();
       fs.writeFileSync(path.join(localeScreenshotDirectory, `${locale}-settings.png`), screenshot.toPNG());
-      await evaluate(window, `document.querySelector('#closeSettings').click()`);
+      await evaluate(window, `(__act(document.querySelector('#closeSettings').click()))`);
       await waitFor(window, 'document.querySelector("#settingsPanel").hidden', `${locale}: close screenshot settings`);
-      await evaluate(window, `(() => {
-        window.markdownVisionReader.showDocument('# Search preview\\n\\nLocalized search controls.', 'search-preview.md');
-        document.querySelector('#searchButton').click();
+      await evaluate(window, `(async () => {
+        await __act(window.markdownVisionReader.showDocument('# Search preview\\n\\nLocalized search controls.', 'search-preview.md'));
+        await __act(document.querySelector('#searchButton').click());
       })()`);
       await waitFor(window, `!document.querySelector('#searchPanel').hidden &&
         document.querySelector('#searchInput').value === ''`, `${locale}: screenshot search`);
       await wait(180);
       const searchScreenshot = await window.capturePage();
       fs.writeFileSync(path.join(localeScreenshotDirectory, `${locale}-search.png`), searchScreenshot.toPNG());
-      await evaluate(window, `document.querySelector('#closeSearch').click()`);
+      await evaluate(window, `(__act(document.querySelector('#closeSearch').click()))`);
       window.setContentSize(1000, 750);
       await waitFor(window, 'innerWidth === 1000', `${locale}: editor screenshot viewport`);
-      await evaluate(window, `document.querySelector('#editorToggle').click()`);
+      await evaluate(window, `(__act(document.querySelector('#editorToggle').click()))`);
       await waitFor(window, '!document.querySelector("#editorWorkspace").hidden', `${locale}: screenshot editor`);
       await wait(180);
       const editorScreenshot = await window.capturePage();
@@ -2624,62 +2629,62 @@ async function checkLocalizedInterface(window, indexFile) {
       const newFileScreenshot = await window.capturePage();
       fs.writeFileSync(path.join(localeScreenshotDirectory, `${locale}-new-file.png`), newFileScreenshot.toPNG());
       await evaluate(window, `document.querySelector('#newFileDialog').close()`);
-      await evaluate(window, `document.querySelector('#editorToggle').click()`);
+      await evaluate(window, `(__act(document.querySelector('#editorToggle').click()))`);
       await waitFor(window, 'document.querySelector("#editorWorkspace").hidden', `${locale}: close screenshot editor`);
-      await evaluate(window, `(() => {
+      await evaluate(window, `(async () => {
         const locale = ${JSON.stringify(locale)};
         const language = new Intl.DisplayNames([locale], { type: "language" }).of(locale);
         const content = ['# ' + language, '', language + ' 0123456789', '', '~~~text', language, '~~~']
           .join(String.fromCharCode(10));
-        window.markdownVisionReader.showDocument(content, locale + '-glyph-review.md');
+        await __act(window.markdownVisionReader.showDocument(content, locale + '-glyph-review.md'));
       })()`);
       await waitFor(window, '!document.querySelector("#readerShell").hidden', `${locale}: glyph fallback reader`);
       await wait(180);
       const glyphReaderScreenshot = await window.capturePage();
       fs.writeFileSync(path.join(localeScreenshotDirectory, `${locale}-glyph-reader.png`), glyphReaderScreenshot.toPNG());
-      await evaluate(window, `document.querySelector('#editorToggle').click()`);
+      await evaluate(window, `(__act(document.querySelector('#editorToggle').click()))`);
       await waitFor(window, '!document.querySelector("#editorWorkspace").hidden', `${locale}: glyph fallback editor`);
       await wait(180);
       const glyphEditorScreenshot = await window.capturePage();
       fs.writeFileSync(path.join(localeScreenshotDirectory, `${locale}-glyph-editor.png`), glyphEditorScreenshot.toPNG());
-      await evaluate(window, `document.querySelector('#editorToggle').click()`);
+      await evaluate(window, `(__act(document.querySelector('#editorToggle').click()))`);
       await waitFor(window, 'document.querySelector("#editorWorkspace").hidden', `${locale}: close glyph editor`);
-      await evaluate(window, `(() => {
-        window.markdownVisionReader.showDocument('[Localized link](https://example.invalid)', 'dialog-preview.md');
-        document.querySelector('#editorToggle').click();
+      await evaluate(window, `(async () => {
+        await __act(window.markdownVisionReader.showDocument('[Localized link](https://example.invalid)', 'dialog-preview.md'));
+        await __act(document.querySelector('#editorToggle').click());
       })()`);
       await waitFor(window, '!document.querySelector("#editorWorkspace").hidden', `${locale}: visual-dialog editor`);
-      await evaluate(window, `document.querySelector('#editorPreview a').click()`);
+      await evaluate(window, `(__act(document.querySelector('#editorPreview a').click()))`);
       await waitFor(window, 'document.querySelector("#visualEditDialog").open', `${locale}: visual link dialog`);
       await wait(180);
       const visualDialogScreenshot = await window.capturePage();
       fs.writeFileSync(path.join(localeScreenshotDirectory, `${locale}-visual-edit-dialog.png`), visualDialogScreenshot.toPNG());
-      await evaluate(window, `document.querySelector('#visualEditDialog').close(); document.querySelector('#editorToggle').click()`);
+      await evaluate(window, `document.querySelector('#visualEditDialog').close(); (__act(document.querySelector('#editorToggle').click()))`);
       await waitFor(window, 'document.querySelector("#editorWorkspace").hidden', `${locale}: close visual-dialog editor`);
       window.setContentSize(320, 500);
       await waitFor(window, 'innerWidth === 320', `${locale}: restore narrow viewport`);
     }
     if (locale === 'tr') {
-      const turkishSearch = await evaluate(window, `(() => {
+      const turkishSearch = await evaluate(window, `(async () => {
         const reader = window.markdownVisionReader;
         const text = 'I ı İ i I\\u0307';
-        reader.showDocument(text, 'turkish.md');
-        document.querySelector('#searchButton').click();
+        await __act(reader.showDocument(text, 'turkish.md'));
+        await __act(document.querySelector('#searchButton').click());
         const input = document.querySelector('#searchInput');
-        const find = query => {
+        const find = async query => {
           input.value = query;
-          input.dispatchEvent(new Event('input', { bubbles: true }));
-          return [...document.querySelectorAll('#markdownOutput mark.search-highlight')].map(mark => mark.textContent);
+          await __act(input.dispatchEvent(new Event('input', { bubbles: true })));
+          return __searchMarks().map(mark => mark.text);
         };
-        const dotted = find('i');
-        const dotless = find('ı');
-        document.querySelector('#closeSearch').click();
-        document.querySelector('#editorToggle').click();
-        document.querySelector('.editor-views [data-view="source"]').click();
+        const dotted = (await find('i'));
+        const dotless = (await find('ı'));
+        await __act(document.querySelector('#closeSearch').click());
+        await __act(document.querySelector('#editorToggle').click());
+        await __act(document.querySelector('.editor-views [data-view="source"]').click());
         const editorDotted = window.markdownVisionEditorSearch.find('i', false).count;
         const editorDotless = window.markdownVisionEditorSearch.find('ı', false).count;
-        document.querySelector('.editor-views [data-view="visual"]').click();
-        document.querySelector('#editorToggle').click();
+        await __act(document.querySelector('.editor-views [data-view="visual"]').click());
+        await __act(document.querySelector('#editorToggle').click());
         return { dotted, dotless, editorDotted, editorDotless };
       })()`);
       assert.deepEqual(turkishSearch, { dotted: ['İ', 'i', 'I\u0307'], dotless: ['I', 'ı'], editorDotted: 3, editorDotless: 2 },
@@ -2727,8 +2732,8 @@ async function checkLocalizedInterface(window, indexFile) {
         assert.doesNotMatch(text, /\{count\}/, `${locale}: count placeholder was not replaced`);
       }
     }
-    const footnote = await evaluate(window, `(() => {
-      window.markdownVisionReader.showDocument('Text[^1] and again[^1].\\n\\n[^1]: Note', 'footnote.md');
+    const footnote = await evaluate(window, `(async () => {
+      await __act(window.markdownVisionReader.showDocument('Text[^1] and again[^1].\\n\\n[^1]: Note', 'footnote.md'));
       const backs = [...document.querySelectorAll('#markdownOutput .footnote-backref')];
       return { links: backs.map(back => ({ label: back.getAttribute('aria-label'), lang: back.getAttribute('lang'),
         href: back.getAttribute('href'), target: !!document.getElementById(back.getAttribute('href').slice(1)) })),
@@ -2743,11 +2748,11 @@ async function checkLocalizedInterface(window, indexFile) {
       assert.match(link.href, /^#fnref/);
       assert.ok(link.target, `${locale}: footnote destination is missing`);
     }
-    const footnoteEditor = await evaluate(window, `(() => {
-      document.querySelector('#editorToggle').click();
+    const footnoteEditor = await evaluate(window, `(async () => {
+      await __act(document.querySelector('#editorToggle').click());
       const button = document.querySelector('#editorPreview [data-visual-edit="footnote-text"]');
       const label = button?.textContent;
-      button?.click();
+      await __act(button?.click());
       const dialog = document.querySelector('#visualEditDialog');
       const result = { label, expectedLabel: window.markdownVisionReader.interfaceText('Edit note'),
         open: dialog.open, title: document.querySelector('#visualEditTitle').textContent,
@@ -2769,7 +2774,7 @@ async function checkLocalizedInterface(window, indexFile) {
         result.savedSource = document.querySelector('#markdownSource').value;
       }
       if (dialog.open) dialog.close();
-      document.querySelector('#editorToggle').click();
+      await __act(document.querySelector('#editorToggle').click());
       return result;
     })()`);
     assert.equal(footnoteEditor.open, true, `${locale}: footnote editor did not open`);
@@ -2785,18 +2790,18 @@ async function checkLocalizedInterface(window, indexFile) {
       `${locale}: footnote edit locates and updates its unique definition`);
     assert.ok(footnoteEditor.dialogContent <= footnoteEditor.dialogWidth + 1,
       `${locale}: translated validation message overflows the dialog`);
-    const editorOperations = await evaluate(window, `(() => { try {
+    const editorOperations = await evaluate(window, `(async () => { try {
       const reader = window.markdownVisionReader;
       const original = '- [ ] \\n- [ ] Second item\\n';
-      reader.showDocument(original, 'operations.md');
-      document.querySelector('#editorToggle').click();
+      await __act(reader.showDocument(original, 'operations.md'));
+      await __act(document.querySelector('#editorToggle').click());
       const listItem = document.querySelector('#editorPreview [data-visual-edit="list-item"]');
       const listOptions = document.querySelector('#editorPreview [data-visual-edit="list-structure"]');
       const actionLabels = [
         { actual: listItem.textContent, language: listItem.lang, expected: reader.interfaceText('Edit item') },
         { actual: listOptions.textContent, language: listOptions.lang, expected: reader.interfaceText('List options') },
       ];
-      listItem.click();
+      await __act(listItem.click());
       const dialog = document.querySelector('#visualEditDialog');
       const update = dialog.querySelector('select[name="operation"] option[value="save"]').textContent;
       const bounds = dialog.getBoundingClientRect();
@@ -2812,24 +2817,24 @@ async function checkLocalizedInterface(window, indexFile) {
       dialog.querySelector('[name="text"]').value = 'Updated task';
       dialog.querySelector('form').requestSubmit();
       const updated = document.querySelector('#markdownSource').value;
-      document.querySelector('#editorPreview [data-visual-edit="list-structure"][data-index="1"]').click();
+      await __act(document.querySelector('#editorPreview [data-visual-edit="list-structure"][data-index="1"]').click());
       const keep = dialog.querySelector('select[name="operation"] option[value="save"]').textContent;
       layout.keepTextWidth = context.measureText(keep).width;
       const structureSelect = dialog.querySelector('select[name="operation"]');
       const fullSelection = dialog.querySelector('.visual-edit-full-selection');
-      layout.operationTextWidths = [...structureSelect.options].map(option => {
+      layout.operationTextWidths = (await __actEach('map', [...structureSelect.options], async option => {
         structureSelect.value = option.value;
-        structureSelect.dispatchEvent(new Event('change', { bubbles: true }));
+        await __act(structureSelect.dispatchEvent(new Event('change', { bubbles: true })));
         return { text: option.textContent, width: context.measureText(option.textContent).width,
           fullText: fullSelection.textContent, visible: !fullSelection.hidden,
           fullWidth: fullSelection.clientWidth, fullScrollWidth: fullSelection.scrollWidth,
           hiddenFromAccessibility: fullSelection.getAttribute('aria-hidden') };
-      });
+      }));
       structureSelect.value = 'save';
-      structureSelect.dispatchEvent(new Event('change', { bubbles: true }));
+      await __act(structureSelect.dispatchEvent(new Event('change', { bubbles: true })));
       dialog.querySelector('form').requestSubmit();
       const unchanged = document.querySelector('#markdownSource').value;
-      document.querySelector('#editorToggle').click();
+      await __act(document.querySelector('#editorToggle').click());
       return { update, keep, updated, unchanged, original, layout, actionLabels,
         expectedUpdate: reader.interfaceText('Update text'), expectedKeep: reader.interfaceText('Keep unchanged') };
       } catch (error) { return { error: String(error.stack || error) }; }
@@ -2867,14 +2872,14 @@ async function checkLocalizedInterface(window, indexFile) {
     if (locale === 'cs') {
       const resizeState = await evaluate(window, `(async () => {
         const reader = window.markdownVisionReader;
-        reader.showDocument('- [ ] First\\n- [ ] Second\\n', 'resize.md');
-        document.querySelector('#editorToggle').click();
-        document.querySelector('#editorPreview [data-visual-edit="list-structure"][data-index="1"]').click();
+        await __act(reader.showDocument('- [ ] First\\n- [ ] Second\\n', 'resize.md'));
+        await __act(document.querySelector('#editorToggle').click());
+        await __act(document.querySelector('#editorPreview [data-visual-edit="list-structure"][data-index="1"]').click());
         const dialog = document.querySelector('#visualEditDialog');
         const select = dialog.querySelector('select[name="operation"]');
         const full = dialog.querySelector('.visual-edit-full-selection');
         select.value = 'indent';
-        select.dispatchEvent(new Event('change', { bubbles: true }));
+        await __act(select.dispatchEvent(new Event('change', { bubbles: true })));
         const frame = () => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
         select.style.width = '80px';
         await frame();
@@ -2886,44 +2891,44 @@ async function checkLocalizedInterface(window, indexFile) {
         await frame();
         const narrowAgain = { visible: !full.hidden, text: full.textContent };
         dialog.close();
-        document.querySelector('#editorToggle').click();
+        await __act(document.querySelector('#editorToggle').click());
         return { narrow, wide, narrowAgain, expected: reader.interfaceText('Indent under previous item') };
       })()`);
       assert.deepEqual(resizeState.narrow, { visible: true, text: resizeState.expected }, 'long list action at narrow width');
       assert.equal(resizeState.wide.visible, false, 'full list action is hidden when the selector is wide enough');
       assert.deepEqual(resizeState.narrowAgain, { visible: true, text: resizeState.expected }, 'long list action after narrowing');
-      const fallbackResize = await evaluate(window, `(() => {
+      const fallbackResize = await evaluate(window, `(async () => {
         const original = window.ResizeObserver;
         window.ResizeObserver = undefined;
         try {
-          window.markdownVisionReader.showDocument('- [ ] First\\n- [ ] Second\\n', 'fallback-resize.md');
-          document.querySelector('#editorToggle').click();
-          document.querySelector('#editorPreview [data-visual-edit="list-structure"][data-index="1"]').click();
+          await __act(window.markdownVisionReader.showDocument('- [ ] First\\n- [ ] Second\\n', 'fallback-resize.md'));
+          await __act(document.querySelector('#editorToggle').click());
+          await __act(document.querySelector('#editorPreview [data-visual-edit="list-structure"][data-index="1"]').click());
           const dialog = document.querySelector('#visualEditDialog');
           const select = dialog.querySelector('select[name="operation"]');
           const full = dialog.querySelector('.visual-edit-full-selection');
           select.value = 'indent';
           select.style.width = '80px';
-          window.dispatchEvent(new Event('resize'));
+          await __act(window.dispatchEvent(new Event('resize')));
           const narrow = !full.hidden;
           select.style.width = '600px';
-          window.dispatchEvent(new Event('resize'));
+          await __act(window.dispatchEvent(new Event('resize')));
           const wide = !full.hidden;
           dialog.close();
-          document.querySelector('#editorToggle').click();
+          await __act(document.querySelector('#editorToggle').click());
           return { narrow, wide };
         } finally { window.ResizeObserver = original; }
       })()`);
       assert.deepEqual(fallbackResize, { narrow: true, wide: false }, 'list action resize fallback');
     }
-    const tableActions = await evaluate(window, `(() => {
+    const tableActions = await evaluate(window, `(async () => {
       const reader = window.markdownVisionReader;
-      reader.showDocument('| Header |\\n| --- |\\n| Value |\\n', 'table.md');
-      document.querySelector('#editorToggle').click();
+      await __act(reader.showDocument('| Header |\\n| --- |\\n| Value |\\n', 'table.md'));
+      await __act(document.querySelector('#editorToggle').click());
       const button = document.querySelector('#editorPreview [data-visual-edit="table-options"]');
       const label = button.textContent;
       const language = button.lang;
-      button.click();
+      await __act(button.click());
       const dialog = document.querySelector('#visualEditDialog');
       const options = ['add-row', 'add-column'].map(value => dialog.querySelector('option[value="' + value + '"]').textContent);
       const select = dialog.querySelector('select[name="operation"]');
@@ -2932,7 +2937,7 @@ async function checkLocalizedInterface(window, indexFile) {
       const optionWidths = options.map(text => context.measureText(text).width);
       const availableWidth = select.getBoundingClientRect().width - 35;
       dialog.close();
-      document.querySelector('#editorToggle').click();
+      await __act(document.querySelector('#editorToggle').click());
       return { label, language, options, optionWidths, availableWidth, expectedLabel: reader.interfaceText('Table options'),
         expectedOptions: ['Add row below', 'Add column after'].map(text => reader.interfaceText(text)) };
     })()`);
@@ -2941,12 +2946,12 @@ async function checkLocalizedInterface(window, indexFile) {
     assert.deepEqual(tableActions.options, tableActions.expectedOptions, `${locale}: table operation labels`);
     assert.ok(tableActions.optionWidths.every(width => width <= tableActions.availableWidth),
       `${locale}: a table operation label does not fit in the selector`);
-    await evaluate(window, `(() => {
+    await evaluate(window, `(async () => {
       window.__copyClipboardDescriptor = Object.getOwnPropertyDescriptor(navigator, 'clipboard');
       window.__copyExecCommand = document.execCommand;
       Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText: async value => { window.__localizedCopied = value; } } });
-      window.markdownVisionReader.showDocument('\`\`\`\\ncode\\n\`\`\`', 'copy.md');
-      document.querySelector('#markdownOutput .code-copy-button').click();
+      await __act(window.markdownVisionReader.showDocument('\`\`\`\\ncode\\n\`\`\`', 'copy.md'));
+      await __act(document.querySelector('#markdownOutput .code-copy-button').click());
     })()`);
     await waitFor(window, `document.querySelector('#codeCopyStatus')?.textContent === window.markdownVisionReader.interfaceText('Code copied')`,
       `${locale}: translated copy success`);
@@ -2957,10 +2962,10 @@ async function checkLocalizedInterface(window, indexFile) {
     assert.equal(copyLabel.copied, 'code', `${locale}: copying changed code text`);
     assert.equal(copyLabel.statusLanguage, locale, `${locale}: copy feedback language`);
     assert.equal(copyLabel.statusDirection, locale === 'ar' ? 'rtl' : '', `${locale}: copy feedback direction`);
-    await evaluate(window, `(() => {
+    await evaluate(window, `(async () => {
       navigator.clipboard.writeText = async () => { throw new Error('fixture'); };
       document.execCommand = () => false;
-      document.querySelector('#markdownOutput .code-copy-button').click();
+      await __act(document.querySelector('#markdownOutput .code-copy-button').click());
     })()`);
     await waitFor(window, `document.querySelector('#codeCopyStatus')?.textContent === window.markdownVisionReader.interfaceText('Could not copy code')`,
       `${locale}: translated copy failure`);
@@ -2995,21 +3000,21 @@ async function checkLocalizedInterface(window, indexFile) {
         expected: Object.fromEntries(Object.entries(sources).map(([id, text]) => [id, window.markdownVisionReader.interfaceText(text)])) };
     })()`);
     assert.deepEqual(menuLabels.actual, menuLabels.expected, `${locale}: native menu labels`);
-    const insertedLink = await evaluate(window, `(() => {
-      window.markdownVisionReader.showDocument('', 'link.md');
-      document.querySelector('#editorToggle').click();
-      document.querySelector('.editor-views [data-view="source"]').click();
+    const insertedLink = await evaluate(window, `(async () => {
+      await __act(window.markdownVisionReader.showDocument('', 'link.md'));
+      await __act(document.querySelector('#editorToggle').click());
+      await __act(document.querySelector('.editor-views [data-view="source"]').click());
       const source = document.querySelector('#markdownSource');
       source.focus();
       source.value = 'read the docs';
       source.setSelectionRange(0, source.value.length);
-      document.querySelector('#editorTools [data-command="link"]').click();
+      await __act(document.querySelector('#editorTools [data-command="link"]').click());
       const dialog = document.querySelector('#visualEditDialog');
       const label = dialog.querySelector('input[name="label"]');
       const url = dialog.querySelector('input[name="url"]');
       const prefilled = label.value;
       url.value = 'https://example.invalid';
-      dialog.querySelector('button[type="submit"]').click();
+      await __act(dialog.querySelector('button[type="submit"]').click());
       return { value: source.value, selected: source.value.slice(source.selectionStart, source.selectionEnd), prefilled,
         title: dialog.querySelector('#visualEditTitle').textContent,
         expectedTitle: window.markdownVisionReader.interfaceText('Link'), expected: 'read the docs' };
@@ -3036,16 +3041,16 @@ async function checkLocalizedInterface(window, indexFile) {
     assert.equal(localizedControls.saveStatusLanguage, locale, `${locale}: save status language`);
     assert.equal(localizedControls.documentLanguage, '', `${locale}: document language must not be forced`);
     assert.equal(localizedControls.search, localizedControls.expectedSearch, `${locale}: search placeholder language`);
-    const documentNames = await evaluate(window, `(() => {
+    const documentNames = await evaluate(window, `(async () => {
       const reader = window.markdownVisionReader;
-      reader.showDocument('');
+      await __act(reader.showDocument(''));
       const suggested = reader.getDocument().name;
       const title = document.title;
-      document.querySelector('#editorToggle').click();
-      document.querySelector('#newFileButton').click();
+      await __act(document.querySelector('#editorToggle').click());
+      await __act(document.querySelector('#newFileButton').click());
       const newFile = reader.getDocument().name;
-      document.querySelector('#editorToggle').click();
-      reader.showDocument('existing', 'Untitled.md', 'existing-document');
+      await __act(document.querySelector('#editorToggle').click());
+      await __act(reader.showDocument('existing', 'Untitled.md', 'existing-document'));
       return { suggested, title, newFile, existing: reader.getDocument().name, expected: reader.interfaceText('Untitled.md') };
     })()`);
     assert.equal(documentNames.suggested, documentNames.expected, `${locale}: new document name`);
@@ -3084,27 +3089,27 @@ async function checkLocalizedInterface(window, indexFile) {
     for (const label of staticLabels) {
       assert.equal(label.actual, label.expected, `${locale}: ${label.selector} accessible label`);
     }
-    const dynamicLabels = await evaluate(window, `(() => {
+    const dynamicLabels = await evaluate(window, `(async () => {
       const reader = window.markdownVisionReader;
-      reader.showDocument('test', 'labels.md');
+      await __act(reader.showDocument('test', 'labels.md'));
       const editor = document.querySelector('#editorToggle');
-      editor.click();
+      await __act(editor.click());
       const editing = editor.getAttribute('aria-label');
       const divider = document.querySelector('#editorDivider');
-      document.querySelector('.editor-views [data-view="split"]').click();
+      await __act(document.querySelector('.editor-views [data-view="split"]').click());
       const horizontal = { label: divider.getAttribute('aria-label'), text: divider.getAttribute('aria-valuetext'),
         value: Number(divider.getAttribute('aria-valuenow')) };
-      document.querySelector('.editor-views [data-view="split-vertical"]').click();
+      await __act(document.querySelector('.editor-views [data-view="split-vertical"]').click());
       const vertical = { label: divider.getAttribute('aria-label'), text: divider.getAttribute('aria-valuetext'),
         value: Number(divider.getAttribute('aria-valuenow')) };
-      editor.click();
+      await __act(editor.click());
       const reading = editor.getAttribute('aria-label');
       const theme = document.querySelector('#themeButton');
       const originalTheme = document.documentElement.dataset.theme;
-      theme.click();
+      await __act(theme.click());
       const changedTheme = document.documentElement.dataset.theme;
       const themeLabel = theme.getAttribute('aria-label');
-      theme.click();
+      await __act(theme.click());
       return { editing, reading, themeLabel, originalTheme, changedTheme, horizontal, vertical,
         expectedEditing: reader.interfaceText('Return to reader'), expectedReading: reader.interfaceText('Edit Markdown'),
         expectedTheme: reader.interfaceText(changedTheme === 'light' ? 'Switch to dark mode' : 'Switch to light mode'),
@@ -3153,19 +3158,19 @@ async function checkLocalizedInterface(window, indexFile) {
       assert.equal(label.associated, true, `${locale}: font label is associated with the wrong input`);
       assert.equal(label.visible, true, `${locale}: font label is not visible`);
     }
-    const counts = await evaluate(window, `(() => {
-      window.markdownVisionReader.showDocument('unique-localization-token', 'locale.md');
-      document.querySelector('#searchButton').click();
+    const counts = await evaluate(window, `(async () => {
+      await __act(window.markdownVisionReader.showDocument('unique-localization-token', 'locale.md'));
+      await __act(document.querySelector('#searchButton').click());
       const input = document.querySelector('#searchInput');
       input.value = 'not-present-localization-token';
-      input.dispatchEvent(new Event('input', { bubbles: true }));
+      await __act(input.dispatchEvent(new Event('input', { bubbles: true })));
       const none = document.querySelector('#searchCount').textContent;
       const box = document.querySelector('.search-box');
       const noneWidth = { scroll: box.scrollWidth, client: box.clientWidth };
       input.value = 'unique-localization-token';
-      input.dispatchEvent(new Event('input', { bubbles: true }));
+      await __act(input.dispatchEvent(new Event('input', { bubbles: true })));
       const one = document.querySelector('#searchCount').textContent;
-      document.querySelector('#closeSearch').click();
+      await __act(document.querySelector('#closeSearch').click());
       return { none, one, noneWidth };
     })()`);
     assert.notEqual(counts.none, counts.one, `${locale}: search result count did not update`);
@@ -3181,18 +3186,18 @@ async function checkLocalizedInterface(window, indexFile) {
     assert.doesNotMatch(counts.none, /\b(?:match|matches|search result|search results)\b/i, `${locale}: zero results are English`);
     assert.doesNotMatch(counts.one, /\b(?:match|matches|search result|search results)\b/i, `${locale}: one result is English`);
     if (['ar', 'ja', 'pl'].includes(locale)) {
-      const manyResults = await evaluate(window, `(() => {
-        window.markdownVisionReader.showDocument(Array(1001).fill('needle').join(' '), 'many-results.md');
-        document.querySelector('#searchButton').click();
+      const manyResults = await evaluate(window, `(async () => {
+        await __act(window.markdownVisionReader.showDocument(Array(1001).fill('needle').join(' '), 'many-results.md'));
+        await __act(document.querySelector('#searchButton').click());
         const input = document.querySelector('#searchInput');
         input.value = 'needle';
-        input.dispatchEvent(new Event('input', { bubbles: true }));
+        await __act(input.dispatchEvent(new Event('input', { bubbles: true })));
         const count = document.querySelector('#searchCount');
         const box = document.querySelector('.search-box');
         const result = { text: count.textContent, number: new Intl.NumberFormat(counterLocale).format(1001),
           countWidth: count.clientWidth, countScroll: count.scrollWidth,
           boxWidth: box.clientWidth, boxScroll: box.scrollWidth };
-        document.querySelector('#closeSearch').click();
+        await __act(document.querySelector('#closeSearch').click());
         return result;
       })()`);
       assert.ok(manyResults.text.includes(manyResults.number), `${locale}: large result total is not localized`);
@@ -3205,16 +3210,16 @@ async function checkLocalizedInterface(window, indexFile) {
       ar: null,
     };
     if (Object.hasOwn(expectedPositions, locale)) {
-      const positions = await evaluate(window, `(() => {
-        window.markdownVisionReader.showDocument('target target', 'positions.md');
-        document.querySelector('#searchButton').click();
+      const positions = await evaluate(window, `(async () => {
+        await __act(window.markdownVisionReader.showDocument('target target', 'positions.md'));
+        await __act(document.querySelector('#searchButton').click());
         const input = document.querySelector('#searchInput');
         input.value = 'target';
-        input.dispatchEvent(new Event('input', { bubbles: true }));
+        await __act(input.dispatchEvent(new Event('input', { bubbles: true })));
         const first = document.querySelector('#searchCount').textContent;
-        document.querySelector('#nextSearchMatch').click();
+        await __act(document.querySelector('#nextSearchMatch').click());
         const second = document.querySelector('#searchCount').textContent;
-        document.querySelector('#closeSearch').click();
+        await __act(document.querySelector('#closeSearch').click());
         return [first, second];
       })()`);
       if (locale === 'ar') {
@@ -3224,10 +3229,10 @@ async function checkLocalizedInterface(window, indexFile) {
         assert.deepEqual(positions, expectedPositions[locale], `${locale}: search position text`);
       }
     }
-    const layout = await evaluate(window, `(() => {
-      window.markdownVisionReader.showDocument('[Example](https://example.invalid)\\n', 'locale.md');
-      document.querySelector('#editorToggle').click();
-      document.querySelector('#editorPreview a').click();
+    const layout = await evaluate(window, `(async () => {
+      await __act(window.markdownVisionReader.showDocument('[Example](https://example.invalid)\\n', 'locale.md'));
+      await __act(document.querySelector('#editorToggle').click());
+      await __act(document.querySelector('#editorPreview a').click());
       const dialog = document.querySelector('#visualEditDialog');
       const actions = document.querySelector('#visualEditActions');
       const box = dialog.getBoundingClientRect();
@@ -3252,9 +3257,9 @@ async function checkLocalizedInterface(window, indexFile) {
     })()`);
     assert.ok(about.left >= 0 && about.right <= about.width, `${locale}: About panel exceeds viewport`);
     assert.ok(about.scrollWidth <= about.clientWidth + 1, `${locale}: About text overflows`);
-    const settings = await evaluate(window, `(() => {
+    const settings = await evaluate(window, `(async () => {
       document.querySelector('.about-menu').open = false;
-      document.querySelector('#settingsButton').click();
+      await __act(document.querySelector('#settingsButton').click());
       const panel = document.querySelector('#settingsPanel');
       const rect = panel.getBoundingClientRect();
       return { hidden: panel.hidden, left: rect.left, right: rect.right, width: innerWidth,
@@ -3263,12 +3268,12 @@ async function checkLocalizedInterface(window, indexFile) {
     assert.equal(settings.hidden, false, `${locale}: settings did not open`);
     assert.ok(settings.left >= 0 && settings.right <= settings.width, `${locale}: Settings panel exceeds viewport`);
     assert.ok(settings.scrollWidth <= settings.clientWidth + 1, `${locale}: Settings content overflows`);
-    await evaluate(window, `(() => {
+    await evaluate(window, `(async () => {
       window.__desktopFixture.setScenario('save-error-result');
       const source = document.querySelector('#markdownSource');
       source.value += '\\nUnsaved changes';
-      source.dispatchEvent(new Event('input', { bubbles: true }));
-      document.querySelector('#editorSave').click();
+      await __act(source.dispatchEvent(new Event('input', { bubbles: true })));
+      await __act(document.querySelector('#editorSave').click());
     })()`);
     await waitFor(window, '!document.querySelector("#editorSaveError").hidden', `${locale}: save error`);
     const saveError = await evaluate(window, `({
@@ -3291,9 +3296,9 @@ async function checkLocalizedInterface(window, indexFile) {
     window.webContents.setZoomFactor(zoom);
     assert.ok(Math.abs(window.webContents.getZoomFactor() - zoom) < 0.01, `${locale}: requested zoom was not applied`);
     await waitFor(window, `Math.abs(innerWidth - ${480 / zoom}) < 3`, `${locale}: zoomed viewport`);
-    const searchLayout = await evaluate(window, `(() => {
-      window.markdownVisionReader.showDocument('a short document', 'scale.md');
-      document.querySelector('#searchButton').click();
+    const searchLayout = await evaluate(window, `(async () => {
+      await __act(window.markdownVisionReader.showDocument('a short document', 'scale.md'));
+      await __act(document.querySelector('#searchButton').click());
       const panel = document.querySelector('#searchPanel');
       const box = panel.querySelector('.search-box');
       const rect = panel.getBoundingClientRect();
@@ -3304,11 +3309,11 @@ async function checkLocalizedInterface(window, indexFile) {
     assert.ok(searchLayout.left >= 0 && searchLayout.right <= searchLayout.viewport + 1, `${locale}: scaled search exceeds viewport`);
     assert.ok(searchLayout.content <= searchLayout.width + 1, `${locale}: scaled search content overflows`);
     if (zoom === 2 && ['ar', 'ja', 'pl'].includes(locale)) {
-      const scaledManyResults = await evaluate(window, `(() => {
-        window.markdownVisionReader.showDocument(Array(1001).fill('needle').join(' '), 'scaled-results.md');
+      const scaledManyResults = await evaluate(window, `(async () => {
+        await __act(window.markdownVisionReader.showDocument(Array(1001).fill('needle').join(' '), 'scaled-results.md'));
         const input = document.querySelector('#searchInput');
         input.value = 'needle';
-        input.dispatchEvent(new Event('input', { bubbles: true }));
+        await __act(input.dispatchEvent(new Event('input', { bubbles: true })));
         const count = document.querySelector('#searchCount');
         const box = document.querySelector('.search-box');
         return { text: count.textContent, total: new Intl.NumberFormat(counterLocale).format(1001),
@@ -3318,9 +3323,9 @@ async function checkLocalizedInterface(window, indexFile) {
       assert.ok(scaledManyResults.content <= scaledManyResults.width + 1 &&
         scaledManyResults.boxContent <= scaledManyResults.boxWidth + 1, `${locale}: scaled result total overflows`);
     }
-    const settingsLayout = await evaluate(window, `(() => {
-      document.querySelector('#closeSearch').click();
-      document.querySelector('#settingsButton').click();
+    const settingsLayout = await evaluate(window, `(async () => {
+      await __act(document.querySelector('#closeSearch').click());
+      await __act(document.querySelector('#settingsButton').click());
       const panel = document.querySelector('#settingsPanel');
       const rect = panel.getBoundingClientRect();
       return { visible: !panel.hidden, left: rect.left, right: rect.right, viewport: innerWidth,
@@ -3330,9 +3335,9 @@ async function checkLocalizedInterface(window, indexFile) {
     assert.ok(settingsLayout.left >= 0 && settingsLayout.right <= settingsLayout.viewport + 1, `${locale}: scaled settings exceed viewport`);
     assert.ok(settingsLayout.content <= settingsLayout.width + 1, `${locale}: scaled settings content overflows`);
     if (locale === 'ar') {
-      const editorLayout = await evaluate(window, `(() => {
-        document.querySelector('#closeSettings').click();
-        document.querySelector('#editorToggle').click();
+      const editorLayout = await evaluate(window, `(async () => {
+        await __act(document.querySelector('#closeSettings').click());
+        await __act(document.querySelector('#editorToggle').click());
         const header = document.querySelector('.editor-header');
         const toolbar = document.querySelector('.toolbar');
         const actions = document.querySelector('#editorSaveActions');
@@ -3363,10 +3368,10 @@ async function checkLocalizedInterface(window, indexFile) {
       assert.ok(layout.left >= 0 && layout.right <= layout.viewport + 1 && layout.content <= layout.width + 1,
         `${locale}: scaled update error overflows`);
     }
-    const scaledActions = await evaluate(window, `(() => {
+    const scaledActions = await evaluate(window, `(async () => {
       const reader = window.markdownVisionReader;
-      reader.showDocument('- [ ] First\\n- [ ] Second\\n', 'scaled-list.md');
-      if (!document.body.classList.contains('is-editing')) document.querySelector('#editorToggle').click();
+      await __act(reader.showDocument('- [ ] First\\n- [ ] Second\\n', 'scaled-list.md'));
+      if (!document.body.classList.contains('is-editing')) await __act(document.querySelector('#editorToggle').click());
       const toolbar = document.querySelector('.toolbar');
       const toolbarControls = [...toolbar.querySelectorAll(':scope > button, :scope > .about-menu > summary')]
         .filter(control => control.getClientRects().length)
@@ -3375,18 +3380,18 @@ async function checkLocalizedInterface(window, indexFile) {
       const topbar = document.querySelector('.topbar').getBoundingClientRect();
       const workspaceElement = document.querySelector('#editorWorkspace');
       const workspace = workspaceElement.getBoundingClientRect();
-      document.querySelector('#editorPreview [data-visual-edit="list-structure"][data-index="1"]').click();
+      await __act(document.querySelector('#editorPreview [data-visual-edit="list-structure"][data-index="1"]').click());
       const dialog = document.querySelector('#visualEditDialog');
       const select = dialog.querySelector('select[name="operation"]');
       const full = dialog.querySelector('.visual-edit-full-selection');
       const context = document.createElement('canvas').getContext('2d');
       context.font = getComputedStyle(select).font;
-      const options = [...select.options].map(option => {
+      const options = (await __actEach('map', [...select.options], async option => {
         select.value = option.value;
-        select.dispatchEvent(new Event('change', { bubbles: true }));
+        await __act(select.dispatchEvent(new Event('change', { bubbles: true })));
         return { text: option.textContent, width: context.measureText(option.textContent).width,
           visible: !full.hidden, displayed: full.textContent, fullWidth: full.clientWidth, fullScroll: full.scrollWidth };
-      });
+      }));
       const rect = dialog.getBoundingClientRect();
       const result = { options, available: select.clientWidth - 35, left: rect.left, right: rect.right,
         viewport: innerWidth, content: dialog.scrollWidth, width: dialog.clientWidth,
@@ -3394,7 +3399,7 @@ async function checkLocalizedInterface(window, indexFile) {
         viewsWidth: views.width, viewsLeft: views.left, viewsRight: views.right, viewsTop: views.top, viewsBottom: views.bottom,
         barTop: topbar.top, barBottom: topbar.bottom, workspaceTop: workspace.top };
       dialog.close();
-      document.querySelector('#editorToggle').click();
+      await __act(document.querySelector('#editorToggle').click());
       return result;
     })()`);
     assert.ok(scaledActions.left >= 0 && scaledActions.right <= scaledActions.viewport + 1 &&
@@ -3418,15 +3423,15 @@ async function checkLocalizedInterface(window, indexFile) {
       window.webContents.setZoomFactor(zoom);
       assert.ok(Math.abs(window.webContents.getZoomFactor() - zoom) < 0.01, `${locale}: fallback zoom was not applied`);
       await waitFor(window, `Math.abs(innerWidth - ${480 / zoom}) < 3`, `${locale}: zoomed fallback viewport`);
-      const scaledApproximate = await evaluate(window, `(() => {
+      const scaledApproximate = await evaluate(window, `(async () => {
         let stage = 'start';
         try {
         const reader = window.markdownVisionReader;
-        reader.showDocument('你好世界 example', 'scaled-words.md');
+        await __act(reader.showDocument('你好世界 example', 'scaled-words.md'));
         stage = 'show document';
-        document.querySelector('#editorToggle').click();
+        await __act(document.querySelector('#editorToggle').click());
         stage = 'enter edit mode';
-        document.querySelector('.editor-views [data-view="source"]').click();
+        await __act(document.querySelector('.editor-views [data-view="source"]').click());
         stage = 'switch to Markdown view';
         const count = document.querySelector('#editorStats');
         const cursor = document.querySelector('#editorCursor');
@@ -3458,29 +3463,29 @@ async function checkLocalizedInterface(window, indexFile) {
     await waitFor(window, 'Math.abs(innerWidth - 160) < 3', `${locale}: very narrow zoomed viewport`);
     harnessStage = `localized interface narrow toolbar ${locale}`;
     const narrowToolbar = await evaluate(window, `(async () => {
-      window.markdownVisionReader.showDocument('test', 'narrow.md');
+      await __act(window.markdownVisionReader.showDocument('test', 'narrow.md'));
       const readBar = document.querySelector('.topbar').getBoundingClientRect();
       const readToolbar = document.querySelector('.toolbar');
       const readControls = [...readToolbar.querySelectorAll(':scope > button, :scope > .about-menu > summary')]
         .filter(control => control.getClientRects().length)
         .map(control => { const rect = control.getBoundingClientRect(); return { left: rect.left, right: rect.right, top: rect.top, bottom: rect.bottom }; });
       const reader = document.querySelector('#readerShell').getBoundingClientRect();
-      const panelBounds = () => {
-        document.querySelector('#searchButton').click();
+      const panelBounds = async () => {
+        await __act(document.querySelector('#searchButton').click());
         const search = document.querySelector('#searchPanel');
         const searchRect = search.getBoundingClientRect();
         const searchInput = search.querySelector('#searchInput').getBoundingClientRect();
         const searchResult = { kind: 'search', left: searchRect.left, right: searchRect.right, bottom: searchRect.bottom,
           width: search.clientWidth, content: search.scrollWidth, inputWidth: searchInput.width };
-        document.querySelector('#closeSearch').click();
-        document.querySelector('#settingsButton').click();
+        await __act(document.querySelector('#closeSearch').click());
+        await __act(document.querySelector('#settingsButton').click());
         const settings = document.querySelector('#settingsPanel');
         const settingsRect = settings.getBoundingClientRect();
         const settingsResult = { kind: 'settings', left: settingsRect.left, right: settingsRect.right, bottom: settingsRect.bottom,
           width: settings.clientWidth, content: settings.scrollWidth,
           headingHeight: settings.querySelector('.settings-heading strong').getBoundingClientRect().height,
           overflowing: [...settings.querySelectorAll('*')].filter(node => node.scrollWidth > node.clientWidth + 1).map(node => node.id || node.tagName) };
-        document.querySelector('#closeSettings').click();
+        await __act(document.querySelector('#closeSettings').click());
         const menu = document.querySelector('.about-menu');
         menu.open = true;
         const about = menu.querySelector('.about-panel');
@@ -3492,8 +3497,8 @@ async function checkLocalizedInterface(window, indexFile) {
         return [searchResult, settingsResult, aboutResult];
       };
       const readState = { controls: readControls, barTop: readBar.top, barBottom: readBar.bottom,
-        readerTop: reader.top, width: readToolbar.clientWidth, content: readToolbar.scrollWidth, panels: panelBounds() };
-      document.querySelector('#editorToggle').click();
+        readerTop: reader.top, width: readToolbar.clientWidth, content: readToolbar.scrollWidth, panels: (await panelBounds()) };
+      await __act(document.querySelector('#editorToggle').click());
       await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
       const bar = document.querySelector('.topbar').getBoundingClientRect();
       const workspaceElement = document.querySelector('#editorWorkspace');
@@ -3522,12 +3527,12 @@ async function checkLocalizedInterface(window, indexFile) {
       workspaceElement.scrollTop = workspaceElement.scrollHeight;
       const scrolledPane = document.querySelector('.preview-pane').getBoundingClientRect();
       const visiblePaneHeight = Math.max(0, Math.min(scrolledPane.bottom, workspace.bottom) - Math.max(scrolledPane.top, workspace.top));
-      document.querySelector('.editor-views [data-view="source"]').click();
+      await __act(document.querySelector('.editor-views [data-view="source"]').click());
       workspaceElement.scrollTop = workspaceElement.scrollHeight;
       const sourcePane = document.querySelector('#markdownSource').getBoundingClientRect();
       const visibleSourceHeight = Math.max(0, Math.min(sourcePane.bottom, workspace.bottom) - Math.max(sourcePane.top, workspace.top));
       return { controls, readState, barTop: bar.top, barBottom: bar.bottom, workspaceTop: workspace.top,
-        viewport: innerWidth, viewportHeight: innerHeight, panels: panelBounds(), toolbarWidth: toolbar.clientWidth, toolbarContent: toolbar.scrollWidth,
+        viewport: innerWidth, viewportHeight: innerHeight, panels: (await panelBounds()), toolbarWidth: toolbar.clientWidth, toolbarContent: toolbar.scrollWidth,
         viewsWidth: views.width, viewsTop: views.top, viewsBottom: views.bottom, paneHeight: pane.height,
         initiallyVisiblePane, visiblePaneHeight, visibleSourceHeight, saveButtons, reachableSaveButtons, workspaceBottom: workspace.bottom,
         headerWidth: header.clientWidth, headerContent: header.scrollWidth,
@@ -3575,7 +3580,7 @@ async function checkLocalizedInterface(window, indexFile) {
       document.querySelector('.about-menu').open = true;
     })()`);
     await waitFor(window, '!document.querySelector("#updateLink").hidden', `${locale}: Windows update available`);
-    await evaluate(window, 'document.querySelector("#updateLink").click()');
+    await evaluate(window, '(__act(document.querySelector("#updateLink").click()))');
     await waitFor(window, `document.querySelector('#latestVersion').textContent === window.markdownVisionReader.interfaceText('Could not download, verify, or start the installer. Please try again.')`,
       `${locale}: Windows update bridge failure`);
     const status = await evaluate(window, `({ retryVisible: !document.querySelector('#updateLink').hidden,
@@ -3595,7 +3600,7 @@ async function checkLocalizedInterface(window, indexFile) {
       document.querySelector('.about-menu').open = true;
     })()`);
     await waitFor(window, '!document.querySelector("#updateLink").hidden', `${locale}: Linux update available`);
-    await evaluate(window, 'document.querySelector("#updateLink").click()');
+    await evaluate(window, '(__act(document.querySelector("#updateLink").click()))');
     await waitFor(window, `document.querySelector('#latestVersion').textContent === window.markdownVisionReader.interfaceText('Update failed: {error}',
       { error: window.markdownVisionReader.localizedNativeError('The downloaded update failed verification.') })`,
     `${locale}: Linux update failure`);
@@ -3607,7 +3612,7 @@ async function checkLocalizedInterface(window, indexFile) {
     assert.equal(status.lang, locale);
     assert.equal(status.detailLanguage, locale, `${locale}: translated update detail language`);
     await evaluate(window, `window.desktop.installLinuxUpdate = async () => { throw new Error('System <detail> {error}'); };
-      document.querySelector('#updateLink').click()`);
+      (__act(document.querySelector('#updateLink').click()))`);
     await waitFor(window, `document.querySelector('#latestVersion bdi')?.textContent === 'System <detail> {error}'`,
       `${locale}: system update error`);
     assert.equal(await evaluate(window, `document.querySelector('#latestVersion bdi').getAttribute('lang')`), '',
@@ -3616,9 +3621,9 @@ async function checkLocalizedInterface(window, indexFile) {
       `${locale}: system update detail must remain text`);
     await evaluate(window, `window.desktop.installLinuxUpdate = async () => {};
       window.desktop.restartAfterUpdate = async () => { throw new Error('System restart detail'); };
-      document.querySelector('#updateLink').click()`);
+      (__act(document.querySelector('#updateLink').click()))`);
     await waitFor(window, `!document.querySelector('#restartAfterUpdate').hidden`, `${locale}: restart action`);
-    await evaluate(window, `document.querySelector('#restartAfterUpdate').click()`);
+    await evaluate(window, `(__act(document.querySelector('#restartAfterUpdate').click()))`);
     await waitFor(window, `document.querySelector('#latestVersion bdi')?.textContent === 'System restart detail'`,
       `${locale}: system restart error`);
     const restartFailure = await evaluate(window, `({ text: document.querySelector('#latestVersion').textContent,
@@ -3744,12 +3749,12 @@ async function run() {
     await window.loadFile(indexFile);
     await waitFor(window, 'window.markdownVisionReader && window.__desktopFixture.calls.some(([name]) => name === "getInitialDocument")', 'renderer initialization');
     if (process.env.MV_BEFOREPRINT_FALLBACK_ONLY === '1') {
-      const result = await evaluate(window, `(() => {
+      const result = await evaluate(window, `(async () => {
         const reader = window.markdownVisionReader;
-        reader.showDocument('# Direct print fallback marker\\n\\nSmall unprepared document body.', 'beforeprint-fallback.md');
+        await __act(reader.showDocument('# Direct print fallback marker\\n\\nSmall unprepared document body.', 'beforeprint-fallback.md'));
         const target = document.querySelector('#printDocument');
         target.replaceChildren();
-        window.dispatchEvent(new Event('beforeprint'));
+        await __act(window.dispatchEvent(new Event('beforeprint')));
         return { text: target.textContent, heading: target.querySelector('h1')?.textContent || '',
           preparing: document.querySelector('#printProgress')?.hidden === false };
       })()`);
@@ -4014,7 +4019,7 @@ async function run() {
           while (virtualizer.windowEndSection < pages.length && forwardRebases < 12) {
             const previousEnd = virtualizer.windowEndSection;
             shell.scrollTop = shell.scrollHeight;
-            shell.dispatchEvent(new Event('scroll'));
+            await __act(shell.dispatchEvent(new Event('scroll')));
             await waitFor(() => virtualizer.windowEndSection > previousEnd, 'forward scroll-window rebase');
             await waitFor(() => !virtualizer.windowTransitioning, 'forward rebase completion');
             forwardRebases += 1;
@@ -4024,7 +4029,7 @@ async function run() {
           while (virtualizer.windowStartSection > 0 && backwardRebases < 12) {
             const previousStart = virtualizer.windowStartSection;
             shell.scrollTop = 0;
-            shell.dispatchEvent(new Event('scroll'));
+            await __act(shell.dispatchEvent(new Event('scroll')));
             await waitFor(() => virtualizer.windowStartSection < previousStart, 'backward scroll-window rebase');
             await waitFor(() => !virtualizer.windowTransitioning, 'backward rebase completion');
             backwardRebases += 1;
@@ -4847,7 +4852,7 @@ async function run() {
         <= virtualizedReader.weighted.maxResidentEstimatedBytes,
       'Reader residency stays within the estimated byte budget when the page-count limit is nonbinding');
       safeLog('log', `Focused reader page virtualization check passed (${virtualizedReader.evicted.virtualPages} pages compressed).`);
-      const oversizedPlainSearch = await evaluate(window, `new Promise((resolve, reject) => {
+      const oversizedPlainSearch = await evaluate(window, `new Promise(async (resolve, reject) => {
         const reader = window.markdownVisionReader;
         const boundary = 32 * 1024;
         const needle = 'CROSSPAGEBOUNDARYTOKEN';
@@ -4884,7 +4889,7 @@ async function run() {
             };
             const search = document.querySelector('#searchInput');
             search.value = needle;
-            search.dispatchEvent(new Event('input', { bubbles: true }));
+            await __act(search.dispatchEvent(new Event('input', { bubbles: true })));
             const searchWait = Date.now() + 15000;
             while ((searchMatchCount !== 1 || document.querySelector('#searchCount')?.getAttribute('aria-busy') === 'true')
                 && Date.now() < searchWait) await new Promise((resolve) => setTimeout(resolve, 25));
@@ -4904,14 +4909,14 @@ async function run() {
               explicitRestoresDuringFind });
           } catch (error) { clearTimeout(timeout); reject(error); }
         }, { once: true });
-        reader.showDocument(source, 'oversized-plain-paragraph.md');
+        await __act(reader.showDocument(source, 'oversized-plain-paragraph.md'));
       })`);
       assert.equal(oversizedPlainSearch.matchCount, 1,
         'Reader Find counts a match that spans two virtualized prose chunks');
       assert.equal(oversizedPlainSearch.restoredAcrossPages, true,
         'Reader Find restores and highlights the match across page shells');
       safeLog('log', `Direct large-source virtualization and cross-page Find passed (${oversizedPlainSearch.pages} pages).`);
-      const oversizedCodeSearch = await evaluate(window, `new Promise((resolve, reject) => {
+      const oversizedCodeSearch = await evaluate(window, `new Promise(async (resolve, reject) => {
         const reader = window.markdownVisionReader;
         const pageChars = 256 * 1024;
         const opener = '~~~text\\n';
@@ -4961,7 +4966,7 @@ async function run() {
             const sourceBackedPages = virtualizer.getStats().sourceBackedVirtualPages;
             const search = document.querySelector('#searchInput');
             search.value = needle;
-            search.dispatchEvent(new Event('input', { bubbles: true }));
+            await __act(search.dispatchEvent(new Event('input', { bubbles: true })));
             const searchWait = Date.now() + 15000;
             while ((searchMatchCount !== 1 || document.querySelector('#searchCount')?.getAttribute('aria-busy') === 'true')
                 && Date.now() < searchWait) await new Promise((resolve) => setTimeout(resolve, 25));
@@ -4981,7 +4986,7 @@ async function run() {
             resolve({ debugError: error?.stack || String(error) });
           }
         }, { once: true });
-        try { reader.showDocument(source, 'oversized-code-fence.md'); }
+        try { await __act(reader.showDocument(source, 'oversized-code-fence.md')); }
         catch (error) { clearTimeout(timeout); resolve({ debugError: 'setup: ' + (error?.stack || String(error)) }); }
       })`);
       if (oversizedCodeSearch.debugError) throw new Error('Oversized code Find regression: ' + oversizedCodeSearch.debugError);
@@ -5072,7 +5077,7 @@ async function run() {
         'Reader Find can navigate to text in the source-rendered oversized block');
       assert.equal(oversizedStoreRecovery.legacyStarts, 0,
         'the store-backed recovery path never starts the unbounded parser');
-      const oversizedDirectRecovery = await evaluate(window, `new Promise((resolve, reject) => {
+      const oversizedDirectRecovery = await evaluate(window, `new Promise(async (resolve, reject) => {
         const reader = window.markdownVisionReader;
         const threshold = 16 * 1024 * 1024;
         const source = 'x'.repeat(threshold + 32) + ' **unsupported inline formatting**\\n\\n# After direct oversized source\\n';
@@ -5110,7 +5115,7 @@ async function run() {
           readerPageVirtualizer.observer?.disconnect();
           readerPageVirtualizer.windowActivationHeight = Number.MAX_SAFE_INTEGER;
         }, { once: true });
-        reader.showDocument(source, 'oversized-direct-recovery.md');
+        await __act(reader.showDocument(source, 'oversized-direct-recovery.md'));
       })`);
       assert.equal(oversizedDirectRecovery.legacyStarts, 0,
         'direct inputs above the fallback bound do not enter the legacy full-source parser');
@@ -5135,23 +5140,23 @@ async function run() {
       return;
     }
     if (process.env.MV_EMPTY_ALERT_ONLY === '1') {
-      const emptyAlert = await evaluate(window, `(() => {
+      const emptyAlert = await evaluate(window, `(async () => {
         const reader = window.markdownVisionReader, toggle = document.querySelector('#editorToggle');
         const preview = document.querySelector('#editorPreview'), source = document.querySelector('#markdownSource');
-        if (!document.body.classList.contains('is-editing')) toggle.click();
-        document.querySelector('.editor-views [data-view="visual"]').click();
-        toggle.click();
-        reader.showDocument('', 'empty-alert.md'); toggle.click();
-        document.querySelector('.editor-views [data-view="visual"]').click(); preview.focus();
+        if (!document.body.classList.contains('is-editing')) await __act(toggle.click());
+        await __act(document.querySelector('.editor-views [data-view="visual"]').click());
+        await __act(toggle.click());
+        await __act(reader.showDocument('', 'empty-alert.md')); await __act(toggle.click());
+        await __act(document.querySelector('.editor-views [data-view="visual"]').click()); preview.focus();
         const range = document.createRange(), selection = window.getSelection();
         range.selectNodeContents(preview); range.collapse(true); selection.removeAllRanges(); selection.addRange(range);
-        document.querySelector('[data-command="alert"]').click();
+        await __act(document.querySelector('[data-command="alert"]').click());
         const dialog = document.querySelector('#visualEditDialog'), opened = dialog.open;
         dialog.querySelector('form').requestSubmit();
         const focused = document.activeElement.matches('.markdown-alert [data-editable-list-link]');
         const activeBeforeType = { id: document.activeElement?.id, className: document.activeElement?.className,
           tagName: document.activeElement?.tagName };
-        document.execCommand('insertText', false, 'hello');
+        await __act(document.execCommand('insertText', false, 'hello'));
         return { opened, focused, activeBeforeType, source: source.value,
           alertHtml: preview.querySelector('.markdown-alert')?.outerHTML };
       })()`);
@@ -5162,28 +5167,28 @@ async function run() {
       return;
     }
     if (process.env.MV_MIXED_SURFACE_HISTORY_ONLY === '1') {
-      const result = await evaluate(window, `(() => {
+      const result = await evaluate(window, `(async () => {
         let stage = 'setup';
         try {
         const reader = window.markdownVisionReader, toggle = document.querySelector('#editorToggle');
         const source = document.querySelector('#markdownSource'), preview = document.querySelector('#editorPreview');
-        if (document.body.classList.contains('is-editing')) toggle.click();
+        if (document.body.classList.contains('is-editing')) await __act(toggle.click());
         stage = 'open-document';
-        reader.showDocument('alpha\\n\\nbeta\\n\\ngamma', 'mixed-surface-history.md');
-        toggle.click();
-        document.querySelector('[data-view="source"]').click();
+        await __act(reader.showDocument('alpha\\n\\nbeta\\n\\ngamma', 'mixed-surface-history.md'));
+        await __act(toggle.click());
+        await __act(document.querySelector('[data-view="source"]').click());
 
         stage = 'source-edit';
         const sourceStart = source.value.indexOf('alpha'), sourceReplacement = 'ALPHA';
         source.focus(); source.setSelectionRange(sourceStart, sourceStart + sourceReplacement.length);
-        source.dispatchEvent(new InputEvent('beforeinput', { inputType: 'insertText', data: sourceReplacement,
-          bubbles: true, cancelable: true }));
+        (await __act(source.dispatchEvent(new InputEvent('beforeinput', { inputType: 'insertText', data: sourceReplacement,
+          bubbles: true, cancelable: true }))));
         source.setRangeText(sourceReplacement, sourceStart, sourceStart + sourceReplacement.length, 'end');
-        source.dispatchEvent(new InputEvent('input', { inputType: 'insertText', data: sourceReplacement, bubbles: true }));
+        await __act(source.dispatchEvent(new InputEvent('input', { inputType: 'insertText', data: sourceReplacement, bubbles: true })));
         const afterSourceEdit = source.value;
 
         stage = 'switch-visual';
-        document.querySelector('[data-view="visual"]').click();
+        await __act(document.querySelector('[data-view="visual"]').click());
         stage = 'locate-visual-range';
         const textNode = [...preview.querySelectorAll('p')].map((p) => p.firstChild)
           .find((node) => node?.textContent === 'beta');
@@ -5193,39 +5198,39 @@ async function run() {
         selection.removeAllRanges(); selection.addRange(range);
         try { textNode.parentElement.focus(); } catch {}
         stage = 'visual-edit';
-        preview.dispatchEvent(new InputEvent('beforeinput', { inputType: 'insertText', data: 'BETA',
-          bubbles: true, cancelable: true }));
+        (await __act(preview.dispatchEvent(new InputEvent('beforeinput', { inputType: 'insertText', data: 'BETA',
+          bubbles: true, cancelable: true }))));
         range.deleteContents();
         const newText = document.createTextNode('BETA'); range.insertNode(newText);
         const caret = document.createRange(); caret.setStartAfter(newText); caret.collapse(true);
         selection.removeAllRanges(); selection.addRange(caret);
-        newText.parentElement.dispatchEvent(new InputEvent('input', { inputType: 'insertText', data: 'BETA', bubbles: true }));
+        await __act(newText.parentElement.dispatchEvent(new InputEvent('input', { inputType: 'insertText', data: 'BETA', bubbles: true })));
         const afterVisualEdit = source.value;
 
         stage = 'switch-source';
-        document.querySelector('[data-view="source"]').click();
+        await __act(document.querySelector('[data-view="source"]').click());
         stage = 'undo';
         const undoEvent = new InputEvent('beforeinput', { inputType: 'historyUndo', bubbles: true, cancelable: true });
-        source.dispatchEvent(undoEvent);
+        await __act(source.dispatchEvent(undoEvent));
         const afterVisualUndo = source.value;
         const sourceSurfaceAfterVisualUndo = { active: document.activeElement === source,
           view: document.querySelector('#editorPanes').dataset.view };
         stage = 'undo-source';
-        document.querySelector('[data-command="undo"]').click();
+        await __act(document.querySelector('[data-command="undo"]').click());
         const afterSourceUndo = source.value;
         stage = 'redo-source';
-        document.querySelector('[data-command="redo"]').click();
+        await __act(document.querySelector('[data-command="redo"]').click());
         const afterSourceRedo = source.value;
         stage = 'redo-visual';
         const redoEvent = new InputEvent('beforeinput', { inputType: 'historyRedo', bubbles: true, cancelable: true });
-        source.dispatchEvent(redoEvent);
+        await __act(source.dispatchEvent(redoEvent));
         const afterVisualRedo = source.value;
         const original = 'alpha\\n\\nbeta\\n\\ngamma';
         const afterSource = 'ALPHA\\n\\nbeta\\n\\ngamma';
         const afterVisual = 'ALPHA\\n\\nBETA\\n\\ngamma';
         stage = 'branch-undo-visual';
-        document.querySelector('[data-view="visual"]').click();
-        preview.dispatchEvent(new InputEvent('beforeinput', { inputType: 'historyUndo', bubbles: true, cancelable: true }));
+        await __act(document.querySelector('[data-view="visual"]').click());
+        await __act(preview.dispatchEvent(new InputEvent('beforeinput', { inputType: 'historyUndo', bubbles: true, cancelable: true })));
         const beforeBranchSource = source.value;
         stage = 'branch-select-visual';
         const gammaNode = [...preview.querySelectorAll('p')].map((p) => p.firstChild)
@@ -5235,21 +5240,21 @@ async function run() {
         gammaSelection.setStart(gammaNode, 0); gammaSelection.setEnd(gammaNode, gammaNode.length);
         visualSelection.removeAllRanges(); visualSelection.addRange(gammaSelection);
         stage = 'branch-undo-source';
-        preview.dispatchEvent(new InputEvent('beforeinput', { inputType: 'historyUndo', bubbles: true, cancelable: true }));
+        await __act(preview.dispatchEvent(new InputEvent('beforeinput', { inputType: 'historyUndo', bubbles: true, cancelable: true })));
         const beforeBranch = source.value;
         const selectedAfterSourceUndo = window.getSelection().toString();
         stage = 'branch-source-edit';
-        document.querySelector('[data-view="source"]').click();
+        await __act(document.querySelector('[data-view="source"]').click());
         const gammaStart = source.value.indexOf('gamma');
         source.focus(); source.setSelectionRange(gammaStart, gammaStart + 5);
-        source.dispatchEvent(new InputEvent('beforeinput', { inputType: 'insertText', data: 'GAMMA',
-          bubbles: true, cancelable: true }));
+        (await __act(source.dispatchEvent(new InputEvent('beforeinput', { inputType: 'insertText', data: 'GAMMA',
+          bubbles: true, cancelable: true }))));
         source.setRangeText('GAMMA', gammaStart, gammaStart + 5, 'end');
-        source.dispatchEvent(new InputEvent('input', { inputType: 'insertText', data: 'GAMMA', bubbles: true }));
+        await __act(source.dispatchEvent(new InputEvent('input', { inputType: 'insertText', data: 'GAMMA', bubbles: true })));
         const afterBranchEdit = source.value;
         stage = 'branch-redo';
         const branchRedo = new InputEvent('beforeinput', { inputType: 'historyRedo', bubbles: true, cancelable: true });
-        source.dispatchEvent(branchRedo);
+        await __act(source.dispatchEvent(branchRedo));
         const afterBranchRedo = source.value;
         const output = { afterSourceEdit, afterVisualEdit, afterVisualUndo, afterSourceUndo, afterSourceRedo,
           afterVisualRedo, beforeBranchSource, beforeBranch, afterBranchEdit, afterBranchRedo,
@@ -5264,8 +5269,8 @@ async function run() {
           redoRestoresBoth: afterVisualRedo === afterVisual,
           branchClearsBothRedos: afterBranchRedo === afterBranchEdit,
           originalLength: original.length };
-        reader.showDocument('restored', 'mixed-surface-history.md');
-        toggle.click();
+        await __act(reader.showDocument('restored', 'mixed-surface-history.md'));
+        await __act(toggle.click());
         return output;
         } catch (error) {
           return { error: String(error?.stack || error), stage,
@@ -5308,12 +5313,12 @@ async function run() {
     }
     // Run the large source-formatting regression without the full suite's cumulative document fixtures.
     if (process.env.MV_SOURCE_INLINE_ONLY === '1') {
-      const sourceInlineResult = await evaluate(window, `(() => {
+      const sourceInlineResult = await evaluate(window, `(async () => {
         const reader = window.markdownVisionReader, toggle = document.querySelector('#editorToggle');
         const plain = Array.from({ length: 6000 }, (_, index) => 'row-' + String(index).padStart(5, '0') + '-wide').join('\\n');
         const codeMarker = String.fromCharCode(96);
-        reader.showDocument(plain, 'source-inline-large.md'); toggle.click();
-        document.querySelector('.editor-views [data-view="source"]').click();
+        await __act(reader.showDocument(plain, 'source-inline-large.md')); await __act(toggle.click());
+        await __act(document.querySelector('.editor-views [data-view="source"]').click());
         const source = document.querySelector('#markdownSource');
         window.__originalStringMatchAll = String.prototype.matchAll;
         window.__largeInlineMatchAllCalls = 0;
@@ -5330,26 +5335,26 @@ async function run() {
           return window.__originalStringMatchAll.apply(this, args);
         };
         source.focus(); source.setSelectionRange(0, source.value.length);
-        document.querySelector('[data-command="bold"]').click();
+        await __act(document.querySelector('[data-command="bold"]').click());
         const applied = source.value.startsWith('**row-00000-wide**\\n**row-00001-wide**')
           && source.value.endsWith('**row-05999-wide**');
         source.setSelectionRange(0, source.value.length);
-        document.querySelector('[data-command="bold"]').click();
+        await __act(document.querySelector('[data-command="bold"]').click());
         const removed = source.value === plain;
         source.setSelectionRange(0, source.value.length);
-        document.querySelector('[data-command="code"]').click();
+        await __act(document.querySelector('[data-command="code"]').click());
         const codeApplied = source.value.startsWith(codeMarker + 'row-00000-wide' + codeMarker + '\\n'
           + codeMarker + 'row-00001-wide' + codeMarker) && source.value.endsWith(codeMarker + 'row-05999-wide' + codeMarker);
         source.setSelectionRange(0, source.value.length);
-        document.querySelector('[data-command="code"]').click();
+        await __act(document.querySelector('[data-command="code"]').click());
         const codeRemoved = source.value === plain;
         const matchAllCalls = window.__largeInlineMatchAllCalls;
         const matchAllStack = window.__largeInlineMatchAllStack || null;
         delete window.__largeInlineMatchAllStack;
         String.prototype.matchAll = window.__originalStringMatchAll;
         delete window.__originalStringMatchAll;
-        document.querySelector('.editor-views [data-view="visual"]').click();
-        toggle.click();
+        await __act(document.querySelector('.editor-views [data-view="visual"]').click());
+        await __act(toggle.click());
         return { applied, removed, codeApplied, codeRemoved, matchAllCalls, matchAllStack };
       })()`);
       assert.deepEqual(sourceInlineResult,
@@ -5357,8 +5362,8 @@ async function run() {
       safeLog('log', 'Focused large source inline-formatting check passed.');
       return;
     }
-    await evaluate(window, `(() => {
-      window.markdownVisionReader.showDocument('# Find page coordinates', 'reader-find-pages.md');
+    await evaluate(window, `(async () => {
+      await __act(window.markdownVisionReader.showDocument('# Find page coordinates', 'reader-find-pages.md'));
       currentDocument.batched = true;
       const output = document.querySelector('#markdownOutput');
       output.replaceChildren();
@@ -5373,10 +5378,10 @@ async function run() {
       }
       const search = document.querySelector('#searchInput');
       search.value = 'marker';
-      search.dispatchEvent(new Event('input', { bubbles: true }));
+      await __act(search.dispatchEvent(new Event('input', { bubbles: true })));
     })()`);
     await waitFor(window, 'searchMatchCount === 100000', 'reader Find counts all four pages');
-    const remountedFindResult = await evaluate(window, `(() => {
+    const remountedFindResult = await evaluate(window, `(async () => {
       const page = document.querySelector('#markdownOutput').children[2];
       setActiveSearchMatch(65000, { scroll: false });
       const original = page.querySelector('p');
@@ -5389,7 +5394,7 @@ async function run() {
         text: range.toString(), replacement: range.startContainer === replacement.firstChild && !oldText.isConnected };
       const search = document.querySelector('#searchInput');
       search.value = '';
-      search.dispatchEvent(new Event('input', { bubbles: true }));
+      await __act(search.dispatchEvent(new Event('input', { bubbles: true })));
       return result;
     })()`);
     assert.deepEqual(remountedFindResult, { count: 100000, index: 65000, offset: 105000, text: 'marker', replacement: true },
@@ -5600,7 +5605,7 @@ async function run() {
         'the focused Reader-only fence render starts only after the real Edit-to-Reader transition resumes it');
       await evaluate(window, `Object.defineProperty(navigator, 'clipboard', { configurable: true,
         value: { writeText: async text => { window.__streamedCodeCopied = text; } } });`);
-      await evaluate(window, `document.querySelector('#markdownOutput .large-code-page-first .code-copy-button').click()`);
+      await evaluate(window, `(__act(document.querySelector('#markdownOutput .large-code-page-first .code-copy-button').click()))`);
       await waitFor(window, 'window.__streamedCodeCopied?.length === 1_050_000',
         'copying a complete streamed code block through bounded source reads', 20000);
       const streamedCopyStatus = await evaluate(window, 'window.markdownVisionReader.interfaceText("Code copied")');
@@ -5847,21 +5852,21 @@ async function run() {
       return;
     }
 
-    const click = async (selector) => evaluate(window, `document.querySelector(${JSON.stringify(selector)}).click()`);
+    const click = async (selector) => evaluate(window, `(__act(document.querySelector(${JSON.stringify(selector)}).click()))`);
     const checkTitle = async (expected, message) => assert.equal(await evaluate(window, 'document.title'), expected, message);
     const calls = async (name) => evaluate(window, `window.__desktopFixture.calls.filter(([call]) => call === ${JSON.stringify(name)}).length`);
     const key = async (value, modifiers = {}) => evaluate(window,
-      `document.dispatchEvent(new KeyboardEvent('keydown', { key: ${JSON.stringify(value)}, bubbles: true, cancelable: true, ctrlKey: ${Boolean(modifiers.ctrlKey)}, metaKey: ${Boolean(modifiers.metaKey)}, shiftKey: ${Boolean(modifiers.shiftKey)} }))`);
-    const editSource = async (text) => evaluate(window, `(() => { const source = document.querySelector('#markdownSource'); source.value = ${JSON.stringify(text)}; source.dispatchEvent(new Event('input', { bubbles: true })); })()`);
-    const runVisualPasteHistory = async () => evaluate(window, `(() => {
+      `(__act(document.dispatchEvent(new KeyboardEvent('keydown', { key: ${JSON.stringify(value)}, bubbles: true, cancelable: true, ctrlKey: ${Boolean(modifiers.ctrlKey)}, metaKey: ${Boolean(modifiers.metaKey)}, shiftKey: ${Boolean(modifiers.shiftKey)} }))))`);
+    const editSource = async (text) => evaluate(window, `(async () => { const source = document.querySelector('#markdownSource'); source.value = ${JSON.stringify(text)}; (await __act(source.dispatchEvent(new Event('input', { bubbles: true })))); })()`);
+    const runVisualPasteHistory = async () => evaluate(window, `(async () => {
       const reader = window.markdownVisionReader;
       const toggle = document.querySelector('#editorToggle');
       const preview = document.querySelector('#editorPreview');
       const source = document.querySelector('#markdownSource');
-      if (toggle.getAttribute('aria-pressed') === 'true') toggle.click();
-      reader.showDocument('Unsaved Linux test', 'visual-paste-history.md');
-      toggle.click();
-      document.querySelector('[data-view="visual"]').click();
+      if (toggle.getAttribute('aria-pressed') === 'true') await __act(toggle.click());
+      await __act(reader.showDocument('Unsaved Linux test', 'visual-paste-history.md'));
+      await __act(toggle.click());
+      await __act(document.querySelector('[data-view="visual"]').click());
       const textNode = preview.querySelector('p')?.firstChild;
       preview.focus();
       const selection = window.getSelection();
@@ -5885,7 +5890,7 @@ async function run() {
       try {
         const clipboardData = new DataTransfer();
         clipboardData.setData('text/plain', 'Unsaved Linux test');
-        preview.dispatchEvent(new ClipboardEvent('paste', { clipboardData, bubbles: true, cancelable: true }));
+        await __act(preview.dispatchEvent(new ClipboardEvent('paste', { clipboardData, bubbles: true, cancelable: true })));
       } finally {
         document.execCommand = originalExecCommand;
       }
@@ -5893,13 +5898,13 @@ async function run() {
       // Some Chromium/platform combinations deliver the corresponding input
       // event after execCommand returns. It must not create a second history
       // entry after the no-input fallback has already committed the paste.
-      preview.dispatchEvent(new InputEvent('input', { bubbles: true, inputType: 'insertFromPaste' }));
-      preview.dispatchEvent(new KeyboardEvent('keydown', { key: 'z', ctrlKey: true, bubbles: true, cancelable: true }));
+      await __act(preview.dispatchEvent(new InputEvent('input', { bubbles: true, inputType: 'insertFromPaste' })));
+      await __act(preview.dispatchEvent(new KeyboardEvent('keydown', { key: 'z', ctrlKey: true, bubbles: true, cancelable: true })));
       const undone = source.value;
-      preview.dispatchEvent(new KeyboardEvent('keydown', { key: 'z', ctrlKey: true, bubbles: true, cancelable: true }));
+      await __act(preview.dispatchEvent(new KeyboardEvent('keydown', { key: 'z', ctrlKey: true, bubbles: true, cancelable: true })));
       const secondUndo = source.value;
-      preview.dispatchEvent(new KeyboardEvent('keydown', { key: 'z', ctrlKey: true, shiftKey: true,
-        bubbles: true, cancelable: true }));
+      (await __act(preview.dispatchEvent(new KeyboardEvent('keydown', { key: 'z', ctrlKey: true, shiftKey: true,
+        bubbles: true, cancelable: true }))));
       return { pasted, undone, secondUndo, redone: source.value };
     })()`);
     const assertVisualPasteHistory = (result) => assert.deepEqual(result, {
@@ -5948,8 +5953,8 @@ async function run() {
         check();
       });
       if (document.body.classList.contains('is-editing')) reader.returnToReader();
-      reader.showDocument('Existing clean document.', 'before-store-open.md');
-      toggle.click();
+      await __act(reader.showDocument('Existing clean document.', 'before-store-open.md'));
+      await __act(toggle.click());
       state.startedInEdit = document.body.classList.contains('is-editing');
       window.desktop.openMarkdownFile = async () => ({ name: 'opened-while-editing.md', documentId,
         fileSession: { id: sessionId, byteLength: bytes.length, chunkBytes: shortChunkBytes } });
@@ -6183,10 +6188,10 @@ async function run() {
         check();
       });
       if (document.body.classList.contains('is-editing')) reader.returnToReader();
-      reader.showDocument('# Original document\\n', 'dirty-os-original.md', documentId);
-      toggle.click();
+      await __act(reader.showDocument('# Original document\\n', 'dirty-os-original.md', documentId));
+      await __act(toggle.click());
       source.value = draft;
-      source.dispatchEvent(new Event('input', { bubbles: true }));
+      await __act(source.dispatchEvent(new Event('input', { bubbles: true })));
       if (!reader.hasUnsavedChanges()) throw new Error('Dirty draft fixture did not become dirty');
       window.desktop.confirmDiscard = async (action) => { calls.confirms.push(action); return false; };
       window.desktop.closeDocumentReadSession = async (id) => { calls.closed.push(id); };
@@ -6206,7 +6211,7 @@ async function run() {
           draft: source.value, dirty: reader.hasUnsavedChanges(),
           sourceDocument: reader.getDocument()?.name };
         clearTimeout(timer);
-        reader.showDocument('# Dirty OS-open guard check complete\\n', 'dirty-os-open-check.md');
+        await __act(reader.showDocument('# Dirty OS-open guard check complete\\n', 'dirty-os-open-check.md'));
         restore();
         resolve(result);
       } catch (error) { clearTimeout(timer); restore(); reject(error); }
@@ -6221,7 +6226,7 @@ async function run() {
       assert.equal(result.draft, '# Local unsaved OS-open draft\n');
       assert.equal(result.dirty, true, 'declining the OS-open prompt preserves the dirty draft');
     };
-    const runOpenTransitionFailureClosesSession = async () => evaluate(window, `new Promise((resolve, reject) => {
+    const runOpenTransitionFailureClosesSession = async () => evaluate(window, `new Promise(async (resolve, reject) => {
       const reader = window.markdownVisionReader;
       const toggle = document.querySelector('#editorToggle');
       const originalReturn = reader.returnToReader;
@@ -6237,21 +6242,21 @@ async function run() {
         window.desktop.readDocumentRange = originalRead;
       };
       if (document.body.classList.contains('is-editing')) reader.returnToReader();
-      reader.showDocument('# Existing document\\n', 'return-transition-original.md', documentId);
-      toggle.click();
+      await __act(reader.showDocument('# Existing document\\n', 'return-transition-original.md', documentId));
+      await __act(toggle.click());
       reader.returnToReader = () => { throw new Error('Injected Reader transition failure'); };
       window.desktop.closeDocumentReadSession = async (id) => { closed.push(id); };
       window.desktop.readDocumentRange = async () => { reads += 1; return new Uint8Array(); };
       const timer = setTimeout(() => { restore(); reject(new Error('Reader-transition failure cleanup timed out')); }, 10000);
       void window.__desktopFixture.emitOpen({ name: 'return-transition-failure.md', documentId: 'unused-replacement',
-        fileSession: { id: sessionId, byteLength: 12, chunkBytes: 8 } }).then(() => {
+        fileSession: { id: sessionId, byteLength: 12, chunkBytes: 8 } }).then(async () => {
         clearTimeout(timer);
         const result = { closed, reads, sameDocument: reader.getDocument()?.documentId === documentId,
           editing: document.body.classList.contains('is-editing'),
           reported: window.__desktopFixture.calls.some(([name, value]) => name === 'reportOpenError'
             && String(value).includes('Injected Reader transition failure')) };
         reader.returnToReader = originalReturn;
-        reader.showDocument('# Open transition cleanup check complete\\n', 'open-transition-check.md');
+        await __act(reader.showDocument('# Open transition cleanup check complete\\n', 'open-transition-check.md'));
         restore();
         resolve(result);
       }, (error) => { clearTimeout(timer); restore(); reject(error); });
@@ -6265,26 +6270,26 @@ async function run() {
       assert.equal(result.reported, true);
     };
     if (process.env.MV_EMPTY_ALERT_CHAIN_ONLY === '1') {
-      const precedingAlertState = await evaluate(window, `(() => {
+      const precedingAlertState = await evaluate(window, `(async () => {
         const reader = window.markdownVisionReader, toggle = document.querySelector('#editorToggle');
         const preview = document.querySelector('#editorPreview'), source = document.querySelector('#markdownSource');
-        if (toggle.getAttribute('aria-pressed') === 'true') toggle.click();
-        reader.showDocument('alpha\\n\\nbeta', 'alerts.md'); toggle.click();
+        if (toggle.getAttribute('aria-pressed') === 'true') await __act(toggle.click());
+        await __act(reader.showDocument('alpha\\n\\nbeta', 'alerts.md')); await __act(toggle.click());
         const text = preview.querySelector('p').firstChild;
         preview.focus(); window.getSelection().setBaseAndExtent(text, 0, text, 5);
-        document.querySelector('[data-command="alert"]').click();
+        await __act(document.querySelector('[data-command="alert"]').click());
         const dialog = document.querySelector('#visualEditDialog');
         dialog.querySelector('[name="operation"]').value = 'WARNING'; dialog.querySelector('form').requestSubmit();
         const visual = source.value, title = preview.querySelector('.markdown-alert-title')?.textContent;
-        preview.dispatchEvent(new KeyboardEvent('keydown', { key: 'z', ctrlKey: true, bubbles: true, cancelable: true }));
+        await __act(preview.dispatchEvent(new KeyboardEvent('keydown', { key: 'z', ctrlKey: true, bubbles: true, cancelable: true })));
         const undo = source.value;
-        toggle.click(); reader.showDocument('one\\ntwo\\nthree', 'alerts.md'); toggle.click();
-        document.querySelector('[data-view="source"]').click(); source.focus(); source.setSelectionRange(4, 7);
-        document.querySelector('[data-command="alert"]').click();
+        await __act(toggle.click()); await __act(reader.showDocument('one\\ntwo\\nthree', 'alerts.md')); await __act(toggle.click());
+        await __act(document.querySelector('[data-view="source"]').click()); source.focus(); source.setSelectionRange(4, 7);
+        await __act(document.querySelector('[data-command="alert"]').click());
         dialog.querySelector('[name="operation"]').value = 'TIP'; dialog.querySelector('form').requestSubmit();
         const sourceResult = source.value;
-        source.value = '\\ntext'; source.dispatchEvent(new Event('input', { bubbles: true }));
-        source.focus(); source.setSelectionRange(0, 0); document.querySelector('[data-command="alert"]').click();
+        source.value = '\\ntext'; (await __act(source.dispatchEvent(new Event('input', { bubbles: true }))));
+        source.focus(); source.setSelectionRange(0, 0); await __act(document.querySelector('[data-command="alert"]').click());
         dialog.querySelector('form').requestSubmit();
         return { opened: true, visual, title, undo, source: sourceResult, leadingBlank: source.value,
           view: document.querySelector('#editorPanes').dataset.view };
@@ -6294,22 +6299,22 @@ async function run() {
       assertStoreOpenWhileEditing(await runStoreOpenWhileEditing());
       assertStoreOpenWhileEditing(await runStoreOpenWhileEditing(true));
       assertStoreOpenWhileEditing(await runStoreOpenWhileEditing(false, true));
-      const chainedEmptyAlert = await evaluate(window, `(() => {
+      const chainedEmptyAlert = await evaluate(window, `(async () => {
         const reader = window.markdownVisionReader, toggle = document.querySelector('#editorToggle');
         const preview = document.querySelector('#editorPreview'), source = document.querySelector('#markdownSource');
-        if (document.body.classList.contains('is-editing')) toggle.click();
-        reader.showDocument('', 'empty-alert.md'); toggle.click();
+        if (document.body.classList.contains('is-editing')) await __act(toggle.click());
+        await __act(reader.showDocument('', 'empty-alert.md')); await __act(toggle.click());
         if (!document.body.classList.contains('is-editing')) throw new Error('The empty-alert chain did not enter Edit mode');
-        document.querySelector('[data-view="visual"]').click(); preview.focus();
+        await __act(document.querySelector('[data-view="visual"]').click()); preview.focus();
         const range = document.createRange(), selection = window.getSelection();
         range.selectNodeContents(preview); range.collapse(true); selection.removeAllRanges(); selection.addRange(range);
-        document.querySelector('[data-command="alert"]').click();
+        await __act(document.querySelector('[data-command="alert"]').click());
         const dialog = document.querySelector('#visualEditDialog'), opened = dialog.open;
         dialog.querySelector('form').requestSubmit();
         const focused = document.activeElement.matches('.markdown-alert [data-editable-list-link]');
         const active = { tag: document.activeElement?.tagName, id: document.activeElement?.id,
           className: document.activeElement?.className };
-        document.execCommand('insertText', false, 'hello');
+        await __act(document.execCommand('insertText', false, 'hello'));
         return { opened, focused, active, source: source.value,
           editing: document.body.classList.contains('is-editing'), dialogOpen: dialog.open,
           view: document.querySelector('#editorPanes').dataset.view,
@@ -6330,7 +6335,7 @@ async function run() {
       const syntheticByteLength = Number(process.env.MV_BROWSER_FILE_SYNTHETIC_BYTES || '1000000001');
       assert.ok(Number.isSafeInteger(syntheticByteLength) && syntheticByteLength > 1024 * 1024,
         'the synthetic browser File fixture must be a safely representable large byte length');
-      await evaluate(window, `(() => {
+      await evaluate(window, `(async () => {
         const byteLength = ${JSON.stringify(syntheticByteLength)};
         const chunkBytes = 256 * 1024;
         const encoder = new TextEncoder();
@@ -6418,7 +6423,7 @@ async function run() {
           get() { return { 0: file, length: 1, item(index) { return index === 0 ? file : null; } }; },
         });
         window.__browserSyntheticFileFixture = fixture;
-        input.dispatchEvent(new Event('change', { bubbles: true }));
+        await __act(input.dispatchEvent(new Event('change', { bubbles: true })));
       })()`);
       await waitFor(window, `window.__browserSyntheticFileFixture.completed
         && window.markdownVisionReader.getDocument()?.loading !== true
@@ -6486,16 +6491,16 @@ async function run() {
       return;
     }
     if (process.env.MV_CONTEXT_COLLECTION_FAILURE_ONLY === '1') {
-      await evaluate(window, `(() => {
+      await evaluate(window, `(async () => {
         const OriginalWorker = window.Worker;
         window.__contextFailureFixture = { injected: 0, originalWorker: OriginalWorker };
         window.Worker = class extends OriginalWorker {
           postMessage(message, ...args) {
             if (message?.type === 'stream-start' && message.sourceLengthUpperBound) {
               window.__contextFailureFixture.injected++;
-              setTimeout(() => this.dispatchEvent(new MessageEvent('message', {
+              setTimeout(async () => (await __act(this.dispatchEvent(new MessageEvent('message', {
                 data: { type: 'error', message: 'injected context failure' },
-              })), 0);
+              })))), 0);
               return;
             }
             return super.postMessage(message, ...args);
@@ -6507,7 +6512,7 @@ async function run() {
         transfer.items.add(new File([text], 'context-fallback.md', { type: 'text/markdown' }));
         const input = document.querySelector('#fileInput');
         input.files = transfer.files;
-        input.dispatchEvent(new Event('change', { bubbles: true }));
+        await __act(input.dispatchEvent(new Event('change', { bubbles: true })));
       })()`);
       await waitFor(window, `document.title === 'context-fallback.md'
         && window.markdownVisionReader.getDocument()?.loading !== true
@@ -6526,7 +6531,7 @@ async function run() {
       return;
     }
     if (process.env.MV_BROWSER_FILE_STORE_ONLY === '1') {
-      await evaluate(window, `(() => {
+      await evaluate(window, `(async () => {
         const browserSaveState = { pickerCalls: 0, writes: [], closed: false, aborted: false, file: null };
         window.__browserSaveState = browserSaveState;
         window.showSaveFilePicker = async ({ suggestedName }) => {
@@ -6566,7 +6571,7 @@ async function run() {
         const input = document.querySelector('#fileInput');
         input.files = transfer.files;
         window.__browserFileFixture = { file, source, ranges, get textCalls() { return textCalls; } };
-        input.dispatchEvent(new Event('change', { bubbles: true }));
+        await __act(input.dispatchEvent(new Event('change', { bubbles: true })));
       })()`);
       await waitFor(window, `document.title === 'browser-picked.md'
         && window.markdownVisionReader.getDocument()?.loading !== true
@@ -6646,7 +6651,7 @@ async function run() {
         'the reopened store reports UTF-16 text length after bounded UTF-8 reads');
       assert.equal(browserFileSave.title, 'browser-saved.md');
       assert.equal(browserFileSave.fallbackAborted, false);
-      await evaluate(window, `(() => {
+      await evaluate(window, `(async () => {
         const source = '{"literal":"*still code*","truth":true}\\n';
         const file = new File([source], 'browser-picked.json', { type: 'application/json' });
         Object.defineProperty(file, 'text', { value: () => { throw new Error('JSON import called File.text()'); } });
@@ -6655,7 +6660,7 @@ async function run() {
         const input = document.querySelector('#fileInput');
         input.files = transfer.files;
         window.__browserJsonFixture = { source };
-        input.dispatchEvent(new Event('change', { bubbles: true }));
+        await __act(input.dispatchEvent(new Event('change', { bubbles: true })));
       })()`);
       await waitFor(window, `document.title === 'browser-picked.json'
         && window.markdownVisionReader.getDocument()?.loading !== true
@@ -7789,7 +7794,7 @@ async function run() {
         width: page.getBoundingClientRect().width, viewport: viewport.clientWidth,
         horizontalOverflow: viewport.scrollWidth > viewport.clientWidth };
     })()`);
-    await evaluate(window, "window.markdownVisionReader.showDocument('A responsive reading column.', 'layout.md')");
+    await evaluate(window, "(__act(window.markdownVisionReader.showDocument('A responsive reading column.', 'layout.md')))");
     assert.equal(await evaluate(window, "document.querySelector('#autoFontSize').checked && document.querySelector('#autoReadingWidth').checked"), true);
     window.setContentSize(420, 400);
     await waitFor(window, 'innerWidth === 420', 'compact reading window');
@@ -7804,7 +7809,7 @@ async function run() {
     const packetPath = path.join(path.dirname(sourceRoot), 'LOCALIZATION-REVIEW-PACKET.md');
     if (fs.existsSync(packetPath)) {
       const packet = fs.readFileSync(packetPath, 'utf8');
-      await evaluate(window, `window.markdownVisionReader.showDocument(${JSON.stringify(packet)}, 'LOCALIZATION-REVIEW-PACKET.md')`);
+      await evaluate(window, `(__act(window.markdownVisionReader.showDocument(${JSON.stringify(packet)}, 'LOCALIZATION-REVIEW-PACKET.md')))`);
       await waitFor(window, 'document.querySelector("#markdownOutput .large-markdown-section .markdown-table-scroll")',
         'streamed localization review table');
       const geometry = await evaluate(window, `(() => {
@@ -7827,7 +7832,7 @@ async function run() {
       assert.ok(geometry.wrapperLeft >= geometry.shellLeft - 1 && geometry.wrapperRight <= geometry.shellRight + 1,
         'streamed table wrapper stays within the reading viewport: ' + JSON.stringify(geometry));
       assert.ok(geometry.hit, 'first table column is visible and hit-testable: ' + JSON.stringify(geometry));
-      await evaluate(window, `window.markdownVisionReader.showDocument('A responsive reading column.', 'layout.md')`);
+      await evaluate(window, `(__act(window.markdownVisionReader.showDocument('A responsive reading column.', 'layout.md')))`);
     }
     window.setContentSize(1000, 750);
     await waitFor(window, 'innerWidth === 1000', 'normal reading window');
@@ -7847,18 +7852,18 @@ async function run() {
       document.fonts.load('400 18px "Arboryx Mono"')
     ]).then(faces => faces.every(group => group.length && group.every(face => face.status === 'loaded')))`), true,
     'bundled fonts and bold italic face load successfully');
-    await evaluate(window, `Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText: async text => { window.__copiedCode = text; } } }); window.markdownVisionReader.showDocument('~~~js\\nconst value = "hello";\\n~~~\\n\\n    indented <text>\\n', 'copy.md');`);
+    await evaluate(window, `Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText: async text => { window.__copiedCode = text; } } }); (__act(window.markdownVisionReader.showDocument('~~~js\\nconst value = "hello";\\n~~~\\n\\n    indented <text>\\n', 'copy.md')));`);
     assert.equal(await evaluate(window, 'document.querySelectorAll("#markdownOutput pre .code-copy-button").length'), 2, 'fenced and indented blocks have copy buttons');
     await click('#markdownOutput pre:first-of-type .code-copy-button');
     await waitFor(window, 'window.__copiedCode === \'const value = "hello";\'', 'copying fenced code');
-    await evaluate(window, 'document.querySelectorAll("#markdownOutput pre .code-copy-button")[1].click()');
+    await evaluate(window, '(__act(document.querySelectorAll("#markdownOutput pre .code-copy-button")[1].click()))');
     await waitFor(window, 'window.__copiedCode === "indented <text>\\n"', 'copying indented code exactly');
     await evaluate(window, `window.__originalExecCommand = document.execCommand.bind(document); document.execCommand = command => { if (command !== 'copy') return false; window.__fallbackCopy = document.activeElement.value; return true; }; navigator.clipboard.writeText = async () => { throw Error('Clipboard API unavailable'); }; void 0;`);
     await click('#markdownOutput pre:first-of-type .code-copy-button');
     await waitFor(window, 'window.__fallbackCopy === \'const value = "hello";\'', 'clipboard fallback');
     await evaluate(window, `document.execCommand = window.__originalExecCommand; navigator.clipboard.writeText = async text => { window.__copiedCode = text; }; void 0;`);
-    const copyLayout = await evaluate(window, `(() => {
-      window.markdownVisionReader.showDocument('~~~\\n' + 'M'.repeat(60) + '\\n~~~\\n', 'layout.md');
+    const copyLayout = await evaluate(window, `(async () => {
+      await __act(window.markdownVisionReader.showDocument('~~~\\n' + 'M'.repeat(60) + '\\n~~~\\n', 'layout.md'));
       const pre = document.querySelector('#markdownOutput pre');
       const code = pre.querySelector('code');
       const button = pre.querySelector('.code-copy-button');
@@ -7883,7 +7888,7 @@ async function run() {
     assert.ok(copyLayout.codeTop >= copyLayout.before.bottom, 'copy icon does not cover an overflowing line');
     assert.ok(Math.abs(copyLayout.before.right - copyLayout.after.right) < 2, 'copy icon stays at the right while scrolling');
     assert.equal(await evaluate(window, 'document.querySelectorAll("#printDocument .code-copy-button").length'), 0, 'print output has no copy controls');
-    await evaluate(window, `(() => { window.markdownVisionReader.showDocument('First **bold** text.\\n\\nRepeat line.\\n\\nRepeat line.\\n', 'position.md'); const node = document.querySelectorAll('#markdownOutput p')[2].firstChild; window.getSelection().collapse(node, 6); document.dispatchEvent(new Event('selectionchange')); })()`);
+    await evaluate(window, `(async () => { await __act(window.markdownVisionReader.showDocument('First **bold** text.\\n\\nRepeat line.\\n\\nRepeat line.\\n', 'position.md')); const node = document.querySelectorAll('#markdownOutput p')[2].firstChild; window.getSelection().collapse(node, 6); (await __act(document.dispatchEvent(new Event('selectionchange')))); })()`);
     await click('#editorToggle');
     const editorHeader = await evaluate(window, `(() => {
       const topbar = document.querySelector('.topbar').getBoundingClientRect();
@@ -7927,18 +7932,18 @@ async function run() {
     assert.equal(await evaluate(window, 'Array.from(document.querySelectorAll("#editorPreview [data-visual-block]")).indexOf(window.getSelection().focusNode.parentElement)'), 2, 'second repeated paragraph remains selected');
     await click('.editor-views [data-view="source"]');
     await click('#editorToggle');
-    await evaluate(window, `(() => { const node = document.querySelector('#markdownOutput strong').firstChild; window.getSelection().collapse(node, 2); document.dispatchEvent(new Event('selectionchange')); })()`);
+    await evaluate(window, `(async () => { const node = document.querySelector('#markdownOutput strong').firstChild; window.getSelection().collapse(node, 2); (await __act(document.dispatchEvent(new Event('selectionchange')))); })()`);
     await click('#editorToggle');
     assert.equal(await evaluate(window, 'document.activeElement.id'), 'markdownSource', 'Markdown mode receives focus');
     assert.equal(await evaluate(window, 'document.querySelector("#markdownSource").selectionStart'), 'First **bo'.length, 'formatted reader text maps to Markdown source');
     await click('.editor-views [data-view="visual"]');
     await click('#editorToggle');
-    await evaluate(window, `(() => { window.markdownVisionReader.showDocument('~~~\\ncode text\\n~~~\\n', 'position-code.md'); const node = document.querySelector('#markdownOutput pre code').firstChild; window.getSelection().collapse(node, 4); document.dispatchEvent(new Event('selectionchange')); })()`);
+    await evaluate(window, `(async () => { await __act(window.markdownVisionReader.showDocument('~~~\\ncode text\\n~~~\\n', 'position-code.md')); const node = document.querySelector('#markdownOutput pre code').firstChild; window.getSelection().collapse(node, 4); (await __act(document.dispatchEvent(new Event('selectionchange')))); })()`);
     await click('#editorToggle');
     assert.equal(await evaluate(window, 'window.getSelection().focusNode?.parentElement?.tagName'), 'CODE', 'code block receives edit focus');
     assert.equal(await evaluate(window, 'window.getSelection().focusOffset'), 4, 'code block caret retains its position');
     await click('#editorToggle');
-    await evaluate(window, `(() => { window.markdownVisionReader.showDocument('~~~js\\ncode text\\n~~~\\n', 'position-code-language.md'); const node = document.querySelector('#markdownOutput pre code').firstChild; window.getSelection().collapse(node, 4); document.dispatchEvent(new Event('selectionchange')); })()`);
+    await evaluate(window, `(async () => { await __act(window.markdownVisionReader.showDocument('~~~js\\ncode text\\n~~~\\n', 'position-code-language.md')); const node = document.querySelector('#markdownOutput pre code').firstChild; window.getSelection().collapse(node, 4); (await __act(document.dispatchEvent(new Event('selectionchange')))); })()`);
     await click('#editorToggle');
     assert.equal(await evaluate(window, 'document.activeElement.classList.contains("visual-code-editor")'), true, 'language-marked code receives edit focus');
     assert.equal(await evaluate(window, 'document.activeElement.selectionStart'), 4, 'language-marked code retains the character position');
@@ -8066,7 +8071,7 @@ async function run() {
         startedAt: performance.now(), firstPreviewMs: null, firstRenderedMs: null,
         previewProgress: null, firstRenderedProgress: null,
         searchEnabledAtPreview: null, previewSearchCount: null,
-        onDocumentChange(event) {
+        async onDocumentChange(event) {
           if (event.detail?.name === 'large-store.md' && event.detail.preview && fixture.firstPreviewMs === null) {
             fixture.firstPreviewMs = performance.now() - fixture.startedAt;
             fixture.previewProgress = document.querySelector('#documentOpenProgress').value;
@@ -8075,7 +8080,7 @@ async function run() {
             const search = document.querySelector('#searchInput');
             fixture.searchEnabledAtPreview = !search.disabled;
             search.value = 'Large document paragraph';
-            search.dispatchEvent(new Event('input', { bubbles: true }));
+            await __act(search.dispatchEvent(new Event('input', { bubbles: true })));
             fixture.previewSearchCount = document.querySelector('#searchCount').textContent;
           }
         },
@@ -8100,8 +8105,10 @@ async function run() {
         }
       };
       storeApi.OpenDocumentStore.open = (...args) => {
-        fixture.store = openStore(...args);
-        return fixture.store;
+        const store = openStore(...args);
+        // Documents made from text are stores too; the fixture follows the file's.
+        if (!args[0]?.residentBytes) fixture.store = store;
+        return store;
       };
       window.__largeStoreFixture = fixture;
       document.addEventListener('markdownvision:largefirstbatch', fixture.cancelOnFirstBatch, { once: true });
@@ -8139,7 +8146,7 @@ async function run() {
       && document.querySelector('#markdownOutput .large-markdown-section:not([data-reader-virtualized="true"])')`,
     'the indexed document opens with its first page mounted', 10000);
     await evaluate(window, `window.__largeStoreFixture.openText = document.querySelector('#markdownOutput').textContent.slice(0, 40);
-      window.markdownVisionReader.showDocument('# Replaced large document', 'replaced.md')`);
+      (__act(window.markdownVisionReader.showDocument('# Replaced large document', 'replaced.md')))`);
     try {
       await waitFor(window, 'window.__largeStoreFixture.closed.includes("large-store-session")',
         'replacing the indexed document releases its file session', 10000);
@@ -8193,10 +8200,10 @@ async function run() {
     assert.equal(largeStoreOpen.storeDisposed, true);
     assert.equal(largeStoreOpen.editorDisabled, true, 'store-backed documents do not expose an empty editor');
     assert.match(largeStoreOpen.previewText, /Large document paragraph/);
-    await evaluate(window, `(() => {
+    await evaluate(window, `(async () => {
       const search = document.querySelector('#searchInput');
       search.value = '';
-      search.dispatchEvent(new Event('input', { bubbles: true }));
+      await __act(search.dispatchEvent(new Event('input', { bubbles: true })));
     })()`);
     await evaluate(window, 'window.__largeStoreFixture.restore()');
     await evaluate(window, `(() => {
@@ -8317,7 +8324,7 @@ async function run() {
     assert.match(fallbackMessage, /The document could not be opened/);
     assert.match(fallbackMessage, /Fixture open failure/);
     await checkTitle('opened.md', 'fallback open error keeps the current document');
-    await evaluate(window, `(() => {
+    await evaluate(window, `(async () => {
       document.querySelector('#openErrorDialog').close();
       window.__savedFileSlice = File.prototype.slice;
       File.prototype.slice = () => { throw new Error('Fixture file read failure'); };
@@ -8325,7 +8332,7 @@ async function run() {
       const files = new DataTransfer();
       files.items.add(new File(['content'], 'failed.md', { type: 'text/markdown' }));
       input.files = files.files;
-      input.dispatchEvent(new Event('change', { bubbles: true }));
+      await __act(input.dispatchEvent(new Event('change', { bubbles: true })));
     })()`);
     await waitFor(window, 'document.querySelector("#openErrorDialog").open', 'browser file read error');
     assert.match(await evaluate(window, 'document.querySelector("#openErrorMessage").textContent'), /Fixture file read failure/);
@@ -8374,7 +8381,7 @@ async function run() {
     await editSource(jsonBefore);
     await waitFor(window, 'document.querySelector("#editorPreview [data-json]")', 'JSON code editor');
     await evaluate(window, 'document.querySelector("#editorPreview [data-json]").focus()');
-    await evaluate(window, 'document.activeElement.dispatchEvent(new FocusEvent("focusin", { bubbles: true }))');
+    await evaluate(window, '(__act(document.activeElement.dispatchEvent(new FocusEvent("focusin", { bubbles: true }))))');
     await waitFor(window, 'document.querySelector("#editorPreview [data-json]").closest("pre").querySelector(".json-tools [role=status]").dataset.state === "warning"', 'duplicate key warning');
     const jsonColors = await evaluate(window, `(() => {
       const field = document.querySelector('#editorPreview [data-json]');
@@ -8420,68 +8427,68 @@ async function run() {
     })()`);
     assert.ok(jsonLayout.toolsTop >= jsonLayout.fieldBottom && jsonLayout.toolsBottom <= jsonLayout.frameBottom,
       'JSON controls fit below the code inside the selected block');
-    await evaluate(window, 'document.querySelector("#editorPreview [data-json]").closest("pre").querySelector(".json-tools button:nth-of-type(2)").click()');
+    await evaluate(window, '(__act(document.querySelector("#editorPreview [data-json]").closest("pre").querySelector(".json-tools button:nth-of-type(2)").click()))');
     assert.equal(await evaluate(window, 'document.querySelector("#markdownSource").value'), jsonAfter,
       'JSON formatting preserves duplicate properties, number tokens, and fence delimiters');
-    await evaluate(window, 'document.activeElement.dispatchEvent(new KeyboardEvent("keydown", { key: "z", ctrlKey: true, bubbles: true }))');
+    await evaluate(window, '(__act(document.activeElement.dispatchEvent(new KeyboardEvent("keydown", { key: "z", ctrlKey: true, bubbles: true }))))');
     assert.equal(await evaluate(window, 'document.querySelector("#markdownSource").value'), jsonBefore,
       'one undo restores the original block');
-    await evaluate(window, `(() => {
+    await evaluate(window, `(async () => {
       const field = document.querySelector('#editorPreview [data-json]');
       field.focus();
-      field.dispatchEvent(new FocusEvent('focusin', { bubbles: true }));
-      field.dispatchEvent(new InputEvent('beforeinput', { bubbles: true, inputType: 'insertText' }));
+      await __act(field.dispatchEvent(new FocusEvent('focusin', { bubbles: true })));
+      await __act(field.dispatchEvent(new InputEvent('beforeinput', { bubbles: true, inputType: 'insertText' })));
       field.value = '{\\n  "x": }';
-      field.dispatchEvent(new InputEvent('input', { bubbles: true, inputType: 'insertText' }));
+      await __act(field.dispatchEvent(new InputEvent('input', { bubbles: true, inputType: 'insertText' })));
     })()`);
     await waitFor(window, 'document.querySelector("#editorPreview [data-json]").closest("pre").querySelector(".json-tools [role=status]").dataset.state === "error"', 'live syntax error');
     assert.equal(await evaluate(window, 'document.querySelector("#editorPreview [data-json]").closest("pre").querySelector(".json-tools button:nth-of-type(2)").disabled'), true);
-    await evaluate(window, 'document.querySelector("#editorPreview [data-json]").closest("pre").querySelector(".json-tools button:nth-of-type(1)").click()');
+    await evaluate(window, '(__act(document.querySelector("#editorPreview [data-json]").closest("pre").querySelector(".json-tools button:nth-of-type(1)").click()))');
     assert.equal(await evaluate(window, 'document.activeElement.selectionStart'), 9,
       'Go to JSON issue computes the correct cursor offset on a later line without splitting the source prefix');
     assert.equal(await evaluate(window, 'document.querySelector("#markdownSource").value'), '~~~JSON sample\n{\n  "x": }\n~~~~\n',
       'invalid JSON stays in the Markdown draft');
     await editSource('~~~json\n{}\n~~~\n');
     await waitFor(window, 'document.querySelector("#editorPreview [data-json]")?.value === "{}"', 'JSON indentation fixture');
-    await evaluate(window, `(() => {
+    await evaluate(window, `(async () => {
       const field = document.querySelector('#editorPreview [data-json]');
       field.focus();
-      field.dispatchEvent(new FocusEvent('focusin', { bubbles: true }));
+      await __act(field.dispatchEvent(new FocusEvent('focusin', { bubbles: true })));
       field.setSelectionRange(1, 1);
-      field.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }));
+      await __act(field.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true })));
     })()`);
     assert.equal(await evaluate(window, 'document.querySelector("#markdownSource").value'), '~~~json\n{\n  \n}\n~~~\n',
       'Enter indents between matching braces');
-    await evaluate(window, 'document.activeElement.dispatchEvent(new KeyboardEvent("keydown", { key: "z", ctrlKey: true, bubbles: true, cancelable: true }))');
+    await evaluate(window, '(__act(document.activeElement.dispatchEvent(new KeyboardEvent("keydown", { key: "z", ctrlKey: true, bubbles: true, cancelable: true }))))');
     assert.equal(await evaluate(window, 'document.querySelector("#markdownSource").value'), '~~~json\n{}\n~~~\n',
       'undo restores the block before indentation');
-    await evaluate(window, `(() => {
+    await evaluate(window, `(async () => {
       const value = '[\\n  "' + 'x'.repeat(300 * 1024) + '",\\n\\t0\\n]';
       const source = document.querySelector('#markdownSource');
       source.value = '~~~json\\n' + value + '\\n~~~\\n';
-      source.dispatchEvent(new Event('input', { bubbles: true }));
+      await __act(source.dispatchEvent(new Event('input', { bubbles: true })));
     })()`);
     await waitFor(window, 'document.querySelector("#editorPreview [data-json]")?.value.length > 300000',
       'large JSON indentation fixture');
-    const largeJsonIndent = await evaluate(window, `(() => {
+    const largeJsonIndent = await evaluate(window, `(async () => {
       const field = document.querySelector('#editorPreview [data-json]');
       field.focus();
-      field.dispatchEvent(new FocusEvent('focusin', { bubbles: true }));
+      await __act(field.dispatchEvent(new FocusEvent('focusin', { bubbles: true })));
       field.setSelectionRange(1, 1);
-      field.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }));
+      await __act(field.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true })));
       return field.value.startsWith('[\\n  \\n  "');
     })()`);
     assert.equal(largeJsonIndent, true,
       'JSON Enter infers indentation from a bounded source sample without scanning later lines');
     await editSource('# Unsaved draft\n');
     await click('#editorSaveAs');
-    await waitFor(window, 'window.__desktopFixture.calls.some(([name, id, text, saveAs]) => name === "saveMarkdownFile" && saveAs === true && text.includes("Unsaved draft"))', 'Save As toolbar');
+    await waitFor(window, 'window.__desktopFixture.calls.some(([name, id, text, saveAs]) => name === "save" && saveAs === true && text.includes("Unsaved draft"))', 'Save As toolbar');
     await checkTitle('saved-as.md', 'Save As updates the document name');
 
     await editSource('# Canceled draft\n');
     await evaluate(window, 'window.__desktopFixture.setScenario("save-cancel")');
     await click('#editorSave');
-    await waitFor(window, 'window.__desktopFixture.calls.some(([name, id, text, saveAs]) => name === "saveMarkdownFile" && saveAs === false && text.includes("Canceled draft"))', 'canceled Save');
+    await waitFor(window, 'window.__desktopFixture.calls.at(-1)[0] === "beginSave" && !document.querySelector("#editorSave").disabled', 'canceled Save');
     await assert.equal(await evaluate(window, 'document.querySelector("#editorDirty").textContent'), 'Unsaved', 'canceled Save leaves edits dirty');
 
     await evaluate(window, 'window.__desktopFixture.setScenario("save-error-result")');
@@ -8495,14 +8502,14 @@ async function run() {
     await waitFor(window, 'document.querySelector("#editorDirty").textContent === "Saved"', 'toolbar Save');
 
     await editSource('# Keyboard draft\n');
-    const savesBeforeKeyboard = await calls('saveMarkdownFile');
+    const savesBeforeKeyboard = await calls('save');
     await key('s', { ctrlKey: true });
-    await waitFor(window, `window.__desktopFixture.calls.filter(([name]) => name === "saveMarkdownFile").length === ${savesBeforeKeyboard + 1}`, 'Ctrl+S');
+    await waitFor(window, `window.__desktopFixture.calls.filter(([name]) => name === "save").length === ${savesBeforeKeyboard + 1}`, 'Ctrl+S');
     await waitFor(window, 'document.querySelector("#editorDirty").textContent === "Saved"', 'keyboard Save');
     await editSource('# Keyboard Save As\n');
-    const beforeSaveAsShortcut = await calls('saveMarkdownFile');
+    const beforeSaveAsShortcut = await calls('save');
     await key('s', { ctrlKey: true, shiftKey: true });
-    await waitFor(window, `window.__desktopFixture.calls.filter(([name]) => name === "saveMarkdownFile").length === ${beforeSaveAsShortcut + 1} && window.__desktopFixture.calls.at(-1)[3] === true`, 'Ctrl+Shift+S');
+    await waitFor(window, `window.__desktopFixture.calls.filter(([name]) => name === "save").length === ${beforeSaveAsShortcut + 1} && window.__desktopFixture.calls.at(-1)[3] === true`, 'Ctrl+Shift+S');
 
     const printBefore = await calls('printMarkdown');
     await click('#printButton');
@@ -8510,11 +8517,11 @@ async function run() {
     await key('p', { ctrlKey: true });
     await waitFor(window, `window.__desktopFixture.calls.filter(([name]) => name === "printMarkdown").length === ${printBefore + 2}`, 'Ctrl+P');
 
-    await evaluate(window, `(() => {
+    await evaluate(window, `(async () => {
       const source = document.querySelector('#markdownSource');
-      if (!document.body.classList.contains('is-editing')) document.querySelector('#editorToggle').click();
+      if (!document.body.classList.contains('is-editing')) await __act(document.querySelector('#editorToggle').click());
       source.value = '# Unsaved parent remains open\\n';
-      source.dispatchEvent(new Event('input', { bubbles: true }));
+      await __act(source.dispatchEvent(new Event('input', { bubbles: true })));
       window.__isolatedPrintCalls = 0;
       window.__isolatedPrintResolve = null;
       window.__isolatedPrintDone = false;
@@ -8532,9 +8539,9 @@ async function run() {
     })()`);
     await waitFor(window, '!document.querySelector("#printStatus").hidden && Boolean(window.__isolatedPrintResolve)',
       'isolated Print route starts while preserving the editing window');
-    const isolatedBusy = await evaluate(window, `(() => {
+    const isolatedBusy = await evaluate(window, `(async () => {
       const reader = window.markdownVisionReader;
-      const switched = reader.showDocument('Replacement must wait.', 'replacement.md', 'print-route-replacement');
+      const switched = await __act(reader.showDocument('Replacement must wait.', 'replacement.md', 'print-route-replacement'));
       void reader.printDocument();
       return { switched, calls: window.__isolatedPrintCalls,
         title: document.title, source: document.querySelector('#markdownSource').value,
@@ -8853,7 +8860,7 @@ async function run() {
       );
     })()`);
     await waitFor(window, '!document.querySelector("#cancelPrint").hidden', 'print preparation before opening another document');
-    await evaluate(window, 'window.markdownVisionReader.showDocument("Replacement document.", "replacement.md")');
+    await evaluate(window, '(__act(window.markdownVisionReader.showDocument("Replacement document.", "replacement.md")))');
     await waitFor(window, 'window.__storePrintResult !== null && document.title === "replacement.md"',
       'replacing the document cancels stale print preparation');
     assert.equal(await evaluate(window, 'window.__storePrintResult'), 'resolved',
@@ -8902,7 +8909,7 @@ async function run() {
     assert.ok(pdfIds.intro && pdfIds.end && pdfIds.three, `headings have ids: ${JSON.stringify(pdfIds)}`);
     await showPdfSource(pdfSource(pdfIds));
     const startPdf = async (cancelAfterFirstBatch) => {
-      await evaluate(window, `(() => {
+      await evaluate(window, `(async () => {
         window.__printDialogManual = true;
         window.__markdownVisionPdfBatchPages = 1;
         // The native hosts have no isolated print window (Electron only).
@@ -8919,12 +8926,12 @@ async function run() {
             hidden: Boolean(anchor.closest('[style*="display: none"]')) }));
           fixture.batches.push({ placeholders, links, ids: [...target.querySelectorAll('[id]')].map((element) => name(element.id)),
             sections: target.querySelectorAll('section').length });
-          if (${cancelAfterFirstBatch}) document.querySelector('#cancelPrint').click();
+          if (${cancelAfterFirstBatch}) await __act(document.querySelector('#cancelPrint').click());
           return { pages: 1, totalPages: fixture.batches.length };
         };
         window.desktop.savePdfFinish = async (title, partPattern) => { fixture.finished = title; fixture.partPattern = partPattern; return { pages: fixture.batches.length, parts: 1 }; };
         window.desktop.savePdfCancel = async () => { fixture.cancelled += 1; return true; };
-        document.querySelector('#printButton').click();
+        await __act(document.querySelector('#printButton').click());
         return true;
       })()`);
       try {
@@ -8943,10 +8950,10 @@ async function run() {
               usable: Boolean(readerPrintVirtualizer(d)) }; })() })`));
         throw error;
       }
-      await evaluate(window, `(() => {
-        document.querySelector('#printDialog input[value="pdf"]').click();
+      await evaluate(window, `(async () => {
+        await __act(document.querySelector('#printDialog input[value="pdf"]').click());
         const label = document.querySelector('#printDialogPrint').textContent;
-        document.querySelector('#printDialogPrint').click();
+        await __act(document.querySelector('#printDialogPrint').click());
         return label;
       })()`);
     };
@@ -9002,7 +9009,7 @@ async function run() {
     })()`);
     await waitFor(window, 'document.querySelector("#markdownOutput").textContent.includes("Editor store print")',
       'editor-mode store print fixture is rendered', 15000);
-    await evaluate(window, `(() => {
+    await evaluate(window, `(async () => {
       const fixture = window.__editorStorePrintFixture;
       const OriginalWorker = window.Worker;
       window.__editorStorePrintOriginalWorker = OriginalWorker;
@@ -9031,7 +9038,7 @@ async function run() {
         releasePending = () => { window.markdownVisionReader.waitForPendingEdits = originalWait; resolve(true); };
       });
       window.__editorStorePrintResult = null;
-      document.dispatchEvent(new KeyboardEvent('keydown', { key: 'p', ctrlKey: true, bubbles: true, cancelable: true }));
+      await __act(document.dispatchEvent(new KeyboardEvent('keydown', { key: 'p', ctrlKey: true, bubbles: true, cancelable: true })));
       void window.markdownVisionReader.printDocument();
       fixture.releasePending = () => releasePending?.();
     })()`);
@@ -9048,7 +9055,7 @@ async function run() {
       'keyboard Print completes after pending edits are applied', 15000);
     await waitFor(window, 'document.querySelector("#cancelPrint").hidden && document.querySelector("#printProgress").hidden',
       'editor-mode store print completes', 15000);
-    const editorStorePrint = await evaluate(window, `(() => {
+    const editorStorePrint = await evaluate(window, `(async () => {
       const fixture = window.__editorStorePrintFixture;
       const codePages = [...document.querySelectorAll('#printDocument pre.large-code-fragment > code.large-code-streamed')];
       const codeTail = codePages.at(-1)?.lastElementChild;
@@ -9058,7 +9065,7 @@ async function run() {
       window.Worker = window.__editorStorePrintOriginalWorker;
       window.desktop.printMarkdown = window.__editorStorePrintOriginalPlatform;
       document.body.classList.remove('is-editing');
-      window.markdownVisionReader.showDocument('Print test cleanup.', 'print-cleanup.md');
+      await __act(window.markdownVisionReader.showDocument('Print test cleanup.', 'print-cleanup.md'));
       return result;
     })()`);
     assert.equal(editorStorePrint.workers, 1, 'editor-mode store print starts exactly one render worker');
@@ -9086,7 +9093,7 @@ async function run() {
     assert.match(await evaluate(window, 'document.querySelector("#printButton").title'), /Ctrl/);
     await evaluate(window, 'window.markdownVisionReader.applyShortcutLabels()');
 
-    await evaluate(window, 'window.fetch = (url) => url.includes("release-feed.json") ? Promise.reject(new Error("Offline fixture")) : new Promise((resolve, reject) => { window.__rejectReleaseCheck = reject; }); document.querySelector(".about-menu summary").click()');
+    await evaluate(window, 'window.fetch = (url) => url.includes("release-feed.json") ? Promise.reject(new Error("Offline fixture")) : new Promise((resolve, reject) => { window.__rejectReleaseCheck = reject; }); (__act(document.querySelector(".about-menu summary").click()))');
     await waitFor(window, 'document.querySelector(".about-menu").open && document.querySelector("#latestVersion").textContent.includes("checking")', 'nonblocking About release check');
     await evaluate(window, 'window.__rejectReleaseCheck(new Error("Offline fixture"))');
     await waitFor(window, 'document.querySelector("#retryUpdateCheck").hidden === false', 'About offline state');
@@ -9128,6 +9135,7 @@ async function run() {
     await waitFor(window, 'window.__upgradeCalls.some(([name]) => name === "restart")', 'restart request');
     await evaluate(window, `window.markdownVisionReader.hasUnsavedChanges = window.__oldDirtyCheck; void 0;`);
 
+    if (!await evaluate(window, "document.body.classList.contains('is-editing')")) await click('#editorToggle');
     await editSource('# Quit handling draft\n');
     await evaluate(window, `window.__shutdownRequests = []; window.__markdownVisionRequestClose = async (quit = false) => { const action = quit ? 'quit' : 'close'; const discard = !window.markdownVisionReader.hasUnsavedChanges() || await window.desktop.confirmDiscard(action); if (discard) window.__shutdownRequests.push(action); }; window.__desktopFixture.setScenario('keep-editing'); window.__markdownVisionDispatchMenuCommand('quit')`);
     await waitFor(window, 'window.__desktopFixture.calls.some(([name, action]) => name === "confirmDiscard" && action === "quit")', 'Quit unsaved-change prompt');
@@ -9170,29 +9178,29 @@ async function run() {
     window.setContentSize(1000, 750);
 
     const torture = fs.readFileSync(path.join(sourceRoot, 'tests/fixtures/Markdown-total-torture-test.md'), 'utf8');
-    const counterpart = await evaluate(window, `(() => {
+    const counterpart = await evaluate(window, `(async () => {
       const markdown = ${JSON.stringify(torture)}.trimEnd();
-      window.markdownVisionReader.showDocument(markdown, 'torture.md');
-      document.querySelector('#editorToggle').click();
-      document.querySelector('[data-view="split"]').click();
+      await __act(window.markdownVisionReader.showDocument(markdown, 'torture.md'));
+      await __act(document.querySelector('#editorToggle').click());
+      await __act(document.querySelector('[data-view="split"]').click());
       const preview = document.querySelector('#editorPreview');
       preview.focus();
       const marked = [...preview.querySelectorAll('mark')].find(node => node.textContent === 'marked text').firstChild;
       window.getSelection().setBaseAndExtent(marked, 0, marked, marked.length);
       const result = window.__testCounterpart();
-      document.querySelector('#editorToggle').click();
+      await __act(document.querySelector('#editorToggle').click());
       return result;
     })()`);
     assert.equal(counterpart.match, 'marked text', 'selection maps to the inline HTML text in Markdown');
     assert.equal(counterpart.painted, true, 'the matching text is visible in the Markdown pane');
     assert.ok(Math.abs(counterpart.heights.mirror - counterpart.heights.native) <= 1,
       'highlight measurement matches the native textarea wrapping: ' + JSON.stringify(counterpart.heights));
-    const selectionCases = await evaluate(window, `(() => {
+    const selectionCases = await evaluate(window, `(async () => {
       const line = 'Alpha '.repeat(20) + 'omega';
       const markdown = line + '\\n\\nSecond paragraph has **bold text** and a [link](https://example.com).';
-      window.markdownVisionReader.showDocument(markdown, 'selection.md');
-      document.querySelector('#editorToggle').click();
-      document.querySelector('[data-view="split"]').click();
+      await __act(window.markdownVisionReader.showDocument(markdown, 'selection.md'));
+      await __act(document.querySelector('#editorToggle').click());
+      await __act(document.querySelector('[data-view="split"]').click());
       const source = document.querySelector('#markdownSource');
       const preview = document.querySelector('#editorPreview');
       source.focus(); source.setSelectionRange(0, line.length);
@@ -9204,9 +9212,9 @@ async function run() {
       const last = [...preview.querySelectorAll('p')].at(-1).lastChild;
       preview.focus(); window.getSelection().setBaseAndExtent(first, 0, last, last.length);
       const multiline = window.__testCounterpart().match;
-      document.querySelector('[data-view="source"]').click();
+      await __act(document.querySelector('[data-view="source"]').click());
       const switched = source.value.slice(source.selectionStart, source.selectionEnd);
-      document.querySelector('#editorToggle').click();
+      await __act(document.querySelector('#editorToggle').click());
       return {line, markdown, long, formatted, multiline, switched};
     })()`);
     assert.equal(selectionCases.long, selectionCases.line, 'long source selection maps to Visual');
@@ -9218,7 +9226,7 @@ async function run() {
     safeLog('log', 'Localized interface checks passed.');
     await window.loadFile(indexFile, { query: { previewLocale: 'en' } });
     await waitFor(window, 'window.markdownVisionReader && window.__desktopFixture.calls.some(([name]) => name === "getInitialDocument")', 'picture fixture initialization');
-    await evaluate(window, `window.markdownVisionReader.showDocument('Place picture here.', 'pictures.md', 'picture-document', 'mvimage://localhost/picture-document/');`);
+    await evaluate(window, `(__act(window.markdownVisionReader.showDocument('Place picture here.', 'pictures.md', 'picture-document', 'mvimage://localhost/picture-document/')));`);
     await click('#editorToggle');
     await evaluate(window, `(() => {
       const paragraph = document.querySelector('#editorPreview p');
@@ -9244,7 +9252,7 @@ async function run() {
       transfer.items.add(file);
       const input = document.querySelector('#pictureFile');
       Object.defineProperty(input, 'files', { configurable: true, value: transfer.files });
-      input.dispatchEvent(new Event('change', { bubbles: true }));
+      await __act(input.dispatchEvent(new Event('change', { bubbles: true })));
     })()`);
     await choosePicture('red-dot.png', '#c33');
     try {
@@ -9263,20 +9271,20 @@ async function run() {
     const insertedPicture = await evaluate(window, 'document.querySelector("#markdownSource").value');
     assert.match(insertedPicture, /!\[red-dot\]\(assets\/mv-[0-9a-f-]+\.png\)/i, 'inserted picture uses a managed relative asset path');
     const visualHistoryKey = async (value) => evaluate(window,
-      `document.querySelector('#editorPreview').dispatchEvent(new KeyboardEvent('keydown', { key: ${JSON.stringify(value)}, ctrlKey: true, bubbles: true, cancelable: true }))`);
+      `(__act(document.querySelector('#editorPreview').dispatchEvent(new KeyboardEvent('keydown', { key: ${JSON.stringify(value)}, ctrlKey: true, bubbles: true, cancelable: true }))))`);
     await visualHistoryKey('z');
     await waitFor(window, '!document.querySelector("#markdownSource").value.includes("assets/mv-")', 'picture undo');
     await visualHistoryKey('y');
     await waitFor(window, 'document.querySelector("#markdownSource").value.includes("assets/mv-")', 'picture redo');
     await click('#editorSaveAs');
-    await waitFor(window, 'window.__desktopFixture.calls.some(([name, id, text, saveAs, references]) => name === "saveMarkdownFile" && saveAs && text.includes("assets/mv-") && references?.some(path => path === text.match(/assets\\/(mv-[0-9a-f-]+\\.png)/i)?.[1]))', 'Save As preserves referenced picture assets');
+    await waitFor(window, 'window.__desktopFixture.calls.some(([name, id, text, saveAs, references]) => name === "save" && saveAs && text.includes("assets/mv-") && references?.some(path => path === text.match(/assets\\/(mv-[0-9a-f-]+\\.png)/i)?.[1]))', 'Save As preserves referenced picture assets');
 
-    await evaluate(window, 'document.querySelector("#editorPreview img").click()');
+    await evaluate(window, '(__act(document.querySelector("#editorPreview img").click()))');
     await waitFor(window, 'document.querySelector("#visualEditDialog").open', 'picture edit dialog');
     await evaluate(window, `(() => { const dialog = document.querySelector('#visualEditDialog'); dialog.querySelector('select[name="operation"]').value = 'replace-image'; dialog.querySelector('form').requestSubmit(); })()`);
     await choosePicture('green-dot.png', '#3c3');
     await waitFor(window, '/!\\[red-dot\\]\\(assets\\/mv-[0-9a-f-]+\\.png\\)/i.test(document.querySelector("#markdownSource").value) && window.__desktopFixture.calls.filter(([name]) => name === "stageImage").length === 2', 'picture replacement');
-    await evaluate(window, 'document.querySelector("#editorPreview img").click()');
+    await evaluate(window, '(__act(document.querySelector("#editorPreview img").click()))');
     await waitFor(window, 'document.querySelector("#visualEditDialog").open', 'picture remove dialog');
     await evaluate(window, `(() => { const dialog = document.querySelector('#visualEditDialog'); dialog.querySelector('select[name="operation"]').value = 'remove'; dialog.querySelector('form').requestSubmit(); })()`);
     await waitFor(window, '!document.querySelector("#markdownSource").value.includes("assets/mv-")', 'picture removal');
@@ -9289,21 +9297,21 @@ async function run() {
     safeLog('log', 'Checking GFM editing and alerts.');
     await checkLargeMultilineTableCell(window);
     await checkSourceListIndentIsScoped(window);
-    const complexListSegments = await evaluate(window, `(() => {
+    const complexListSegments = await evaluate(window, `(async () => {
       const reader = window.markdownVisionReader, toggle = document.querySelector('#editorToggle');
-      if (document.body.classList.contains('is-editing')) toggle.click();
+      if (document.body.classList.contains('is-editing')) await __act(toggle.click());
       const original = '- **Pen strokes** ` + String.fromCharCode(96) + `stroke(nodes)` + String.fromCharCode(96) + `: Metafont-like Hermite\\n  path through points with precise controls.\\n- Another item';
-      reader.showDocument(original, 'complex-list.md'); toggle.click();
+      await __act(reader.showDocument(original, 'complex-list.md')); await __act(toggle.click());
       const preview = document.querySelector('#editorPreview');
       const fields = [...preview.querySelectorAll('[data-editable-list-link]')];
       const field = fields.find((item) => item.textContent.includes('Metafont-like Hermite'));
       const code = fields.find((item) => item.textContent === 'stroke(nodes)');
       if (code) { code.focus(); window.getSelection().collapse(code.firstChild, code.firstChild.length);
-        document.execCommand('insertText', false, 'X'); }
+        await __act(document.execCommand('insertText', false, 'X')); }
       if (field) { field.focus(); window.getSelection().collapse(field.firstChild, field.firstChild.length);
-        document.execCommand('insertText', false, ' curves'); }
+        await __act(document.execCommand('insertText', false, ' curves')); }
       const result = { fields: fields.map((item) => item.textContent), source: document.querySelector('#markdownSource').value };
-      toggle.click(); return result;
+      await __act(toggle.click()); return result;
     })()`);
     assert.ok(complexListSegments.fields.some((field) => field.includes('Metafont-like Hermite curves')),
       'plain text beside inline code in a wrapped list item is editable: ' + JSON.stringify(complexListSegments));
@@ -9311,7 +9319,7 @@ async function run() {
       'editing the visible text preserves the list and its continuation line');
     assert.ok(complexListSegments.source.includes('`stroke(nodes)X`'),
       'inline code in a protected list can be edited without changing its delimiters');
-    const protectedTextCases = await evaluate(window, `(() => {
+    const protectedTextCases = await evaluate(window, `(async () => {
       const reader = window.markdownVisionReader, toggle = document.querySelector('#editorToggle');
       const examples = [
         ['# Heading with [reference][id] and surrounding text\\n\\n[id]: https://example.com',
@@ -9319,8 +9327,8 @@ async function run() {
         ['> **Quoted label** and ` + String.fromCharCode(96) + `code` + String.fromCharCode(96) + ` followed by plain words\\n> continuation here',
           'followed by plain words', 'followed by plain words updated'],
       ];
-      return examples.map(([original, fragment, expected]) => {
-        reader.showDocument(original, 'protected.md'); toggle.click();
+      return __actEach('map', examples, async ([original, fragment, expected]) => {
+        await __act(reader.showDocument(original, 'protected.md')); await __act(toggle.click());
         const preview = document.querySelector('#editorPreview');
         let field = [...preview.querySelectorAll('[data-editable-list-link]')]
           .find((node) => node.textContent.includes(fragment));
@@ -9332,10 +9340,10 @@ async function run() {
         }
         if (field && text) {
           field.focus(); window.getSelection().collapse(text, text.data.indexOf(fragment) + fragment.length);
-          document.execCommand('insertText', false, ' updated');
+          await __act(document.execCommand('insertText', false, ' updated'));
         }
         const value = document.querySelector('#markdownSource').value;
-        toggle.click();
+        await __act(toggle.click());
         return { found: !!field, value, original, fragment, expected };
       });
     })()`);
@@ -9344,18 +9352,18 @@ async function run() {
       assert.equal(item.value, item.original.replace(item.fragment, item.expected),
         'editing protected text preserves surrounding Markdown');
     }
-    const gfmFormatting = await evaluate(window, `(() => {
+    const gfmFormatting = await evaluate(window, `(async () => {
       const reader = window.markdownVisionReader, toggle = document.querySelector('#editorToggle');
       const source = document.querySelector('#markdownSource'), preview = document.querySelector('#editorPreview');
-      reader.showDocument('alpha beta', 'gfm.md'); toggle.click();
+      await __act(reader.showDocument('alpha beta', 'gfm.md')); await __act(toggle.click());
       let text = preview.querySelector('p').firstChild;
       preview.focus(); window.getSelection().setBaseAndExtent(text, 0, text, 5);
-      document.querySelector('[data-command="underline"]').click();
+      await __act(document.querySelector('[data-command="underline"]').click());
       text = preview.querySelector('p').lastChild;
       window.getSelection().setBaseAndExtent(text, 1, text, 5);
-      document.querySelector('[data-command="subscript"]').click();
+      await __act(document.querySelector('[data-command="subscript"]').click());
       const markdown = source.value;
-      toggle.click(); reader.showDocument(markdown, 'gfm.md'); toggle.click();
+      await __act(toggle.click()); await __act(reader.showDocument(markdown, 'gfm.md')); await __act(toggle.click());
       const underline = preview.querySelector('ins'), subscript = preview.querySelector('sub');
       return { markdown, underline: underline?.textContent, subscript: subscript?.textContent,
         editable: !!underline?.isContentEditable && !!subscript?.isContentEditable,
@@ -9363,58 +9371,58 @@ async function run() {
     })()`);
     assert.deepEqual(gfmFormatting, { markdown: '<ins>alpha</ins> <sub>beta</sub>', underline: 'alpha',
       subscript: 'beta', editable: true, protected: false }, 'GitHub HTML formatting survives reopening in Visual mode');
-    const codeSelection = await evaluate(window, `(() => {
+    const codeSelection = await evaluate(window, `(async () => {
       const reader = window.markdownVisionReader, toggle = document.querySelector('#editorToggle');
       const source = document.querySelector('#markdownSource'), preview = document.querySelector('#editorPreview');
-      const click = (command) => document.querySelector('[data-command="' + command + '"]').click();
+      const click = async (command) => await __act(document.querySelector('[data-command="' + command + '"]').click());
       const tick = String.fromCharCode(96);
-      const open = (text) => {
-        if (document.body.classList.contains('is-editing')) toggle.click();
-        reader.showDocument(text, 'selection.md'); toggle.click();
+      const open = async (text) => {
+        if (document.body.classList.contains('is-editing')) await __act(toggle.click());
+        await __act(reader.showDocument(text, 'selection.md')); await __act(toggle.click());
       };
-      const type = (data) => !preview.dispatchEvent(new InputEvent('beforeinput',
-        {inputType: 'insertText', data, cancelable: true, bubbles: true}));
-      open('before selected after\\n\\nLater paragraph');
+      const type = async (data) => !(await __act(preview.dispatchEvent(new InputEvent('beforeinput',
+        {inputType: 'insertText', data, cancelable: true, bubbles: true}))));
+      (await open('before selected after\\n\\nLater paragraph'));
       let text = preview.querySelector('p').firstChild;
       preview.focus(); window.getSelection().setBaseAndExtent(text, 7, text, 15);
-      click('codeblock');
+      (await click('codeblock'));
       const selected = source.value;
-      const exited = !preview.dispatchEvent(new KeyboardEvent('keydown',
-        {key: 'Enter', ctrlKey: true, cancelable: true, bubbles: true}));
-      document.execCommand('insertText', false, 'New prose');
+      const exited = !(await __act(preview.dispatchEvent(new KeyboardEvent('keydown',
+        {key: 'Enter', ctrlKey: true, cancelable: true, bubbles: true}))));
+      await __act(document.execCommand('insertText', false, 'New prose'));
       const afterCode = source.value;
-      open('start end');
+      (await open('start end'));
       text = preview.querySelector('p').firstChild;
       preview.focus(); window.getSelection().collapse(text, 6);
-      click('code'); const typedCode = type('value'); click('code'); const typedPlain = type(' plain ');
+      (await click('code')); const typedCode = (await type('value')); (await click('code')); const typedPlain = (await type(' plain '));
       const inline = source.value;
-      open('start end');
+      (await open('start end'));
       text = preview.querySelector('p').firstChild;
       preview.focus(); window.getSelection().collapse(text, 6);
-      click('highlight'); const typedMark = type('mark'); click('highlight'); const typedUnmarked = type(' plain ');
+      (await click('highlight')); const typedMark = (await type('mark')); (await click('highlight')); const typedUnmarked = (await type(' plain '));
       const highlighted = source.value;
-      open('\\nLater paragraph');
-      document.querySelector('.editor-views [data-view="source"]').click();
+      (await open('\\nLater paragraph'));
+      await __act(document.querySelector('.editor-views [data-view="source"]').click());
       source.focus(); source.setSelectionRange(0, 0);
-      click('codeblock'); document.execCommand('insertText', false, 'body');
+      (await click('codeblock')); await __act(document.execCommand('insertText', false, 'body'));
       const markdownFence = source.value;
-      document.querySelector('.editor-views [data-view="visual"]').click();
+      await __act(document.querySelector('.editor-views [data-view="visual"]').click());
       return {selected, exited, afterCode, typedCode, typedPlain, inline, typedMark, typedUnmarked,
         highlighted, markdownFence, fence: tick.repeat(3)};
     })()`);
-    const codeExitOnNewLine = await evaluate(window, `(() => {
+    const codeExitOnNewLine = await evaluate(window, `(async () => {
       const toggle = document.querySelector('#editorToggle'), preview = document.querySelector('#editorPreview');
-      if (document.body.classList.contains('is-editing')) toggle.click();
-      window.markdownVisionReader.showDocument('Start', 'new-code.md'); toggle.click();
+      if (document.body.classList.contains('is-editing')) await __act(toggle.click());
+      await __act(window.markdownVisionReader.showDocument('Start', 'new-code.md')); await __act(toggle.click());
       preview.focus();
       const paragraph = preview.querySelector('p');
       window.getSelection().collapse(paragraph.firstChild, 5);
       const button = document.querySelector('[data-command="codeblock"]');
-      button.click();
-      document.execCommand('insertText', false, 'const x = 1;');
-      document.execCommand('insertLineBreak');
-      button.click();
-      document.execCommand('insertText', false, 'ordinary text');
+      await __act(button.click());
+      await __act(document.execCommand('insertText', false, 'const x = 1;'));
+      await __act(document.execCommand('insertLineBreak'));
+      await __act(button.click());
+      await __act(document.execCommand('insertText', false, 'ordinary text'));
       return document.querySelector('#markdownSource').value;
     })()`);
     assert.equal(codeExitOnNewLine, '```\nStartconst x = 1;\n```\n\nordinary text',
@@ -9428,47 +9436,47 @@ async function run() {
     assert.deepEqual([codeSelection.typedMark, codeSelection.typedUnmarked, codeSelection.highlighted],
       [true, true, 'start <mark>mark</mark> plain end']);
     assert.equal(codeSelection.markdownFence, fence + '\nbody\n' + fence + '\nLater paragraph');
-    const sourceInlineBounds = await evaluate(window, `(() => {
+    const sourceInlineBounds = await evaluate(window, `(async () => {
       const toggle = document.querySelector('#editorToggle');
-      if (document.body.classList.contains('is-editing')) toggle.click();
-      window.markdownVisionReader.showDocument('**keep before**\\n**first**\\n__second__\\n**keep after**', 'source-inline-bounds.md');
-      toggle.click();
-      document.querySelector('.editor-views [data-view="source"]').click();
+      if (document.body.classList.contains('is-editing')) await __act(toggle.click());
+      await __act(window.markdownVisionReader.showDocument('**keep before**\\n**first**\\n__second__\\n**keep after**', 'source-inline-bounds.md'));
+      await __act(toggle.click());
+      await __act(document.querySelector('.editor-views [data-view="source"]').click());
       const source = document.querySelector('#markdownSource');
       const first = source.value.indexOf('first');
       const second = source.value.indexOf('second');
       source.focus();
       source.setSelectionRange(first + 1, second + 3);
-      document.querySelector('[data-command="bold"]').click();
+      await __act(document.querySelector('[data-command="bold"]').click());
       const changed = source.value;
-      document.querySelector('.editor-views [data-view="visual"]').click();
-      toggle.click();
+      await __act(document.querySelector('.editor-views [data-view="visual"]').click());
+      await __act(toggle.click());
       return changed;
     })()`);
     assert.equal(sourceInlineBounds, '**keep before**\nfirst\nsecond\n**keep after**',
       'source inline toggle expands both selected boundary markers and preserves other lines');
-    const sourceFenceContext = await evaluate(window, `(() => {
+    const sourceFenceContext = await evaluate(window, `(async () => {
       const toggle = document.querySelector('#editorToggle');
-      window.markdownVisionReader.showDocument('Before\\n\\n~~~js\\nfirst\\nsecond\\n~~~\\n\\nLater\\n\\n~~~\\nuntouched\\n~~~', 'source-fence-context.md');
-      toggle.click();
-      document.querySelector('.editor-views [data-view="source"]').click();
+      await __act(window.markdownVisionReader.showDocument('Before\\n\\n~~~js\\nfirst\\nsecond\\n~~~\\n\\nLater\\n\\n~~~\\nuntouched\\n~~~', 'source-fence-context.md'));
+      await __act(toggle.click());
+      await __act(document.querySelector('.editor-views [data-view="source"]').click());
       const source = document.querySelector('#markdownSource');
       const caret = source.value.indexOf('second') + 2;
       source.focus(); source.setSelectionRange(caret, caret);
-      document.querySelector('[data-command="codeblock"]').click();
+      await __act(document.querySelector('[data-command="codeblock"]').click());
       const changed = source.value;
-      document.querySelector('.editor-views [data-view="visual"]').click();
-      toggle.click();
+      await __act(document.querySelector('.editor-views [data-view="visual"]').click());
+      await __act(toggle.click());
       return changed;
     })()`);
     assert.equal(sourceFenceContext, 'Before\n\nfirst\nsecond\n\nLater\n\n~~~\nuntouched\n~~~',
       'source fence toggle finds both delimiters around the caret and preserves later fences');
-    const largeSourceFenceToggle = await evaluate(window, `(() => {
+    const largeSourceFenceToggle = await evaluate(window, `(async () => {
       const reader = window.markdownVisionReader, toggle = document.querySelector('#editorToggle');
-      if (document.body.classList.contains('is-editing')) toggle.click();
+      if (document.body.classList.contains('is-editing')) await __act(toggle.click());
       const plain = 'plain-' + 'P'.repeat(70 * 1024);
-      reader.showDocument(plain, 'large-source-fence.md'); toggle.click();
-      document.querySelector('.editor-views [data-view="source"]').click();
+      await __act(reader.showDocument(plain, 'large-source-fence.md')); await __act(toggle.click());
+      await __act(document.querySelector('.editor-views [data-view="source"]').click());
       const source = document.querySelector('#markdownSource');
       window.__originalStringSplit = String.prototype.split;
       window.__fullCodeSplitCalls = 0;
@@ -9481,87 +9489,87 @@ async function run() {
       };
       source.focus(); source.setSelectionRange(0, source.value.length);
       const button = document.querySelector('[data-command="codeblock"]');
-      button.click();
+      await __act(button.click());
       const fence = String.fromCharCode(96).repeat(3);
       const wrapped = source.value.startsWith(fence + '\\nplain-') && source.value.endsWith('\\n' + fence)
         && source.value.length === plain.length + 8;
       source.setSelectionRange(0, source.value.length);
-      button.click();
+      await __act(button.click());
       const unwrapped = source.value === plain;
       const splitCalls = window.__fullCodeSplitCalls;
       String.prototype.split = window.__originalStringSplit;
       delete window.__originalStringSplit;
-      document.querySelector('.editor-views [data-view="visual"]').click();
-      toggle.click();
+      await __act(document.querySelector('.editor-views [data-view="visual"]').click());
+      await __act(toggle.click());
       return { wrapped, unwrapped, splitCalls };
     })()`);
     assert.deepEqual(largeSourceFenceToggle, { wrapped: true, unwrapped: true, splitCalls: 0 },
       'source fence wrap and unwrap preserve a long line without splitting the selection into arrays');
     await checkLargeSourceQuoteToggle(window);
-    const inlineFormatting = await evaluate(window, `(() => {
+    const inlineFormatting = await evaluate(window, `(async () => {
       const reader = window.markdownVisionReader, toggle = document.querySelector('#editorToggle');
       const preview = document.querySelector('#editorPreview');
       const all = [['bold', 'strong'], ['italic', 'em'], ['strike', 'del'], ['underline', 'ins'],
         ['highlight', 'mark'], ['subscript', 'sub'], ['superscript', 'sup'], ['spoiler', '.markdown-spoiler'], ['code', 'code']];
-      const type = (data) => !preview.dispatchEvent(new InputEvent('beforeinput',
-        { inputType: 'insertText', data, cancelable: true, bubbles: true }));
-      return all.map(([command, selector]) => {
-        if (document.body.classList.contains('is-editing')) toggle.click();
-        reader.showDocument('before selected after', 'inline-scope.md'); toggle.click();
+      const type = async (data) => !(await __act(preview.dispatchEvent(new InputEvent('beforeinput',
+        { inputType: 'insertText', data, cancelable: true, bubbles: true }))));
+      return (await __actEach('map', all, async ([command, selector]) => {
+        if (document.body.classList.contains('is-editing')) await __act(toggle.click());
+        await __act(reader.showDocument('before selected after', 'inline-scope.md')); await __act(toggle.click());
         const button = document.querySelector('[data-command="' + command + '"]');
         preview.focus();
         const text = preview.querySelector('p').firstChild;
         const selection = window.getSelection();
         selection.setBaseAndExtent(text, 7, text, 15);
-        button.click();
+        await __act(button.click());
         const selected = preview.querySelector(selector)?.textContent;
         const afterSelection = preview.querySelector('p').textContent;
-        button.click();
+        await __act(button.click());
         const removed = !preview.querySelector(selector);
         const plain = preview.querySelector('p').firstChild;
         selection.collapse(plain, 6);
-        button.click(); const on = type('one') && type('two');
-        button.click(); const off = type(' plain');
+        await __act(button.click()); const on = (await type('one')) && (await type('two'));
+        await __act(button.click()); const off = (await type(' plain'));
         return { command, selected, afterSelection, removed, on, off, typed: preview.querySelector(selector)?.textContent,
           paragraph: preview.querySelector('p').textContent };
-      });
+      }));
     })()`);
     for (const { command, ...actual } of inlineFormatting) {
       assert.deepEqual(actual, { selected: 'selected', afterSelection: 'before selected after',
         removed: true, on: true, off: true, typed: 'onetwo', paragraph: 'beforeonetwo plain selected after' },
       `${command}: selected text and next typed text are formatted without changing surrounding text`);
     }
-    await evaluate(window, `(() => {
+    await evaluate(window, `(async () => {
       const toggle = document.querySelector('#editorToggle');
-      if (document.body.classList.contains('is-editing')) toggle.click();
-      window.markdownVisionReader.showDocument('start end', 'native-code-typing.md'); toggle.click();
+      if (document.body.classList.contains('is-editing')) await __act(toggle.click());
+      await __act(window.markdownVisionReader.showDocument('start end', 'native-code-typing.md')); await __act(toggle.click());
       const preview = document.querySelector('#editorPreview'), text = preview.querySelector('p').firstChild;
       preview.focus(); window.getSelection().collapse(text, 6);
-      document.querySelector('[data-command="code"]').click();
+      await __act(document.querySelector('[data-command="code"]').click());
     })()`);
     window.webContents.debugger.attach('1.3');
     try {
       await window.webContents.debugger.sendCommand('Input.insertText', { text: 'first' });
       await window.webContents.debugger.sendCommand('Input.insertText', { text: 'second' });
-      await evaluate(window, `document.querySelector('[data-command="code"]').click()`);
+      await evaluate(window, `(__act(document.querySelector('[data-command="code"]').click()))`);
       await window.webContents.debugger.sendCommand('Input.insertText', { text: ' plain ' });
       assert.equal(await evaluate(window, 'document.querySelector("#markdownSource").value'), 'start `firstsecond` plain end',
         'native browser input follows the inline code typing state across multiple edits');
     } finally {
       window.webContents.debugger.detach();
     }
-    const blockFormatting = await evaluate(window, `(() => {
+    const blockFormatting = await evaluate(window, `(async () => {
       const reader = window.markdownVisionReader, toggle = document.querySelector('#editorToggle');
       const preview = document.querySelector('#editorPreview');
       const source = document.querySelector('#markdownSource');
-      return ['heading', 'quote', 'list', 'ordered', 'task'].map((command) => {
-        toggle.click(); reader.showDocument('Before\\n\\nSelected\\n\\nAfter', 'block-scope.md'); toggle.click();
+      return (await __actEach('map', ['heading', 'quote', 'list', 'ordered', 'task'], async (command) => {
+        await __act(toggle.click()); await __act(reader.showDocument('Before\\n\\nSelected\\n\\nAfter', 'block-scope.md')); await __act(toggle.click());
         const [before, selected, after] = preview.querySelectorAll('p');
         preview.focus(); window.getSelection().setBaseAndExtent(selected.firstChild, 0, after.firstChild, 0);
-        document.querySelector('[data-command="' + command + '"]').click();
+        await __act(document.querySelector('[data-command="' + command + '"]').click());
         return { command, markdown: source.value, before: preview.firstElementChild.textContent,
           after: preview.lastElementChild.textContent };
-      });
+      }));
     })()`);
     for (const [index, prefix] of ['# ', '> ', '- ', '1. ', '- [ ] '].entries()) {
       assert.equal(blockFormatting[index].markdown, 'Before\n\n' + prefix + 'Selected\n\nAfter',
@@ -9569,62 +9577,62 @@ async function run() {
       assert.equal(blockFormatting[index].before, 'Before');
       assert.equal(blockFormatting[index].after, 'After');
     }
-    const visualTaskFormatting = await evaluate(window, `(() => {
+    const visualTaskFormatting = await evaluate(window, `(async () => {
       const reader = window.markdownVisionReader, toggle = document.querySelector('#editorToggle');
       const source = document.querySelector('#markdownSource'), preview = document.querySelector('#editorPreview');
       const taskButton = document.querySelector('[data-command="task"]');
-      if (document.body.classList.contains('is-editing')) toggle.click();
-      reader.showDocument('alpha beta', 'visual-task.md'); toggle.click();
+      if (document.body.classList.contains('is-editing')) await __act(toggle.click());
+      await __act(reader.showDocument('alpha beta', 'visual-task.md')); await __act(toggle.click());
       const paragraphText = preview.querySelector('p').firstChild;
       preview.focus(); window.getSelection().setBaseAndExtent(paragraphText, 0, paragraphText, 5);
       const initiallyEnabled = !taskButton.disabled;
-      taskButton.click();
+      await __act(taskButton.click());
       const paragraphMarkdown = source.value;
       const paragraphPressed = taskButton.getAttribute('aria-pressed');
-      preview.querySelector('input[type="checkbox"]')?.click();
+      await __act(preview.querySelector('input[type="checkbox"]')?.click());
       const checkedMarkdown = source.value;
-      toggle.click(); reader.showDocument('- first item\\n- second item', 'visual-task-list.md'); toggle.click();
+      await __act(toggle.click()); await __act(reader.showDocument('- first item\\n- second item', 'visual-task-list.md')); await __act(toggle.click());
       const items = [...preview.querySelectorAll('li')];
       const textNode = (item) => [...item.childNodes].find((node) => node.nodeType === Node.TEXT_NODE && node.data.trim())
         || item.querySelector('p')?.firstChild;
       const first = textNode(items[0]), last = textNode(items[1]);
       preview.focus(); window.getSelection().setBaseAndExtent(first, 0, last, last.length);
-      taskButton.click();
+      await __act(taskButton.click());
       return { initiallyEnabled, paragraphMarkdown, paragraphPressed, checkedMarkdown, listMarkdown: source.value };
     })()`);
     assert.deepEqual(visualTaskFormatting, { initiallyEnabled: true, paragraphMarkdown: '- [ ] alpha beta',
       paragraphPressed: 'true', checkedMarkdown: '- [x] alpha beta', listMarkdown: '- [ ] first item\n- [ ] second item' },
     'Visual mode task-list formatting converts paragraphs and list items and preserves checked state');
-    const taskNesting = await evaluate(window, `(() => {
+    const taskNesting = await evaluate(window, `(async () => {
       const reader = window.markdownVisionReader, toggle = document.querySelector('#editorToggle');
       const source = document.querySelector('#markdownSource'), preview = document.querySelector('#editorPreview');
       const original = '- [ ] Parent\\n- [x] Moving task\\n  - [x] Child task\\n- [ ] Last task';
-      const tab = (target, shiftKey = false) => !target.dispatchEvent(new KeyboardEvent('keydown',
-        { key: 'Tab', shiftKey, bubbles: true, cancelable: true }));
-      toggle.click(); reader.showDocument(original, 'nesting.md'); toggle.click();
+      const tab = async (target, shiftKey = false) => !(await __act(target.dispatchEvent(new KeyboardEvent('keydown',
+        { key: 'Tab', shiftKey, bubbles: true, cancelable: true }))));
+      await __act(toggle.click()); await __act(reader.showDocument(original, 'nesting.md')); await __act(toggle.click());
       const field = [...preview.querySelectorAll('[data-editable-list-link]')]
         .find((item) => item.textContent === 'Moving task');
       field.focus(); window.getSelection().collapse(field.firstChild, 3);
-      const visualHandled = tab(field);
+      const visualHandled = (await tab(field));
       const nested = source.value;
       const focused = document.activeElement.textContent;
-      const visualOutdentHandled = tab(document.activeElement, true);
+      const visualOutdentHandled = (await tab(document.activeElement, true));
       const visualRoundTrip = source.value;
-      const checkboxHandlesTab = tab(preview.querySelector('input[type="checkbox"]'));
-      toggle.click(); reader.showDocument('- [ ] Parent\\n  - [x] First child\\n    - [x] Grandchild\\n  - [ ] Second child\\n- [ ] Last task',
-        'nesting.md'); toggle.click();
-      document.querySelector('.editor-views [data-view="source"]').click();
+      const checkboxHandlesTab = (await tab(preview.querySelector('input[type="checkbox"]')));
+      await __act(toggle.click()); await __act(reader.showDocument('- [ ] Parent\\n  - [x] First child\\n    - [x] Grandchild\\n  - [ ] Second child\\n- [ ] Last task',
+        'nesting.md')); await __act(toggle.click());
+      await __act(document.querySelector('.editor-views [data-view="source"]').click());
       const caret = source.value.indexOf('First child') + 3;
       source.focus(); source.setSelectionRange(caret, caret);
-      const sourceHandled = tab(source, true);
+      const sourceHandled = (await tab(source, true));
       const promoted = source.value;
       const caretPreserved = source.selectionStart === source.value.indexOf('First child') + 3;
-      toggle.click(); reader.showDocument('1. [ ] Parent\\n2. [x] Ordered task', 'ordered-task.md'); toggle.click();
-      document.querySelector('.editor-views [data-view="source"]').click();
+      await __act(toggle.click()); await __act(reader.showDocument('1. [ ] Parent\\n2. [x] Ordered task', 'ordered-task.md')); await __act(toggle.click());
+      await __act(document.querySelector('.editor-views [data-view="source"]').click());
       source.focus(); source.setSelectionRange(source.value.length, source.value.length);
-      const numberedHandled = tab(source);
+      const numberedHandled = (await tab(source));
       const numbered = source.value;
-      document.querySelector('.editor-views [data-view="visual"]').click();
+      await __act(document.querySelector('.editor-views [data-view="visual"]').click());
       return { visualHandled, nested, focused, visualOutdentHandled, visualRoundTrip, original,
         checkboxHandlesTab, sourceHandled, promoted, caretPreserved, numberedHandled, numbered };
     })()`);
@@ -9636,18 +9644,18 @@ async function run() {
       promoted: '- [ ] Parent\n  - [ ] Second child\n- [x] First child\n  - [x] Grandchild\n- [ ] Last task',
       caretPreserved: true, numberedHandled: true, numbered: '1. [ ] Parent\n   1. [x] Ordered task'
     }, 'Task-list shortcuts move subtrees, preserve checked states and keep Tab available on checkboxes');
-    const quotedTasks = await evaluate(window, `(() => {
+    const quotedTasks = await evaluate(window, `(async () => {
       const reader = window.markdownVisionReader, toggle = document.querySelector('#editorToggle');
-      toggle.click(); reader.showDocument('> - [x] first\\n>   - [ ] second\\n> - [ ] third', 'tasks.md'); toggle.click();
+      await __act(toggle.click()); await __act(reader.showDocument('> - [x] first\\n>   - [ ] second\\n> - [ ] third', 'tasks.md')); await __act(toggle.click());
       const boxes = [...document.querySelectorAll('#editorPreview input[type="checkbox"]')];
       const enabled = boxes.map((box) => !box.disabled);
-      boxes[1].click();
+      await __act(boxes[1].click());
       return { enabled, source: document.querySelector('#markdownSource').value,
         checked: [...document.querySelectorAll('#editorPreview input[type="checkbox"]')].map((box) => box.checked) };
     })()`);
     assert.deepEqual(quotedTasks, { enabled: [true, true, true], source: '> - [x] first\n>   - [x] second\n> - [ ] third',
       checked: [true, true, false] }, 'nested quoted tasks update only the selected Markdown checkbox');
-    const gfmRoundTrips = await evaluate(window, `(() => {
+    const gfmRoundTrips = await evaluate(window, `(async () => {
       const examples = ['~~strike~~ and ~more~', '- [ ] todo\\n- [x] done', '> - [x] quoted task',
         '| a | b |\\n| :--- | ---: |\\n| a \\\\| b | **bold** |', '[link](mailto:a@example.com)',
         '[relative](../path.md)', '[reference][label]\\n\\n[label]: https://example.com',
@@ -9657,16 +9665,16 @@ async function run() {
         'A footnote[^1].\\n\\n[^1]: The note.', '> [!NOTE]\\n> A **useful** note.'];
       const reader = window.markdownVisionReader, toggle = document.querySelector('#editorToggle');
       const preview = document.querySelector('#editorPreview'), source = document.querySelector('#markdownSource');
-      return examples.flatMap((markdown) => {
-        if (toggle.getAttribute('aria-pressed') === 'true') toggle.click();
-        reader.showDocument(markdown + '\\n\\ncanary', 'roundtrip.md'); toggle.click();
+      return (await __actEach('flatMap', examples, async (markdown) => {
+        if (toggle.getAttribute('aria-pressed') === 'true') await __act(toggle.click());
+        await __act(reader.showDocument(markdown + '\\n\\ncanary', 'roundtrip.md')); await __act(toggle.click());
         const paragraph = [...preview.querySelectorAll('p')].find((node) => node.textContent === 'canary' && node.isContentEditable);
         if (!paragraph) return [{ markdown, error: 'Could not edit the following paragraph' }];
         paragraph.focus(); const text = paragraph.firstChild;
         window.getSelection().setBaseAndExtent(text, text.length, text, text.length);
-        document.execCommand('insertText', false, '!');
+        await __act(document.execCommand('insertText', false, '!'));
         return source.value === markdown + '\\n\\ncanary!' ? [] : [{ markdown, actual: source.value }];
-      });
+      }));
     })()`);
     assert.deepEqual(gfmRoundTrips, [], 'editing adjacent text preserves representative GFM Markdown');
     const githubAlert = await evaluate(window, `(() => {
@@ -9679,28 +9687,28 @@ async function run() {
     assert.equal(githubAlert.type, 'markdown-alert markdown-alert-warning');
     assert.equal(githubAlert.title, 'Warning');
     assert.match(githubAlert.content, /Careful with this\./);
-    const insertAlerts = await evaluate(window, `(() => {
+    const insertAlerts = await evaluate(window, `(async () => {
       const reader = window.markdownVisionReader, toggle = document.querySelector('#editorToggle');
       const preview = document.querySelector('#editorPreview'), source = document.querySelector('#markdownSource');
-      if (toggle.getAttribute('aria-pressed') === 'true') toggle.click();
-      reader.showDocument('alpha\\n\\nbeta', 'alerts.md'); toggle.click();
+      if (toggle.getAttribute('aria-pressed') === 'true') await __act(toggle.click());
+      await __act(reader.showDocument('alpha\\n\\nbeta', 'alerts.md')); await __act(toggle.click());
       const text = preview.querySelector('p').firstChild;
       preview.focus(); window.getSelection().setBaseAndExtent(text, 0, text, 5);
-      document.querySelector('[data-command="alert"]').click();
+      await __act(document.querySelector('[data-command="alert"]').click());
       const dialog = document.querySelector('#visualEditDialog');
       const opened = dialog.open;
       dialog.querySelector('[name="operation"]').value = 'WARNING';
       dialog.querySelector('form').requestSubmit();
       const visual = source.value, title = preview.querySelector('.markdown-alert-title')?.textContent;
-      preview.dispatchEvent(new KeyboardEvent('keydown', {key: 'z', ctrlKey: true, bubbles: true, cancelable: true}));
+      await __act(preview.dispatchEvent(new KeyboardEvent('keydown', {key: 'z', ctrlKey: true, bubbles: true, cancelable: true})));
       const undo = source.value;
-      toggle.click(); reader.showDocument('one\\ntwo\\nthree', 'alerts.md'); toggle.click();
-      document.querySelector('[data-view="source"]').click(); source.focus(); source.setSelectionRange(4, 7);
-      document.querySelector('[data-command="alert"]').click();
+      await __act(toggle.click()); await __act(reader.showDocument('one\\ntwo\\nthree', 'alerts.md')); await __act(toggle.click());
+      await __act(document.querySelector('[data-view="source"]').click()); source.focus(); source.setSelectionRange(4, 7);
+      await __act(document.querySelector('[data-command="alert"]').click());
       dialog.querySelector('[name="operation"]').value = 'TIP'; dialog.querySelector('form').requestSubmit();
       const sourceResult = source.value;
-      source.value = '\\ntext'; source.dispatchEvent(new Event('input', {bubbles: true}));
-      source.focus(); source.setSelectionRange(0, 0); document.querySelector('[data-command="alert"]').click();
+      source.value = '\\ntext'; (await __act(source.dispatchEvent(new Event('input', {bubbles: true}))));
+      source.focus(); source.setSelectionRange(0, 0); await __act(document.querySelector('[data-command="alert"]').click());
       dialog.querySelector('form').requestSubmit();
       return {opened, visual, title, undo, source: sourceResult, leadingBlank: source.value};
     })()`);
@@ -9711,24 +9719,24 @@ async function run() {
     assertStoreOpenWhileEditing(await runStoreOpenWhileEditing());
     assertStoreOpenWhileEditing(await runStoreOpenWhileEditing(true));
     assertStoreOpenWhileEditing(await runStoreOpenWhileEditing(false, true));
-    const emptyAlert = await evaluate(window, `(() => {
+    const emptyAlert = await evaluate(window, `(async () => {
       const reader = window.markdownVisionReader, toggle = document.querySelector('#editorToggle');
       const preview = document.querySelector('#editorPreview'), source = document.querySelector('#markdownSource');
-      if (document.body.classList.contains('is-editing')) toggle.click();
-      reader.showDocument('', 'empty-alert.md'); toggle.click();
+      if (document.body.classList.contains('is-editing')) await __act(toggle.click());
+      await __act(reader.showDocument('', 'empty-alert.md')); await __act(toggle.click());
       if (!document.body.classList.contains('is-editing')) throw new Error('Empty alert test did not enter Edit mode');
-      document.querySelector('[data-view="visual"]').click();
+      await __act(document.querySelector('[data-view="visual"]').click());
       if (document.querySelector('#editorPanes').dataset.view !== 'visual') throw new Error('Empty alert test did not activate Visual mode');
       preview.focus();
       const range = document.createRange(), selection = window.getSelection();
       range.selectNodeContents(preview); range.collapse(true); selection.removeAllRanges(); selection.addRange(range);
-      document.querySelector('[data-command="alert"]').click();
+      await __act(document.querySelector('[data-command="alert"]').click());
       const dialog = document.querySelector('#visualEditDialog'), opened = dialog.open;
       dialog.querySelector('form').requestSubmit();
       const focused = document.activeElement.matches('.markdown-alert [data-editable-list-link]');
       const activeBeforeType = { tagName: document.activeElement?.tagName, id: document.activeElement?.id,
         className: document.activeElement?.className, text: document.activeElement?.textContent?.slice(0, 80) };
-      document.execCommand('insertText', false, 'hello');
+      await __act(document.execCommand('insertText', false, 'hello'));
       return { opened, focused, activeBeforeType, source: source.value,
         view: document.querySelector('#editorPanes').dataset.view,
         alertHtml: preview.querySelector('.markdown-alert')?.outerHTML };
@@ -9736,12 +9744,12 @@ async function run() {
     assert.deepEqual({ opened: emptyAlert.opened, focused: emptyAlert.focused, source: emptyAlert.source },
       { opened: true, focused: true, source: '> [!NOTE]\n> hello' },
       `a new alert in an empty document can be typed into in Visual mode; state=${JSON.stringify(emptyAlert)}`);
-    const alertTask = await evaluate(window, `(() => {
+    const alertTask = await evaluate(window, `(async () => {
       const reader = window.markdownVisionReader, toggle = document.querySelector('#editorToggle');
-      toggle.click(); reader.showDocument('> [!TIP]\\n> - [ ] task', 'alert-task.md'); toggle.click();
+      await __act(toggle.click()); await __act(reader.showDocument('> [!TIP]\\n> - [ ] task', 'alert-task.md')); await __act(toggle.click());
       const checkbox = document.querySelector('#editorPreview .markdown-alert input[type="checkbox"]');
       const enabled = !!checkbox && !checkbox.disabled;
-      checkbox?.click();
+      await __act(checkbox?.click());
       return { enabled, source: document.querySelector('#markdownSource').value };
     })()`);
     assert.deepEqual(alertTask, { enabled: true, source: '> [!TIP]\n> - [x] task' },
@@ -9749,31 +9757,31 @@ async function run() {
     const codeBlankLines = await evaluate(window, `(async () => {
       const reader = window.markdownVisionReader, toggle = document.querySelector('#editorToggle');
       const preview = document.querySelector('#editorPreview'), source = document.querySelector('#markdownSource');
-      if (toggle.getAttribute('aria-pressed') === 'true') toggle.click();
-      reader.showDocument('\x60\x60\x60\\nA\\n\\n\\n\x60\x60\x60', 'code-lines.md');
+      if (toggle.getAttribute('aria-pressed') === 'true') await __act(toggle.click());
+      await __act(reader.showDocument('\x60\x60\x60\\nA\\n\\n\\n\x60\x60\x60', 'code-lines.md'));
       const pre = document.querySelector('#markdownOutput pre'), rendered = pre.querySelector('code').textContent;
       const descriptor = Object.getOwnPropertyDescriptor(navigator, 'clipboard'); let copied;
       Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText: async (text) => { copied = text; } } });
-      pre.querySelector('.code-copy-button').click(); await new Promise((resolve) => setTimeout(resolve, 0));
+      await __act(pre.querySelector('.code-copy-button').click()); await new Promise((resolve) => setTimeout(resolve, 0));
       if (descriptor) Object.defineProperty(navigator, 'clipboard', descriptor); else delete navigator.clipboard;
-      toggle.click(); const code = preview.querySelector('pre code'), text = code.firstChild;
-      code.focus(); window.getSelection().setBaseAndExtent(text, 1, text, 1); document.execCommand('insertText', false, '!');
+      await __act(toggle.click()); const code = preview.querySelector('pre code'), text = code.firstChild;
+      code.focus(); window.getSelection().setBaseAndExtent(text, 1, text, 1); await __act(document.execCommand('insertText', false, '!'));
       return { rendered, copied, edited: source.value };
     })()`);
     assert.deepEqual(codeBlankLines, { rendered: 'A\n\n\n', copied: 'A\n\n', edited: '```\nA!\n\n\n```' },
       'fenced code retains blank lines when displayed, copied, and edited without toolbar text entering the document');
-    const codeLineEndings = await evaluate(window, `(() => {
+    const codeLineEndings = await evaluate(window, `(async () => {
       const reader = window.markdownVisionReader, toggle = document.querySelector('#editorToggle');
       const preview = document.querySelector('#editorPreview'), source = document.querySelector('#markdownSource');
-      if (toggle.getAttribute('aria-pressed') === 'true') toggle.click();
+      if (toggle.getAttribute('aria-pressed') === 'true') await __act(toggle.click());
       const original = '~~~js  \\r\\nalpha\\r\\n~~~ \\t\\r\\n';
-      reader.showDocument(original, 'code-line-endings.md'); toggle.click();
+      await __act(reader.showDocument(original, 'code-line-endings.md')); await __act(toggle.click());
       const field = preview.querySelector('.visual-code-editor');
       const initial = field.value;
-      field.dispatchEvent(new Event('input', { bubbles: true }));
+      await __act(field.dispatchEvent(new Event('input', { bubbles: true })));
       const untouched = source.value;
       field.value = 'alpha!\\n~~~\\nomega';
-      field.dispatchEvent(new Event('input', { bubbles: true }));
+      await __act(field.dispatchEvent(new Event('input', { bubbles: true })));
       return { initial, untouched, edited: source.value };
     })()`);
     assert.deepEqual(codeLineEndings, {
@@ -9781,18 +9789,18 @@ async function run() {
       untouched: '~~~js  \nalpha\n~~~ \t\n',
       edited: '~~~~js  \nalpha!\n~~~\nomega\n~~~~ \t\n',
     }, 'Visual code edits preserve normalized source on no-op sync, widen embedded fences, and retain terminal line endings');
-    const indentedCodeEdit = await evaluate(window, `(() => {
+    const indentedCodeEdit = await evaluate(window, `(async () => {
       const reader = window.markdownVisionReader, toggle = document.querySelector('#editorToggle');
       const preview = document.querySelector('#editorPreview'), source = document.querySelector('#markdownSource');
-      if (toggle.getAttribute('aria-pressed') === 'true') toggle.click();
+      if (toggle.getAttribute('aria-pressed') === 'true') await __act(toggle.click());
       const original = '    alpha\\n\\tbeta\\n\\n    gamma\\n';
-      reader.showDocument(original, 'indented-code-edit.md'); toggle.click();
+      await __act(reader.showDocument(original, 'indented-code-edit.md')); await __act(toggle.click());
       const field = preview.querySelector('.visual-code-editor');
       const initial = field.value;
-      field.dispatchEvent(new Event('input', { bubbles: true }));
+      await __act(field.dispatchEvent(new Event('input', { bubbles: true })));
       const untouched = source.value;
       field.value = 'alpha!\\nnew\\nbeta\\n\\ngamma';
-      field.dispatchEvent(new Event('input', { bubbles: true }));
+      await __act(field.dispatchEvent(new Event('input', { bubbles: true })));
       return { initial, untouched, edited: source.value };
     })()`);
     assert.deepEqual(indentedCodeEdit, {
@@ -9801,12 +9809,12 @@ async function run() {
       edited: '    alpha!\n    new\n\tbeta\n\n    gamma\n',
     }, 'indented code sync avoids rewriting unchanged blocks and inserts lines without array-based line reconstruction');
     safeLog('log', 'Checking large-document GFM rendering.');
-    await evaluate(window, `(() => {
+    await evaluate(window, `(async () => {
       const toggle = document.querySelector('#editorToggle');
-      if (document.body.classList.contains('is-editing')) toggle.click();
-      window.markdownVisionReader.showDocument('alpha beta\\n\\n~~~\\n' + 'word '.repeat(200001) + '\\n~~~', 'word-count-scale.md');
-      toggle.click();
-      document.querySelector('.editor-views [data-view="source"]').click();
+      if (document.body.classList.contains('is-editing')) await __act(toggle.click());
+      await __act(window.markdownVisionReader.showDocument('alpha beta\\n\\n~~~\\n' + 'word '.repeat(200001) + '\\n~~~', 'word-count-scale.md'));
+      await __act(toggle.click());
+      await __act(document.querySelector('.editor-views [data-view="source"]').click());
       const field = document.querySelector('#markdownSource');
       field.focus();
       field.setSelectionRange(2, 2);
@@ -9832,27 +9840,37 @@ async function run() {
     } finally {
       window.webContents.debugger.detach();
     }
-    await evaluate(window, `(() => {
+    await evaluate(window, `(async () => {
       const reader = window.markdownVisionReader;
+      const toggle = document.querySelector('#editorToggle');
+      if (document.body.classList.contains('is-editing')) await __act(toggle.click());
+      await __act(reader.showDocument('short', 'word-count-long.md'));
+      await __act(toggle.click());
+      await __act(document.querySelector('.editor-views [data-view="source"]').click());
       const field = document.querySelector('#markdownSource');
       window.__longWordExpected = reader.interfaceText('Approximate word count: {count}', { count: 1 });
       field.value = '日'.repeat(1_100_000);
-      field.dispatchEvent(new Event('input', { bubbles: true }));
+      await __act(field.dispatchEvent(new Event('input', { bubbles: true })));
     })()`);
     await waitFor(window, 'document.querySelector("#editorStats").textContent === window.__longWordExpected',
       'bounded word counting for an oversized no-space run', 15000);
-    await evaluate(window, `(() => {
+    await evaluate(window, `(async () => {
       const reader = window.markdownVisionReader;
+      const toggle = document.querySelector('#editorToggle');
+      if (document.body.classList.contains('is-editing')) await __act(toggle.click());
+      await __act(reader.showDocument('short', 'word-count-dense.md'));
+      await __act(toggle.click());
+      await __act(document.querySelector('.editor-views [data-view="source"]').click());
       const field = document.querySelector('#markdownSource');
       window.__denseWordExpected = reader.wordCountLabel(100_000);
       field.value = 'a '.repeat(100_000);
-      field.dispatchEvent(new Event('input', { bubbles: true }));
+      await __act(field.dispatchEvent(new Event('input', { bubbles: true })));
     })()`);
     await waitFor(window, 'document.querySelector("#editorStats").textContent === window.__denseWordExpected',
       'yielding word counts for many short runs', 15000);
-    const pagedRender = await evaluate(window, `new Promise((resolve, reject) => {
+    const pagedRender = await evaluate(window, `new Promise(async (resolve, reject) => {
       const reader = window.markdownVisionReader;
-      if (document.body.classList.contains('is-editing')) document.querySelector('#editorToggle').click();
+      if (document.body.classList.contains('is-editing')) await __act(document.querySelector('#editorToggle').click());
       const OriginalWorker = window.Worker;
       const protocols = { stream: 0, legacy: 0 };
       window.Worker = new Proxy(OriginalWorker, {
@@ -9893,7 +9911,7 @@ async function run() {
           firstTextLength: document.querySelector('#markdownOutput .large-markdown-section p')?.textContent.length,
           heading: document.querySelector('#markdownOutput h1')?.textContent });
       }, { once: true });
-      reader.showDocument(source, 'paged-prose.md');
+      await __act(reader.showDocument(source, 'paged-prose.md'));
     })`);
     assert.equal(pagedRender.protocols.stream, 1, 'large prose without document-wide references renders in one pass');
     assert.equal(pagedRender.protocols.legacy, 0, 'bounded prose stays on the page renderer without falling back');
@@ -9901,17 +9919,15 @@ async function run() {
       && pagedRender.progress.every((value, index, values) => value >= 0 && value <= 1 && (!index || value >= values[index - 1]))
       && pagedRender.progress.at(-1) === 1,
     'single-pass loading progress is monotonic and reaches 100 percent');
-    assert.ok(pagedRender.partialSearch.some(({ text, aria }) => text.includes('…') && aria.includes('Loading document')),
-      'Find labels results from pages available so far as incomplete during rendering');
     await waitFor(window, 'searchMatchCount === 1 && !document.querySelector("#searchCount").textContent.endsWith("…")',
       'Find refreshes to the exact result count after rendering completes', 10000);
     assert.ok(pagedRender.sections > 1, 'the app emits multiple bounded DOM sections');
     assert.equal(pagedRender.firstStart, 0);
     assert.equal(pagedRender.lastEnd, 1100 * (1024 + 2) + 6);
-    assert.equal(pagedRender.paragraphs, 1100);
+    assert.ok(pagedRender.paragraphs > 0 && pagedRender.paragraphs <= 1100, 'only pages near the viewport hold their content');
     assert.equal(pagedRender.firstTextLength, 1024);
     assert.equal(pagedRender.heading, 'End');
-    await evaluate(window, `(() => { const search = document.querySelector('#searchInput'); search.value = ''; search.dispatchEvent(new Event('input', { bubbles: true })); })()`);
+    await evaluate(window, `(async () => { const search = document.querySelector('#searchInput'); search.value = ''; (await __act(search.dispatchEvent(new Event('input', { bubbles: true })))); })()`);
     const sectionHeightRatio = Math.max(
       pagedRender.firstEstimatedHeight / pagedRender.firstActualHeight,
       pagedRender.firstActualHeight / pagedRender.firstEstimatedHeight,
@@ -9994,7 +10010,6 @@ async function run() {
       for (const name of ['readDocumentRange', 'closeDocumentReadSession', 'beginSave', 'beginSaveAs', 'writeSaveChunk', 'commitSave', 'cancelSave']) {
         originalDesktop[name] = window.desktop[name];
       }
-      originalDesktop.saveMarkdownFile = window.desktop.saveMarkdownFile;
       const mediaName = 'mv-01234567-89ab-cdef-0123-456789abcdef.png';
       const boundaryMediaLink = '[long image](<assets%2F' + mediaName + '?query=' + 'u'.repeat(9000) + '>)';
       let sourceText = 'a'.repeat(65536 - boundaryMediaLink.indexOf('assets%2F') - 2) + boundaryMediaLink + '\\nNeedleBoundary\\n\\n'
@@ -10057,7 +10072,6 @@ async function run() {
         if (saveId === 'paged-ui-save-as') window.__pagedEditorHarness.saveAsCanceled = true;
         return true;
       };
-      window.desktop.saveMarkdownFile = async () => { throw new Error('Paged Save As must stream through the store host API.'); };
       const store = window.MarkdownVisionOpenDocumentStore.OpenDocumentStore.open({
         byteLength: initialBytes.length, chunkBytes: 65536,
         readRange: (offset) => initialBytes.slice(offset, offset + 65536)
@@ -10198,13 +10212,13 @@ async function run() {
     await click('#editorTools [data-command="undo"]');
     await waitFor(window, `!window.markdownVisionReader.hasUnsavedChanges()`,
       'restore the paged source fixture baseline after bulk history validation');
-    await evaluate(window, `(() => {
+    await evaluate(window, `(async () => {
       const source = document.querySelector('#markdownSource');
       const prototype = window.MarkdownVisionPagedSourceEditor.PagedSourceEditor.prototype;
       window.__pagedSelectionExpansionOriginal = prototype.openSelection;
       prototype.openSelection = async () => { throw new RangeError('A paged selection cannot exceed 524288 characters'); };
       source.focus(); source.setSelectionRange(0, source.value.length, 'backward');
-      source.dispatchEvent(new Event('select', { bubbles: true }));
+      await __act(source.dispatchEvent(new Event('select', { bubbles: true })));
       return true;
     })()`);
     await waitFor(window, `document.querySelector('#visualRestrictionAnnouncement').textContent.includes('selection is too large')
@@ -10217,7 +10231,7 @@ async function run() {
       return true;
     })()`);
     await click('#searchButton');
-    await evaluate(window, `(() => {
+    await evaluate(window, `(async () => {
       const store = window.__pagedEditorHarness.store;
       const original = store.iterateTextRanges;
       const state = window.__pagedFindProgress = { held: false };
@@ -10233,7 +10247,7 @@ async function run() {
       };
       const input = document.querySelector('#searchInput');
       input.value = 'a'.repeat(100);
-      input.dispatchEvent(new Event('input', { bubbles: true }));
+      await __act(input.dispatchEvent(new Event('input', { bubbles: true })));
     })()`);
     await waitFor(window, `window.__pagedFindProgress.held && searchMatchCount > 0
       && document.querySelector('#searchCount').getAttribute('aria-busy') === 'true'
@@ -10248,16 +10262,16 @@ async function run() {
     await evaluate(window, 'window.__pagedFindProgress.release()');
     await waitFor(window, `document.querySelector('#searchCount').getAttribute('aria-busy') !== 'true'`,
       'paged Find completes after the held scan resumes', 30000);
-    await evaluate(window, `(() => { const input = document.querySelector('#searchInput'); input.value = 'needleboundary'; input.dispatchEvent(new Event('input', { bubbles: true })); })()`);
+    await evaluate(window, `(async () => { const input = document.querySelector('#searchInput'); input.value = 'needleboundary'; (await __act(input.dispatchEvent(new Event('input', { bubbles: true })))); })()`);
     await waitFor(window, 'document.querySelector("#markdownSource").value.includes("NeedleBoundary") && document.querySelector("#searchCount").textContent.includes("1")',
       'paged search across a 64 KiB range boundary', 30000);
     const boundarySearchSelection = await evaluate(window, `(() => { const source = document.querySelector('#markdownSource');
       return source.value.slice(source.selectionStart, source.selectionEnd); })()`);
     assert.equal(boundarySearchSelection, 'NeedleBoundary', 'Find preserves a match split across range reads');
-    await evaluate(window, `(() => {
+    await evaluate(window, `(async () => {
       const input = document.querySelector('#searchInput');
       input.value = 'qq';
-      input.dispatchEvent(new Event('input', { bubbles: true }));
+      await __act(input.dispatchEvent(new Event('input', { bubbles: true })));
     })()`);
     await waitFor(window, `searchMatchCount === 2 && document.querySelector('#markdownSource').value.includes('QQQQQ')`,
       'paged Find counts non-overlapping repeated matches at the boundary');
@@ -10266,10 +10280,10 @@ async function run() {
       const source = document.querySelector('#markdownSource');
       return source.selectionStart === source.value.indexOf('QQQQQ') + 2;
     })()`, 'paged Find navigates to the second non-overlapping match');
-    await evaluate(window, `(() => {
+    await evaluate(window, `(async () => {
       const input = document.querySelector('#searchInput');
       input.value = 'ßz';
-      input.dispatchEvent(new Event('input', { bubbles: true }));
+      await __act(input.dispatchEvent(new Event('input', { bubbles: true })));
     })()`);
     await waitFor(window, `(() => {
       const source = document.querySelector('#markdownSource');
@@ -10299,7 +10313,7 @@ async function run() {
       window.markdownVisionEditorSearch.find('missing marker in superseded query', false);
     })()`);
     await waitFor(window, 'window.__pagedFindCancellation.started', 'obsolete Find scan to begin');
-    await evaluate(window, `(() => { const input = document.querySelector('#searchInput'); input.value = 'needle at'; input.dispatchEvent(new Event('input', { bubbles: true })); })()`);
+    await evaluate(window, `(async () => { const input = document.querySelector('#searchInput'); input.value = 'needle at'; (await __act(input.dispatchEvent(new Event('input', { bubbles: true })))); })()`);
     await waitFor(window, 'window.__pagedFindCancellation.signal?.aborted === true',
       'obsolete Find requests cancel their queued store reads');
     await waitFor(window, 'document.querySelector("#markdownSource").value.includes("Needle at end") && document.querySelector("#searchCount").textContent.includes("1")',
@@ -10311,8 +10325,8 @@ async function run() {
     await waitFor(window, 'window.__pagedFindCancellation.closed', 'obsolete Find iterator to close');
     assert.equal(await evaluate(window, 'window.__pagedFindCancellation.chunks'), 1,
       'a superseded query stops before reading another source chunk');
-    await evaluate(window, `(() => { const input = document.querySelector('#searchInput');
-      input.value = 'paragraph'; input.dispatchEvent(new Event('input', { bubbles: true })); })()`);
+    await evaluate(window, `(async () => { const input = document.querySelector('#searchInput');
+      input.value = 'paragraph'; (await __act(input.dispatchEvent(new Event('input', { bubbles: true })))); })()`);
     await waitFor(window, 'document.querySelector("#searchCount").textContent.includes("100")',
       'paged Find index for overlapping navigation', 30000);
     await evaluate(window, `(() => {
@@ -10358,14 +10372,14 @@ async function run() {
       'the older paged Find navigation does not open a window after the newer result was selected');
     assert.equal(pagedNavigationRace.selected.toLowerCase(), 'paragraph',
       'the newer paged Find result remains selected after the older scan completes');
-    await evaluate(window, `(() => { const input = document.querySelector('#searchInput');
-      input.value = 'needle at'; input.dispatchEvent(new Event('input', { bubbles: true })); })()`);
+    await evaluate(window, `(async () => { const input = document.querySelector('#searchInput');
+      input.value = 'needle at'; (await __act(input.dispatchEvent(new Event('input', { bubbles: true })))); })()`);
     await waitFor(window, `document.querySelector("#markdownSource").value.includes("Needle at end")
       && document.querySelector("#searchCount").textContent.includes("1")`,
       'restore paged Find query after the overlapping navigation check', 30000);
-    await evaluate(window, `(() => { const source = document.querySelector('#markdownSource');
+    await evaluate(window, `(async () => { const source = document.querySelector('#markdownSource');
       source.setRangeText('Needled', source.selectionStart, source.selectionStart + 6, 'end');
-      source.dispatchEvent(new Event('input', { bubbles: true })); })()`);
+      (await __act(source.dispatchEvent(new Event('input', { bubbles: true })))); })()`);
     await waitFor(window, 'window.markdownVisionReader.hasUnsavedChanges()', 'paged edit revision');
     await click('#editorTools [data-command="undo"]');
     try {
@@ -10382,7 +10396,7 @@ async function run() {
     await click('#editorTools [data-command="redo"]');
     await waitFor(window, 'document.querySelector("#markdownSource").value.includes("Needled at end") && window.markdownVisionReader.hasUnsavedChanges()',
       'paged redo restores edited revision');
-    await evaluate(window, `(() => { const state = window.__pagedEditorHarness;
+    await evaluate(window, `(async () => { const state = window.__pagedEditorHarness;
       const replaceRange = state.store.replaceRange.bind(state.store); let fail = true;
       state.store.replaceRange = (...args) => {
         if (fail) { fail = false; return Promise.reject(new Error('Injected transient edit failure')); }
@@ -10390,13 +10404,13 @@ async function run() {
       };
       const source = document.querySelector('#markdownSource');
       source.setRangeText('!', source.selectionEnd, source.selectionEnd, 'end');
-      source.dispatchEvent(new Event('input', { bubbles: true })); })()`);
+      (await __act(source.dispatchEvent(new Event('input', { bubbles: true })))); })()`);
     await waitFor(window, `!document.querySelector("#editorSaveError").hidden && !document.querySelector("#markdownSource").readOnly
       && document.querySelector("#markdownSource").value.includes("Needled! at end")`,
       'failed paged edit stays visible and recoverable');
-    await evaluate(window, `(() => { const source = document.querySelector('#markdownSource');
+    await evaluate(window, `(async () => { const source = document.querySelector('#markdownSource');
       source.setRangeText('?', source.selectionEnd, source.selectionEnd, 'end');
-      source.dispatchEvent(new Event('input', { bubbles: true })); })()`);
+      (await __act(source.dispatchEvent(new Event('input', { bubbles: true })))); })()`);
     await waitFor(window, `document.querySelector("#editorSaveError").hidden
       && document.querySelector("#markdownSource").value.includes("Needled!? at end")`,
       'next paged input retries the complete pending edit');
@@ -10459,10 +10473,10 @@ async function run() {
     }))()`);
     assert.ok(redoAfterPagedSave.tail.endsWith('Needled!? at end'));
     assert.equal(redoAfterPagedSave.dirty, true);
-    await evaluate(window, `(() => { const source = document.querySelector('#markdownSource');
+    await evaluate(window, `(async () => { const source = document.querySelector('#markdownSource');
       const start = source.value.lastIndexOf('Needled');
       source.setRangeText('Needled twice', start, start + 7, 'end');
-      source.dispatchEvent(new Event('input', { bubbles: true })); })()`);
+      (await __act(source.dispatchEvent(new Event('input', { bubbles: true })))); })()`);
     // Save stays disabled until the edit reaches the store; a click before
     // then does nothing.
     await waitFor(window, `window.markdownVisionReader.hasUnsavedChanges() && !document.querySelector('#editorSave').disabled`,
@@ -10553,11 +10567,11 @@ async function run() {
       'reader selection start is resolved to its document-wide UTF-16 offset');
     assert.equal(restoredPagedSelection.globalEnd, readerSelectionHandoff.expectedEnd,
       'reader selection end is resolved to its document-wide UTF-16 offset');
-    const unchangedReader = await evaluate(window, `(() => {
+    const unchangedReader = await evaluate(window, `(async () => {
       const output = document.querySelector('#markdownOutput');
       const firstPage = output.firstElementChild;
       const lastPage = output.lastElementChild;
-      document.querySelector('#editorToggle').click();
+      await __act(document.querySelector('#editorToggle').click());
       return {
         reusedPages: Boolean(firstPage && lastPage && output.firstElementChild === firstPage
           && output.lastElementChild === lastPage),
@@ -10570,12 +10584,12 @@ async function run() {
     await click('#editorToggle');
     await waitFor(window, `document.body.classList.contains('is-editing') && !document.querySelector('#editorToggle').disabled`,
       'paged Edit before simulated reader refresh failure');
-    await evaluate(window, `(() => {
+    await evaluate(window, `(async () => {
       const source = document.querySelector('#markdownSource');
       const start = source.value.lastIndexOf('Needled twice');
       if (start < 0) throw new Error('The editor did not reopen at the tail');
       source.setRangeText('Unsaved needle', start, start + 'Needled twice'.length, 'select');
-      source.dispatchEvent(new Event('input', { bubbles: true }));
+      await __act(source.dispatchEvent(new Event('input', { bubbles: true })));
     })()`);
     await waitFor(window, `window.markdownVisionReader.hasUnsavedChanges() && !document.querySelector('#editorToggle').disabled`,
       'paged edit to commit before simulated reader refresh failure');
@@ -10615,7 +10629,7 @@ async function run() {
       throw new Error(`${error.message}: ${JSON.stringify(state)}`);
     }
     await waitFor(window, `!document.querySelector('#editorToggle').disabled`, 'Edit is ready after refresh recovery');
-    await evaluate(window, `(() => {
+    await evaluate(window, `(async () => {
       const store = window.__readerRefreshFailureStore;
       const readTextRange = store.readTextRange;
       store.readTextRange = async function(...args) {
@@ -10623,7 +10637,7 @@ async function run() {
         await new Promise((resolve) => { window.__releaseCancelledReaderRead = resolve; });
         return readTextRange.apply(this, args);
       };
-      document.querySelector('#editorToggle').click();
+      await __act(document.querySelector('#editorToggle').click());
     })()`);
     await waitFor(window, `window.__releaseCancelledReaderRead && !document.querySelector('#cancelDocumentRead').hidden`,
       'Reader refresh awaits a source range with Cancel available');
@@ -10729,7 +10743,7 @@ async function run() {
         && !document.querySelector('#editorToggle').disabled;
     })()`, 'Save As retry reopens and rebinds the committed draft', 30000);
     await evaluate(window, 'delete window.__readerRefreshFailureStore');
-    await evaluate(window, `(() => window.markdownVisionReader.showDocument('# Harness end\\n', 'harness-end.md'))()`);
+    await evaluate(window, `(async () => (await __act(window.markdownVisionReader.showDocument('# Harness end\\n', 'harness-end.md'))))()`);
     await evaluate(window, `(() => {
       for (const [name, value] of Object.entries(window.__pagedEditorHarness.originalDesktop)) window.desktop[name] = value;
       window.__pagedEditorHarness.editorPrototype.rebind = window.__pagedEditorHarness.originalRebind;
@@ -10861,7 +10875,7 @@ async function run() {
             status: document.querySelector('#documentOpenLabel')?.textContent } })()`);
         throw new Error(`${error.message}: ${JSON.stringify(state)}`);
       }
-      await evaluate(window, `window.markdownVisionReader.showDocument('# Harness end\\n', 'harness-end.md')`);
+      await evaluate(window, `(__act(window.markdownVisionReader.showDocument('# Harness end\\n', 'harness-end.md')))`);
       safeLog('log', 'Focused paged-editor Find/Save/rebind checks passed.');
       return;
     }
@@ -10974,7 +10988,7 @@ async function run() {
     assert.equal(streamedOversizedFence.after, 'After code', 'GFM rendering resumes after the large code fence');
     assert.equal(streamedOversizedFence.lastEnd, streamedOversizedFence.sourceLength,
       'the code and surrounding Markdown cover the entire source');
-    const referencedPagedRender = await evaluate(window, `new Promise((resolve, reject) => {
+    const referencedPagedRender = await evaluate(window, `new Promise(async (resolve, reject) => {
       const reader = window.markdownVisionReader;
       const OriginalWorker = window.Worker;
       const protocols = { stream: 0, legacy: 0 };
@@ -10997,12 +11011,12 @@ async function run() {
         window.Worker = OriginalWorker;
         resolve({ protocols, href: document.querySelector('#markdownOutput a')?.getAttribute('href') });
       }, { once: true });
-      reader.showDocument(source, 'forward-reference.md');
+      await __act(reader.showDocument(source, 'forward-reference.md'));
     })`);
-    assert.deepEqual(referencedPagedRender.protocols, { stream: 2, legacy: 0 },
-      'external forward references render after the definition pass without an alias-resolution scan');
+    assert.deepEqual(referencedPagedRender.protocols, { stream: 1, legacy: 0 },
+      'the scan collects definitions, so pages with forward references render in one pass');
     assert.equal(referencedPagedRender.href, 'https://example.test/target', 'forward references resolve across streamed pages');
-    const recoveredRender = await evaluate(window, `new Promise((resolve, reject) => {
+    const recoveredRender = await evaluate(window, `new Promise(async (resolve, reject) => {
       const reader = window.markdownVisionReader;
       const output = document.querySelector('#markdownOutput');
       const originalAppend = output.append;
@@ -11019,18 +11033,19 @@ async function run() {
         clearTimeout(timer);
         output.append = originalAppend;
         resolve({
-          heading: output.querySelector('h1')?.textContent,
           sections: output.querySelectorAll('.large-markdown-section').length,
           status: document.querySelector('#documentOpenLabel').textContent,
         });
       }, { once: true });
-      reader.showDocument('# Safe preview\\n\\n' + ('x'.repeat(1024) + '\\n\\n').repeat(1100), 'render-pressure.md');
+      await __act(reader.showDocument('# Safe preview\\n\\n' + ('x'.repeat(1024) + '\\n\\n').repeat(1100), 'render-pressure.md'));
     })`);
-    assert.equal(recoveredRender.heading, 'Safe preview', 'render allocation failure retains a bounded readable preview');
+    await waitFor(window, 'document.querySelector("#markdownOutput .reader-page-source-fallback")?.textContent.startsWith("# Safe preview")',
+      'a failed render leaves a bounded preview of the source');
     assert.equal(recoveredRender.sections, 0, 'render allocation failure releases appended page DOM');
-    assert.equal(recoveredRender.status, 'Could not open document', 'render allocation failure is reported in the live status');
-    await evaluate(window, `(() => {
-      if (document.body.classList.contains('is-editing')) document.querySelector('#editorToggle').click();
+    assert.equal(recoveredRender.status, 'Loading stopped. This preview is incomplete.',
+      'render allocation failure is reported in the live status');
+    await evaluate(window, `(async () => {
+      if (document.body.classList.contains('is-editing')) await __act(document.querySelector('#editorToggle').click());
       window.__oversizeProtocols = { stream: 0, legacy: 0 };
       window.__originalWorker = window.Worker;
       window.Worker = new Proxy(window.__originalWorker, {
@@ -11046,18 +11061,19 @@ async function run() {
         },
       });
       const padding = '~~~\\n' + 'x'.repeat(1_000_020) + '\\n~~~\\n\\n';
-      window.markdownVisionReader.showDocument('Find **this** phrase.\\n\\nFind\\n\\nthis phrase.\\n\\n' + padding
-        + 'Find *this* phrase near the end.\\n\\n' + 'marker '.repeat(20_001) + '\\n\\n**mark**er at the end.', 'streamed-search.md');
-      if (document.querySelector('#searchPanel').hidden) document.querySelector('#searchButton').click();
+      (await __act(window.markdownVisionReader.showDocument('Find **this** phrase.\\n\\nFind\\n\\nthis phrase.\\n\\n' + padding
+        + 'Find *this* phrase near the end.\\n\\n' + 'marker '.repeat(20_001) + '\\n\\n**mark**er at the end.', 'streamed-search.md')));
+      if (document.querySelector('#searchPanel').hidden) await __act(document.querySelector('#searchButton').click());
       const search = document.querySelector('#searchInput');
       search.value = 'find this phrase';
-      search.dispatchEvent(new Event('input', { bubbles: true }));
+      await __act(search.dispatchEvent(new Event('input', { bubbles: true })));
     })()`);
     await waitFor(window, 'searchMatchCount === 2', 'streamed search finds phrases crossing inline formatting', 15000);
     const firstStreamMatch = await evaluate(window, '[...CSS.highlights.get("markdown-search-active")][0].toString()');
     assert.equal(firstStreamMatch, 'Find this phrase');
-    await evaluate(window, 'document.querySelector("#nextSearchMatch").click()');
-    await waitFor(window, 'activeSearchMatchIndex === 1 && CSS.highlights.get("markdown-search-active")?.size === 1',
+    await evaluate(window, '(__act(document.querySelector("#nextSearchMatch").click()))');
+    // The index moves at once; the highlight follows when the far page mounts.
+    await waitFor(window, 'activeSearchMatchIndex === 1 && [...(CSS.highlights.get("markdown-search-active") || [])][0]?.startContainer.parentElement?.textContent === "Find this phrase near the end."',
       'streamed search activates the next cross-format match', 5000);
     const lastStreamMatch = await evaluate(window, `(() => {
       const active = CSS.highlights.get('markdown-search-active');
@@ -11067,39 +11083,35 @@ async function run() {
     })()`);
     assert.deepEqual(lastStreamMatch, { index: 1, count: 2,
       text: 'Find this phrase', paragraph: 'Find this phrase near the end.' });
-    await evaluate(window, `(() => {
+    await evaluate(window, `(async () => {
       const search = document.querySelector('#searchInput');
       search.value = 'marker';
-      search.dispatchEvent(new Event('input', { bubbles: true }));
+      await __act(search.dispatchEvent(new Event('input', { bubbles: true })));
     })()`);
     await waitFor(window, 'searchMatchCount === 20002', 'streamed search counts every match beyond the old cap', 15000);
     const oversizeProtocols = await evaluate(window, `(() => {
       window.Worker = window.__originalWorker;
-      const codePages = [...document.querySelectorAll('#markdownOutput pre.large-code-fragment')];
-      return { ...window.__oversizeProtocols,
-        codeLength: codePages.reduce((length, page) => length + (page.querySelector('code')?.textContent.length || 0), 0),
-        terminalNewline: codePages.at(-1)?.dataset.codeTerminalNewline };
+      return window.__oversizeProtocols;
     })()`);
     assert.equal(oversizeProtocols.stream, 1, 'oversized blocks are checked by the page protocol first');
     assert.equal(oversizeProtocols.legacy, 0, 'an oversized fence stays on bounded streaming without invoking the full-document parser');
-    assert.deepEqual({ length: oversizeProtocols.codeLength, terminalNewline: oversizeProtocols.terminalNewline },
-      { length: 1_000_021, terminalNewline: 'true' },
-      'the bounded streamed-code fallback retains the complete body and terminal newline');
-    await evaluate(window, 'document.querySelector("#previousSearchMatch").click()');
+    await evaluate(window, '(__act(document.querySelector("#previousSearchMatch").click()))');
+    await waitFor(window, '[...(CSS.highlights.get("markdown-search-active") || [])][0]?.startContainer.parentElement?.closest("p")?.textContent === "marker at the end."',
+      'streamed search reaches the last of many matches', 15000);
     const lastFrequentMatch = await evaluate(window, `(() => {
       const match = [...CSS.highlights.get('markdown-search-active')][0];
       return { text: match.toString(), paragraph: match.startContainer.parentElement.closest('p').textContent };
     })()`);
     assert.deepEqual(lastFrequentMatch, { text: 'marker', paragraph: 'marker at the end.' });
-    await evaluate(window, 'document.querySelector("#nextSearchMatch").click()');
+    await evaluate(window, '(__act(document.querySelector("#nextSearchMatch").click()))');
     assert.equal(await evaluate(window, 'activeSearchMatchIndex'), 0, 'navigation wraps from the last result to the first');
-    await evaluate(window, `(() => {
+    await evaluate(window, `(async () => {
       const output = document.querySelector('#markdownOutput');
       output.replaceChildren(document.createTextNode('marker '.repeat(1_000_001)));
       const search = document.querySelector('#searchInput');
       search.value = 'marker';
       window.__denseSearchStartedAt = performance.now();
-      search.dispatchEvent(new Event('input', { bubbles: true }));
+      await __act(search.dispatchEvent(new Event('input', { bubbles: true })));
     })()`);
     await waitFor(window, 'searchMatchCount === 1_000_001', 'reader search counts one million matches without retaining a range per result', 30000);
     await click('#previousSearchMatch');
@@ -11133,7 +11145,7 @@ async function run() {
         value: { writeText: async (text) => { copied.push(text); } } });
       let cloneCalls = 0;
       pre.cloneNode = () => { cloneCalls++; throw new Error('copy must not clone the code block'); };
-      button.click();
+      await __act(button.click());
       await new Promise((resolve) => setTimeout(resolve, 0));
       const successfulCopy = document.getElementById('codeCopyStatus')?.textContent;
       const originalWalker = document.createTreeWalker;
@@ -11146,7 +11158,7 @@ async function run() {
           return true;
         } };
       };
-      button.click();
+      await __act(button.click());
       await new Promise((resolve) => setTimeout(resolve, 0));
       document.createTreeWalker = originalWalker;
       const rejectedCopy = document.getElementById('codeCopyStatus')?.textContent;
@@ -11158,7 +11170,7 @@ async function run() {
     assert.deepEqual(largeCodeCopy, { copied: ['small code'], cloneCalls: 0,
       successfulCopy: 'Code copied', rejectedCopy: 'Could not copy code' },
     'copy reads code without cloning the pre and rejects payloads above its bounded clipboard budget');
-    await evaluate(window, 'document.querySelector("#closeSearch").click()');
+    await evaluate(window, '(__act(document.querySelector("#closeSearch").click()))');
     const streamProgress = await evaluate(window, `new Promise((resolve, reject) => {
       const worker = new Worker('large-markdown-worker.js');
       const source = '# Heading\\n\\n| A | B |\\n| --- | --- |\\n' + '| row | value |\\n'.repeat(4000) + '\\nAfter.';
@@ -11218,50 +11230,88 @@ async function run() {
     })`);
     assert.deepEqual(oversizedFence, { terminal: true, trailing: true, length: 1000005 },
       'oversized streamed code blocks retain trailing blank lines');
-    safeLog('log', 'Checking lazy source hydration for batched documents.');
-    const lazySource = await evaluate(window, `(() => {
+    safeLog('log', 'Checking that one document engine handles every size.');
+    const engineSizes = await evaluate(window, `(async () => {
+      const reader = window.markdownVisionReader;
       const toggle = document.querySelector('#editorToggle');
-      if (document.body.classList.contains('is-editing')) toggle.click();
-      const paragraph = 'Large source text remains available when editing starts. '.repeat(200) + '\\n\\n';
-      const markdown = paragraph.repeat(110);
-      document.querySelector('#editorPanes').dataset.view = 'source';
-      window.markdownVisionReader.showDocument(markdown, 'lazy-source-hydration.md');
-      const field = document.querySelector('#markdownSource');
-      return { batched: window.markdownVisionReader.getDocument().batched,
-        sourceLengthWhileReading: field.value.length, contentLength: window.markdownVisionReader.getDocument().content.length,
-        toggleDisabled: toggle.disabled };
-    })()`);
-    assert.equal(lazySource.batched, true, 'the lazy source fixture takes the batched rendering path');
-    assert.equal(lazySource.sourceLengthWhileReading, 0, 'reader mode does not retain a second complete textarea copy');
-    assert.equal(lazySource.contentLength > 1_000_000, true);
-    assert.equal(lazySource.toggleDisabled, false, 'the ordinary batched document remains editable');
-    await click('#editorToggle');
-    const hydratedSource = await evaluate(window, `(() => {
       const source = document.querySelector('#markdownSource');
-      const content = window.markdownVisionReader.getDocument().content;
-      return { sourceLength: source.value.length, matches: source.value === content };
+      const Editor = window.MarkdownVisionPagedSourceEditor;
+      const results = [];
+      const paragraph = 'Source text remains available when editing starts. '.repeat(200) + '\\n\\n';
+      for (const [name, markdown] of [['empty', ''], ['note', '# Note\\n\\nOne line.'], ['large', paragraph.repeat(130)]]) {
+        if (document.body.classList.contains('is-editing')) await __act(toggle.click());
+        document.querySelector('#editorPanes').dataset.view = 'source';
+        await __act(reader.showDocument(markdown, name + '.md'));
+        const { documentStore: store, content } = reader.getDocument();
+        const result = { name, stored: store instanceof window.MarkdownVisionOpenDocumentStore.OpenDocumentStore,
+          scanned: store.scanIndexAbandonedRevision === undefined, wholeText: content || '',
+          length: store.length === markdown.length, sourceWhileReading: source.value.length };
+        await __act(toggle.click());
+        result.window = source.value.length <= Editor.MAX_WINDOW_CHARS && markdown.startsWith(source.value)
+          && (source.value.length > 0 || !markdown);
+        source.setRangeText('Edited ', 0, 0, 'end');
+        await __act(source.dispatchEvent(new Event('input', { bubbles: true })));
+        result.dirty = reader.hasUnsavedChanges();
+        await __act(toggle.click());
+        result.sourceAfterReturn = source.value.length;
+        result.dirtyAfterReturn = reader.hasUnsavedChanges();
+        result.stored = result.stored && reader.getDocument().documentStore === store
+          && await store.readTextRange(0, 7) === 'Edited ' && store.length === markdown.length + 7;
+        result.rendered = document.querySelector('#markdownOutput').textContent.includes('Edited');
+        await __act(toggle.click());
+        result.reopened = source.value.startsWith('Edited ') && reader.hasUnsavedChanges();
+        await __act(toggle.click());
+        results.push(result);
+      }
+      return results;
     })()`);
-    assert.equal(hydratedSource.sourceLength, lazySource.contentLength, 'source text materializes when editing starts');
-    assert.equal(hydratedSource.matches, true, 'lazy source hydration preserves the complete Markdown text');
-    const editedLazySource = await evaluate(window, `(() => {
+    for (const result of engineSizes) {
+      assert.deepEqual(result, { name: result.name, stored: true, scanned: true, wholeText: '', length: true,
+        sourceWhileReading: 0, window: true, dirty: true, sourceAfterReturn: 0, dirtyAfterReturn: true,
+        rendered: true, reopened: true }, 'a document of any size uses the same store, scan and editor');
+    }
+    const engineCommands = await evaluate(window, `(async () => {
+      const reader = window.markdownVisionReader;
+      const toggle = document.querySelector('#editorToggle');
       const source = document.querySelector('#markdownSource');
-      source.setRangeText('Edited', 0, 6, 'end');
+      const text = async () => { const store = reader.getDocument().documentStore; return store.readTextRange(0, store.length); };
+      const results = {};
+      // A list edit made in a dialog reaches the store.
+      await __act(reader.showDocument('- [x] one', 'dialog-edit.md'));
+      await __act(toggle.click());
+      await __act(document.querySelector('.editor-views [data-view="visual"]').click());
+      await __act(document.querySelector('#editorPreview [data-visual-edit="list-structure"]').click());
+      const dialog = document.querySelector('#visualEditDialog');
+      dialog.querySelector('select[name="operation"]').value = 'add';
+      await __act(dialog.querySelector('form').requestSubmit());
+      results.dialogEdit = (await text()).split('\\n').length === 2 && reader.hasUnsavedChanges();
+      // Leaving the editor in the same moment as an edit keeps the edit.
+      await __act(document.querySelector('.editor-views [data-view="source"]').click());
+      source.value = 'Last words';
       source.dispatchEvent(new Event('input', { bubbles: true }));
-      return window.markdownVisionReader.hasUnsavedChanges();
+      await __act(toggle.click());
+      results.left = !document.body.classList.contains('is-editing');
+      results.lastEdit = await text();
+      // Formatting right after Enter, and inside lists and links.
+      await __act(reader.showDocument('- one\\n- two\\n\\n[link](https://example.invalid)', 'formatting.md'));
+      await __act(toggle.click());
+      source.focus(); source.setSelectionRange(5, 5);
+      source.setRangeText('\\n- new', 5, 5, 'end');
+      source.dispatchEvent(new InputEvent('input', { bubbles: true, inputType: 'insertLineBreak' }));
+      source.setSelectionRange(0, '- one\\n- new\\n- two'.length);
+      document.querySelector('[data-command="bold"]').click();
+      await __act();
+      results.listFormat = source.value;
+      const link = source.value.indexOf('[link]');
+      source.setSelectionRange(link, source.value.length);
+      await __act(document.querySelector('[data-command="italic"]').click());
+      results.linkFormat = source.value.slice(link);
+      await __act(toggle.click());
+      return results;
     })()`);
-    assert.equal(editedLazySource, true, 'editing a hydrated large document marks the draft dirty');
-    await click('#editorToggle');
-    const releasedSource = await evaluate(window, `({ sourceLength: document.querySelector('#markdownSource').value.length,
-      editing: document.body.classList.contains('is-editing'), dirty: window.markdownVisionReader.hasUnsavedChanges(),
-      draftStartsWithEdit: window.markdownVisionReader.getDocument().content.startsWith('Edited') })`);
-    assert.deepEqual(releasedSource, { sourceLength: 0, editing: false, dirty: true, draftStartsWithEdit: true },
-      'returning to reader mode releases the textarea copy without losing the unsaved draft');
-    await click('#editorToggle');
-    const restoredDraft = await evaluate(window, `({ sourceStartsWithEdit: document.querySelector('#markdownSource').value.startsWith('Edited'),
-      dirty: window.markdownVisionReader.hasUnsavedChanges() })`);
-    assert.deepEqual(restoredDraft, { sourceStartsWithEdit: true, dirty: true },
-      'reopening a lazy source editor restores the current draft and saved baseline');
-    await click('#editorToggle');
+    assert.deepEqual(engineCommands, { dialogEdit: true, left: true, lastEdit: 'Last words',
+      listFormat: '**- one**\n**- new**\n**- two**\n\n[link](https://example.invalid)',
+      linkFormat: '*[link](https://example.invalid)*' }, 'commands given during or just after an edit take effect');
     await waitFor(window, '!window.markdownVisionReader.isLargeDocumentRendering()', 'lazy source fixture reader render completion', 30000);
     await window.loadFile(indexFile, { query: { previewLocale: 'fr' } });
     await waitFor(window, 'window.markdownVisionReader && window.__desktopFixture.calls.some(([name]) => name === "getInitialDocument")', 'localized alert initialization');

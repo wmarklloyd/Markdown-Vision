@@ -229,25 +229,6 @@ bool IsValidStagedImage(const std::wstring& name, const std::string& bytes) {
     return extension == L"bmp" && HasBytes(bytes, {'B', 'M'});
 }
 
-std::set<std::wstring> ReferencedManagedImages(const std::wstring& text) {
-    std::set<std::wstring> names;
-    size_t position = 0;
-    while ((position = text.find(L"assets/mv-", position)) != std::wstring::npos) {
-        const size_t start = position + 7;
-        size_t end = start;
-        while (end < text.size()) {
-            const wchar_t ch = text[end];
-            if (!((ch >= L'a' && ch <= L'z') || (ch >= L'A' && ch <= L'Z') ||
-                (ch >= L'0' && ch <= L'9') || ch == L'-' || ch == L'.')) break;
-            ++end;
-        }
-        const auto name = text.substr(start, end - start);
-        if (IsManagedImageName(name)) names.insert(name);
-        position = end > position ? end : position + 1;
-    }
-    return names;
-}
-
 bool ParseManagedImageReferences(const std::wstring& text, std::vector<std::wstring>& names) {
     names.clear();
     if (text.empty()) return true;
@@ -272,7 +253,7 @@ bool IsPathWithin(const std::filesystem::path& child, const std::filesystem::pat
 }
 
 std::optional<std::string> ReadManagedImage(const std::wstring& documentPath, const std::wstring& name) {
-    if (!IsManagedImageName(name)) return std::nullopt;
+    if (documentPath.empty() || !IsManagedImageName(name)) return std::nullopt;
     std::error_code error;
     const auto root = std::filesystem::canonical(std::filesystem::path(documentPath).parent_path(), error);
     if (error) return std::nullopt;
@@ -291,28 +272,6 @@ std::optional<std::string> ReadManagedImage(const std::wstring& documentPath, co
     std::string bytes;
     if (!ReadFileBytes(file.wstring(), bytes) || !IsValidStagedImage(name, bytes)) return std::nullopt;
     return bytes;
-}
-
-std::set<std::wstring> ManagedImagesInDocument(const std::wstring& documentPath) {
-    std::set<std::wstring> names;
-    std::error_code error;
-    const auto root = std::filesystem::canonical(std::filesystem::path(documentPath).parent_path(), error);
-    if (error) return names;
-    const auto unverifiedAssets = root / L"assets";
-    const auto status = std::filesystem::symlink_status(unverifiedAssets, error);
-    if (error || std::filesystem::is_symlink(status) || !std::filesystem::is_directory(status)) return names;
-    const auto assets = std::filesystem::canonical(unverifiedAssets, error);
-    if (error || !IsPathWithin(assets, root)) return names;
-    std::filesystem::directory_iterator entry(assets, error), end;
-    while (!error && entry != end) {
-        const auto itemStatus = entry->symlink_status(error);
-        if (!error && !std::filesystem::is_symlink(itemStatus) && std::filesystem::is_regular_file(itemStatus)) {
-            const auto name = entry->path().filename().wstring();
-            if (IsManagedImageName(name)) names.insert(name);
-        }
-        entry.increment(error);
-    }
-    return names;
 }
 
 std::wstring MapDocumentImages(const OpenDocument& document) {
@@ -495,6 +454,7 @@ bool HashFileChain(const std::wstring& path, std::wstring& hex,
 
 bool ValidateSaveAsSourceSnapshot(StagedDocumentSave& session, DocumentFileSnapshot& snapshot,
     const std::atomic<bool>* cancelled = nullptr) {
+    if (session.sourcePath.empty()) return true; // a new document has no source file
     if (session.sourceSnapshotValid) {
         return GetFileSnapshot(session.sourcePath, snapshot)
             && SameFileSnapshot(snapshot, session.sourceSnapshot);
@@ -578,8 +538,6 @@ FileWriteResult ReplaceDocument(const std::wstring& path, const std::string& byt
 FileWriteResult CommitStagedDocument(const std::wstring& path, const std::filesystem::path& temporary,
     const DocumentFileSnapshot* previous, const std::wstring& previousHash,
     std::wstring& recoveryPath, const std::atomic<bool>* cancelled = nullptr);
-bool WriteEncodedTextToStaging(const std::wstring& path, const std::wstring& text,
-    LineEnding ending, bool bom, std::filesystem::path& temporary, bool& encodingFailed);
 bool AppendDocumentSaveChunk(const std::wstring& saveId, const std::wstring& sequenceText,
     const std::wstring& encoded);
 void ProcessDocumentSave(const std::shared_ptr<PendingDocumentSave>& pending);
@@ -717,22 +675,6 @@ int RunDocumentReadSessionTests() {
         || !HashFileChain(path, stagedActualHash) || stagedExpectedHash != stagedActualHash) {
         DeleteFileW(path); return 24;
     }
-    std::wstring encodingSample(32 * 1024 - 1, L'x');
-    encodingSample += L"\U0001F600\r\nend\n";
-    std::filesystem::path encodedStaging;
-    bool encodingFailed = false;
-    if (!WriteEncodedTextToStaging(path, encodingSample, LineEnding::crlf, true, encodedStaging, encodingFailed)) {
-        DeleteFileW(path); return 25;
-    }
-    std::string encodedActual;
-    std::string encodedExpected = "\xef\xbb\xbf";
-    encodedExpected.append(32 * 1024 - 1, 'x');
-    encodedExpected += "\xf0\x9f\x98\x80\r\nend\r\n";
-    const bool encodingMatches = ReadFileBytes(encodedStaging.wstring(), encodedActual)
-        && encodedActual == encodedExpected;
-    DeleteFileW(encodedStaging.c_str());
-    if (!encodingMatches) { DeleteFileW(path); return 26; }
-
     wchar_t streamPath[MAX_PATH]{};
     if (!GetTempFileNameW(directory, L"mvs", 0, streamPath)) { DeleteFileW(path); return 27; }
     auto streamSession = std::make_shared<StagedDocumentSave>();
@@ -1364,69 +1306,6 @@ bool WriteAll(HANDLE file, const char* bytes, size_t length) {
     return true;
 }
 
-bool WriteEncodedText(HANDLE file, const std::wstring& text, LineEnding ending, bool bom, bool& encodingFailed) {
-    if (bom && !WriteAll(file, "\xef\xbb\xbf", 3)) return false;
-    std::wstring normalized;
-    normalized.reserve(32 * 1024);
-    const auto flush = [&]() {
-        if (normalized.empty()) return true;
-        if (normalized.size() > static_cast<size_t>((std::numeric_limits<int>::max)())) return false;
-        const int wideLength = static_cast<int>(normalized.size());
-        const int byteLength = WideCharToMultiByte(CP_UTF8, WC_ERR_INVALID_CHARS,
-            normalized.data(), wideLength, nullptr, 0, nullptr, nullptr);
-        if (byteLength <= 0) { encodingFailed = true; return false; }
-        std::string encoded(static_cast<size_t>(byteLength), '\0');
-        if (WideCharToMultiByte(CP_UTF8, WC_ERR_INVALID_CHARS, normalized.data(), wideLength,
-            encoded.data(), byteLength, nullptr, nullptr) != byteLength) { encodingFailed = true; return false; }
-        if (!WriteAll(file, encoded.data(), encoded.size())) return false;
-        normalized.clear();
-        return true;
-    };
-    const auto appendEnding = [&]() {
-        if (ending == LineEnding::cr || ending == LineEnding::crlf) normalized.push_back(L'\r');
-        if (ending != LineEnding::cr) normalized.push_back(L'\n');
-    };
-    for (size_t index = 0; index < text.size(); ++index) {
-        const wchar_t ch = text[index];
-        if (ch == L'\r' || ch == L'\n') {
-            if (ch == L'\r' && index + 1 < text.size() && text[index + 1] == L'\n') ++index;
-            appendEnding();
-        } else {
-            normalized.push_back(ch);
-        }
-        if (normalized.size() >= 32 * 1024) {
-            // Keep a UTF-16 surrogate pair together for strict UTF-8 conversion.
-            if (!normalized.empty() && normalized.back() >= 0xd800 && normalized.back() <= 0xdbff
-                && index + 1 < text.size() && text[index + 1] >= 0xdc00 && text[index + 1] <= 0xdfff) {
-                normalized.pop_back();
-                if (!flush()) return false;
-                normalized.push_back(text[index]);
-            } else if (!flush()) return false;
-        }
-    }
-    return flush() && FlushFileBuffers(file);
-}
-
-bool WriteEncodedTextToStaging(const std::wstring& path, const std::wstring& text,
-    LineEnding ending, bool bom, std::filesystem::path& temporary, bool& encodingFailed) {
-    encodingFailed = false;
-    temporary = NewStagedDocumentPath(path);
-    if (temporary.empty()) return false;
-    const HANDLE file = CreateFileW(temporary.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_NEW,
-        FILE_ATTRIBUTE_NORMAL, nullptr);
-    if (file == INVALID_HANDLE_VALUE) return false;
-    bool ok = false;
-    try { ok = WriteEncodedText(file, text, ending, bom, encodingFailed); }
-    catch (...) { ok = false; }
-    const bool closed = CloseHandle(file) != FALSE;
-    if (!ok || !closed) {
-        DeleteFileW(temporary.c_str());
-        temporary.clear();
-        return false;
-    }
-    return true;
-}
-
 FileWriteResult CommitStagedDocument(const std::wstring& path, const std::filesystem::path& temporary,
     const DocumentFileSnapshot* previous, const std::wstring& previousHash,
     std::wstring& recoveryPath, const std::atomic<bool>* cancelled) {
@@ -1576,7 +1455,8 @@ void BeginDocumentSaveStream(const std::wstring& requestId, const std::wstring& 
 void BeginDocumentSaveAsStream(const std::wstring& requestId, const std::wstring& documentId,
     const std::wstring& bom, const std::wstring& ending) {
     const OpenDocument* document = g_document && g_document->id == documentId ? &*g_document : nullptr;
-    if (g_saving || g_pendingDocumentOpen || !document || !document->encodingVerified
+    // A new document has no id yet; the commit that writes its file gives it one.
+    if (g_saving || g_pendingDocumentOpen || (document ? !document->encodingVerified : !documentId.empty())
         || (bom != L"0" && bom != L"1") || (ending != L"0" && ending != L"1" && ending != L"2")) {
         Resolve(requestId, SaveError(L"The save request could not be completed."));
         return;
@@ -1607,11 +1487,13 @@ void BeginDocumentSaveAsStream(const std::wstring& requestId, const std::wstring
         session = std::make_shared<StagedDocumentSave>();
         session->id = NewDocumentReadSessionId();
         if (session->id.empty()) { Resolve(requestId, SaveError(L"The save request could not be completed.")); return; }
-        session->documentId = document->id;
-        session->sourcePath = document->path;
-        session->sourceSnapshot = document->snapshot;
-        session->sourceSnapshotValid = document->snapshotValid;
-        session->sourceHash = document->verifiedContentHash;
+        if (document) {
+            session->documentId = document->id;
+            session->sourcePath = document->path;
+            session->sourceSnapshot = document->snapshot;
+            session->sourceSnapshotValid = document->snapshotValid;
+            session->sourceHash = document->verifiedContentHash;
+        }
         session->path = destination;
         session->expectedExists = destinationExists;
         if (destinationExists) {
@@ -1619,12 +1501,12 @@ void BeginDocumentSaveAsStream(const std::wstring& requestId, const std::wstring
                 Resolve(requestId, SaveError(L"Windows could not read the selected destination."));
                 return;
             }
-            if (SameDocumentPath(destination, document->path) && document->snapshotValid
+            if (document && SameDocumentPath(destination, document->path) && document->snapshotValid
                 && !SameFileSnapshot(session->expectedSnapshot, document->snapshot)) {
                 Resolve(requestId, SaveError(L"The destination changed on disk. Use Save As to preserve your edits."));
                 return;
             }
-            if (SameDocumentPath(destination, document->path)) {
+            if (document && SameDocumentPath(destination, document->path)) {
                 if (document->verifiedContentHash.size() != 64) {
                     Resolve(requestId, SaveError(L"The destination changed on disk. Use Save As to preserve your edits."));
                     return;
@@ -1942,6 +1824,12 @@ void FinishDocumentSave() {
     auto pending = std::move(g_pendingDocumentSave);
     std::wstring response = pending->response;
     bool sessionAttached = false;
+    if (pending->fileCommitted.load(std::memory_order_relaxed) && pending->session->documentId.empty()) {
+        OpenDocument created;
+        created.id = std::to_wstring(++g_documentSequence);
+        pending->session->documentId = created.id;
+        g_document = std::move(created);
+    }
     if (pending->fileCommitted.load(std::memory_order_relaxed) && g_document
         && g_document->id == pending->session->documentId) {
         if (pending->session->saveAs) {
@@ -2038,150 +1926,6 @@ bool WriteManagedImage(const std::wstring& documentPath, const std::wstring& nam
     }
     created.push_back(imagePath);
     return true;
-}
-
-std::wstring SaveDocument(const std::wstring& id, const std::wstring& text, bool saveAs,
-    const std::vector<std::wstring>& imageReferences) {
-    const OpenDocument* current = g_document && g_document->id == id ? &*g_document : nullptr;
-    if (!id.empty() && !current && !saveAs) return SaveError(L"This document is no longer open. Reopen the file or use Save As.");
-    const bool choosePath = saveAs || !current;
-    if (!choosePath && (!current->encodingVerified || !current->validUtf8)) {
-        return SaveError(L"Use Save As to create a UTF-8 copy of this file.");
-    }
-    if (!choosePath && current->lineEnding == LineEnding::mixed) {
-        return SaveError(L"This file uses mixed line endings. Use Save As to create a copy with consistent line endings.");
-    }
-
-    OpenDocument next;
-    next.path = choosePath ? PickSavePath(current) : current->path;
-    if (next.path.empty()) {
-        if (CommDlgExtendedError()) return SaveError(L"Windows could not open the Save As dialog.");
-        return L"{\"status\":\"canceled\"}";
-    }
-    if (current && current->validUtf8 && current->lineEnding != LineEnding::mixed) {
-        next.lineEnding = current->lineEnding;
-        next.bom = current->bom;
-    }
-    const auto managedImages = ReferencedManagedImages(text);
-    std::vector<std::wstring> imagesToCopy;
-    std::set<std::wstring> seenImages;
-    for (const auto& name : managedImages) {
-        imagesToCopy.push_back(name);
-        seenImages.insert(name);
-    }
-    if (choosePath) {
-        for (const auto& name : imageReferences) {
-            if (seenImages.insert(name).second) imagesToCopy.push_back(name);
-        }
-        for (const auto& entry : g_stagedImages) {
-            if (seenImages.insert(entry.first).second) imagesToCopy.push_back(entry.first);
-        }
-        if (current) {
-            const auto existingImages = ManagedImagesInDocument(current->path);
-            for (const auto& name : existingImages) {
-                if (seenImages.insert(name).second) imagesToCopy.push_back(name);
-            }
-        }
-    }
-    std::vector<std::filesystem::path> createdImages;
-    size_t preservedImageBytes = 0;
-    for (const auto& name : imagesToCopy) {
-        const bool required = managedImages.find(name) != managedImages.end();
-        const auto staged = std::find_if(g_stagedImages.begin(), g_stagedImages.end(),
-            [&](const auto& entry) { return entry.first == name; });
-        std::optional<std::string> copied;
-        const std::string* image = staged == g_stagedImages.end() ? nullptr : &staged->second;
-        if (!image && choosePath && current) {
-            copied = ReadManagedImage(current->path, name);
-            if (copied) image = &*copied;
-        }
-        if (!image) {
-            if (choosePath && managedImages.find(name) != managedImages.end()) {
-                RemoveCreatedImages(createdImages);
-                return SaveError(L"The save request could not be completed.");
-            }
-            continue;
-        }
-        if (!required) {
-            if (preservedImageBytes + image->size() > 100 * 1024 * 1024) continue;
-            preservedImageBytes += image->size();
-        }
-        if (!WriteManagedImage(next.path, name, *image, createdImages)) {
-            if (required) {
-                RemoveCreatedImages(createdImages);
-                return SaveError(L"The save request could not be completed.");
-            }
-        }
-    }
-
-    DocumentFileSnapshot confirmed{};
-    const DocumentFileSnapshot* previous = !choosePath ? &current->snapshot : nullptr;
-    std::wstring previousHash = !choosePath ? current->verifiedContentHash : L"";
-    if (choosePath && GetFileAttributesW(next.path.c_str()) != INVALID_FILE_ATTRIBUTES) {
-        if (!GetFileSnapshot(next.path, confirmed)) {
-            RemoveCreatedImages(createdImages);
-            return SaveError(L"Windows could not read the selected destination.");
-        }
-        if (!HashFileChain(next.path, previousHash)) {
-            RemoveCreatedImages(createdImages);
-            return SaveError(L"Windows could not read the selected destination.");
-        }
-        previous = &confirmed;
-    }
-    std::filesystem::path temporary;
-    bool encodingFailed = false;
-    if (!WriteEncodedTextToStaging(next.path, text, next.lineEnding, next.bom, temporary, encodingFailed)) {
-        RemoveCreatedImages(createdImages);
-        if (encodingFailed) return SaveError(L"The draft could not be encoded as UTF-8.");
-        return SaveError(L"Windows could not save the file. Check that the file is writable, or use Save As.");
-    }
-    if (!HashFileChain(temporary.wstring(), next.verifiedContentHash)) {
-        DeleteFileW(temporary.c_str());
-        RemoveCreatedImages(createdImages);
-        return SaveError(L"Windows could not save the file. Check that the file is writable, or use Save As.");
-    }
-    std::wstring recoveryPath;
-    switch (CommitStagedDocument(next.path, temporary, previous, previousHash, recoveryPath)) {
-    case FileWriteResult::changed:
-        RemoveCreatedImages(createdImages);
-        return SaveError(L"The file changed on disk or is unavailable. Use Save As to keep your edits in a separate copy.");
-    case FileWriteResult::error:
-        RemoveCreatedImages(createdImages);
-        return SaveError(L"Windows could not save the file. Check that the file is writable, or use Save As.");
-    case FileWriteResult::recovery:
-        RemoveCreatedImages(createdImages);
-        return SaveError(L"Windows could not restore the original file during the save. The original is at " + recoveryPath);
-    case FileWriteResult::saved:
-        break;
-    }
-    if (choosePath) RememberLastSelectedDirectory(next.path);
-    g_stagedImages.erase(std::remove_if(g_stagedImages.begin(), g_stagedImages.end(), [&](const auto& entry) {
-        return managedImages.find(entry.first) != managedImages.end();
-    }), g_stagedImages.end());
-    next.id = choosePath ? std::to_wstring(++g_documentSequence) : current->id;
-    next.encodingVerified = true;
-    if (!GetFileSnapshot(next.path, next.snapshot)) {
-        return SaveError(L"Windows could not save the file. Check that the file is writable, or use Save As.");
-    }
-    next.snapshotValid = true;
-    const auto json = L"{\"status\":\"saved\",\"documentId\":" + JsonString(next.id) + L",\"name\":" +
-        JsonString(std::filesystem::path(next.path).filename().wstring()) + L",\"imageBase\":" +
-        JsonString(MapDocumentImages(next)) + L"}";
-    g_document = std::move(next);
-    return json;
-}
-
-std::wstring DecodeSavePayload(const std::wstring& text) {
-    std::wstring output;
-    output.reserve(text.size());
-    for (size_t i = 0; i < text.size(); ++i) {
-        if (text[i] == L'%' && i + 2 < text.size()) {
-            if (text.compare(i, 3, L"%00") == 0) { output += L'\0'; i += 2; continue; }
-            if (text.compare(i, 3, L"%25") == 0) { output += L'%'; i += 2; continue; }
-        }
-        output += text[i];
-    }
-    return output;
 }
 
 bool IsLocalAppMessage(ICoreWebView2WebMessageReceivedEventArgs* args) {
@@ -2933,20 +2677,6 @@ void HandleMessage(ICoreWebView2WebMessageReceivedEventArgs* args) {
             && !g_pendingDocumentSave;
         if (valid) CancelStagedSave();
         Resolve(id, valid ? L"true" : L"false");
-    } else if (method == L"document.save" || method == L"document.saveAs") {
-        const size_t references = argument == std::wstring::npos ? argument : message.find(L'|', argument + 1);
-        const size_t body = references == std::wstring::npos ? references : message.find(L'|', references + 1);
-        std::vector<std::wstring> imageReferences;
-        if (g_saving || g_pendingDocumentOpen || body == std::wstring::npos || !IsLocalAppMessage(args)
-            || !ParseManagedImageReferences(message.substr(references + 1, body - references - 1), imageReferences)) {
-            Resolve(id, SaveError(L"The save request could not be completed."));
-            return;
-        }
-        g_saving = true;
-        const auto result = SaveDocument(message.substr(argument + 1, references - argument - 1),
-            DecodeSavePayload(message.substr(body + 1)), method == L"document.saveAs", imageReferences);
-        g_saving = false;
-        Resolve(id, result);
     } else if (method == L"image.clear") {
         if (!IsLocalAppMessage(args) || g_saving) { Resolve(id, L"false"); return; }
         g_stagedImages.clear();
@@ -3335,7 +3065,7 @@ void InitializeWebView() {
     beginSaveAs: async ({ documentId, bom, lineEnding }) => {
       await updateFileDialogLabels();
       const ending = lineEnding === '\r\n' ? '1' : lineEnding === '\r' ? '2' : '0';
-      return request('document.saveStreamBeginAs', '|' + documentId + '|' + (bom ? '1' : '0') + '|' + ending);
+      return request('document.saveStreamBeginAs', '|' + (documentId || '') + '|' + (bom ? '1' : '0') + '|' + ending);
     },
     // Chunks of up to 4 MiB go through one shared buffer. Without shared
     // buffers they go as base64 messages of 256 KiB; the bridge numbers the
@@ -3397,15 +3127,6 @@ void InitializeWebView() {
     },
     clearStagedImages: () => request('image.clear'),
     discardStagedImage: (name) => request('image.discard', '|' + name),
-    saveMarkdownFile: async (documentId, content, saveAs, imageReferences = []) => {
-      await updateFileDialogLabels();
-      const managedReferences = Array.isArray(imageReferences)
-        ? imageReferences.filter((name) => /^mv-[\da-f]{8}-[\da-f]{4}-[\da-f]{4}-[\da-f]{4}-[\da-f]{12}\.(?:png|jpg|gif|webp|bmp)$/i.test(name))
-        : [];
-      return request(saveAs ? 'document.saveAs' : 'document.save',
-        '|' + (documentId || '') + '|' + managedReferences.join(',') + '|'
-          + content.replaceAll('%', '%25').replaceAll('\0', '%00'));
-    },
     installUpdate: (version, digest) => request('update.install', '|' + version + '|' + digest),
     updateArchitecture: () => request('update.architecture'),
     printMarkdown: () => request('document.print'),

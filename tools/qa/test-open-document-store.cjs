@@ -44,7 +44,8 @@ async function basicUnicodeAndLineEndings() {
   assert.equal(store.encoding.lineEnding, '\r\n');
   assert.equal(store.encoding.mixedLineEndings, true);
   assert.equal(store.encoding.validUtf8, true);
-  assert.equal(store.canEdit, false, 'mixed line endings remain readable but are not editable in paged mode');
+  assert.equal(store.canEdit, true, 'a file with mixed line endings can be edited');
+  assert.equal(store.savesInPlace, false, 'mixed line endings are saved as a copy');
   assert.ok(pages.some(({ text }) => text.includes('😀') || text === '😀'), 'the callback surfaces decoded pages');
   assert.ok(fixture.reads > store.pageCount, 'small host reads are aggregated into bounded pages');
   await store.dispose();
@@ -319,6 +320,7 @@ async function streamedDocumentContextDetection() {
   const plainStore = OpenDocumentStore.open(plain.session, { pageBytes: 16, cacheBytes: 32 });
   await plainStore.ready;
   assert.equal(plainStore.canEdit, true);
+  assert.equal(plainStore.savesInPlace, true);
   assert.equal(plainStore.needsDocumentContext, false, 'plain text avoids a document-context render pass');
   await plainStore.dispose();
 
@@ -965,7 +967,8 @@ async function shortReadsAndInvalidUtf8() {
   assert.equal(invalidStore.length, 4);
   assert.equal(await invalidStore.readTextRange(0, invalidStore.length), new TextDecoder().decode(invalidBytes));
   assert.equal(invalidStore.encoding.validUtf8, false);
-  assert.equal(invalidStore.canEdit, false, 'invalid UTF-8 stays readable but does not expose unsafe editing');
+  assert.equal(invalidStore.canEdit, true, 'invalid UTF-8 can be edited');
+  assert.equal(invalidStore.savesInPlace, false, 'invalid UTF-8 is saved as a UTF-8 copy');
   await invalidStore.dispose();
 
   const multiPageBom = byteSession('\uFEFFA\u{1F600}B\r\nC', 1);

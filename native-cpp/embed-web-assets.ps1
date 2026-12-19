@@ -16,6 +16,7 @@ $assets = @(
     @{ RelativePath = 'markdown-context-index.js'; SourcePath = Join-Path (Join-Path $rootPath 'src/web') 'markdown-context-index.js' },
     @{ RelativePath = 'markdown-page-reconstruction.js'; SourcePath = Join-Path (Join-Path $rootPath 'src/web') 'markdown-page-reconstruction.js' },
     @{ RelativePath = 'rendered-search.js'; SourcePath = Join-Path (Join-Path $rootPath 'src/web') 'rendered-search.js' },
+    @{ RelativePath = 'word-count.js'; SourcePath = Join-Path (Join-Path $rootPath 'src/web') 'word-count.js' },
     @{ RelativePath = 'open-document-store.js'; SourcePath = Join-Path (Join-Path $rootPath 'src/web') 'open-document-store.js' },
     @{ RelativePath = 'document-core.js'; SourcePath = Join-Path (Join-Path $rootPath 'src/web') 'document-core.js' },
     @{ RelativePath = 'streaming-inline-format.js'; SourcePath = Join-Path (Join-Path $rootPath 'src/web') 'streaming-inline-format.js' },

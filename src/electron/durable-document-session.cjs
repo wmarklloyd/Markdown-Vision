@@ -184,7 +184,7 @@ async function openSession(sourcePath, journalPath, { create = false, readOnlyRe
       if (closing) throw new Error('The document session is closing');
       const action = queue.then(async () => {
         if (failed) throw new Error('The recovery journal is unavailable');
-        if (!store.canEdit) throw new Error('This document is open read-only because its encoding or line endings cannot be preserved.');
+        if (!store.canEdit || !store.savesInPlace) throw new Error('This document is open read-only because its encoding or line endings cannot be preserved.');
         await source.verifyUnchanged();
         const prior = store.revision;
         if (baseRevision !== prior) throw new Error('The document changed before this edit could be applied');
@@ -249,7 +249,7 @@ async function openSession(sourcePath, journalPath, { create = false, readOnlyRe
       if (closing) throw new Error('The document session is closing');
       const action = queue.then(async () => {
         if (failed) throw new Error('The recovery journal is unavailable');
-        if (!store.canEdit) throw new Error('This document is open read-only because its encoding or line endings cannot be preserved.');
+        if (!store.canEdit || !store.savesInPlace) throw new Error('This document is open read-only because its encoding or line endings cannot be preserved.');
         await source.verifyUnchanged();
         const prior = store.revision;
         if (baseRevision !== prior) throw new Error('The document changed before this edit could be applied');

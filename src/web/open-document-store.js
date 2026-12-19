@@ -605,6 +605,32 @@
     return [nodeWith(root, left, root.right), piece];
   }
 
+  // What indexing carries from one page of bytes to the next.
+  function createPageIndexer() {
+    return {
+      decoder: new TextDecoder('utf-8', { ignoreBOM: true }),
+      validationDecoder: new TextDecoder('utf-8', { fatal: true }),
+      contextProbe: new DocumentContextProbe(),
+      initial: [],
+      utf8Seed: new Uint8Array(0),
+      validUtf8: true,
+      carryCr: false,
+      firstText: true,
+      sawCrLf: false,
+      sawCr: false,
+      sawLf: false,
+    };
+  }
+
+  function indexedEncoding({ initial, validUtf8, sawCrLf, sawCr, sawLf }) {
+    return {
+      bom: initial.length === 3 && initial[0] === 0xef && initial[1] === 0xbb && initial[2] === 0xbf,
+      lineEnding: sawCrLf ? '\r\n' : sawCr ? '\r' : '\n',
+      validUtf8,
+      mixedLineEndings: (sawCrLf && (sawCr || sawLf)) || (sawCr && sawLf),
+    };
+  }
+
   class OpenDocumentStore {
     constructor(session, options = {}) {
       if (!session || !Number.isSafeInteger(session.byteLength) || session.byteLength < 0
@@ -679,7 +705,10 @@
       this.contentHash = null;
       if (options.savedIndex && this._savedContentHash) this.contentHash = this._savedContentHash;
       this.ready = options.savedIndex && (!this.contentHashAlgorithm || this._savedContentHash)
-        ? this._initializeSavedIndex(options.savedIndex) : this._initialize();
+        ? this._initializeSavedIndex(options.savedIndex)
+        : session.residentBytes instanceof Uint8Array && session.residentBytes.length === this.byteLength
+          && !this.contentHashAlgorithm && !this.onPage
+          ? this._initializeResident(session.residentBytes) : this._initialize();
     }
 
     get state() { return this._state; }
@@ -688,7 +717,11 @@
       return this.roots.get(this.revision)?.length || 0;
     }
     get encoding() { return { ...this._encoding }; }
-    get canEdit() { return this._state === 'ready' && this._encoding.validUtf8 && !this._encoding.mixedLineEndings; }
+    get canEdit() { return this._state === 'ready'; }
+    // A file that is not valid UTF-8, or that mixes line endings, is edited
+    // like any other, but its own bytes cannot be reproduced: Save As writes
+    // a UTF-8 copy with one line ending.
+    get savesInPlace() { return this._encoding.validUtf8 && !this._encoding.mixedLineEndings; }
     get cachedPageBytes() { return this.cacheBytes; }
     get pageCount() { return this.pages.length; }
     get nextRevision() {
@@ -998,25 +1031,97 @@
       }
     }
 
+    // Adds the next run of file bytes to the page index. Host files and
+    // in-memory text are indexed by the same step.
+    _indexPage(indexer, bytes, isLast) {
+      const byteStart = this._indexedBytes;
+      if (indexer.initial.length < 3) indexer.initial.push(...bytes.subarray(0, 3 - indexer.initial.length));
+      if (indexer.validUtf8) indexer.validUtf8 = utf8IsValid(bytes, indexer.validationDecoder);
+      const seedBytes = indexer.utf8Seed;
+      let decoded = indexer.decoder.decode(bytes, { stream: !isLast });
+      if (isLast) {
+        try { indexer.validationDecoder.decode(); } catch { indexer.validUtf8 = false; }
+        decoded += indexer.decoder.decode();
+      }
+      let pageText = (indexer.carryCr ? '\r' : '') + decoded;
+      indexer.carryCr = false;
+      let lineEndingProbe = pageText;
+      if (!isLast && lineEndingProbe.endsWith('\r')) lineEndingProbe = lineEndingProbe.slice(0, -1);
+      if (lineEndingProbe.includes('\r')) {
+        const withoutCrLf = lineEndingProbe.replace(/\r\n/g, '');
+        if (withoutCrLf.length !== lineEndingProbe.length) indexer.sawCrLf = true;
+        if (withoutCrLf.includes('\r')) indexer.sawCr = true;
+        if (withoutCrLf.includes('\n')) indexer.sawLf = true;
+      } else if (lineEndingProbe.includes('\n')) {
+        indexer.sawLf = true;
+      }
+      if (indexer.firstText && pageText.length) {
+        indexer.firstText = false;
+        pageText = pageText.replace(/^\uFEFF/, '');
+      }
+      if (!isLast && pageText.endsWith('\r')) {
+        indexer.carryCr = true;
+        pageText = pageText.slice(0, -1);
+      }
+      pageText = pageText.replace(/\r\n?/g, '\n');
+      this.needsDocumentContext = indexer.contextProbe.append(pageText);
+      const lineIndex = indexLineStarts(pageText);
+      const page = {
+        byteStart,
+        byteLength: bytes.length,
+        textStart: this.totalTextLength,
+        textLength: pageText.length,
+        lineStart: this.totalLines,
+        lineCount: lineIndex.count,
+        lineCheckpoints: lineIndex.checkpoints,
+        seedBytes,
+        carryCrBefore: byteStart > 0 && this.pages.at(-1)?.carryCrAfter === true,
+        final: isLast,
+      };
+      page.carryCrAfter = indexer.carryCr;
+      this.pages.push(page);
+      this.totalTextLength += page.textLength;
+      this.totalLines += page.lineCount;
+      this.linePrefix.push(this.totalLines);
+      this._cachePage(this.pages.length - 1, pageText);
+      this._indexedBytes += bytes.length;
+      indexer.utf8Seed = pendingUtf8Suffix(bytes, seedBytes);
+      return { page, pageText };
+    }
+
+    _publishIndex() {
+      const original = this.totalTextLength
+        ? { kind: 'original', start: 0, length: this.totalTextLength, newlines: this.totalLines }
+        : null;
+      this.roots.set(0, original ? makeNode(original, null, null, this._nextPriority()) : null);
+      this.revision = 0;
+      this._state = 'ready';
+    }
+
+    // An in-memory session hands over its bytes, so the document is ready as
+    // soon as it is created: a new file has nothing to wait for.
+    _initializeResident(bytes) {
+      const indexer = createPageIndexer();
+      this._indexedBytes = 0;
+      while (this._indexedBytes < this.byteLength) {
+        const start = this._indexedBytes;
+        const end = Math.min(this.byteLength, start + this.pageBytes);
+        this._indexPage(indexer, bytes.subarray(start, end), end === this.byteLength);
+      }
+      this._encoding = indexedEncoding(indexer);
+      this._publishIndex();
+      return Promise.resolve(this);
+    }
+
     async _initialize() {
       try {
         if (this._contractError) throw this._contractError;
-        const decoder = new TextDecoder('utf-8', { ignoreBOM: true });
-        const validationDecoder = new TextDecoder('utf-8', { fatal: true });
-        let validUtf8 = true;
-        let utf8Seed = new Uint8Array(0);
-        let carryCr = false;
-        let firstText = true;
-        let sawCrLf = false;
-        let sawCr = false;
-        let sawLf = false;
-        const contextProbe = new DocumentContextProbe();
+        const indexer = createPageIndexer();
         let contentHash = this.contentHashAlgorithm ? new Uint8Array(32) : null;
         const crypto = globalThis.crypto?.subtle;
         if (contentHash && typeof crypto?.digest !== 'function') {
           throw new Error('This environment cannot verify the file contents');
         }
-        const initial = [];
         this._indexedBytes = 0;
         let lastProgressAt = 0;
         let lastProgressBytes = 0;
@@ -1041,58 +1146,7 @@
             input.set(bytes, contentHash.length);
             contentHash = new Uint8Array(await crypto.digest('SHA-256', input));
           }
-          if (initial.length < 3) initial.push(...bytes.subarray(0, 3 - initial.length));
-          if (validUtf8) validUtf8 = utf8IsValid(bytes, validationDecoder);
-
-          const seedBytes = utf8Seed;
-          let decoded = decoder.decode(bytes, { stream: !isLast });
-          if (isLast) {
-            try { validationDecoder.decode(); } catch { validUtf8 = false; }
-            decoded += decoder.decode();
-          }
-          let pageText = (carryCr ? '\r' : '') + decoded;
-          carryCr = false;
-          let lineEndingProbe = pageText;
-          if (!isLast && lineEndingProbe.endsWith('\r')) lineEndingProbe = lineEndingProbe.slice(0, -1);
-          if (lineEndingProbe.includes('\r')) {
-            const withoutCrLf = lineEndingProbe.replace(/\r\n/g, '');
-            if (withoutCrLf.length !== lineEndingProbe.length) sawCrLf = true;
-            if (withoutCrLf.includes('\r')) sawCr = true;
-            if (withoutCrLf.includes('\n')) sawLf = true;
-          } else if (lineEndingProbe.includes('\n')) {
-            sawLf = true;
-          }
-          if (firstText && pageText.length) {
-            firstText = false;
-            pageText = pageText.replace(/^\uFEFF/, '');
-          }
-          if (!isLast && pageText.endsWith('\r')) {
-            carryCr = true;
-            pageText = pageText.slice(0, -1);
-          }
-          pageText = pageText.replace(/\r\n?/g, '\n');
-          this.needsDocumentContext = contextProbe.append(pageText);
-          const lineIndex = indexLineStarts(pageText);
-          const page = {
-            byteStart,
-            byteLength: bytes.length,
-            textStart: this.totalTextLength,
-            textLength: pageText.length,
-            lineStart: this.totalLines,
-            lineCount: lineIndex.count,
-            lineCheckpoints: lineIndex.checkpoints,
-            seedBytes,
-            carryCrBefore: byteStart > 0 && this.pages.at(-1)?.carryCrAfter === true,
-            final: isLast,
-          };
-          page.carryCrAfter = carryCr;
-          this.pages.push(page);
-          this.totalTextLength += page.textLength;
-          this.totalLines += page.lineCount;
-          this.linePrefix.push(this.totalLines);
-          this._cachePage(this.pages.length - 1, pageText);
-          this._indexedBytes += bytes.length;
-          utf8Seed = pendingUtf8Suffix(bytes, seedBytes);
+          const { page, pageText } = this._indexPage(indexer, bytes, isLast);
           reportProgress(this._indexedBytes, isLast);
           const pageConsumer = this.onPage?.({
             text: pageText,
@@ -1107,12 +1161,7 @@
         if (contentHash && this.byteLength === 0) {
           contentHash = new Uint8Array(await crypto.digest('SHA-256', contentHash));
         }
-        this._encoding = {
-          bom: initial.length === 3 && initial[0] === 0xef && initial[1] === 0xbb && initial[2] === 0xbf,
-          lineEnding: sawCrLf ? '\r\n' : sawCr ? '\r' : '\n',
-          validUtf8,
-          mixedLineEndings: (sawCrLf && (sawCr || sawLf)) || (sawCr && sawLf),
-        };
+        this._encoding = indexedEncoding(indexer);
         if (this.byteLength === 0) this.onProgress?.({ loadedBytes: 0, totalBytes: 0 });
         if (typeof this.setDocumentEncoding === 'function') {
           const contentHashHex = contentHash
@@ -1127,13 +1176,7 @@
         if (contentHash) {
           this.contentHash = [...contentHash].map((byte) => byte.toString(16).padStart(2, '0')).join('');
         }
-        const original = this.totalTextLength
-          ? { kind: 'original', start: 0, length: this.totalTextLength, newlines: this.totalLines }
-          : null;
-        const root = original ? makeNode(original, null, null, this._nextPriority()) : null;
-        this.roots.set(0, root);
-        this.revision = 0;
-        this._state = 'ready';
+        this._publishIndex();
         return this;
       } catch (error) {
         if (this._disposed || error?.name === 'AbortError') {
@@ -1819,7 +1862,7 @@
     }
 
     async _writeEncodedRoot(root, revision, writeBytes, options = {}) {
-      const canPreserve = this._encoding.validUtf8 && !this._encoding.mixedLineEndings;
+      const canPreserve = this.savesInPlace;
       const bom = options.bom === undefined ? (canPreserve && this._encoding.bom) : options.bom;
       if (typeof bom !== 'boolean') throw new TypeError('bom must be a boolean');
       const lineEnding = options.lineEnding ?? (canPreserve ? this._encoding.lineEnding : '\n');
@@ -1864,7 +1907,7 @@
       this._assertReady();
       const revision = options.revision ?? this.revision;
       const root = this._root(revision);
-      const canPreserve = this._encoding.validUtf8 && !this._encoding.mixedLineEndings;
+      const canPreserve = this.savesInPlace;
       const bom = options.bom === undefined ? (canPreserve && this._encoding.bom) : options.bom;
       if (typeof bom !== 'boolean') throw new TypeError('bom must be a boolean');
       const lineEnding = options.lineEnding ?? (canPreserve ? this._encoding.lineEnding : '\n');

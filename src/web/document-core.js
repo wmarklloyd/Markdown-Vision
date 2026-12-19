@@ -34,6 +34,7 @@
     return {
       byteLength: bytes.length,
       chunkBytes,
+      residentBytes: bytes,
       async readRange(offset) {
         return bytes.slice(offset, Math.min(bytes.length, offset + chunkBytes));
       },

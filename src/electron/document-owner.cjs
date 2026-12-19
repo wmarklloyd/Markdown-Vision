@@ -238,7 +238,7 @@ async function dispatch(message) {
 function status(revisionState) {
   const store = session.store;
   return { revision: revisionState?.revision ?? store.revision, length: revisionState?.length ?? store.length, encoding: store.encoding,
-    canEdit: store.canEdit, needsDocumentContext: store.needsDocumentContext };
+    canEdit: store.canEdit && store.savesInPlace, needsDocumentContext: store.needsDocumentContext };
 }
 
 process.on('message', message => {

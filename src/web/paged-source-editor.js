@@ -207,8 +207,16 @@
     const { start, end } = bounds;
     const before = source.slice(start, end);
     const after = source.slice(start, diff.start) + diff.text + source.slice(diff.end, end);
-    const plain = (text) => text.split('\n').every((line) => line === ''
-      || /^\p{L}[\p{L}\p{M}\p{N} ,;!?'’]*$/u.test(line));
+    const plain = (text) => {
+      for (let from = 0; from <= text.length;) {
+        const newline = text.indexOf('\n', from);
+        const line = text.slice(from, newline < 0 ? text.length : newline);
+        if (line && !/^\p{L}[\p{L}\p{M}\p{N} ,;!?'’]*$/u.test(line)) return false;
+        if (newline < 0) break;
+        from = newline + 1;
+      }
+      return true;
+    };
     if (!plain(before) || !plain(after)) return false;
     return getContext(documentStart + start, documentStart + end, revision)?.safe === true;
   }
@@ -443,7 +451,8 @@
         const historyGroup = typeof options.historyGroup === 'string' ? options.historyGroup : null;
         const previousEntry = this.undoStack.at(-1);
         const coalesce = historyGroup && previousEntry?.group === historyGroup
-          && previousEntry.caret === options.historyStart && timestamp - previousEntry.timestamp <= 750;
+          && (historyGroup.startsWith('composition:')
+            || (previousEntry.caret === options.historyStart && timestamp - previousEntry.timestamp <= 750));
         if (coalesce) {
           releasePrevious?.();
           this.store.releaseRevision?.(previousRevision);

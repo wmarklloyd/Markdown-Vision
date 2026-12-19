@@ -35,9 +35,9 @@ const savePicker = /std::wstring PickSavePath\(const OpenDocument\* document\) \
 assert.ok(savePicker, 'Windows Save As picker not found');
 assert.match(savePicker, /if\s*\(directory\.empty\(\)\) directory = LastSelectedDirectory\(\)/,
   'An untitled Save As should start in the remembered folder');
-const saveDocument = /std::wstring SaveDocument\([\s\S]*?\) \{([\s\S]*?)\n\}/.exec(source)?.[1];
-assert.ok(saveDocument, 'Windows document save implementation not found');
-assert.match(saveDocument, /if\s*\(choosePath\) RememberLastSelectedDirectory\(next\.path\)/,
+const finishSave = /void FinishDocumentSave\(\) \{([\s\S]*?)\n\}/.exec(source)?.[1];
+assert.ok(finishSave, 'Windows document save implementation not found');
+assert.match(finishSave, /session->saveAs\)[\s\S]*RememberLastSelectedDirectory\(g_document->path\)/,
   'A successful Save As should update the remembered folder');
 assert.match(openDialog, /g_fileDialogLabels\.markdown\.c_str\(\)/);
 assert.match(openDialog, /g_fileDialogLabels\.text\.c_str\(\)/);
@@ -73,16 +73,16 @@ vm.runInNewContext(bridge, { window, chrome, Promise });
 (async () => {
   assert.equal(await window.desktop.getInitialDocument(), opened);
   assert.equal(await window.desktop.openMarkdownFile(), opened);
-  await window.desktop.saveMarkdownFile('id', '100%\0text', true);
-  await window.desktop.saveMarkdownFile('id', 'image markdown', true, ['mv-12345678-1234-1234-1234-123456789abc.png']);
+  await window.desktop.beginSaveAs({ documentId: 'id', bom: false, lineEnding: '\r\n' });
+  await window.desktop.beginSaveAs({ documentId: null, bom: false, lineEnding: '\n' });
   assert.match(requests[0], /^1\|document\.labels\|translated Open Markdown file\|translated Save Markdown file\|translated Markdown files\|translated Text files\|translated All files\|translated Markdown Vision could not read this file\.\|translated Untitled\.md\|rtl$/);
   assert.equal(requests[1], '2|document.initial');
   assert.match(requests[2], /^3\|document\.labels\|/);
   assert.equal(requests[3], '4|document.open');
   assert.match(requests[4], /^5\|document\.labels\|/);
-  assert.equal(requests[5], '6|document.saveAs|id||100%25%00text');
+  assert.equal(requests[5], '6|document.saveStreamBeginAs|id|0|1');
   assert.equal(requests[6], '7|document.labels|translated Open Markdown file|translated Save Markdown file|translated Markdown files|translated Text files|translated All files|translated Markdown Vision could not read this file.|translated Untitled.md|rtl');
-  assert.equal(requests[7], '8|document.saveAs|id|mv-12345678-1234-1234-1234-123456789abc.png|image markdown');
+  assert.equal(requests[7], '8|document.saveStreamBeginAs||0|0', 'a new document is saved without an id');
   window.markdownVisionReader.interfaceText = () => 'bad|label';
   await window.desktop.openMarkdownFile();
   assert.equal(requests[8], '9|document.open');

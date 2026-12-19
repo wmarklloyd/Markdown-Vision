@@ -10,16 +10,27 @@ async function main() {
   assert.equal(await createDesktopBridgeFixture('initial-empty').getInitialDocument(), null);
   assert.equal(await createDesktopBridgeFixture('open-cancel').openMarkdownFile(), null);
 
-  const save = createDesktopBridgeFixture();
-  assert.deepEqual(await save.saveMarkdownFile(null, '# New\n', false), {
-    status: 'saved', documentId: 'fixture-new', name: 'saved.md', imageBase: 'mvimage://localhost/fixture-save/',
-  });
-  assert.equal((await createDesktopBridgeFixture('save-as').saveMarkdownFile('fixture-1', '# Copy\n', true)).name, 'saved-as.md');
-  assert.deepEqual(await createDesktopBridgeFixture('save-cancel').saveMarkdownFile('fixture-1', 'draft', false), { status: 'canceled' });
-  assert.deepEqual(await createDesktopBridgeFixture('save-error-result').saveMarkdownFile('fixture-1', 'draft', false), {
+  const save = async (scenario, documentId, text, saveAs) => {
+    const fixture = createDesktopBridgeFixture(scenario);
+    const begun = await fixture[saveAs ? 'beginSaveAs' : 'beginSave']({ documentId });
+    if (begun.status !== 'ready') return begun;
+    assert.equal(await fixture.writeSaveChunk(begun.saveId, 0, new TextEncoder().encode(text)), true);
+    assert.equal(await fixture.writeSaveChunk(begun.saveId, 0, new Uint8Array(1)), false, 'chunks arrive in order');
+    const result = await fixture.commitSave(begun.saveId);
+    assert.deepEqual(fixture.calls.at(-1), ['save', documentId, text, saveAs, []]);
+    return result;
+  };
+  const created = await save('default', null, '# New\n', true);
+  assert.equal(created.status, 'saved');
+  assert.equal(created.documentId, 'fixture-new', 'the first save gives a new document its id');
+  assert.equal(created.name, 'saved-as.md');
+  assert.equal(new TextDecoder().decode(await created.fileSession.readRange(0)), '# New\n');
+  assert.equal((await save('default', 'fixture-1', '# Saved\n', false)).documentId, 'fixture-1');
+  assert.deepEqual(await save('save-cancel', 'fixture-1', 'draft', false), { status: 'canceled' });
+  assert.deepEqual(await save('save-error-result', 'fixture-1', 'draft', false), {
     status: 'error', message: 'Fixture save failure',
   });
-  await assert.rejects(createDesktopBridgeFixture('save-error').saveMarkdownFile('fixture-1', 'draft', false), /Fixture save failure/);
+  await assert.rejects(save('save-error', 'fixture-1', 'draft', false), /Fixture save failure/);
   await assert.rejects(createDesktopBridgeFixture('open-error').openMarkdownFile(), /Fixture open failure/);
 
   const optional = createDesktopBridgeFixture('optional-capabilities');

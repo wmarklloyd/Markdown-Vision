@@ -104,6 +104,7 @@ copy /y "%ROOT%\src\web\streaming-inline-format.js" "%OUT%\web\streaming-inline-
 copy /y "%ROOT%\src\web\indexeddb-insert-buffer.js" "%OUT%\web\indexeddb-insert-buffer.js" >nul
 copy /y "%ROOT%\src\web\markdown-page-reconstruction.js" "%OUT%\web\markdown-page-reconstruction.js" >nul
 copy /y "%ROOT%\src\web\rendered-search.js" "%OUT%\web\rendered-search.js" >nul
+copy /y "%ROOT%\src\web\word-count.js" "%OUT%\web\word-count.js" >nul
 if not exist "%OUT%\web\vendor" mkdir "%OUT%\web\vendor"
 copy /y "%ROOT%\src\web\vendor\*" "%OUT%\web\vendor\" >nul
 if errorlevel 1 exit /b %errorlevel%
