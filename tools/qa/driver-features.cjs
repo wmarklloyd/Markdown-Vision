@@ -64,9 +64,12 @@ module.exports = async function runFeaturesStep({ evaluate, command, sample, sto
     return { ready: !document.body.classList.contains('is-editing') && !reader.isLargeDocumentRendering() && !reader.isOpeningDocument()
       && document.querySelector('#markdownOutput').childElementCount > 0 }; })()`);
   // Edit returns to the Reader's selection, so the one left by the last edit goes.
-  const toStart = () => waitFor('the start of the document', `(() => { const shell = document.querySelector('#readerShell');
-    shell.scrollTop = 0; getSelection().removeAllRanges(); const first = document.querySelector('#markdownOutput').textContent.slice(0, 400);
-    return { ready: shell.scrollTop === 0 && first.includes('MV-FIXTURE-FIRST') }; })()`);
+  // Back from the editor, the Reader restores its place a moment later, so it
+  // has to stay at the start.
+  const toStart = () => waitFor('the start of the document', `(async () => { const shell = document.querySelector('#readerShell');
+    shell.scrollTop = 0; getSelection().removeAllRanges(); await new Promise((resolve) => setTimeout(resolve, 400));
+    const first = document.querySelector('#markdownOutput').textContent.slice(0, 400);
+    return { ready: shell.scrollTop === 0 && !getSelection().rangeCount && first.includes('MV-FIXTURE-FIRST'), top: shell.scrollTop }; })()`);
   await evaluate(`(() => { if (window.__mvErrors) return true; window.__mvErrors = [];
     const note = (value) => window.__mvErrors.push(String(value?.stack || value).slice(0, 600));
     addEventListener('error', (event) => note(event.error || event.message));
@@ -119,7 +122,8 @@ module.exports = async function runFeaturesStep({ evaluate, command, sample, sto
   if (!await waitFor('the caret at the start', `(async () => { const source = document.querySelector('#markdownSource');
     source.focus(); source.setSelectionRange(0, 0); await new Promise((resolve) => setTimeout(resolve, 150));
     return { ready: document.activeElement === source && source.selectionEnd === 0
-      && window.markdownVisionReader.getEditingCaretOffset() === 0, caret: source.selectionStart }; })()`)) return;
+      && window.markdownVisionReader.getEditingCaretOffset() === 0, caret: source.selectionStart,
+        offset: window.markdownVisionReader.getEditingCaretOffset(), focused: document.activeElement?.id }; })()`)) return;
   await command('Input.insertText', { text: '[to the end](#fixture-end)\n\n' });
   if (!await waitFor('the added link in the Markdown', `({ ready: document.querySelector('#markdownSource').value.startsWith('[to the end]') })`)) return;
   if (!await openReader()) return;

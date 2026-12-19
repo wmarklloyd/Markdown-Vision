@@ -839,7 +839,8 @@ async function main() {
     fs.copyFileSync(original, fixture);
   }
   const result = { host: tauri ? `tauri (${process.platform})` : 'native-cpp', exe, fixture, bytes, standard: responsive ? 'responsive' : 'working',
-    budget: { ...budget, peakMiB: mib(budget.peakBytes) }, checks: {}, failures: [] };
+    budget: { ...budget, peakMiB: mib(budget.peakBytes) }, checks: {}, failures: [],
+    ...(tauri && process.env.GITHUB_ACTIONS ? { machine: require('./machine-speed.cjs').machineSpeed() } : {}) };
   const started = Date.now();
   // The isolated test build takes the Save As and Open paths from these.
   const saveAsPath = path.join(path.dirname(fixture), `saved-as-${path.basename(fixture)}`);
@@ -1609,7 +1610,16 @@ async function main() {
     tauri?.close();
   }
 
-  // Compare against the standard.
+  // Compare against the standard. CI's machines are slower than the PC it was
+  // set on: there a time may take as much longer as a fixed workload does,
+  // and a time over the plain standard is listed even when that allows it.
+  const overStandard = (label, ms, standardMs, factor = 1) => {
+    if (!(ms > standardMs)) return;
+    const limit = Math.round(standardMs * factor);
+    if (ms > limit) result.failures.push(`${label} ${ms} ms > ${limit} ms`);
+    else (result.overStandard ||= []).push(`${label} ${ms} ms > ${standardMs} ms, allowed up to ${limit} ms on this machine`);
+  };
+  const { thread = 1, pool = 1 } = result.machine || {};
   const open = smoke ? null : result.checks.open;
   if (smoke) result.standard += ' (smoke: timing not enforced)';
   if (until !== 'print') result.standard += ` (through ${until})`;
@@ -1625,22 +1635,19 @@ async function main() {
     // after the caret: there the app may add little to a bare box's time.
     const bare = result.checks.textBox;
     const engineMs = tauri && bare && result.checks.formatting?.wholeInWindow ? Math.max(...bare.insert.slice(1)) : 0;
-    const limit = Math.max(budget.typingP95Ms, engineMs && engineMs + 25);
-    result.checks.edit.typingLimitMs = limit;
-    if (result.checks.edit.typingP95Ms > limit) {
-      result.failures.push(`typing p95 ${result.checks.edit.typingP95Ms} ms > ${limit} ms`);
-    } else log('typing is over the standard because the engine is:', JSON.stringify({ p95: result.checks.edit.typingP95Ms, engineMs, limit }));
+    overStandard('typing p95', result.checks.edit.typingP95Ms, budget.typingP95Ms,
+      Math.max(thread, engineMs ? (engineMs + 25 * thread) / budget.typingP95Ms : 0));
   }
   const firstContent = open?.pageFirstContentMs ?? open?.firstContentMs;
-  if (open && firstContent > budget.firstContentMs) result.failures.push(`first content ${firstContent} ms > ${budget.firstContentMs} ms`);
-  if (open && budget.openMs && open.openMs > budget.openMs) result.failures.push(`open ${open.openMs} ms > ${budget.openMs} ms`);
+  if (open) overStandard('first content', firstContent, budget.firstContentMs, thread);
+  if (open && budget.openMs) overStandard('open', open.openMs, budget.openMs, thread);
   // Phase 4 exit: the first match under 1 s and the full count under the
   // find budget (10 s at 100 MB); at 1 GB the count is exact and navigation
   // works while counting.
   for (const check of (!smoke && Array.isArray(result.checks.find) ? result.checks.find : [])) {
-    if (budget.findMs && check.ms > budget.findMs) result.failures.push(`find ${check.query} ${check.ms} ms > ${budget.findMs} ms`);
-    if (budget.firstMatchMs && check.query === 'Arboryx' && check.firstMatchMs > budget.firstMatchMs) {
-      result.failures.push(`find ${check.query}: first match ${check.firstMatchMs} ms > ${budget.firstMatchMs} ms`);
+    if (budget.findMs) overStandard(`find ${check.query}`, check.ms, budget.findMs, pool);
+    if (budget.firstMatchMs && check.query === 'Arboryx') {
+      overStandard(`find ${check.query}: first match`, check.firstMatchMs, budget.firstMatchMs, thread);
     }
   }
   if (peak.privateBytes > budget.peakBytes) result.failures.push(`peak private memory ${mib(peak.privateBytes)} MiB > ${mib(budget.peakBytes)} MiB`);
@@ -1649,14 +1656,15 @@ async function main() {
   const report = JSON.stringify(result, null, 2);
   if (outFile) fs.writeFileSync(path.resolve(outFile), report + '\n');
   console.log(report);
+  if (result.overStandard) console.log(`Over the plain standard on this slower machine:\n  - ${result.overStandard.join('\n  - ')}`);
   console.log(result.passed ? `PASS: ${result.standard} standard at ${bytes.toLocaleString()} bytes`
     : `FAIL: ${result.standard} standard at ${bytes.toLocaleString()} bytes\n  - ${result.failures.join('\n  - ')}`);
   if (result.passed && tauri && process.env.GITHUB_ACTIONS) {
     const { open, scroll, edit, recover, saveas, find } = result.checks;
-    console.log(`::notice title=${result.host} at ${bytes.toLocaleString()} bytes passed::${JSON.stringify({ open, scroll, edit, recover, saveas, find, peak: result.peak })}`);
+    console.log(`::notice title=${result.host} at ${bytes.toLocaleString()} bytes passed::${[...(result.overStandard || []), ''].join('%0A')}${JSON.stringify({ machine: result.machine, open, scroll, edit, recover, saveas, find, peak: result.peak })}`);
   }
   if (!result.passed && process.env.GITHUB_ACTIONS) {
-    console.log(`::error title=Native document check failed::${[...result.failures, JSON.stringify({ checks: result.checks, peak: result.peak, hostExit: result.hostExit })].join('%0A')}`);
+    console.log(`::error title=Native document check failed::${[...result.failures, ...(result.overStandard || []), JSON.stringify({ machine: result.machine, checks: result.checks, peak: result.peak, hostExit: result.hostExit })].join('%0A')}`);
   }
   process.exitCode = result.passed ? 0 : 1;
 }

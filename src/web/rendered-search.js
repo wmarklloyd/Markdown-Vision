@@ -18,6 +18,21 @@
     return text.toLocaleLowerCase(locale).normalize('NFD').replace(/ς/g, 'σ').replace(/ß/g, 'ss');
   }
 
+  // The folded length of a segment, remembered: a page repeats few different
+  // ones, and folding each alone costs more than folding the page.
+  const MAX_FOLDED_LENGTHS = 8192;
+  let foldedLengths = new Map();
+  let foldedLengthsLocale = null;
+  function foldedLength(segment, locale) {
+    if (foldedLengthsLocale !== locale || foldedLengths.size >= MAX_FOLDED_LENGTHS) {
+      foldedLengths = new Map();
+      foldedLengthsLocale = locale;
+    }
+    let length = foldedLengths.get(segment);
+    if (length === undefined) foldedLengths.set(segment, length = searchFold(segment, locale).length);
+    return length;
+  }
+
   let searchSegmenterConstructor = null;
   let searchSegmenter = null;
   // Non-overlapping matches, left to right, as offsets into the text.
@@ -26,8 +41,9 @@
     const lowerText = searchFold(text, locale);
     const lowerQuery = searchFold(query, locale);
     const directOffsets = /^[\x00-\x7f]*$/.test(text) || (text === lowerText && !/\p{M}/u.test(text));
-    const starts = [];
-    const ends = [];
+    const starts = directOffsets ? null : new Int32Array(lowerText.length);
+    const ends = directOffsets ? null : new Int32Array(lowerText.length);
+    let mapped = 0;
     let offset = 0;
     if (!directOffsets) {
       // Keep combining marks with their base so canonical reordering does not
@@ -48,17 +64,18 @@
         const segment = typeof part === 'string' ? part : part.segment;
         const end = offset + segment.length;
         // An ASCII character folds to one character in every locale.
-        const length = segment.length === 1 && segment.charCodeAt(0) < 128 ? 1 : searchFold(segment, locale).length;
+        const length = segment.length === 1 && segment.charCodeAt(0) < 128 ? 1 : foldedLength(segment, locale);
         for (let i = 0; i < length; i += 1) {
-          starts.push(offset);
-          ends.push(end);
+          starts[mapped] = offset;
+          ends[mapped] = end;
+          mapped += 1;
         }
         offset = end;
       }
     }
     // Context-sensitive casing can change expansion lengths in some locales.
     // In that case, use Unicode case-insensitive matching with native offsets.
-    if (!directOffsets && starts.length !== lowerText.length) {
+    if (!directOffsets && mapped !== lowerText.length) {
       const pattern = query.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
       return [...text.matchAll(new RegExp(pattern, 'giu'))]
         .map(match => ({ start: match.index, end: match.index + match[0].length }));
