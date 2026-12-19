@@ -2013,7 +2013,8 @@ uint64_t RendererPrivateBytes() {
 uint64_t g_collectGrowth = uint64_t{256} << 20;
 // Held after the last collection, or the least seen since. The first value is
 // the app's with a small document.
-uint64_t g_collectedBytes = uint64_t{256} << 20;
+constexpr uint64_t kSmallDocumentBytes = uint64_t{256} << 20;
+uint64_t g_collectedBytes = kSmallDocumentBytes;
 
 // Returns whether `next` will be called, after a collection.
 template <typename Next>
@@ -2746,6 +2747,8 @@ void HandleMessage(ICoreWebView2WebMessageReceivedEventArgs* args) {
             g_collectGrowth = std::wcstoull(growth, nullptr, 10) << 20;
         }
 #endif
+        // What the last collection left belonged to a document that is gone.
+        if (argument != std::wstring::npos && message.substr(argument + 1) == L"replaced") g_collectedBytes = kSmallDocumentBytes;
         if (!CollectGarbageIfGrown([id] { Resolve(id, L"true"); })) Resolve(id, L"false");
     } else if (method == L"pdf.begin") {
         if (!IsLocalAppMessage(args) || g_saving || (g_pdf && g_pdf->busy)) { Resolve(id, L"false"); return; }
@@ -3138,7 +3141,7 @@ void InitializeWebView() {
     updateArchitecture: () => request('update.architecture'),
     printMarkdown: () => request('document.print'),
     // Whole document to a PDF file, a batch at a time (see PdfExport).
-    releaseMemory: () => request('memory.release'),
+    releaseMemory: ({ replaced = false } = {}) => request('memory.release', replaced ? '|replaced' : ''),
     savePdfBegin: (name) => request('pdf.begin', '|' + String(name || '')),
     savePdfBatch: (placeholders = []) => request('pdf.batch', '|' + placeholders.join('\n')),
     savePdfFinish: (title, partPattern = '') => request('pdf.finish', '|' + String(title || '').replace(/[\r\n]/g, ' ') + '\n' + String(partPattern || '')),

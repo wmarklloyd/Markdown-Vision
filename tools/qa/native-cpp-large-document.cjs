@@ -651,7 +651,7 @@ function hasPrivateCopy(size) {
 // reopened through Open. The other program's version must stay as it is. The Save As copy
 // must equal the document, the later save must go to the new file only,
 // and the reopened document must hash as the file on disk.
-async function runSaveAsStep({ evaluate, command, sample, stopIfHidden, result, fixture, saveAsPath }) {
+async function runSaveAsStep({ evaluate, command, sample, traceMemory, stopIfHidden, result, fixture, saveAsPath }) {
   const begun = Date.now();
   const fail = (message) => { result.failures.push(`saveas: ${message}`); log(`saveas failed: ${message}`); return null; };
   // Memory is reported by part: saveas-as, saveas-save, saveas-reopen.
@@ -664,6 +664,7 @@ async function runSaveAsStep({ evaluate, command, sample, stopIfHidden, result, 
       if (Date.now() - lastLog > 5000) { lastLog = Date.now(); log(`saveas: waiting for ${label}  ${mib(sample(part, true))} MiB`, JSON.stringify(state)); }
       if (state?.hidden) stopIfHidden(state, `saveas ${label}`);
       if (state?.ready) return state;
+      if (showWorkerHeaps) await traceMemory(part);
       sample(part);
       if (Date.now() - started > limitMs) return fail(`${label}: not ready after ${Math.round(limitMs / 1000)} s (${JSON.stringify(state)})`);
       await sleep(250);
@@ -728,13 +729,13 @@ async function runSaveAsStep({ evaluate, command, sample, stopIfHidden, result, 
     if (editing && !document.querySelector('#editorToggle').disabled) document.querySelector('#editorToggle').click();
     return { ready: !editing && !reader.isOpeningDocument() && !reader.isLargeDocumentRendering() }; })()`, 120000)) return;
   const reopenStarted = Date.now();
-  const previousStore = await evaluate(`(() => { window.__mvPreviousStore = window.markdownVisionReader.getDocument()?.documentStore;
+  const previousStore = await evaluate(`(() => { window.__mvPreviousStore = new WeakRef(window.markdownVisionReader.getDocument().documentStore);
     document.querySelector('#openButton').click(); return true; })()`);
   if (previousStore !== true) return fail('Open could not be started');
   const reopened = await waitFor('the reopened file', `(() => { const reader = window.markdownVisionReader;
     const doc = reader.getDocument(); const store = doc?.documentStore;
     const error = document.querySelector('#openErrorDialog');
-    return { ready: Boolean(store) && store !== window.__mvPreviousStore && doc.name === ${JSON.stringify(newName)}
+    return { ready: Boolean(store) && store !== window.__mvPreviousStore.deref() && doc.name === ${JSON.stringify(newName)}
       && !reader.isOpeningDocument() && !reader.isLargeDocumentRendering(),
       error: error?.open ? error.textContent.trim().slice(0, 200) : null, name: doc?.name,
       contentHash: store?.contentHash ?? null, unsaved: reader.hasUnsavedChanges(), byteLength: store?.byteLength ?? null }; })()`);
@@ -929,6 +930,14 @@ async function main() {
     }
     return heaps.join(', ');
   };
+  // --worker-heaps: a step's memory with the heaps that make it up, at every
+  // look instead of every 2 s.
+  const traceMemory = async (step) => {
+    const page = await command('Runtime.getHeapUsage', {}, 5000);
+    const size = (value) => Math.round((value || 0) / 1048576);
+    log(step, `${mib(sample(step, true))} MiB  page ${size(page.usedSize)}/${size(page.totalSize)} embedder ${size(page.embedderHeapUsedSize)}`
+      + ` backing ${size(page.backingStorageSize)}  workers: ${await workerHeaps()}`);
+  };
   // The workers a step starts with. The recovery step replaces the renderer,
   // so attaching is asked for again.
   const logWorkers = async (step) => {
@@ -1069,7 +1078,8 @@ async function main() {
     }
 
     if (result.checks.recover && runs('saveas')) {
-      await runSaveAsStep({ evaluate, command, sample, stopIfHidden, result, fixture, saveAsPath });
+      await logWorkers('saveas');
+      await runSaveAsStep({ evaluate, command, sample, traceMemory, stopIfHidden, result, fixture, saveAsPath });
       sample('after saveas', true);
     }
 
@@ -1661,10 +1671,10 @@ async function main() {
     : `FAIL: ${result.standard} standard at ${bytes.toLocaleString()} bytes\n  - ${result.failures.join('\n  - ')}`);
   if (result.passed && tauri && process.env.GITHUB_ACTIONS) {
     const { open, scroll, edit, recover, saveas, find } = result.checks;
-    console.log(`::notice title=${result.host} at ${bytes.toLocaleString()} bytes passed::${[...(result.overStandard || []), ''].join('%0A')}${JSON.stringify({ machine: result.machine, open, scroll, edit, recover, saveas, find, peak: result.peak })}`);
+    console.log(`::notice title=${result.host} at ${bytes.toLocaleString()} bytes passed::${[...(result.overStandard || []), ''].join('%0A')}${JSON.stringify({ machine: result.machine, peak: result.peak, open, scroll, edit, recover, saveas, find })}`);
   }
   if (!result.passed && process.env.GITHUB_ACTIONS) {
-    console.log(`::error title=Native document check failed::${[...result.failures, ...(result.overStandard || []), JSON.stringify({ machine: result.machine, checks: result.checks, peak: result.peak, hostExit: result.hostExit })].join('%0A')}`);
+    console.log(`::error title=Native document check failed::${[...result.failures, ...(result.overStandard || []), JSON.stringify({ machine: result.machine, peak: result.peak, checks: result.checks, hostExit: result.hostExit })].join('%0A')}`);
   }
   process.exitCode = result.passed ? 0 : 1;
 }

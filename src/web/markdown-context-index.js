@@ -1104,8 +1104,10 @@
       }
       this.offset = start;
       this.pendingEnd = end;
-      this.worker.postMessage({ type: range ? 'stream-resolve-page' : 'stream-chunk',
-        id: start, sourceStart: start, source });
+      const message = { type: range ? 'stream-resolve-page' : 'stream-chunk', id: start, sourceStart: start, source };
+      const postSource = globalThis.MarkdownVisionMarkdownPageStream?.postSource;
+      if (postSource) postSource(this.worker, message);
+      else this.worker.postMessage(message);
     }
 
     accept(message) {

@@ -2238,7 +2238,13 @@ async function searchRenderedReader(query, options, generation) {
       if (pin) pins.push(pin);
     }
     try {
-      const mounted = await virtualizer.mountPageRange(first, last, { alignPage: first });
+      // A scroll can take the Reader elsewhere before the pages are in.
+      let mounted = null;
+      for (let attempt = 0; mounted === null && attempt < 3; attempt += 1) {
+        mounted = await virtualizer.mountPageRange(first, last, { alignPage: first });
+        if (isCurrent?.() === false) return null;
+      }
+      if (mounted === null) return null;
       if (!mounted) throw new Error('The selected match does not fit in the bounded Reader window');
       if (isCurrent?.() === false) return null;
       const texts = new Map();
@@ -4610,7 +4616,9 @@ function showDocument(markdown, name = interfaceText('Untitled.md'), documentId 
   }
   stopLargeMarkdownRender();
   largeMarkdownReferences = null;
+  let replacedChars = 0;
   if (currentDocument?.documentStore && currentDocument.documentStore !== documentStore) {
+    replacedChars = currentDocument.sourceLength || 0;
     void currentDocument.documentStore.dispose();
   }
   if (!preserveStagedImages && currentDocument && currentDocument.documentId !== documentId) clearStagedImagePreviews();
@@ -4658,6 +4666,10 @@ function showDocument(markdown, name = interfaceText('Untitled.md'), documentId 
   elements.readerShell.hidden = false;
   if (document.activeElement === elements.openButton) elements.openButton.blur();
   document.dispatchEvent(new CustomEvent('markdownvision:documentchanged', { detail: { ...currentDocument } }));
+  // A large document's pages and index (about 300 MiB at 1 GB) go before the
+  // next one fills the memory too. With it gone there is little left to look
+  // through, so this is quick.
+  if (replacedChars > 16 * 1024 * 1024) void releaseUnusedMemory({ replaced: true });
   if (currentDocument.loading === true) $('#editorToggle').disabled = true;
   updatePrintButton();
   if (elements.searchInput.value.trim() && !largeMarkdownWorker && !currentDocument.loading) runSearch();
@@ -4711,8 +4723,10 @@ function updatePrintButton() {
 // Lets the host collect garbage if much has built up since it last did
 // (memory.release in native-cpp/WebViewHost.cpp). It can pause the page for
 // about 0.3 s at 1 GB: call it where the user waits anyway, not while typing.
-async function releaseUnusedMemory() {
-  try { await window.desktop?.releaseMemory?.(); } catch { /* Only an optimization. */ }
+// `replaced`: another document took the place of the one held at the last
+// collection, so all of that one counts as built up.
+async function releaseUnusedMemory({ replaced = false } = {}) {
+  try { await window.desktop?.releaseMemory?.({ replaced }); } catch { /* Only an optimization. */ }
 }
 
 function clearPreparedPrintDocument() {
@@ -6864,7 +6878,7 @@ function createIndexingContextCollector(byteLength, { onIndexPage = null, onInde
     if (closed || pending) return reject(new Error('Markdown context collector is unavailable'));
     const timer = setTimeout(() => fail(new Error('Markdown context collection timed out')), 30_000);
     pending = { type, id, resolve, reject, timer };
-    try { worker.postMessage(message); } catch (error) { fail(error); }
+    try { window.MarkdownVisionMarkdownPageStream.postSource(worker, message); } catch (error) { fail(error); }
   });
   // Indexing scans the source for the few document-wide facts instead of
   // parsing it (markdown-scan-index.js). A document the scan cannot index
@@ -7138,6 +7152,7 @@ async function loadOpenedDocumentIntoStore(entry, reportReadProgress, operation,
       contentHashAlgorithm: fileSession.contentHashAlgorithm,
       readRange,
       hostSessionId: typeof fileSession.readRange !== 'function' ? id : null,
+      ownedReads: typeof fileSession.readRange !== 'function',
       closeSession: () => closeDocumentReadSessionOnce(fileSession),
       ...(typeof fileSession.readRange !== 'function' && typeof window.desktop.setDocumentEncoding === 'function'
         ? { setDocumentEncoding: (encoding) => window.desktop.setDocumentEncoding(entry.documentId, encoding) } : {}),
@@ -7284,6 +7299,7 @@ async function openSavedDocumentStore(fileSession, documentId, options = {}) {
         ? (offset) => fileSession.readRange(offset)
         : (offset) => window.desktop.readDocumentRange(sessionId, offset)),
       hostSessionId: typeof fileSession.readRange !== 'function' ? sessionId : null,
+      ownedReads: typeof fileSession.readRange !== 'function',
       closeSession: () => closeDocumentReadSessionOnce(fileSession),
       ...(typeof fileSession.readRange !== 'function' && typeof window.desktop?.setDocumentEncoding === 'function'
         ? { setDocumentEncoding: (encoding) => window.desktop.setDocumentEncoding(documentId, encoding) } : {}),

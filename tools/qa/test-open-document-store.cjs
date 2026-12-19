@@ -27,6 +27,31 @@ function byteSession(text, chunkBytes = 7, options = {}) {
   };
 }
 
+// A host's reads are freed once used; a session that does not give its reads
+// away keeps them, and both give the same document.
+async function ownedReadsAreFreed() {
+  const source = 'alpha\r\nb\u{1F600}eta\nomega caf\u00e9\rlast '.repeat(40);
+  const open = async (ownedReads, chunkBytes, pageBytes) => {
+    const fixture = byteSession(source, chunkBytes);
+    const reads = [];
+    const { readRange } = fixture.session;
+    fixture.session.readRange = async (offset) => { const bytes = await readRange(offset); reads.push(bytes); return bytes; };
+    const store = OpenDocumentStore.open({ ...fixture.session, ownedReads }, { pageBytes, cacheBytes: 0 });
+    await store.ready;
+    const text = await store.readTextRange(0, store.length, { maxChars: store.length });
+    await store.dispose();
+    return { text, reads };
+  };
+  for (const [chunkBytes, pageBytes] of [[7, 11], [11, 11], [64, 64]]) {
+    const kept = await open(false, chunkBytes, pageBytes);
+    const freed = await open(true, chunkBytes, pageBytes);
+    assert.equal(freed.text, source.replace(/\r\n?/g, '\n'));
+    assert.equal(kept.text, freed.text);
+    assert.ok(freed.reads.every((bytes) => bytes.buffer.detached), 'every owned read is freed');
+    assert.ok(kept.reads.every((bytes) => !bytes.buffer.detached), 'other reads are left alone');
+  }
+}
+
 async function basicUnicodeAndLineEndings() {
   const source = '\uFEFFalpha\r\nb😀eta\nomega\rlast';
   const fixture = byteSession(source, 5);
@@ -1437,7 +1462,7 @@ async function encodedSaveChunksFitTheNativeWireBudget() {
     streamedSavedIndexMatchesFreshIndex,
     saveBuildsIndexFromAcceptedBytes, saveCopiesUnchangedPagesFromTheOpenFile,
     streamedDocumentContextDetection, boundedDocumentContextProbe,
-    rangeAndCacheBounds, revisionedEditsAndLineIndex, revisionCheckoutSupportsUndoRedoAndBranches,
+    rangeAndCacheBounds, ownedReadsAreFreed, revisionedEditsAndLineIndex, revisionCheckoutSupportsUndoRedoAndBranches,
     printRetainsItsDocumentRevision,
     streamingSaveKeepsItsSnapshot, streamedSaveCanBeCancelled,
     encodedStreamingSavePreservesSafeEncoding, saveRevisionStreamsPinnedBytesWithBackpressure,

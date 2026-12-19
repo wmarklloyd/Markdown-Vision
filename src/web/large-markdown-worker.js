@@ -5,7 +5,7 @@ const { renderFence, decorateMarkdown, captureHeadingAssignments, captureFootnot
   headingText } = self.markdownVisionRendering;
 const { MarkdownPageStream, MarkdownContextBudget, MarkdownReferenceStorage, describeMarkdownPage,
   MAX_CARRY_CHARS, REFERENCE_LOOKUP_KEYS, validReferenceLookupKeys, validReferenceLookupResult,
-  boundedSemanticContextJson } =
+  boundedSemanticContextJson, takeSource } =
   self.MarkdownVisionMarkdownPageStream;
 const STREAM_CONTEXT_KINDS = new Map([
   ['fence', 'code'], ['code_block', 'code'],
@@ -2279,6 +2279,7 @@ function begin(source, options) {
 
 self.onmessage = async (event) => {
   try {
+    takeSource(event.data);
     if (event.data.type === 'configure-reference-storage') {
       if (!streamState && referenceStoragePattern.test(event.data.name)) {
         referenceStorageName = event.data.name;

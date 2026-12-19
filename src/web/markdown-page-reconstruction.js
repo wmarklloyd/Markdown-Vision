@@ -7,6 +7,8 @@
 
   const MAX_PAGE_CHARS = root.MarkdownVisionMarkdownPageStream?.MAX_CARRY_CHARS ?? 1024 * 1024;
   const MAX_PENDING_REQUESTS = 128;
+  const postSource = root.MarkdownVisionMarkdownPageStream?.postSource
+    ?? ((worker, message) => worker.postMessage(message));
   function abortError() { return new DOMException('The page request was canceled', 'AbortError'); }
 
   class MarkdownPageReconstruction {
@@ -48,7 +50,7 @@
       const id = this.nextId++;
       return new Promise((resolve, reject) => {
         this.pending = { id, expected, resolve, reject };
-        try { this.worker.postMessage({ ...message, id }); }
+        try { postSource(this.worker, { ...message, id }); }
         catch (error) { this.pending = null; reject(error); }
       });
     }

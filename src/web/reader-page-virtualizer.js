@@ -1019,6 +1019,8 @@
       return true;
     }
 
+    // True once mounted; false if the pages cannot be; null if the Reader moved
+    // elsewhere meanwhile.
     async mountPageRange(firstPageIndex, lastPageIndex, { alignPage = firstPageIndex } = {}) {
       if (this.disposed || !Number.isSafeInteger(firstPageIndex) || !Number.isSafeInteger(lastPageIndex)) return false;
       const first = Math.min(firstPageIndex, lastPageIndex);
@@ -1048,11 +1050,12 @@
           && this.windowSections[this._windowSectionIndex(alignPage)]?.pageIndex === alignPage
           ? alignPage : indexedFirst;
         const applied = await this._applyWindow(centeredPage, indexedFirst, indexedLast, { alignPage: centeredPage });
-        if (!applied) return false;
+        if (!applied) return this.disposed ? false : null;
         const transitionVersion = this.windowTransitionVersion;
         for (let pageIndex = first; pageIndex <= last; pageIndex += 1) {
           await this._restorePageContent(pageIndex);
-          if (this.disposed || transitionVersion !== this.windowTransitionVersion) return false;
+          if (this.disposed) return false;
+          if (transitionVersion !== this.windowTransitionVersion) return null;
         }
       } else {
         for (let pageIndex = first; pageIndex <= last; pageIndex += 1) {

@@ -8119,7 +8119,7 @@ async function run() {
       window.desktop.readDocumentRange = async (id, offset) => {
         fixture.reads.push([id, offset]);
         if (offset === 0) await new Promise((resolve) => setTimeout(resolve, 220));
-        return offset + chunkBytes <= sourceLength ? chunk : chunk.subarray(0, sourceLength - offset);
+        return chunk.slice(0, Math.min(chunkBytes, sourceLength - offset));
       };
       window.desktop.closeDocumentReadSession = async (id) => fixture.closed.push(id);
     })()`);
@@ -8245,7 +8245,7 @@ async function run() {
       delete window.desktop.reportOpenError;
       window.desktop.readDocumentRange = async (id, offset) => {
         fixture.reads.push([id, offset]);
-        return chunk;
+        return chunk.slice();
       };
       window.desktop.closeDocumentReadSession = async (id) => fixture.closed.push(id);
     })()`);

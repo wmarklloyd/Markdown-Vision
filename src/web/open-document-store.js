@@ -644,6 +644,8 @@
       this.chunkBytes = session.chunkBytes;
       this.readRange = session.readRange;
       this.closeSession = session.closeSession;
+      // Each read is a buffer nothing else uses, so the store may free it.
+      this.ownedReads = session.ownedReads === true;
       // The host's name for the open file, when the host can copy ranges of
       // it into a save (copySaveRange).
       this.hostSessionId = typeof session.hostSessionId === 'string' && session.hostSessionId ? session.hostSessionId : null;
@@ -920,6 +922,7 @@
     async _readBytes(start, length, onProgress = null, signal = null) {
       const end = start + length;
       const parts = [];
+      const reads = [];
       let offset = start;
       let total = 0;
       while (offset < end) {
@@ -937,6 +940,7 @@
         }
         const consumed = Math.min(bytes.length, end - offset);
         parts.push(bytes.subarray(0, consumed));
+        reads.push(bytes);
         total += consumed;
         offset += consumed;
         onProgress?.(offset);
@@ -945,7 +949,15 @@
       const result = new Uint8Array(total);
       let cursor = 0;
       for (const part of parts) { result.set(part, cursor); cursor += part.length; }
+      for (const bytes of reads) this._freeRead(bytes);
       return result;
+    }
+
+    // Frees bytes read from the file now rather than at the next garbage
+    // collection: opening 1 GB left up to 370 MiB of them behind.
+    _freeRead(bytes) {
+      if (this.ownedReads && typeof bytes.buffer.transfer === 'function'
+          && bytes.byteLength === bytes.buffer.byteLength) bytes.buffer.transfer(0);
     }
 
     async _readPageBytes(page, signal) {
@@ -1122,6 +1134,7 @@
         if (contentHash && typeof crypto?.digest !== 'function') {
           throw new Error('This environment cannot verify the file contents');
         }
+        const hashInput = contentHash ? new Uint8Array(contentHash.length + this.pageBytes) : null;
         this._indexedBytes = 0;
         let lastProgressAt = 0;
         let lastProgressBytes = 0;
@@ -1141,19 +1154,21 @@
           const bytes = await this._readBytes(byteStart, byteCount, (loadedBytes) => reportProgress(loadedBytes));
           const isLast = byteStart + bytes.length === this.byteLength;
           if (contentHash) {
-            const input = new Uint8Array(contentHash.length + bytes.length);
-            input.set(contentHash);
-            input.set(bytes, contentHash.length);
-            contentHash = new Uint8Array(await crypto.digest('SHA-256', input));
+            hashInput.set(contentHash);
+            hashInput.set(bytes, contentHash.length);
+            contentHash = new Uint8Array(await crypto.digest('SHA-256',
+              hashInput.subarray(0, contentHash.length + bytes.length)));
           }
+          const byteEnd = byteStart + bytes.length;
           const { page, pageText } = this._indexPage(indexer, bytes, isLast);
+          this._freeRead(bytes);
           reportProgress(this._indexedBytes, isLast);
           const pageConsumer = this.onPage?.({
             text: pageText,
             textStart: page.textStart,
             textEnd: page.textStart + page.textLength,
             byteStart,
-            byteEnd: byteStart + bytes.length,
+            byteEnd,
             progress: this.byteLength ? this._indexedBytes / this.byteLength : 1,
           });
           if (pageConsumer && typeof pageConsumer.then === 'function') await pageConsumer;
@@ -1245,6 +1260,7 @@
       let decoded = '';
       if (page.seedBytes.length) decoded += decoder.decode(page.seedBytes, { stream: true });
       decoded += decoder.decode(bytes, { stream: !page.final });
+      this._freeRead(bytes);
       if (page.final) decoded += decoder.decode();
       let text = (page.carryCrBefore ? '\r' : '') + decoded;
       if (this._encoding.bom && page.byteStart < 3 && page.byteStart + page.byteLength >= 3) {

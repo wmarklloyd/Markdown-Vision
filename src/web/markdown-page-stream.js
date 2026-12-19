@@ -15,6 +15,37 @@
   const REFERENCE_LOOKUP_KEYS = 256;
   const REFERENCE_TRANSFER_CHARS = 256 * 1024;
 
+  // Posts a message holding document text (`source`) to a worker. A string in
+  // a message leaves a copy with the browser until the worker next collects
+  // garbage: reading 1 GB, up to 700 MiB of them. So the text goes as bytes
+  // the worker is given outright and frees as it reads them (takeSource).
+  const sourceEncoder = new TextEncoder();
+  const sourceDecoder = new TextDecoder('utf-8', { ignoreBOM: true });
+  function postSource(worker, message) {
+    const { source, ...rest } = message;
+    // Half a surrogate pair has no bytes of its own: such text goes as it is.
+    if (typeof source !== 'string' || typeof source.isWellFormed !== 'function' || !source.isWellFormed()) {
+      worker.postMessage(message);
+      return;
+    }
+    const sourceBytes = sourceEncoder.encode(source);
+    worker.postMessage({ ...rest, sourceBytes }, [sourceBytes.buffer]);
+  }
+
+  // The worker's side: puts the text back into the message as `source`.
+  function takeSource(message) {
+    if (!(message?.sourceBytes instanceof Uint8Array)) return message;
+    message.source = sourceDecoder.decode(message.sourceBytes);
+    freeBytes(message.sourceBytes);
+    delete message.sourceBytes;
+    return message;
+  }
+
+  // Frees a buffer now rather than at the next garbage collection.
+  function freeBytes(bytes) {
+    if (typeof bytes?.buffer?.transfer === 'function' && bytes.byteLength === bytes.buffer.byteLength) bytes.buffer.transfer(0);
+  }
+
   function validReferenceLookupKeys(keys) {
     return Array.isArray(keys) && keys.length > 0 && keys.length <= REFERENCE_LOOKUP_KEYS
       && keys.every(key => typeof key === 'string' && key.length > 0)
@@ -1200,6 +1231,8 @@
     REFERENCE_TRANSFER_CHARS,
     validReferenceLookupKeys,
     validReferenceLookupResult,
+    postSource,
+    takeSource,
     MAX_CARRY_CHARS,
     MAX_CONTEXT_ENTRIES,
     MAX_CONTEXT_CHARACTERS,
