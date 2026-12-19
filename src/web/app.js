@@ -5213,6 +5213,7 @@ window.markdownVisionReader = {
   interfaceText,
   localizedNativeError,
   caseInsensitivePositions,
+  searchLocale: () => counterLocale,
   setInterfaceLanguage,
   setLocalizedAccessibleLabel,
   setLocalizedAccessibleDescription,

@@ -3609,6 +3609,36 @@
     return true;
   }
 
+  // Counts the matches of a query in a worker. This page reads each chunk and
+  // hands it over, so the worker keeps the folded copies and match objects of
+  // the chunk. Resolves to false when the search was replaced or cancelled.
+  async function countPagedSearchInWorker(store, revision, query, isCurrent, signal, onChunk) {
+    if (signal.aborted) return false;
+    const worker = new Worker('search-count-worker.js');
+    let waiting = null;
+    worker.onmessage = ({ data }) => { const { resolve } = waiting || {}; waiting = null; resolve?.(data); };
+    worker.onerror = (event) => { const { reject } = waiting || {}; waiting = null; reject?.(new Error(event.message || 'The Find worker failed')); };
+    const ask = (message) => new Promise((resolve, reject) => {
+      waiting = { resolve, reject };
+      worker.postMessage(message);
+    });
+    const cancel = () => { const { reject } = waiting || {}; waiting = null; reject?.(new DOMException('The search was cancelled', 'AbortError')); };
+    signal.addEventListener('abort', cancel, { once: true });
+    try {
+      await ask({ type: 'start', query, locale: window.markdownVisionReader.searchLocale() });
+      for await (const chunk of store.iterateTextRanges({ revision, start: 0, chunkChars: 256 * 1024, signal })) {
+        if (!isCurrent()) return false;
+        const result = await ask({ type: 'chunk', text: chunk });
+        if (!isCurrent()) return false;
+        onChunk(result);
+      }
+      return true;
+    } finally {
+      signal.removeEventListener('abort', cancel);
+      worker.terminate();
+    }
+  }
+
   function findPagedEditorSearch(query, preserve) {
     const store = pagedEditor?.store;
     const normalizedQuery = query.trim();
@@ -3648,10 +3678,9 @@
     let lastProgress = 0;
     const isCurrent = () => generation === pagedSearchGeneration
       && pagedEditor?.store === store && store.revision === revision;
-    void scanPagedSearch(store, revision, normalizedQuery, 0, isCurrent, (match) => {
-      if (state.count % 4096 === 0) state.checkpoints.push({ index: state.count, offset: match.start });
-      state.count += 1;
-    }, { signal: controller.signal, onProgress(processed) {
+    void countPagedSearchInWorker(store, revision, normalizedQuery, isCurrent, controller.signal, ({ count, checkpoints, processed }) => {
+      state.count = count;
+      state.checkpoints.push(...checkpoints);
       if (!isCurrent()) return;
       const now = performance.now();
       if (lastProgress && now - lastProgress < 200 && processed < store.length) return;
@@ -3660,7 +3689,7 @@
       document.dispatchEvent(new CustomEvent('markdownvision:editorsearchprogress', {
         detail: { count: state.count, index: state.selected, processed, total: store.length },
       }));
-    } }).then(() => {
+    }).then(() => {
       if (!isCurrent()) return;
       pagedSearchPending = null;
       if (pagedSearchAbort === controller) pagedSearchAbort = null;
