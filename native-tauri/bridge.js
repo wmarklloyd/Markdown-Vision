@@ -148,6 +148,11 @@
     restartAfterUpdate: (documentId) => invoke('restart_after_update', { documentId }),
     savePreferences: (preferences) => invoke('save_preferences', { preferences }),
     printMarkdown: () => invoke('print_document'),
+    // Save as PDF: the page renders each batch, then the host prints it.
+    savePdfBegin: (name) => invoke('pdf_begin', { name, title: translate('Save as PDF') }),
+    savePdfBatch: (placeholders = []) => invoke('pdf_batch', { placeholders }),
+    savePdfFinish: (title, partPattern = '') => invoke('pdf_finish', { title, partPattern }),
+    savePdfCancel: () => invoke('pdf_cancel'),
     confirmDiscard,
     reportOpenError,
     getInitialDocument: async () => {

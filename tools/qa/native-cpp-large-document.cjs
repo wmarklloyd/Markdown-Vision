@@ -1511,12 +1511,19 @@ async function main() {
           if (files.length > 1 && check.files.slice(0, -1).some((file) => file.bytes < limit / 2 && !pdfPartBytes)) {
             result.failures.push('pdf: a part other than the last is under half the part size');
           }
-          // Windows' own PDF reader opens each part and draws its first and
-          // last pages.
+          // The system's own PDF reader opens each part and reads its first
+          // and last pages (on Windows, draws them).
           const windowsAt = Date.now();
           check.windows = [];
           for (const [index, file] of files.entries()) {
             const pages = check.files[index].pages;
+            if (tauri) {
+              const read = tauri.readPdf(file, pages);
+              check.windows.push(read);
+              if (read.pages !== pages) result.failures.push(`pdf: the system reads ${read.pages ?? read.error} pages of ${pages} in ${path.basename(file)}`);
+              else if (read.letters.some((count) => !count)) result.failures.push(`pdf: the first or last page of ${path.basename(file)} has no text`);
+              continue;
+            }
             const windows = require('child_process').spawnSync('powershell.exe', ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File',
               path.join(__dirname, 'windows-pdf-pages.ps1'), '-Path', file, '-Render', `1,${pages}`],
             { encoding: 'utf8', timeout: 30 * 60000 });

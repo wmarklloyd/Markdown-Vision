@@ -44,6 +44,13 @@ pub struct Documents {
     private_copies: Option<PathBuf>,
 }
 
+impl Documents {
+    /// The folder of the open document.
+    pub fn current_directory(&self) -> Option<PathBuf> {
+        self.current.as_ref().and_then(|document| document.path.parent()).map(Path::to_path_buf).filter(|folder| folder.is_dir())
+    }
+}
+
 struct DocumentReadSession {
     owner: String,
     file: Mutex<SessionFile>,
@@ -949,7 +956,7 @@ fn dialog_label<'a>(labels: &'a Option<Value>, key: &str, default: &'a str) -> &
 }
 
 /// The path a test build's driver gives in place of a file dialog.
-fn test_path(_name: &str) -> Option<PathBuf> {
+pub fn test_path(_name: &str) -> Option<PathBuf> {
     #[cfg(feature = "qa")]
     return crate::qa::path(_name);
     #[cfg(not(feature = "qa"))]

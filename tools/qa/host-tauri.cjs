@@ -135,6 +135,20 @@ module.exports = function createTauriHost({ port }) {
     processes,
     hasPrivateCopy,
     output,
+    // What the system's PDF reader (PDFKit, or Poppler on Linux) finds: the
+    // pages, and the letters on the first and the last.
+    readPdf(file, last) {
+      if (mac) {
+        const script = `ObjC.import('PDFKit'); const pdf = $.PDFDocument.alloc.initWithURL($.NSURL.fileURLWithPath(${JSON.stringify(file)}));
+          const letters = (page) => pdf.pageAtIndex(page).string.js.trim().length;
+          JSON.stringify({ pages: Number(pdf.pageCount), letters: [letters(0), letters(Number(pdf.pageCount) - 1)] })`;
+        try { return JSON.parse(execFileSync('osascript', ['-l', 'JavaScript', '-e', script], { encoding: 'utf8' })); }
+        catch (error) { return { error: String(error.stderr || error).slice(0, 300), letters: [] }; }
+      }
+      const pages = Number(/^Pages:\s+(\d+)/m.exec(run('pdfinfo', [file]))?.[1]) || undefined;
+      const letters = (page) => run('pdftotext', ['-f', String(page), '-l', String(page), file, '-']).trim().length;
+      return { pages, error: pages ? undefined : 'pdfinfo cannot read the file', letters: [letters(1), letters(last)] };
+    },
     stdio() { const file = fs.openSync(outputFile, 'w'); return ['ignore', file, file]; },
     paginates: false,
     launched(host) { hostPid = host.pid; },

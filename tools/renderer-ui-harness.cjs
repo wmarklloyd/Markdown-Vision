@@ -9667,8 +9667,11 @@ async function run() {
       return (await __actEach('flatMap', examples, async (markdown) => {
         if (toggle.getAttribute('aria-pressed') === 'true') await __act(toggle.click());
         await __act(reader.showDocument(markdown + '\\n\\ncanary', 'roundtrip.md')); await __act(toggle.click());
-        const paragraph = [...preview.querySelectorAll('p')].find((node) => node.textContent === 'canary' && node.isContentEditable);
-        if (!paragraph) return [{ markdown, error: 'Could not edit the following paragraph' }];
+        // The view may take longer than __act waits; one that never shows the paragraph fails.
+        const find = () => [...preview.querySelectorAll('p')].find((node) => node.textContent === 'canary' && node.isContentEditable);
+        for (let tries = 0; !find() && tries < 100; tries += 1) await new Promise((resolve) => setTimeout(resolve, 50));
+        const paragraph = find();
+        if (!paragraph) return [{ markdown, error: 'Could not edit the following paragraph', view: preview.innerHTML.slice(0, 600) }];
         paragraph.focus(); const text = paragraph.firstChild;
         window.getSelection().setBaseAndExtent(text, text.length, text, text.length);
         await __act(document.execCommand('insertText', false, '!'));
