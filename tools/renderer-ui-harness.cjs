@@ -3798,6 +3798,39 @@ async function run() {
   try {
     await window.loadFile(indexFile);
     await waitFor(window, 'window.markdownVisionReader && window.__desktopFixture.calls.some(([name]) => name === "getInitialDocument")', 'renderer initialization');
+    // The app check's documents, with their blocks over the size limits and
+    // unusual footnotes: MV_LONG_BLOCKS_BYTES gives their size.
+    const checkLongBlocks = async (bytes) => {
+      for (const withFootnotes of [false, true]) {
+        const file = path.join(fixtureRoot, `long-blocks-${bytes}.md`);
+        const made = require('node:child_process').spawnSync(process.execPath, [path.join(sourceRoot, 'tools/generate-large-document.cjs'), file, String(bytes),
+          ...(withFootnotes ? ['--footnotes'] : [])], { env: { ...process.env, ELECTRON_RUN_AS_NODE: '1' }, encoding: 'utf8' });
+        assert.equal(made.status, 0, made.stderr);
+        const source = fs.readFileSync(file, 'utf8');
+        fs.rmSync(file);
+        await evaluate(window, 'window.__documentParts = []; true');
+        for (let at = 0; at < source.length; at += 8_000_000) {
+          await evaluate(window, `window.__documentParts.push(${JSON.stringify(source.slice(at, at + 8_000_000))}); true`);
+        }
+        await evaluate(window, `(async () => {
+          const rendered = new Promise((resolve, reject) => {
+            document.addEventListener('markdownvision:largedocumentrendered', resolve, { once: true });
+            document.addEventListener('markdownvision:largedocumentrenderfailed', (event) => reject(new Error(event.detail?.message)), { once: true });
+          });
+          const text = window.__documentParts.join('');
+          delete window.__documentParts;
+          await __act(window.markdownVisionReader.showDocument(text, 'long-blocks.md'));
+          await rendered; })()`);
+        const result = { checks: {}, failures: [] };
+        await require('./qa/long-blocks-check.cjs').runBlocksStep({ evaluate: (code) => evaluate(window, code), result, bytes, withFootnotes });
+        assert.deepEqual(result.failures, [], JSON.stringify(result.checks));
+        safeLog('log', `Long blocks${withFootnotes ? ' and unusual footnotes' : ''} match their source at ${bytes} bytes: ${JSON.stringify(result.checks.blocks)}`);
+      }
+    };
+    if (process.env.MV_LONG_BLOCKS_BYTES) {
+      await checkLongBlocks(Number(process.env.MV_LONG_BLOCKS_BYTES));
+      return;
+    }
     if (process.env.MV_READER_GFM_VIRTUALIZER_ONLY === '1') {
       const source = [
         '# Virtualized GFM state',
@@ -10239,6 +10272,7 @@ async function run() {
       safeLog('log', 'Focused paged-editor Find/Save/rebind checks passed.');
       return;
     }
+    await checkLongBlocks(200_000);
     const streamedOversizedFence = await evaluate(window, `new Promise((resolve, reject) => {
       const reader = window.markdownVisionReader;
       const startedInEdit = document.body.classList.contains('is-editing');

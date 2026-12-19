@@ -61,10 +61,16 @@ jobs:
         if: always() && steps.build.outcome == 'success'
         id: small
         run: bash tools/qa/drive-tauri.sh --bytes 200000 --until pdf --pdf-batch-pages 20 --limit-minutes 6
+      - name: Drive the app with a small document with footnotes
+        if: always() && steps.build.outcome == 'success'
+        run: bash tools/qa/drive-tauri.sh --bytes 200000 --footnotes --until pdf --pdf-batch-pages 20 --limit-minutes 6
       - name: Drive the app with 100 MB
         # On request: start the workflow by hand, or put [large] in the commit message.
         if: always() && steps.build.outcome == 'success' && (github.event_name == 'workflow_dispatch' || contains(github.event.head_commit.message, '[large]'))
         run: bash tools/qa/drive-tauri.sh --bytes 100000000 --until print --timeout-minutes 5 --limit-minutes 10
+      - name: Drive the app with 100 MB with footnotes
+        if: always() && steps.build.outcome == 'success' && (github.event_name == 'workflow_dispatch' || contains(github.event.head_commit.message, '[large]'))
+        run: bash tools/qa/drive-tauri.sh --bytes 100000000 --footnotes --until blocks --timeout-minutes 5 --limit-minutes 8
       - name: Drive the app with 1 GB
         # On request: put [1gb] in the commit message.
         if: always() && steps.build.outcome == 'success' && contains(github.event.head_commit.message, '[1gb]')
