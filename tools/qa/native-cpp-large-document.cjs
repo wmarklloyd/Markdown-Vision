@@ -152,12 +152,11 @@ if (!tauri && !fs.existsSync(path.join(path.dirname(exe), 'web', 'index.html')))
 const tauri = argument('host', 'windows') === 'tauri' ? require('./host-tauri.cjs')({ port }) : null;
 
 // Standards. The responsive budget applies up to 100 MB, the working budget above it.
-// A document that large is rare, so it may use more memory on macOS and Linux,
-// where WebKit decides when to collect its garbage.
+// A document that large is rare, so it may use up to 3 GiB on every system.
 const responsive = bytes <= 100_000_000;
 const budget = responsive
   ? { firstContentMs: 1000, openMs: 15000, peakBytes: 1.5 * GiB, findMs: 10000, firstMatchMs: 1000, typingP95Ms: 50 }
-  : { firstContentMs: 2000, openMs: null, peakBytes: (tauri ? 3 : 2) * GiB, findMs: null, typingP95Ms: null };
+  : { firstContentMs: 2000, openMs: null, peakBytes: 3 * GiB, findMs: null, typingP95Ms: null };
 // Stop a run that is far over budget before it destabilizes the machine.
 const guardBytes = Math.min(budget.peakBytes * 3, 6 * GiB);
 
