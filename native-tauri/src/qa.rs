@@ -50,3 +50,9 @@ pub fn qa_reply(channel: State<'_, Channel>, reply: String) {
 pub fn path(name: &str) -> Option<PathBuf> {
     std::env::var_os(name).filter(|value| !value.is_empty()).map(PathBuf::from)
 }
+
+/// Prints the page as it stands to a PDF file.
+#[tauri::command]
+pub async fn qa_print(window: tauri::WebviewWindow, path: PathBuf) -> Result<(), String> {
+    crate::pdf::print::to_file(&window, &path).await
+}

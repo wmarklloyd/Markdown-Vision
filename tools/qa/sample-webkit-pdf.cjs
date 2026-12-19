@@ -1,0 +1,54 @@
+'use strict';
+// Temporary: shows the structure of the PDF files WebKit prints.
+const { spawn } = require('node:child_process');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+const zlib = require('node:zlib');
+const port = 9555;
+const host = require('./host-tauri.cjs')({ port });
+const exe = path.resolve('native-tauri/target/release/markdown-vision');
+const say = (title, text, level = 'notice') => console.log(`::${level} title=${title}::${text.slice(0, 3700).replace(/%/g, '%25').replace(/\r?\n/g, '%0A')}`);
+const inflate = (bytes) => { try { return zlib.inflateSync(bytes); } catch { return null; } };
+setTimeout(() => { say('PDF sample stopped', 'no result in 90 s', 'error'); process.exit(1); }, 90000).unref();
+(async () => {
+  const file = path.join(os.tmpdir(), 'sample.md');
+  fs.writeFileSync(file, '# Sample\n\ntext\n');
+  const child = spawn(exe, [file], { stdio: host.stdio(), env: { ...process.env, ...host.environment() } });
+  host.launched(child);
+  const result = {};
+  const socket = await host.connect(result);
+  const call = (expression) => new Promise((resolve) => {
+    socket.onmessage = ({ data }) => resolve(JSON.parse(data));
+    socket.send(JSON.stringify({ id: 1, method: 'Runtime.evaluate', params: { expression } }));
+  });
+  const output = path.join(os.tmpdir(), 'sample.pdf');
+  fs.rmSync(output, { force: true });
+  const paragraphs = Array.from({ length: 60 }, (_, i) => `<p>Paragraph ${i} of café text with <b>bold</b> and <code>code</code>.</p>`).join('');
+  const reply = await call(`(async () => {
+    document.querySelector('.print-document').innerHTML = '<h1 id="first">First</h1><p><a href="#second">to second</a> '
+      + '<a href="#mv-missing">to missing</a> <a href="https://example.com/a?b=1">outside</a></p>' + ${JSON.stringify(paragraphs)}
+      + '<h2 id="second">Second</h2><p><a href="#first">to first</a></p><div class="print-link-targets"><span id="mv-missing"></span></div>';
+    const started = performance.now();
+    await window.__TAURI__.core.invoke('qa_print', { path: ${JSON.stringify(output)} });
+    return Math.round(performance.now() - started); })()`);
+  if (!fs.existsSync(output)) { say('PDF sample', `${JSON.stringify(reply)}\n${host.output()}`, 'error'); child.kill(); process.exit(1); }
+  const bytes = fs.readFileSync(output);
+  const text = bytes.toString('latin1');
+  const parts = [];
+  for (const match of text.matchAll(/(\d+) 0 obj\s([\s\S]*?)endobj/g)) {
+    const at = match[2].search(/stream\r?\n/);
+    const head = at < 0 ? match[2] : match[2].slice(0, at);
+    let body = '';
+    if (at >= 0 && /\/ObjStm/.test(head)) {
+      const start = match.index + match[0].indexOf(match[2]) + at + /stream\r?\n/.exec(match[2].slice(at))[0].length;
+      body = `\n   OBJSTM ${inflate(bytes.subarray(start))?.toString('latin1').replace(/\s+/g, ' ').slice(0, 5000)}`;
+    }
+    parts.push(`${match[1]}: ${head.replace(/\s+/g, ' ').slice(0, 420)}${body}`);
+  }
+  say(`PDF sample ${process.platform} 1`, `${JSON.stringify(reply)} ${bytes.length} bytes, ${text.slice(0, 8)}\nTAIL ${text.slice(-400)}`);
+  const all = parts.join('\n');
+  for (let i = 0; i * 3600 < all.length && i < 6; i += 1) say(`PDF sample ${process.platform} ${i + 2}`, all.slice(i * 3600, (i + 1) * 3600));
+  child.kill();
+  process.exit(0);
+})().catch((error) => { say('PDF sample', `${error.stack}\n${host.output()}`, 'error'); process.exit(1); });

@@ -134,6 +134,7 @@ module.exports = function createTauriHost({ port }) {
   return {
     processes,
     hasPrivateCopy,
+    output,
     stdio() { const file = fs.openSync(outputFile, 'w'); return ['ignore', file, file]; },
     paginates: false,
     launched(host) { hostPid = host.pid; },

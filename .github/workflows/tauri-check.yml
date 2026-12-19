@@ -56,7 +56,12 @@ jobs:
           CARGO_PROFILE_RELEASE_LTO: 'off'
           CARGO_PROFILE_RELEASE_CODEGEN_UNITS: '16'
         run: bash tools/qa/run-annotated.sh 'App build' cargo build --release --locked --features qa,tauri/custom-protocol --manifest-path native-tauri/Cargo.toml
+      - name: Sample the PDF files WebKit prints
+        run: |
+          if [ "$(uname)" = Linux ]; then xvfb-run -a -s '-screen 0 1400x1000x24' dbus-run-session -- node tools/qa/sample-webkit-pdf.cjs
+          else node tools/qa/sample-webkit-pdf.cjs; fi
       - name: Drive the app with a small document
+        if: always()
         id: small
         run: bash tools/qa/drive-tauri.sh --bytes 200000 --until print --limit-minutes 5
       - name: Drive the app with 100 MB
