@@ -5478,10 +5478,11 @@ async function saveReaderAsPdf(virtualizer, draft) {
   // that is 14,000 page sections: it took a quarter of the time and left most
   // of the garbage. So from the second batch on the Reader is hidden; a
   // document of one batch does not flicker.
+  const startScrollTop = elements.readerShell.scrollTop;
   let readerScrollTop = null;
   const hideReader = () => {
     if (readerScrollTop !== null) return;
-    readerScrollTop = elements.readerShell.scrollTop;
+    readerScrollTop = startScrollTop;
     document.body.classList.add('is-saving-pdf');
   };
   const showReader = () => {
@@ -5557,6 +5558,8 @@ async function saveReaderAsPdf(virtualizer, draft) {
     pdfExportActive = false;
     target.replaceChildren();
     showReader();
+    // The first batch prints with the Reader shown (see beforeprint).
+    if (elements.readerShell.scrollTop !== startScrollTop) elements.readerShell.scrollTop = startScrollTop;
     pdfExportEnded = null;
     exportEnded();
     renderedForPrint = null;
@@ -5926,6 +5929,13 @@ async function prepareAndPrintCurrentDocument(choice = null) {
 
 elements.cancelPrint.addEventListener('click', () => activePrintController?.abort());
 
+// WebKit forgets where a scroller is while the print style sheet hides it.
+let scrollTopBeforePrint = null;
+window.addEventListener('beforeprint', () => { scrollTopBeforePrint = elements.readerShell.scrollTop; });
+window.addEventListener('afterprint', () => {
+  if (scrollTopBeforePrint && elements.readerShell.scrollTop !== scrollTopBeforePrint) elements.readerShell.scrollTop = scrollTopBeforePrint;
+  scrollTopBeforePrint = null;
+});
 window.addEventListener('beforeprint', () => {
   // Saving a PDF prints its own batches (saveReaderAsPdf).
   if (pdfExportActive) return;

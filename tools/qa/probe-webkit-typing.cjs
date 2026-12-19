@@ -43,16 +43,20 @@ setTimeout(() => { say('Typing probe stopped', host.output().slice(-1500), 'erro
       return Math.round(median(times));
     };
     const results = { agent: navigator.userAgent.slice(-60), cores: navigator.hardwareConcurrency, font: getComputedStyle(source).fontFamily.slice(0, 80) };
-    const styles = { asIs: '', absolute: 'position:absolute;inset:0', contain: 'contain:strict;position:absolute;inset:0', noWrap: 'white-space:pre',
-      wrapNormal: 'overflow-wrap:normal', noLigatures: 'font-variant-ligatures:none;font-feature-settings:normal', noKerning: 'font-kerning:none;font-variant-ligatures:none',
-      speed: 'text-rendering:optimizeSpeed', systemMono: 'font-family:monospace', speedMono: 'font-family:monospace;text-rendering:optimizeSpeed', noTab: 'tab-size:8', ltr: 'unicode-bidi:normal;direction:ltr' };
-    for (const [name, style] of Object.entries(styles)) results[name] = await bare(style);
-    results.ascii = await bare('', text.replace(/[^\\x00-\\x7f]/g, 'a'));
-    results.latin = await bare('', text.replace(/[^\\x00-\\xff]/g, 'a'));
-    results.chars128K = await bare('', text.slice(0, 131072));
-    results.chars64K = await bare('', text.slice(0, 65536));
-    results.chars32K = await bare('', text.slice(0, 32768));
-    results.bodyFixed = await bare('position:fixed;inset:100px', text, document.body);
+    results.asIs = await bare('');
+    const bareWith = async ({ at = 10, wait = 0, before = null }) => {
+      const box = source.cloneNode(); box.id = ''; box.value = text; source.parentNode.append(box);
+      box.focus(); box.setSelectionRange(at, at); await pause(50);
+      const times = [];
+      for (let i = 0; i < 5; i += 1) { before?.(box); const t = performance.now(); document.execCommand('insertText', false, 'x');
+        times.push(Math.round(performance.now() - t)); await new Promise(requestAnimationFrame); if (wait) await pause(wait); }
+      box.remove(); return times.join(' ');
+    };
+    results.bareAtStart = await bareWith({ at: 0 });
+    results.bareWaiting = await bareWith({ wait: 150 });
+    results.bareAtStartWaiting = await bareWith({ at: 0, wait: 150 });
+    results.bareReselected = await bareWith({ before: (box) => box.setSelectionRange(box.selectionStart, box.selectionStart) });
+    results.bareLayoutFirst = await bareWith({ before: (box) => void box.scrollHeight });
     // One keystroke of the app, in parts.
     const spent = {};
     const watch = (proto, name) => {
@@ -94,14 +98,37 @@ setTimeout(() => { say('Typing probe stopped', host.output().slice(-1500), 'erro
     for (let i = 0; i < 6; i += 1) { results.keys.push(await key()); await pause(120); }
     await pause(1200);
     results.spent = Object.fromEntries(Object.entries(spent).filter(([, entry]) => entry.ms >= 2).map(([name, entry]) => [name, entry.calls + ' calls, ' + Math.round(entry.ms) + ' ms']));
-    // The same without the footer, the toolbar and the header changing.
-    const quiet = document.createElement('style');
-    quiet.textContent = '.editor-status, .editor-tools, .editor-save-actions { display: none !important; }';
-    document.head.append(quiet); await pause(300);
-    results.keysQuiet = []; for (let i = 0; i < 4; i += 1) { results.keysQuiet.push(await key()); await pause(120); }
-    quiet.remove();
-    source.style.cssText = 'position:absolute;inset:0;contain:strict'; await pause(300);
-    results.keysContained = []; for (let i = 0; i < 4; i += 1) { results.keysContained.push(await key()); await pause(120); }
+    // What changes on the page during one key.
+    const changes = {};
+    const seen = new MutationObserver((list) => { for (const entry of list) { const node = entry.target.nodeType === 1 ? entry.target : entry.target.parentElement;
+      const name = entry.type + ' ' + (entry.attributeName || '') + ' ' + (node ? node.tagName + '#' + node.id + '.' + String(node.className).slice(0, 30) : '?');
+      changes[name] = (changes[name] || 0) + 1; } });
+    seen.observe(document, { attributes: true, childList: true, characterData: true, subtree: true });
+    const sizes = []; const resized = new ResizeObserver(() => sizes.push(source.clientWidth + 'x' + source.clientHeight)); resized.observe(source);
+    await pause(200); await key(); await key(); await pause(600); seen.disconnect(); resized.disconnect();
+    results.changes = changes; results.sizes = sizes;
+    // The app's box with some of the app's handlers kept out.
+    const without = async (...names) => {
+      const block = (event) => event.stopImmediatePropagation();
+      for (const name of names) document.addEventListener(name, block, true);
+      await pause(300);
+      const times = [];
+      for (let i = 0; i < 4; i += 1) { const t = performance.now(); document.execCommand('insertText', false, 'x'); times.push(Math.round(performance.now() - t)); await pause(120); }
+      for (const name of names) document.removeEventListener(name, block, true);
+      await pause(300);
+      return times.join(' ');
+    };
+    results.with = await without('none');
+    results.noSelectionChange = await without('selectionchange');
+    source.setSelectionRange(10, 10); results.atTen = await without('none');
+    const copy = source.cloneNode(); copy.id = ''; copy.value = source.value; source.after(copy); copy.focus(); copy.setSelectionRange(10, 10);
+    results.copyWithout = await without('none'); copy.remove(); source.focus();
+    results.noInput = await without('input');
+    results.noBeforeInput = await without('input', 'beforeinput', 'selectionchange');
+    const clean = source.value; source.value = clean + ' '; source.setSelectionRange(10, 10);
+    results.valueSetAgain = await without('input', 'beforeinput', 'selectionchange');
+    const alone = source.cloneNode(); alone.value = clean; source.replaceWith(alone); alone.focus(); alone.setSelectionRange(10, 10);
+    results.replacedBox = await without('none');
     return results; })()`);
   say(`Typing probe ${process.platform}`, JSON.stringify(reply, null, 1));
   child.kill();

@@ -54,8 +54,9 @@ module.exports = async function runFeaturesStep({ evaluate, command, sample, sto
     if (document.body.classList.contains('is-editing') && !toggle.disabled) toggle.click();
     return { ready: !document.body.classList.contains('is-editing') && !reader.isLargeDocumentRendering() && !reader.isOpeningDocument()
       && document.querySelector('#markdownOutput').childElementCount > 0 }; })()`);
+  // Edit returns to the Reader's selection, so the one left by the last edit goes.
   const toStart = () => waitFor('the start of the document', `(() => { const shell = document.querySelector('#readerShell');
-    shell.scrollTop = 0; const first = document.querySelector('#markdownOutput').textContent.slice(0, 400);
+    shell.scrollTop = 0; getSelection().removeAllRanges(); const first = document.querySelector('#markdownOutput').textContent.slice(0, 400);
     return { ready: shell.scrollTop === 0 && first.includes('MV-FIXTURE-FIRST') }; })()`);
   const original = await evaluate(`({ length: window.markdownVisionReader.getDocument().documentStore.length })`);
 

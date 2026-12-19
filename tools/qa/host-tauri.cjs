@@ -186,7 +186,10 @@ module.exports = function createTauriHost({ port }) {
           const evaluated = (expression) => evaluate(expression).then(({ value, error }) => answer({ result: error === undefined
             ? { result: { value } } : { exceptionDetails: { text: error } } }));
           if (method === 'Runtime.evaluate') void evaluated(params.expression);
-          else if (method === 'Input.insertText') void evaluated(`document.execCommand('insertText', false, ${JSON.stringify(params.text)})`);
+          else if (method === 'Input.insertText') {
+            // The time the key starts: WebKit lays the text out before the input event.
+            void evaluated(`(window.__mvKeyAt = performance.now(), document.execCommand('insertText', false, ${JSON.stringify(params.text)}))`);
+          }
           else if (method === 'Input.dispatchKeyEvent') {
             if (params.type === 'keyDown') void evaluated(pressKey(params));
             else answer({ result: {} });

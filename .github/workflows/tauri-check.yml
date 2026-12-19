@@ -44,7 +44,7 @@ jobs:
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update
-          sudo apt-get install -y libwebkit2gtk-4.1-dev libxdo-dev libssl-dev libayatana-appindicator3-dev librsvg2-dev pkg-config xvfb xauth dbus-x11 poppler-utils gdb
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libxdo-dev libssl-dev libayatana-appindicator3-dev librsvg2-dev pkg-config xvfb xauth dbus-x11 poppler-utils
       - name: Stage the interface
         run: bash tools/qa/run-annotated.sh 'Staging' node tools/stage-tauri.cjs
       - name: Test the bridge
@@ -57,10 +57,6 @@ jobs:
           CARGO_PROFILE_RELEASE_LTO: 'off'
           CARGO_PROFILE_RELEASE_CODEGEN_UNITS: '16'
         run: bash tools/qa/run-annotated.sh 'App build' cargo build --release --locked --features qa,tauri/custom-protocol --manifest-path native-tauri/Cargo.toml
-      - name: Sample the PDF files WebKit prints
-        run: |
-          if [ "$(uname)" = Linux ]; then xvfb-run -a -s '-screen 0 1400x1000x24' dbus-run-session -- node tools/qa/sample-webkit-pdf.cjs
-          else node tools/qa/sample-webkit-pdf.cjs; fi
       - name: Probe typing
         if: always() && steps.build.outcome == 'success'
         run: |

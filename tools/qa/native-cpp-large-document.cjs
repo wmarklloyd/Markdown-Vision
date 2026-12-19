@@ -271,7 +271,7 @@ async function runEditStep({ evaluate, command, sample, stopIfHidden, result, fi
   // next frame, and how much of it the page was busy.
   await evaluate(`(() => { window.__mvTyping = []; const source = document.querySelector('#markdownSource');
     if (!source.__mvTyping) { source.__mvTyping = true; source.addEventListener('input', (event) => {
-      const at = event.timeStamp; let busy = null;
+      const at = window.__mvKeyAt ?? event.timeStamp; let busy = null;
       const free = new MessageChannel(); free.port1.onmessage = () => { busy ??= performance.now() - at; free.port1.close(); };
       free.port2.postMessage(0);
       requestAnimationFrame(() => { const frame = performance.now() - at; window.__mvTyping.push(frame);
