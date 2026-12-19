@@ -388,6 +388,9 @@
         return Promise.reject(new RangeError(`One editing window cannot exceed ${MAX_EDIT_BUFFER_CHARS} characters`));
       }
       const target = nextText;
+      // The text belongs to the window it was typed in, so a window still
+      // loading must not take its place.
+      this._windowRequestId += 1;
       const operation = this._queue.then(async () => {
         if (this._windowStale) throw new Error('The source window must be reloaded before editing');
         if (this.store.revision !== this.revision) throw new Error('The document changed outside this editing window');

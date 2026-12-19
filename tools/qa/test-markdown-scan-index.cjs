@@ -21,7 +21,7 @@ for (const script of ['vendor/markdown-it.js', 'vendor/markdown-it-footnote.js',
 }
 const { decorateMarkdown, applyHeadingAssignments, applyFootnoteAssignments, headingText, configureGfmLinks } = context.markdownVisionRendering;
 const { MarkdownScanIndex, HeadingIdSet, resolveFootnoteAssignments, renderFootnoteBody, planRegionScan,
-  mergeRegionScan, mergeRegionAliases, renumberHeadings, adoptHeadingIds, HeadingTable, assignRegionHeadingIds } = context.MarkdownVisionScanIndex;
+  mergeRegionScan, mergeRegionAliases, renumberHeadings, adoptHeadingIds, HeadingTable, assignRegionHeadingIds, editsBetween, composeEditSpan } = context.MarkdownVisionScanIndex;
 const parser = context.markdownit({ html: true, linkify: true, maxNesting: 100 }).use(context.markdownitFootnote);
 configureGfmLinks(parser);
 parser.renderer.rules.softbreak = () => '\n';
@@ -537,6 +537,37 @@ async function scanContextMatchesWholeScan() {
   return outcomes;
 }
 
+// Between any two revisions of a history with Undo and new edits after it, the
+// composed span holds every difference: the text around it is the same.
+function editSpansHoldEveryDifference() {
+  const next = random(Number(process.env.SCAN_INDEX_SEED || 20261219));
+  for (let history = 0; history < 200; history += 1) {
+    const texts = [Array.from({ length: 60 }, () => String.fromCharCode(97 + Math.floor(next() * 26))).join('')];
+    const edits = new Map();
+    for (let revision = 1; revision < 14; revision += 1) {
+      const previousRevision = next() < 0.6 ? revision - 1 : Math.floor(next() * revision);
+      const text = texts[previousRevision];
+      const start = Math.floor(next() * (text.length + 1));
+      const removedLength = Math.min(text.length - start, Math.floor(next() * 12));
+      const inserted = Array.from({ length: Math.floor(next() * 12) }, () => String(Math.floor(next() * 10))).join('');
+      texts.push(text.slice(0, start) + inserted + text.slice(start + removedLength));
+      edits.set(revision, { previousRevision, start, removedLength, insertedLength: inserted.length });
+    }
+    for (let from = 0; from < texts.length; from += 1) {
+      for (let to = 0; to < texts.length; to += 1) {
+        const span = editsBetween(edits, from, to).reduce((all, edit) => composeEditSpan(all, edit), null);
+        if (!span) { assert.equal(texts[from], texts[to]); continue; }
+        assert.equal(texts[to].length - texts[from].length, span.delta);
+        assert.equal(texts[to].slice(0, span.start), texts[from].slice(0, span.start));
+        assert.equal(texts[to].slice(span.end), texts[from].slice(span.end - span.delta));
+      }
+    }
+  }
+  assert.equal(editsBetween(new Map([[2, { previousRevision: 1, start: 0, removedLength: 0, insertedLength: 1 }]]), 2, 0), undefined);
+  assert.equal(editsBetween(undefined, 0, 1), undefined);
+}
+
+editSpansHoldEveryDifference();
 headingIdSetIsExact();
 ineligibleDocumentsAreReported();
 const generated = generatedDocumentsMatchTheWholeDocument();

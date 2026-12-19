@@ -83,6 +83,7 @@
   let pagedActivationSequence = 0;
   let pagedActivationDone = Promise.resolve();
   let pagedRepageSequence = 0;
+  let pagedSelectionExpanding = false;
   let pagedSelectionExpansionSequence = 0;
   let pagedRebindRequired = false;
   let pagedInputSequence = 0;
@@ -4922,6 +4923,7 @@
       visualScope = largeVisualScope(sourcePosition);
       previewSource = null;
     }
+    const leavesVisual = view === 'source' && panes.dataset.view !== 'source';
     panes.dataset.view = view;
     const vertical = view === 'split-vertical';
     divider.setAttribute('aria-orientation', vertical ? 'horizontal' : 'vertical');
@@ -4940,6 +4942,10 @@
     window.markdownVisionReader.refreshEditorSearch({ preserve: true });
     if (isSplit(view)) scheduleCounterpart();
     else clearCounterpart();
+    if (leavesVisual && active && pagedEditor) {
+      pagedEditor.windowChars = pagedWindowChars(pagedEditor.store, view);
+      if (pagedEditor.text.length > pagedEditor.windowChars * 2) void reloadPagedWindow();
+    }
   }
 
   function resizeSplit(percent) {
@@ -5735,14 +5741,10 @@
           start, end, editor.store, revision),
         getFormattingContext: (start, end, revision) => window.markdownVisionReader.getMarkdownSourceContext(
           start, end, editor.store, revision),
-        // A document that fits the usual window is shown whole. WebKit lays out
-        // the text after the caret for every key, so a window on a longer
-        // document is smaller there.
-        ...(webkit && document.documentStore.length > window.MarkdownVisionPagedSourceEditor.DEFAULT_WINDOW_CHARS
-          ? { windowChars: 64 * 1024 } : {}),
         probeDocumentContext: (text) => new window.MarkdownVisionOpenDocumentStore.DocumentContextProbe().append(text),
         onCheckout: (revision) => window.markdownVisionReader.checkoutMarkdownSourceRevision(editor.store, revision),
       });
+      editor.windowChars = pagedWindowChars(document.documentStore, panes.dataset.view);
       let positionStart = readerPosition?.start?.sourceOffset;
       let positionEnd = readerPosition?.end?.sourceOffset;
       if (readerPosition && (!Number.isSafeInteger(positionStart) || !Number.isSafeInteger(positionEnd))) {
@@ -5823,6 +5825,15 @@
     }
   }
 
+  // A document that fits the usual window is shown whole. WebKit lays out the
+  // text after the caret for every key, so the Markdown view of a longer
+  // document has a smaller window there. Visual view shows whole Reader
+  // sections, which need the usual one.
+  function pagedWindowChars(store, view) {
+    const usual = window.MarkdownVisionPagedSourceEditor.DEFAULT_WINDOW_CHARS;
+    return webkit && view === 'source' && store.length > usual ? 64 * 1024 : usual;
+  }
+
   function schedulePagedRepage() {
     const editor = pagedEditor;
     if (!active || !editor || pagedInputPending || pagedInputError
@@ -5831,46 +5842,79 @@
     const margin = Math.min(4096, Math.floor(editor.windowChars / 8));
     const nearStart = editor.start > 0 && local <= margin;
     const nearEnd = editor.end < editor.length && editor.text.length - local <= margin;
-    if (!nearStart && !nearEnd) return;
+    if (nearStart || nearEnd) void reloadPagedWindow();
+  }
+
+  // Loads the window around the selection again. Typing goes on meanwhile: a
+  // key typed before the new text is in place stops the load, and the edit
+  // schedules it again. Resolves with whether the window was replaced.
+  async function reloadPagedWindow() {
+    const editor = pagedEditor;
+    if (!editor) return false;
     const sequence = ++pagedRepageSequence;
     pagedSelectionExpansionSequence += 1;
     const generation = documentGeneration;
-    const globalOffset = editor.toDocumentOffset(local);
-    source.readOnly = true;
-    void (async () => {
-      try {
-        await editor.drain();
-        if (sequence !== pagedRepageSequence || generation !== documentGeneration || editor !== pagedEditor) return;
-        const windowState = await editor.open(globalOffset);
-        if (sequence !== pagedRepageSequence || generation !== documentGeneration || editor !== pagedEditor) return;
-        source.value = windowState.text;
-        source.setSelectionRange(windowState.selectionStart, windowState.selectionEnd);
-        sourceRevision += 1;
-        visualSectionIndex = null;
-        if (panes.dataset.view !== 'source') {
-          editingSurface = source;
-          positionInEditor(null);
-          const position = readerPosition;
-          visualScope = largeVisualScope(position);
-          previewSource = null;
-          editingSurface = preview;
-          updatePreview();
-          restoreReaderPosition(position);
-          preview.focus({ preventScroll: true });
-        }
-        updateCursor();
-      } catch {
-        // Keep the current bounded window usable if a range read fails.
-      } finally {
-        if (generation === documentGeneration && sequence === pagedRepageSequence) source.readOnly = false;
+    const isCurrent = () => sequence === pagedRepageSequence && generation === documentGeneration
+      && editor === pagedEditor && active;
+    try {
+      await editor.drain();
+      if (!isCurrent()) return false;
+      const base = editor.start;
+      const { selectionStart, selectionEnd, selectionDirection } = source;
+      const windowState = selectionStart === selectionEnd ? await editor.open(base + selectionStart)
+        : selectionDirection === 'backward' ? await editor.openSelection(base + selectionEnd, base + selectionStart, 'backward')
+          : await editor.openSelection(base + selectionStart, base + selectionEnd, 'forward');
+      if (!isCurrent()) return false;
+      // The caret may have moved while the text loaded.
+      const moved = { start: base + source.selectionStart, end: base + source.selectionEnd, direction: source.selectionDirection };
+      const inWindow = moved.start >= windowState.start && moved.end <= windowState.end;
+      const start = inWindow ? moved.start - windowState.start : windowState.selectionStart;
+      const end = inWindow ? moved.end - windowState.start : windowState.selectionEnd;
+      // The caret's line stays where it is on screen.
+      const showing = panes.dataset.view !== 'visual';
+      const top = showing ? measureSourcePosition(source.selectionStart).top - source.scrollTop : 0;
+      source.value = windowState.text;
+      source.setSelectionRange(start, end, inWindow ? moved.direction : windowState.selectionDirection);
+      if (showing) source.scrollTop = measureSourcePosition(start).top - top;
+      sourceRevision += 1;
+      visualSectionIndex = null;
+      if (panes.dataset.view !== 'source') {
+        editingSurface = source;
+        positionInEditor(null);
+        const position = readerPosition;
+        visualScope = largeVisualScope(position);
+        previewSource = null;
+        editingSurface = preview;
+        updatePreview();
+        restoreReaderPosition(position);
+        preview.focus({ preventScroll: true });
       }
-    })();
+      updateCursor();
+      return true;
+    } catch {
+      // Keep the current bounded window usable if a range read fails.
+      return false;
+    }
+  }
+
+  // Visual view opens once its window holds the whole sections it shows.
+  async function showView(view) {
+    const editor = pagedEditor;
+    if (active && editor && view !== 'source' && editor.windowChars < pagedWindowChars(editor.store, view)) {
+      editor.windowChars = pagedWindowChars(editor.store, view);
+      for (let tries = 0; tries < 5 && !await reloadPagedWindow(); tries += 1) {
+        await storePendingEdits();
+        if (editor !== pagedEditor || !active) return;
+      }
+      if (editor !== pagedEditor || !active) return;
+    }
+    selectView(view);
   }
 
   function schedulePagedSelectionExpansion() {
     const editor = pagedEditor;
     if (!active || !editor || pagedInputPending || pagedInputError
-        || source.readOnly || source.selectionStart === source.selectionEnd) return;
+        || pagedSelectionExpanding || source.selectionStart === source.selectionEnd) return;
     const direction = source.selectionDirection === 'backward' ? 'backward' : 'forward';
     const anchorLocal = direction === 'backward' ? source.selectionEnd : source.selectionStart;
     const focusLocal = direction === 'backward' ? source.selectionStart : source.selectionEnd;
@@ -5887,7 +5931,7 @@
     const previousEnd = editor.end;
     const sequence = ++pagedSelectionExpansionSequence;
     const generation = documentGeneration;
-    source.readOnly = true;
+    pagedSelectionExpanding = true;
     void (async () => {
       try {
         await editor.drain();
@@ -5913,9 +5957,7 @@
         // Keep the current selection and window usable if expansion exceeds
         // the editing budget or a backing range read fails.
       } finally {
-        if (sequence === pagedSelectionExpansionSequence && generation === documentGeneration) {
-          source.readOnly = false;
-        }
+        pagedSelectionExpanding = false;
       }
     })();
   }
@@ -5929,7 +5971,9 @@
       : source.selectionDirection === 'backward' ? 'backward' : 'forward';
     const anchorLocal = direction === 'backward' ? source.selectionEnd : source.selectionStart;
     const focusLocal = direction === 'backward' ? source.selectionStart : source.selectionEnd;
-    editor.setSelection(editor.start + anchorLocal, editor.start + focusLocal, direction);
+    // Text still being stored can put the caret past the stored end.
+    const stored = editor.length;
+    editor.setSelection(Math.min(editor.start + anchorLocal, stored), Math.min(editor.start + focusLocal, stored), direction);
   }
 
   let openingNewDocument = false; // opened by starting to edit with nothing open
@@ -8290,7 +8334,7 @@
   });
   document.querySelectorAll('.editor-views [data-view]').forEach((button) => {
     button.addEventListener('mousedown', (event) => { if (event.button === 0) event.preventDefault(); });
-    button.addEventListener('click', () => selectView(button.dataset.view));
+    button.addEventListener('click', () => { void showView(button.dataset.view); });
   });
   function applyPagedDocumentReplacement(editor, selection, insertion) {
     pagedInputPending = true;
@@ -8380,6 +8424,7 @@
     }
     if (!pagedVisualInputDispatch) sourceRevision += 1;
     pagedSelectionExpansionSequence += 1;
+    pagedRepageSequence += 1;
     if (pagedEditor) {
       const sequence = ++pagedInputSequence;
       const target = source.value;

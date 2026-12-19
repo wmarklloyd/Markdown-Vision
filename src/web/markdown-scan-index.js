@@ -924,6 +924,40 @@
     }
   }
 
+  // The edits that lead from one revision to another, in order: those made
+  // since they parted taken back, then the ones that led to the other. edits
+  // maps a revision to the edit that made it, { previousRevision, start,
+  // removedLength, insertedLength }. Undefined when one is no longer known.
+  function editsBetween(edits, from, to) {
+    if (from === to) return [];
+    if (!edits) return undefined;
+    const back = [];
+    const depths = new Map([[from, 0]]);
+    for (let made = edits.get(from); made; made = edits.get(made.previousRevision)) {
+      back.push({ start: made.start, removedLength: made.insertedLength, insertedLength: made.removedLength });
+      depths.set(made.previousRevision, back.length);
+    }
+    const forward = [];
+    let at = to;
+    while (!depths.has(at)) {
+      const made = edits.get(at);
+      if (!made) return undefined;
+      forward.push(made);
+      at = made.previousRevision;
+    }
+    return [...back.slice(0, depths.get(at)), ...forward.reverse()];
+  }
+
+  // A changed span { start, end, delta } (null: nothing changed) with one
+  // more edit made after it.
+  function composeEditSpan(span, { start, removedLength, insertedLength }) {
+    const change = insertedLength - removedLength;
+    if (!span) return { start, end: start + insertedLength, delta: change };
+    const mappedEnd = span.end <= start ? span.end
+      : span.end >= start + removedLength ? span.end + change : start + insertedLength;
+    return { start: Math.min(span.start, start), end: Math.max(mappedEnd, start + insertedLength), delta: span.delta + change };
+  }
+
   // After an edit that replaced old source [start, end) with insertedLength
   // characters, plans the region scan over a document's page records
   // ({ sourceStart, sourceEnd } in old offsets). The scan starts one page
@@ -1406,6 +1440,6 @@
   }
 
   root.MarkdownVisionScanIndex = { MarkdownScanIndex, HeadingIdSet, atxHeading, listMarkerEnd, renumberHeadings, adoptHeadingIds, HeadingTable, assignRegionHeadingIds,
-    planRegionScan, mergeRegionScan, mergeRegionAliases,
+    editsBetween, composeEditSpan, planRegionScan, mergeRegionScan, mergeRegionAliases,
     resolveFootnoteAssignments, renderFootnoteBody };
 })(typeof self === 'undefined' ? globalThis : self);

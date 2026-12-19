@@ -1,0 +1,29 @@
+name: Page search profile
+
+# Where Find's worker spends its time on WebKit's engine (through Bun).
+on:
+  push:
+    paths:
+      - 'tools/qa/profile-page-search.cjs'
+      - '.github/workflows/page-search-profile.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  profile:
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [ubuntu-24.04, macos-15]
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - uses: oven-sh/setup-bun@v2
+      - run: node tools/qa/profile-page-search.cjs
+      - run: bash tools/qa/run-annotated.sh 'Page search profile' bun tools/qa/profile-page-search.cjs

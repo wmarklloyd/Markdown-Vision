@@ -696,15 +696,14 @@ let markdownContextRebuildDeferred = false;
 // While the Reader scans the store, a context rebuild waits: two full passes
 // over a large document at once would double its memory.
 let markdownContextScanHold = null;
-// The Reader's scan record: page records of the store revision the Reader
-// was scanned at. For each later revision reached by edits (Undo and Redo
-// included), spans holds the edits composed into one changed span,
-// { start, end, delta }: new offsets [start, end) hold all the changed text,
-// and old offsets after it are new offsets minus delta. The Reader rescans
-// only around that span (renderAfterStoreScan). Documents with footnotes
-// keep no record: their pages depend on text anywhere.
+// The Reader's scan record: page records of the store revision the Reader was
+// scanned at. The Reader rescans only around what changed since then
+// (renderAfterStoreScan), also when Undo goes back past that scan. Documents
+// with footnotes keep no record: their pages depend on text anywhere.
 let readerScanRecord = null;
-const SCAN_RECORD_MAX_REVISIONS = 4096;
+const SCAN_RECORD_MAX_EDITS = 4096;
+// Each store's edits by the revision they made, newest kept.
+const storeEditLogs = new WeakMap();
 
 // Replaces the scan record, releasing the old one's hold on its storage.
 function setReaderScanRecord(record) {
@@ -712,24 +711,20 @@ function setReaderScanRecord(record) {
   readerScanRecord = record;
 }
 
-function noteScanRecordEdit(store, edit, removedLength, insertedLength) {
-  const record = readerScanRecord;
-  if (!record || record.store !== store) return;
-  if (!record.spans.has(edit.previousRevision) || record.spans.size >= SCAN_RECORD_MAX_REVISIONS) {
-    setReaderScanRecord(null);
-    return;
-  }
-  const span = record.spans.get(edit.previousRevision);
-  const start = edit.start;
-  const change = insertedLength - removedLength;
-  let next;
-  if (!span) next = { start, end: start + insertedLength, delta: change };
-  else {
-    const mappedEnd = span.end <= start ? span.end
-      : span.end >= start + removedLength ? span.end + change : start + insertedLength;
-    next = { start: Math.min(span.start, start), end: Math.max(mappedEnd, start + insertedLength), delta: span.delta + change };
-  }
-  record.spans.set(edit.revision, next);
+function noteStoreEdit(store, edit, removedLength, insertedLength) {
+  if (!storeEditLogs.has(store)) storeEditLogs.set(store, new Map());
+  const log = storeEditLogs.get(store);
+  log.set(edit.revision, { previousRevision: edit.previousRevision, start: edit.start, removedLength, insertedLength });
+  if (log.size > SCAN_RECORD_MAX_EDITS) log.delete(log.keys().next().value);
+}
+
+// The text that differs between the record's pages and a revision, as one span
+// { start, end, delta }: new offsets [start, end) hold all the changed text,
+// and old offsets after it are new offsets minus delta. Null when nothing
+// differs, undefined when an edit between them is no longer known.
+function scanRecordSpan(record, revision) {
+  const steps = window.MarkdownVisionScanIndex?.editsBetween(storeEditLogs.get(record.store), record.revision, revision);
+  return steps && steps.reduce(window.MarkdownVisionScanIndex.composeEditSpan, record.savedSpan || null);
 }
 let printPreparing = false;
 let printRequestPending = false;
@@ -876,9 +871,10 @@ async function rebuildContextFromScanRecord(store, revision, generation) {
   const record = readerScanRecord;
   const Scan = window.MarkdownVisionScanIndex;
   const Index = window.MarkdownVisionMarkdownContext?.ScanContextIndex;
-  if (record?.store !== store || !record.spans.has(revision) || !Scan?.planRegionScan || !Index
+  if (record?.store !== store || !Scan?.planRegionScan || !Index
       || /\.json$/i.test(currentDocument?.name || '')) return false;
-  const span = record.spans.get(revision);
+  const span = scanRecordSpan(record, revision);
+  if (span === undefined) return false;
   const length = store.length;
   let release = null;
   try { release = await store.retainRevision(revision); } catch { release = null; }
@@ -3613,7 +3609,8 @@ async function renderAfterStoreScan(renderOptions) {
   const length = store.length;
   const render = (collectedContext) => renderLargeMarkdown({ ...renderOptions, collectedContext, storeScanned: true });
   // The record is used once; the render takes a new one.
-  const record = readerScanRecord?.store === store && readerScanRecord.spans.has(revision) ? readerScanRecord : null;
+  const record = readerScanRecord?.store === store && scanRecordSpan(readerScanRecord, revision) !== undefined
+    ? readerScanRecord : null;
   if (record) readerScanRecord = null;
   else setReaderScanRecord(null);
   let abandoned = false;
@@ -3747,8 +3744,8 @@ async function regionScanFromRecord(record, store, length, options) {
 
 async function regionScanPages(record, store, length, { createCollector, streamText, isCurrent }) {
   const Scan = window.MarkdownVisionScanIndex;
-  const span = record.spans.get(store.revision);
-  if (!Scan?.planRegionScan || !Scan.adoptHeadingIds || !span) return null;
+  if (!Scan?.planRegionScan || !Scan.adoptHeadingIds) return null;
+  const span = scanRecordSpan(record, store.revision) || { start: 0, end: 0, delta: 0 };
   const light = record.pages.map((page) => ({ sourceStart: page.start, sourceEnd: page.end }));
   const oldEnd = span.end - span.delta;
   const plan = Scan.planRegionScan(light, span.start, oldEnd, span.end - span.start);
@@ -4401,7 +4398,7 @@ function renderLargeMarkdown(renderOptions) {
     if (!collectedContext.footnoteCount
         && typeof indexedPages.takeRecord === 'function') {
       setReaderScanRecord({ ...indexedPages.takeRecord(), store: documentStore, revision,
-        spans: new Map([[revision, null]]), references: collectedContext.references || {},
+        references: collectedContext.references || {},
         aliases: collectedContext.aliasMap || new Map() });
     } else {
       setReaderScanRecord(null);
@@ -6079,7 +6076,7 @@ window.markdownVisionReader = {
       ? edit.removedLength : edit.removedText.length;
     const insertedLength = Number.isSafeInteger(edit.insertedLength) && edit.insertedLength >= 0
       ? edit.insertedLength : edit.insertedText.length;
-    noteScanRecordEdit(store, edit, removedLength, insertedLength);
+    noteStoreEdit(store, edit, removedLength, insertedLength);
     if (documentWordCount?.store === store || scannedWordCounts.has(store)) {
       wordCounterFor(store, edit.previousRevision).edit({ ...edit, removedLength, insertedLength });
     }
@@ -7340,10 +7337,11 @@ function replaceCurrentDocumentStore(documentId, store, metadata = {}) {
   const record = readerScanRecord;
   if (record?.store === previous) {
     const span = Number.isSafeInteger(metadata.savedRevision) && store.revision === 0
-      ? record.spans.get(metadata.savedRevision) : undefined;
+      ? scanRecordSpan(record, metadata.savedRevision) : undefined;
     if (span !== undefined) {
       record.store = store;
-      record.spans = new Map([[0, span]]);
+      record.revision = 0;
+      record.savedSpan = span;
     } else setReaderScanRecord(null);
   }
   if (rebuildReferences || rebuildPending || !contextRebound || readerMarkdownContextIndex?.invalid) {

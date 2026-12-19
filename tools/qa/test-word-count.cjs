@@ -174,6 +174,31 @@ async function editsRecountOnlyTheirChunks() {
   assert.equal(counter.totals.count, expected(text));
 }
 
+// A save closes the file a count is reading from before the saved store takes
+// its place: the count goes on there, whichever comes first.
+async function survivesASaveWhileReading() {
+  const text = 'several words in a line\n'.repeat(40_000);
+  const { error } = console;
+  console.error = () => {};
+  try {
+    for (const failsFirst of [true, false]) {
+      const store = open(text);
+      let fail;
+      let reading;
+      const read = new Promise((resolve) => { reading = resolve; });
+      store.readTextRange = () => new Promise((resolve, reject) => { fail = () => reject(new Error('closed')); reading(); });
+      const counter = new DocumentWordCount(store, {});
+      counter.start();
+      await read;
+      if (failsFirst) { fail(); await counter.settled(); }
+      counter.rebind(open(text), store.revision);
+      if (!failsFirst) fail();
+      await counter.settled();
+      assert.equal(counter.totals?.count, 200_000);
+    }
+  } finally { console.error = error; }
+}
+
 async function pausesAndResumes() {
   const text = 'word '.repeat(400_000);
   let changes = 0;
@@ -193,6 +218,7 @@ async function pausesAndResumes() {
   await segmentingIsLeftToThePage();
   await checkoutsRetraceEdits();
   await editsRecountOnlyTheirChunks();
+  await survivesASaveWhileReading();
   await pausesAndResumes();
   console.log('The document word count matches a full count after every edit.');
 })().catch((error) => { console.error(error); process.exitCode = 1; });

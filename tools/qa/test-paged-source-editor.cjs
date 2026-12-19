@@ -752,6 +752,34 @@ async function main() {
     'escaped table-link delimiters preserve table structure while marking the post-edit link range uncertain');
   await escapedLinkStore.dispose();
 
+  // Text typed while another window loads stays in the window it was typed in.
+  const typedSource = Array.from({ length: 3000 }, (_, index) => `line ${index}\n`).join('');
+  const typedStore = OpenDocumentStore.open(sourceSession(typedSource), { pageBytes: 4096, cacheBytes: 16 * 1024 });
+  await typedStore.ready;
+  const typedEditor = new PagedSourceEditor(typedStore, { windowChars: 4096 });
+  const typedWindow = await typedEditor.open(12_000);
+  const readTyped = typedStore.readTextRange;
+  let readStarted;
+  let finishRead;
+  const readBegan = new Promise((resolve) => { readStarted = resolve; });
+  const held = new Promise((resolve) => { finishRead = resolve; });
+  typedStore.readTextRange = async function (...args) {
+    const text = await readTyped.apply(this, args);
+    readStarted();
+    await held;
+    return text;
+  };
+  const loading = assert.rejects(typedEditor.open(typedWindow.start), /superseded/);
+  await readBegan;
+  typedStore.readTextRange = readTyped;
+  const applied = typedEditor.applyInput(`typed${typedWindow.text}`);
+  finishRead();
+  await Promise.all([loading, applied]);
+  assert.equal(typedEditor.start, typedWindow.start);
+  assert.equal(await typedStore.readTextRange(0, typedStore.length, { maxChars: typedStore.length }),
+    `${typedSource.slice(0, typedWindow.start)}typed${typedSource.slice(typedWindow.start)}`);
+  await typedStore.dispose();
+
   process.stdout.write('Paged source editor checks passed.\n');
 }
 

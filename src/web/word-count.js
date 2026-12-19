@@ -311,7 +311,13 @@
         const index = this._index;
         const offset = this._offset;
         const wanted = Math.min(this.chunkChars, pending.chars);
-        const text = await store.readTextRange(offset, offset + wanted, { revision, maxChars: wanted });
+        let text;
+        try { text = await store.readTextRange(offset, offset + wanted, { revision, maxChars: wanted }); }
+        catch (error) {
+          // A save replaced the store, which ended the read in the old one.
+          if (store !== this.store) continue;
+          throw error;
+        }
         readStats.chars += wanted;
         // An edit or a new store while reading: look again.
         if (store !== this.store || revision !== this.revision || this.chunks[index] !== pending) continue;
