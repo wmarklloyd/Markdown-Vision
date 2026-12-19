@@ -7,7 +7,7 @@
 | Standard | Size | Meaning, measured on the **shipping** hosts |
 | --- | --- | --- |
 | **Responsive** | 100 MB | First content under 1 s. Typing latency p95 under 50 ms. Scrolling, Find navigation and Undo never block the UI for more than 100 ms. Full open under 15 s. Peak memory across all app processes under 1.5 GB. |
-| **Working** | 1 GB | Open, read anywhere, Find, edit, Undo/Redo, Save and Save As all complete correctly. Peak memory across processes under 3 GB on every system, independent of file size (the owner's direction, 19 December: a 1 GB file is rare, so large memory use is fine as long as everything works). No size-based refusal, and files above 1 GB still open. Slower is acceptable. Losing content, crashing or refusing is not. |
+| **Working** | 1 GB | Open, read anywhere, Find, edit, Undo/Redo, Save and Save As all complete correctly. Peak memory across processes under 4 GB on every system, independent of file size (the owner's direction, 19 December: a 1 GB file is rare, so large memory use is fine as long as everything works). No size-based refusal, and files above 1 GB still open. Slower is acceptable. Losing content, crashing or refusing is not. |
 
 The same engine and code path serve a 2 KB file and a 1 GB file. Size changes only scheduling and cache residency, never which code runs.
 
