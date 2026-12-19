@@ -883,7 +883,13 @@
           this._scheduleTrim();
         }, 3000);
       }
-      if (!await this.mountPageRange(pageIndex, pageIndex, { alignPage: pageIndex })) return null;
+      // A scroll can take the Reader elsewhere before the page is in; the link
+      // still leads to its place.
+      let mounted = null;
+      for (let attempt = 0; mounted === null && attempt < 3; attempt += 1) {
+        mounted = await this.mountPageRange(pageIndex, pageIndex, { alignPage: pageIndex });
+      }
+      if (!mounted) return null;
       const section = record?.section || windowEntry?.section;
       if (!section || !this.root.contains(section)) return null;
       return section.querySelector(`#${CSS.escape(id)}`)

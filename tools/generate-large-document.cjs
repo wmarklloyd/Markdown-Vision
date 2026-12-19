@@ -8,9 +8,16 @@ const sample = Buffer.from([
   '| Column A | Column B |', '| --- | --- |', '| Wrapped text | `value` |', '',
   '~~~js', 'const example = "text";', '~~~', '', ''
 ].join('\n'));
-const start = Buffer.from('# Fixture start\n\nMV-FIXTURE-FIRST\n\n[Last section](#fixture-end)\n\n');
+// --footnotes: a note and its definition about every 256 KB, and one at the
+// start whose definition is the document's last line.
+const footnotes = process.argv.includes('--footnotes');
+let notes = 0;
+const noteText = (number) => `A numbered remark[^n${number}].\n\n[^n${number}]: Remark ${number}, with **bold** text.\n\n`;
+const note = () => Buffer.from(footnotes ? noteText(String(notes += 1).padStart(6, '0')) : '');
+const noteLength = footnotes ? noteText('000000').length : 0;
+const start = Buffer.from('# Fixture start\n\nMV-FIXTURE-FIRST\n\n[Last section](#fixture-end)\n\n' + (footnotes ? 'Noted at the end[^last].\n\n' : ''));
 const middle = Buffer.from('## Fixture midpoint\n\nMV-FIXTURE-MIDDLE\n\n');
-const end = Buffer.from('## Fixture end\n\nMV-FIXTURE-LAST\n\n[First sample](#sample-section)\n\n[fixture-link]: https://example.invalid/\n');
+const end = Buffer.from('## Fixture end\n\nMV-FIXTURE-LAST\n\n[First sample](#sample-section)\n\n[fixture-link]: https://example.invalid/\n' + (footnotes ? '\n[^last]: The last note.\n' : ''));
 const minimumSize = start.length + middle.length + end.length;
 const samplesPerBatch = Math.floor((256 * 1024) / sample.length);
 const batch = Buffer.from(sample.toString().repeat(samplesPerBatch));
@@ -25,9 +32,10 @@ async function writeAll(file, buffer) {
 }
 
 async function fill(file, byteCount) {
-  while (byteCount >= batch.length) {
+  while (byteCount >= batch.length + noteLength) {
     await writeAll(file, batch);
-    byteCount -= batch.length;
+    await writeAll(file, note());
+    byteCount -= batch.length + noteLength;
   }
   const completeSamples = Math.floor(byteCount / sample.length) * sample.length;
   await writeAll(file, batch.subarray(0, completeSamples));
@@ -40,7 +48,7 @@ async function main() {
   const midpoint = Math.floor(total / 2);
   if (!path || !/^\d+$/.test(size || '') || !Number.isSafeInteger(total) || total < minimumSize
       || midpoint < start.length || total - midpoint < middle.length + end.length) {
-    throw new Error('Usage: node tools/generate-large-document.cjs OUTPUT.md BYTE_COUNT');
+    throw new Error('Usage: node tools/generate-large-document.cjs OUTPUT.md BYTE_COUNT [--footnotes]');
   }
   const file = await open(path, 'wx');
   try {

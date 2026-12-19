@@ -21,7 +21,7 @@ for (const script of ['vendor/markdown-it.js', 'vendor/markdown-it-footnote.js',
 }
 const { decorateMarkdown, applyHeadingAssignments, applyFootnoteAssignments, headingText, configureGfmLinks } = context.markdownVisionRendering;
 const { MarkdownScanIndex, HeadingIdSet, resolveFootnoteAssignments, renderFootnoteBody, planRegionScan,
-  mergeRegionScan, mergeRegionAliases, renumberHeadings, adoptHeadingIds, HeadingTable, assignRegionHeadingIds, editsBetween, composeEditSpan } = context.MarkdownVisionScanIndex;
+  mergeRegionScan, mergeRegionAliases, sameFootnotes, adoptFootnotes, renumberHeadings, adoptHeadingIds, HeadingTable, assignRegionHeadingIds, editsBetween, composeEditSpan } = context.MarkdownVisionScanIndex;
 const parser = context.markdownit({ html: true, linkify: true, maxNesting: 100 }).use(context.markdownitFootnote);
 configureGfmLinks(parser);
 parser.renderer.rules.softbreak = () => '\n';
@@ -67,7 +67,7 @@ function check(source, pageChars, label, next) {
 
 // Renders each page as the Reader does and compares the result, the heading
 // IDs and the references with the whole document's.
-function verifyPages(source, pages, result, label) {
+function verifyPages(source, pages, result, label, footer = null) {
   const whole = renderWhole(source);
   assert.deepEqual(plain(result.references), plain(whole.env.references || {}), `${label}: references`);
   let cursor = 0;
@@ -100,7 +100,7 @@ function verifyPages(source, pages, result, label) {
     }
   }
   assert.equal(cursor, source.length, `${label}: pages cover the document`);
-  if (result.footnotes?.items.length) html += renderFooter(source, result);
+  if (result.footnotes?.items.length) html += footer ?? renderFooter(source, result);
   const wholeIds = whole.tokens.filter((t) => t.type === 'heading_open')
     .map((t) => [t.attrGet('id'), t.attrGet('data-section-anchor')]);
   assert.deepEqual(plain(ids), plain(wholeIds), `${label}: heading IDs`);
@@ -109,17 +109,18 @@ function verifyPages(source, pages, result, label) {
 
 // After an edit, a region scan from the page before the edit to the first
 // old page start where it converges, merged with the shifted old pages and
-// renumbered, must render as the whole edited document. Documents with
-// footnotes, edits that touch reference definitions, and edits to links that
-// give headings their IDs take a full scan in the Reader; so they do here.
+// renumbered, must render as the whole edited document, with the footer of
+// before the edit. Edits that touch reference definitions, change footnotes
+// or change links that give headings their IDs take a full scan in the
+// Reader; so they do here.
 // Each document takes several edits, each from the last one's pages.
 function regionEditsMatchTheWholeDocument() {
   const next = random(Number(process.env.SCAN_INDEX_SEED || 20261218));
   const count = Number(process.env.SCAN_INDEX_EDITS || 3000);
-  const touchesDefinitions = (list) => list.some((page) => page.referenceDefinitions > 0
-    || (page.contextRanges || []).some((range) => range.kind === 'footnote-definition'));
+  const touchesDefinitions = (list) => list.some((page) => page.referenceDefinitions > 0);
   const outcomes = { merged: 0, adopted: 0, numbered: 0, renumbered: 0, converged: 0, fallback: 0, ineligible: 0,
-    withAliases: 0, aliasesChanged: 0, aliasesRefused: 0, chained: 0 };
+    withAliases: 0, aliasesChanged: 0, aliasesRefused: 0, chained: 0, withNotes: 0, notesChanged: 0, notesAdopted: 0 };
+  const snippet = (pool = next() < 0.15 ? FOOTNOTE_SNIPPETS : SNIPPETS) => pool[Math.floor(next() * pool.length)];
   let carried = null;
   for (let documentIndex = 0; documentIndex < count; documentIndex += 1) {
     let source, pageChars, old;
@@ -130,7 +131,7 @@ function regionEditsMatchTheWholeDocument() {
       const parts = [];
       const length = 4 + Math.floor(next() * 30);
       for (let index = 0; index < length; index += 1) {
-        parts.push(SNIPPETS[Math.floor(next() * SNIPPETS.length)]);
+        parts.push(snippet());
         parts.push(next() < 0.7 ? '\n\n' : next() < 0.8 ? '\n' : '\n\n\n');
       }
       source = parts.join('');
@@ -138,7 +139,8 @@ function regionEditsMatchTheWholeDocument() {
       old = scan(source, pageChars, next);
     }
     carried = null;
-    if (!old.result || old.result.footnotes) { outcomes.ineligible += 1; continue; }
+    if (!old.result) { outcomes.ineligible += 1; continue; }
+    const footer = old.footer ?? (old.result.footnotes?.items.length ? renderFooter(source, old.result) : null);
     const aliases = old.result.aliasMap;
     if (aliases.size) outcomes.withAliases += 1;
     // An edit: replace a random span with text, a snippet, a line break or nothing.
@@ -146,14 +148,14 @@ function regionEditsMatchTheWholeDocument() {
     const end = Math.min(source.length, start + (next() < 0.5 ? 0 : Math.floor(next() * 40)));
     const roll = next();
     const inserted = roll < 0.25 ? '' : roll < 0.5 ? 'x' : roll < 0.65 ? '\n' : roll < 0.8 ? '\n\n'
-      : SNIPPETS[Math.floor(next() * SNIPPETS.length)] + (next() < 0.5 ? '\n\n' : '');
+      : snippet() + (next() < 0.5 ? '\n\n' : '');
     const edited = source.slice(0, start) + inserted + source.slice(end);
     const label = `region edit ${documentIndex} (pageChars ${pageChars}) [${start}, ${end}) -> ${JSON.stringify(inserted)} `
       + `in ${JSON.stringify(source)}`;
     const plan = planRegionScan(old.pages, start, end, inserted.length);
     const regionPages = [];
     const region = new MarkdownScanIndex({ parser, headingText, pageChars, maxPageChars: 1024 * 1024,
-      startOffset: plan.regionStart, references: old.result.references, aliases, cutAt: plan.cutAt,
+      startOffset: plan.regionStart, references: old.result.references, aliases, noteAliases: old.result.noteAliases, cutAt: plan.cutAt,
       onPage: (page) => regionPages.push(page) });
     for (let position = plan.regionStart; position < edited.length && region.converged === null;) {
       const size = 1 + Math.floor(next() * 97);
@@ -163,10 +165,15 @@ function regionEditsMatchTheWholeDocument() {
     const result = region.finish();
     const oldRegion = old.pages.slice(plan.first, result?.converged === null || !result
       ? old.pages.length : plan.oldIndexAt(result.converged));
-    if (!result || result.footnotes || touchesDefinitions(regionPages) || touchesDefinitions(oldRegion)) {
+    if (!result || touchesDefinitions(regionPages) || touchesDefinitions(oldRegion)) {
       outcomes.fallback += 1;
       continue;
     }
+    if (!sameFootnotes(oldRegion, regionPages)) { outcomes.notesChanged += 1; continue; }
+    const oldNotes = oldRegion.flatMap((page) => page.footnoteAssignments || []);
+    assert.ok(adoptFootnotes(oldNotes, regionPages), `${label}: the same notes pair up`);
+    if (old.result.footnotes) outcomes.withNotes += 1;
+    if (oldNotes.length) outcomes.notesAdopted += 1;
     // The Reader's path: the region takes the replaced pages' heading IDs
     // when its heading sequence is unchanged, and nothing else is numbered.
     // Otherwise it numbers the classes of heading strings the region
@@ -196,13 +203,16 @@ function regionEditsMatchTheWholeDocument() {
     assert.deepEqual(codes(replaced, 'shorts'), codes(rebuilt, 'shorts'), `${label}: replaced short IDs`);
     assert.deepEqual(Array.from(replaced.pageStarts.subarray(0, replaced.pageCount + 1)),
       Array.from(rebuilt.pageStarts.subarray(0, rebuilt.pageCount + 1)), `${label}: replaced page starts`);
-    verifyPages(edited, merged, { references: old.result.references, footnotes: null }, label);
-    carried = { source: edited, pageChars, old: { pages: merged, result: { references: old.result.references, footnotes: null, aliasMap: aliases } } };
+    const { references, footnotes, noteAliases } = old.result;
+    verifyPages(edited, merged, { references, footnotes }, label, footer);
+    carried = { source: edited, pageChars, old: { pages: merged, footer, result: { references, footnotes, noteAliases, aliasMap: aliases } } };
     outcomes.merged += 1;
     if (result.converged !== null) outcomes.converged += 1;
   }
   assert.ok(outcomes.merged > count * 0.4, `most edits merge: ${JSON.stringify(outcomes)}`);
   assert.ok(outcomes.adopted > outcomes.merged * 0.5, `most merges keep their heading IDs: ${JSON.stringify(outcomes)}`);
+  assert.ok(outcomes.withNotes > count * 0.05 && outcomes.notesAdopted > 0 && outcomes.notesChanged > 0,
+    `footnotes are covered: ${JSON.stringify(outcomes)}`);
   assert.ok(outcomes.numbered > 0, `some heading edits number only their region: ${JSON.stringify(outcomes)}`);
   assert.ok(outcomes.converged > outcomes.merged * 0.15, `many region scans converge early: ${JSON.stringify(outcomes)}`);
   assert.ok(outcomes.withAliases > count * 0.1 && outcomes.aliasesChanged > 0 && outcomes.aliasesRefused > 0,

@@ -11333,6 +11333,39 @@ async function run() {
       await __act(document.querySelector('[data-command="italic"]').click());
       results.linkFormat = source.value.slice(link);
       await __act(toggle.click());
+      // An edit beside footnotes rescans its region and keeps the footer; an
+      // edit to a footnote shows in it. Buttons in a kept footer still work.
+      const notes = async (notesText, find, put) => {
+        const debug = console.debug;
+        const logged = [];
+        console.debug = (...parts) => { logged.push(parts.join(' ')); debug.apply(console, parts); };
+        try {
+          await __act(reader.showDocument(notesText, 'notes.md'));
+          const backs = () => [...document.querySelectorAll('#markdownOutput .footnotes')].map((part) => part.textContent).join('|');
+          const before = backs();
+          await __act(toggle.click());
+          const text = source.value;
+          const at = text.indexOf(find);
+          source.setRangeText(put, at, at + find.length, 'end');
+          await __act(source.dispatchEvent(new Event('input', { bubbles: true })));
+          await __act(toggle.click());
+          for (let wait = 0; wait < 500 && reader.isLargeDocumentRendering(); wait += 1) await new Promise((resolve) => setTimeout(resolve, 10));
+          const output = document.querySelector('#markdownOutput');
+          const footer = backs();
+          const controls = [...output.querySelectorAll('.footnotes pre .code-language-select')];
+          controls.forEach((select) => select.dispatchEvent(new Event('markdownvision:populate-languages')));
+          return { region: logged.some((line) => /rescanned: \\d+ pages/.test(line)), same: footer === before, footer,
+            separators: output.querySelectorAll('.footnotes-sep').length, buttons: output.querySelectorAll('.footnotes pre .code-block-controls').length,
+            live: controls.every((select) => select.options.length > 2),
+            numbers: [...output.querySelectorAll('.footnote-ref')].map((link) => link.textContent).join('') };
+        } finally { console.debug = debug; }
+      };
+      const notesText = 'Start here.\\n\\nOne[^b], two[^a], again[^b].\\n\\n[^a]: Note A\\n\\n    ~~~js\\n    let a;\\n    ~~~\\n\\n[^b]: Note B\\n\\n## End\\n\\nLast.';
+      const beside = await notes(notesText, 'Start', 'Begin');
+      const inside = await notes(notesText, 'Note B', 'Note changed');
+      const added = await notes(notesText, 'Start here.', 'Start[^a] here.');
+      results.footnotes = { beside: [beside.region, beside.same, beside.separators, beside.buttons, beside.live, beside.numbers],
+        inside: [inside.footer.includes('Note changed'), inside.separators, inside.numbers], added: [added.separators, added.numbers] };
       // The word count follows typing, Undo and Redo.
       await __act(reader.showDocument('one two three', 'words.md'));
       await __act(toggle.click());
@@ -11395,7 +11428,8 @@ async function run() {
     })()`);
     assert.deepEqual(engineCommands, { dialogEdit: true, left: true, lastEdit: 'Last words', undoAfterReader: true, readerSave: true, shorterDocument: true,
       listFormat: '**- one**\n**- new**\n**- two**\n\n[link](https://example.invalid)',
-      linkFormat: '*[link](https://example.invalid)*', wordCount: [true, true, true, true], savedPictures: true, mixedSave: true, mixedCopy: true },
+      linkFormat: '*[link](https://example.invalid)*',
+      footnotes: { beside: [true, true, 1, 1, true, '[1][2][1:1]'], inside: [true, 1, '[1][2][1:1]'], added: [1, '[1][2][1:1][2:1]'] }, wordCount: [true, true, true, true], savedPictures: true, mixedSave: true, mixedCopy: true },
     'commands given during or just after an edit take effect');
     await waitFor(window, '!window.markdownVisionReader.isLargeDocumentRendering()', 'lazy source fixture reader render completion', 30000);
     await window.loadFile(indexFile, { query: { previewLocale: 'fr' } });

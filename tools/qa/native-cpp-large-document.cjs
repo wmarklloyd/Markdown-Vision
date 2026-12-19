@@ -33,6 +33,8 @@ const argument = (name, fallback) => {
 const bytes = Number(argument('bytes', '100000000'));
 const exe = path.resolve(argument('exe', path.join(root, 'dist', 'qa-native', 'Markdown-Vision.exe')));
 const fixtureDir = path.resolve(argument('fixture-dir', path.join(os.tmpdir(), 'markdown-vision-qa')));
+// --footnotes: a document with a footnote about every 256 KB.
+const withFootnotes = process.argv.includes('--footnotes');
 const outFile = argument('out', null);
 const port = Number(argument('port', '9361'));
 const timeoutMs = Number(argument('timeout-minutes', bytes > 500e6 ? '40' : '10')) * 60000;
@@ -198,11 +200,11 @@ function stopHost() {
 
 function ensureFixture() {
   fs.mkdirSync(fixtureDir, { recursive: true });
-  const file = path.join(fixtureDir, `mixed-gfm-links-${bytes}.md`);
+  const file = path.join(fixtureDir, `mixed-gfm-${withFootnotes ? 'notes' : 'links'}-${bytes}.md`);
   if (fs.existsSync(file) && fs.statSync(file).size === bytes) return file;
   if (fs.existsSync(file)) fs.rmSync(file);
   log(`Generating ${bytes.toLocaleString()} byte fixture at ${file}`);
-  const result = spawnSync(process.execPath, [path.join(root, 'tools', 'generate-large-document.cjs'), file, String(bytes)],
+  const result = spawnSync(process.execPath, [path.join(root, 'tools', 'generate-large-document.cjs'), file, String(bytes), ...(withFootnotes ? ['--footnotes'] : [])],
     { stdio: 'inherit' });
   if (result.status !== 0) throw new Error('Fixture generation failed.');
   return file;
@@ -749,6 +751,16 @@ async function runSaveAsStep({ evaluate, command, sample, traceMemory, stopIfHid
   log('saveas complete', JSON.stringify(result.checks.saveas));
 }
 
+// Text at the very end of the Reader: the last section, or the last footnote.
+function lastText(file) {
+  if (!withFootnotes) return 'MV-FIXTURE-LAST';
+  const tail = Buffer.alloc(Math.min(1 << 20, fs.statSync(file).size));
+  const handle = fs.openSync(file, 'r');
+  fs.readSync(handle, tail, 0, tail.length, fs.statSync(file).size - tail.length);
+  fs.closeSync(handle);
+  return tail.toString('latin1').match(/Remark \d{6}/g)?.at(-1) ?? 'The last note.';
+}
+
 async function verifySavedFile(saved, original, extraMarkers = []) {
   const crypto = require('node:crypto');
   const savedBytes = fs.statSync(saved).size;
@@ -1043,7 +1055,7 @@ async function main() {
           const state = await evaluate(`(() => { const shell = document.querySelector('#readerShell') || document.scrollingElement;
             shell.scrollTop = ${where === 'end' ? 'shell.scrollHeight' : '0'};
             const box = shell.getBoundingClientRect();
-            const visible = [...document.querySelectorAll('#markdownOutput > .large-markdown-section')].find((section) => {
+            const visible = [...document.querySelectorAll('#markdownOutput > .large-markdown-section, #markdownOutput > .footnotes')].find((section) => {
               if (section.dataset.readerVirtualized === 'true' || !section.textContent.includes('${marker}')) return false;
               const rect = section.getBoundingClientRect();
               return rect.bottom > box.top && rect.top < box.bottom;
@@ -1058,7 +1070,7 @@ async function main() {
           await sleep(250);
         }
       };
-      const end = await scrollTo('end', 'MV-FIXTURE-LAST');
+      const end = await scrollTo('end', lastText(original));
       const back = end ? await scrollTo('start', 'MV-FIXTURE-FIRST') : null;
       if (end && back) {
         result.checks.scroll = { endMs: end.ms, endSteps: end.steps, backMs: back.ms, backSteps: back.steps, nodes: back.nodes };
@@ -1547,7 +1559,8 @@ async function main() {
           if (structure.links.unresolved.length) result.failures.push(`pdf: ${structure.links.unresolved.length} links do not resolve`);
           // The fixture's first page links to its last section and back.
           // WebKitGTK writes no links into a PDF file.
-          const expectedLinks = tauri && process.platform === 'linux' ? 0 : 2;
+          // With --footnotes also to its note and back, within the PDF's pages.
+          const expectedLinks = tauri && process.platform === 'linux' ? 0 : withFootnotes ? 4 : 2;
           if (structure.links.internal + structure.links.remote !== expectedLinks) {
             result.failures.push(`pdf: ${structure.links.internal} links within the document, expected ${expectedLinks}`);
           }

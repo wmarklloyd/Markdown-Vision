@@ -167,6 +167,8 @@ module.exports = async function runFeaturesStep({ evaluate, command, sample, sto
   const restored = await waitFor('the document after Undo', `(() => { const text = document.querySelector('#markdownSource').value;
     return { ready: ${length} === ${original.length} && !/MVVISUAL|\\[to the end\\]|- \\[x\\] Parent task/.test(text),
       length: ${length}, text: text.slice(0, 120) }; })()`, 20000);
+  // The toolbar's commands and Visual view's other edits.
+  await require('./driver-commands.cjs')({ evaluate, result, log });
   if (!await openReader()) return;
   check.restored = Boolean(restored);
   log('features complete', JSON.stringify(check));

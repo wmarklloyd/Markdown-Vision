@@ -1655,7 +1655,7 @@ function startScanStream(data) {
     parser, headingText, pageChars: data.pageChars, maxPageChars: data.maxCarryChars,
     maxReferenceBytes: semanticCacheBudget(data.options?.semanticCacheBytes),
     ...(region ? { startOffset: region.start, references: region.references || null,
-      aliases: region.aliases || new Map(),
+      aliases: region.aliases || new Map(), noteAliases: region.noteAliases || null,
       cutAt: (offset) => cutOffsets.has(offset) } : {}),
     onPage: (page) => self.postMessage({ type: 'stream-index-page', ...page,
       progress: state.sourceLength ? Math.min(1, page.sourceEnd / state.sourceLength) : 1 }),
@@ -1710,11 +1710,12 @@ function finishScanStream() {
   }
   // The footer renders once the Reader holds the pages (startScanFooter).
   const footnotes = result.footnotes;
-  scanFootnotes = footnotes?.items.length
+  scanFootnotes = footnotes?.items.length && !state.region
     ? { items: footnotes.items, ids: footnotes.ids, references: result.references, sourceLength: result.length } : null;
   self.postMessage({ type: 'stream-indexed', pages: result.pages, references: cloneContextRecord(result.references),
     referenceGeneration: null, footnoteIds: footnotes?.ids ?? null, footnoteCount: footnotes?.items.length || 0,
-    aliases: result.aliases, aliasMap: state.region ? null : result.aliasMap, converged: result.converged, words });
+    aliases: result.aliases, aliasMap: state.region ? null : result.aliasMap,
+    noteAliases: state.region ? null : result.noteAliases, converged: result.converged, words });
 }
 
 // The scan's footnotes, kept for the footer pass that follows it.

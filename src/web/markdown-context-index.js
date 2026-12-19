@@ -883,6 +883,13 @@
       return record.spilled ? (await this._readSpilled(record)).headings : record.headings;
     }
 
+    // The same for footnotes, by ordinal (see _numberFootnotes).
+    async footnotesAt(start, end) {
+      const record = this.entries.get(start);
+      if (!record || record.end !== end) return null;
+      return record.spilled ? (await this._readSpilled(record)).footnotes : record.footnotes;
+    }
+
     // A list for a later revision. It starts with this list's pages that
     // end at or before regionStart; the caller adds the region's new pages,
     // then appendShifted adds the pages from oldStart on, moved by delta.

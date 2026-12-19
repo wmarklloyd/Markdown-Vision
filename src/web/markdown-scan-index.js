@@ -89,6 +89,12 @@
     return (value >>> 0) || 1;
   }
 
+  // A footnote reference, inline note or definition as 52 bits of its text,
+  // for telling whether an edit left a page's notes as they were.
+  function noteKey(text) {
+    return hash32(text) * 2 ** 20 + (hash32(text.length + '\n' + text) & 0xfffff);
+  }
+
   // Open-addressing set of nonzero 32-bit values.
   class HashSet32 {
     constructor() {
@@ -263,7 +269,7 @@
     // the document parses as it did before the edit (converged).
     constructor({ parser, headingText, pageChars, maxPageChars, maxReferenceBytes = 64 * 1024 * 1024,
       maxHeadingIdBytes = 256 * 1024 * 1024, maxFootnoteBytes = 64 * 1024 * 1024, onPage,
-      startOffset = 0, references = null, aliases = null, cutAt = null, maxContextRanges = MAX_CONTEXT_RANGES_PER_PAGE }) {
+      startOffset = 0, references = null, aliases = null, noteAliases = null, cutAt = null, maxContextRanges = MAX_CONTEXT_RANGES_PER_PAGE }) {
       // A whole-document scan bounds the ranges it keeps per page; a caller
       // that classifies one page on demand (the editor) keeps them all.
       this.maxContextRanges = maxContextRanges;
@@ -295,6 +301,9 @@
       // alias it cannot tell is null (see mergeRegionAliases).
       this.fixedAliases = aliases instanceof Map;
       this.aliases = this.fixedAliases ? aliases : new Map();
+      // The document's link aliases inside footnote definitions (hashes), for a
+      // region scan: a heading with such a text needs the whole document.
+      this.fixedNoteAliases = noteAliases?.length ? new Set(noteAliases) : null;
       this.headingTexts = new HashSet32();
       this.usedIds = new HeadingIdSet();
       this.nextSuffix = new Map();
@@ -313,7 +322,7 @@
 
     _newPage() {
       return { firstLine: this.lineNumber, headings: [], anchors: [], ranges: [], footnotes: [], overflow: false,
-        accessibility: null, label: '', referenceDefinitions: 0, aliasPairs: [], aliasSum: 0, aliasedHeadings: [] };
+        accessibility: null, label: '', referenceDefinitions: 0, aliasPairs: [], aliasSum: 0, aliasedHeadings: [], noteKeys: [] };
     }
 
     _newGroup() {
@@ -375,7 +384,8 @@
       const footnotes = this._numberFootnotes();
       if (!this.eligible) return null;
       return { pages: this.pages, references: this.references, length: this.offset, footnotes,
-        converged: this.converged, aliases: this.aliases.size + (this.noteAliases?.length || 0), aliasMap: this.aliases };
+        converged: this.converged, aliases: this.aliases.size + (this.noteAliases?.length || 0), aliasMap: this.aliases,
+        noteAliases: this.noteAliases || null };
     }
 
     // Numbers every ordinal whose label is defined; inline notes always
@@ -761,6 +771,7 @@
       // The last definition of a label is the one shown.
       const definition = { label, sourceStart, sourceEnd, refs: [] };
       this.noteDefinitions.set(label, definition);
+      this.page.noteKeys.push(noteKey('d' + group.lines.slice(map[0], map[1]).join('\n')));
       this._chargeFootnotes(96 + 2 * label.length);
       return definition;
     }
@@ -776,6 +787,7 @@
           const content = notes?.[child.meta?.id]?.content;
           if (typeof content !== 'string' || hasFootnoteSyntax(content)) { this.ineligible('footnotes'); return; }
           entry = { ordinal: this.noteOrdinals.length, subId: null, label: null };
+          if (!definition) this.page.noteKeys.push(noteKey('i' + content));
           this.noteOrdinals.push({ content });
           this._chargeFootnotes(64 + 2 * content.length);
         } else {
@@ -791,6 +803,7 @@
           }
           if (risky) note.risky = true;
           entry = { ordinal: note.ordinal, subId: note.count, label };
+          if (!definition) this.page.noteKeys.push(noteKey('r' + label));
           note.count += 1;
         }
         (definition ? definition.refs : this.page.footnotes).push(entry);
@@ -874,7 +887,7 @@
       ({ text, label } = derived);
       this.headingTexts.add(derived.hash);
       const alias = this.aliases.get(text);
-      if (alias === null) { this.ineligible('heading aliases'); return; }
+      if (alias === null || this.fixedNoteAliases?.has(derived.hash)) { this.ineligible('heading aliases'); return; }
       if (alias) this.page.aliasedHeadings.push(text);
       const base = alias || derived.slug || 'section';
       const shortId = derived.shortId;
@@ -917,6 +930,7 @@
         ...(page.aliasSum ? { aliasSum: page.aliasSum,
           aliasPairs: page.aliasPairs.length <= MAX_PAGE_ALIAS_PAIRS ? page.aliasPairs : null } : {}),
         ...(page.aliasedHeadings.length ? { aliasedHeadings: page.aliasedHeadings } : {}),
+        ...(page.noteKeys.length ? { noteKeys: page.noteKeys } : {}),
       });
       this.pages += 1;
       this.pageStart = end;
@@ -1084,6 +1098,30 @@
     for (const page of regionPages) {
       const headings = page.headingAssignments || [];
       setPageHeadingIds(page, headings.map(() => oldHeadings[position++]));
+    }
+    return true;
+  }
+
+  // Whether the pages of a region scan hold the same footnote references,
+  // inline notes and definitions, in the same order, as the pages they
+  // replace. Then every note keeps its number and the footer its text.
+  function sameFootnotes(oldPages, regionPages) {
+    const keys = (pages) => pages.flatMap((page) => page.noteKeys || []);
+    const old = keys(oldPages);
+    const fresh = keys(regionPages);
+    return old.length === fresh.length && old.every((key, index) => key === fresh[index]);
+  }
+
+  // Gives the region's pages the replaced pages' footnote assignments, which
+  // hold the document's numbering; the region's begin at its own start. False,
+  // changing nothing, when they do not pair up.
+  function adoptFootnotes(oldFootnotes, regionPages) {
+    const fresh = regionPages.flatMap((page) => page.footnoteAssignments || []);
+    if (fresh.length !== oldFootnotes.length
+        || fresh.some((entry, index) => entry.label !== oldFootnotes[index].label)) return false;
+    let position = 0;
+    for (const page of regionPages) {
+      page.footnoteAssignments = (page.footnoteAssignments || []).map(() => oldFootnotes[position++]);
     }
     return true;
   }
@@ -1440,6 +1478,6 @@
   }
 
   root.MarkdownVisionScanIndex = { MarkdownScanIndex, HeadingIdSet, atxHeading, listMarkerEnd, renumberHeadings, adoptHeadingIds, HeadingTable, assignRegionHeadingIds,
-    editsBetween, composeEditSpan, planRegionScan, mergeRegionScan, mergeRegionAliases,
+    editsBetween, composeEditSpan, planRegionScan, mergeRegionScan, mergeRegionAliases, sameFootnotes, adoptFootnotes,
     resolveFootnoteAssignments, renderFootnoteBody };
 })(typeof self === 'undefined' ? globalThis : self);

@@ -698,8 +698,9 @@ let markdownContextRebuildDeferred = false;
 let markdownContextScanHold = null;
 // The Reader's scan record: page records of the store revision the Reader was
 // scanned at. The Reader rescans only around what changed since then
-// (renderAfterStoreScan), also when Undo goes back past that scan. Documents
-// with footnotes keep no record: their pages depend on text anywhere.
+// (renderAfterStoreScan), also when Undo goes back past that scan. With
+// footnotes it also holds their numbers and the footer's pages, which stay
+// while the notes near the edit are the same.
 let readerScanRecord = null;
 const SCAN_RECORD_MAX_EDITS = 4096;
 // Each store's edits by the revision they made, newest kept.
@@ -920,14 +921,10 @@ async function rebuildContextFromScanRecord(store, revision, generation) {
       const result = await collector.finish(collector.offset);
       result?.worker?.terminate();
       if (!current()) return true;
-      if (!result?.indexed || result.footnoteCount) return false;
+      if (!result?.indexed) return false;
       rest = result.convergedAt === null ? light.length : plan.oldIndexAt(result.convergedAt);
       if (rest < 0 || !Scan.mergeRegionScan(light, plan, regionPages, result.convergedAt)) return false;
-      for (let index = plan.first; index < rest; index += 1) if (record.definesSomething(index)) return false;
-      for (const page of regionPages) {
-        if (page.referenceDefinitions > 0 || page.footnoteAssignments?.length > 0
-            || page.contextRanges?.some((range) => range.kind === 'footnote-definition')) return false;
-      }
+      if (regionChangesDefinitions(record, plan.first, rest, regionPages)) return false;
     }
     const pageStarts = new Float64Array(plan.first + regionPages.length + (light.length - rest));
     let count = 0;
@@ -3077,6 +3074,12 @@ function createFootnoteSection() {
   return { section, list };
 }
 
+// What the worker writes into pages and the footer in the interface language.
+function readerRenderLabels() {
+  return { locale: counterLocale, backReferenceLabel: interfaceText('Back to footnote reference'),
+    taskLabel: interfaceText('Task'), alertLabels: alertLabels() };
+}
+
 function createReaderFootnotePages(view) {
   const maxItems = 64;
   const maxMarkupChars = 256 * 1024;
@@ -3129,9 +3132,14 @@ function createReaderFootnotePages(view) {
       page.backlinks = true;
     },
     async finish() {
+      let resident = null;
       if (spilled) await flush();
-      else if (page && !view.disposed) view.root.append(page.section);
+      else if (page && !view.disposed) {
+        resident = page.section.outerHTML;
+        view.root.append(page.section);
+      }
       page = item = null;
+      return resident;
     },
   };
 }
@@ -3426,8 +3434,10 @@ function createReaderPageVirtualizer(store, revision, renderOptions = null, rend
     onDispose: () => {
       disposeSearchPool();
       reconstruction?.dispose();
-      void readerStorage?.then(storage => storage.dispose()).catch(() => {});
-      sharedStorage?.dispose();
+      // Shared storage ends with its last holder: the scan record for the
+      // next Reader may still need it.
+      if (sharedStorage) sharedStorage.dispose();
+      else void readerStorage?.then(storage => storage.dispose()).catch(() => {});
     },
     // A page with recorded parser context is rebuilt from source when it comes
     // back into view, so eviction keeps no copy of its HTML. Comparing the
@@ -3518,6 +3528,35 @@ function createReaderPageVirtualizer(store, revision, renderOptions = null, rend
       console.error('Reader page virtualization failed:', error);
     },
   });
+  // The footer of the revision before, whose notes are the same: its stored
+  // pages, or the one short page that stayed in the document.
+  virtualizer.storedFooterPages = [];
+  virtualizer.adoptFooter = async (footer) => {
+    // Copied markup has no listeners, so its buttons are made again.
+    const revive = (section) => {
+      section.querySelectorAll('.code-block-controls').forEach((controls) => controls.remove());
+      addCodeCopyButtons(section);
+      syncPictureSourcesToTheme(section);
+      return section;
+    };
+    appendFootnoteSeparator(virtualizer.root);
+    if (footer.resident) {
+      const template = document.createElement('template');
+      template.innerHTML = footer.resident;
+      virtualizer.root.append(revive(document.importNode(template.content, true)));
+      return;
+    }
+    await openReaderStorage();
+    for (const { page, footnoteRange } of footer.stored) {
+      const { section } = createFootnoteSection();
+      section.classList.add('large-markdown-section', 'reader-footnote-page');
+      section.replaceChildren(...(await readStoredFooterPage({ footerPage: page })).childNodes);
+      virtualizer.root.append(revive(section));
+      virtualizer.register(section, { footerPage: page, footnoteRange });
+      virtualizer.storedFooterPages.push({ page, footnoteRange });
+      footerPage = Math.max(footerPage, page);
+    }
+  };
   virtualizer.appendStoredFooterPage = async (section, footnoteRange) => {
     if (virtualizer.disposed || currentDocument?.documentStore !== store || store?.revision !== revision) {
       throw new DOMException('The Reader footer revision changed', 'AbortError');
@@ -3525,6 +3564,7 @@ function createReaderPageVirtualizer(store, revision, renderOptions = null, rend
     const storage = await openReaderStorage();
     const page = ++footerPage;
     await storage.writeReaderFooterPage(page, section.innerHTML);
+    virtualizer.storedFooterPages.push({ page, footnoteRange });
     if (virtualizer.disposed || currentDocument?.documentStore !== store || store.revision !== revision) {
       throw new DOMException('The Reader footer revision changed', 'AbortError');
     }
@@ -3738,7 +3778,7 @@ async function renderAfterStoreScan(renderOptions) {
 // region takes the heading IDs of the pages it replaces, which is valid
 // while its sequence of headings is unchanged (adoptHeadingIds). Returns
 // null whenever the region could change something outside it (a heading
-// sequence, a reference or footnote definition, a heading's link alias), and the
+// sequence, a link definition, the footnotes, a heading's link alias), and the
 // caller scans everything. The record's storage hold ends here.
 async function regionScanFromRecord(record, store, length, options) {
   try {
@@ -3748,9 +3788,24 @@ async function regionScanFromRecord(record, store, length, options) {
   }
 }
 
+// Whether a region scan's pages, replacing the record's [first, rest), may
+// change what the rest of the document is made of: a link definition on
+// either side, or other footnotes than before.
+function regionChangesDefinitions(record, first, rest, regionPages) {
+  const replaced = record.pages.slice(first, rest);
+  return [...replaced, ...regionPages].some((page) => page.referenceDefinitions > 0)
+    || !window.MarkdownVisionScanIndex.sameFootnotes(replaced, regionPages);
+}
+
 async function regionScanPages(record, store, length, { createCollector, streamText, isCurrent }) {
   const Scan = window.MarkdownVisionScanIndex;
   if (!Scan?.planRegionScan || !Scan.adoptHeadingIds) return null;
+  // The footer is carried over, so it must have been shown whole, and in the
+  // present interface language.
+  if (record.footnoteCount && !(record.footer?.complete && record.footer.key === JSON.stringify(readerRenderLabels()))) {
+    console.debug('Reader pages rescanned: full scan, the footnotes were not shown before');
+    return null;
+  }
   const span = scanRecordSpan(record, store.revision) || { start: 0, end: 0, delta: 0 };
   const light = record.pages.map((page) => ({ sourceStart: page.start, sourceEnd: page.end }));
   const oldEnd = span.end - span.delta;
@@ -3761,7 +3816,8 @@ async function regionScanPages(record, store, length, { createCollector, streamT
   const regionPages = [];
   const collector = createCollector({
     onIndexPage: (message) => { regionPages.push(message); },
-    region: { start: plan.regionStart, references: record.references, aliases: record.aliases, cutOffsets: Float64Array.from(cuts) },
+    region: { start: plan.regionStart, references: record.references, aliases: record.aliases,
+      noteAliases: record.noteAliases, cutOffsets: Float64Array.from(cuts) },
   });
   await streamText(plan.regionStart);
   if (!isCurrent()) return null;
@@ -3774,19 +3830,21 @@ async function regionScanPages(record, store, length, { createCollector, streamT
     return null;
   };
   const rest = result.convergedAt === null ? light.length : plan.oldIndexAt(result.convergedAt);
-  if (result.footnoteCount || rest < 0) return fail('changes document-wide context');
-  for (let index = plan.first; index < rest; index += 1) {
-    if (record.definesSomething(index)) return fail('held a definition');
-  }
-  for (const page of regionPages) {
-    if (page.referenceDefinitions > 0 || page.footnoteAssignments?.length > 0
-        || page.contextRanges?.some((range) => range.kind === 'footnote-definition')) return fail('holds a definition');
-  }
+  if (rest < 0) return fail('did not join');
+  if (regionChangesDefinitions(record, plan.first, rest, regionPages)) return fail('changed definitions or footnotes');
   if (!Scan.mergeRegionAliases(record.aliases, record.pages, plan.first, rest, regionPages, record.headingTable)) {
     return fail('changed links that give headings their IDs');
   }
   // The region takes the old IDs when its headings are unchanged, or is
   // numbered by itself when no later heading depends on its headings.
+  const oldFootnotes = [];
+  for (let index = plan.first; index < rest; index += 1) {
+    if (!record.pages[index].noteKeys) continue;
+    const footnotes = await record.renderPages.footnotesAt(light[index].sourceStart, light[index].sourceEnd).catch(() => null);
+    if (!Array.isArray(footnotes)) return fail('has unreadable footnotes');
+    for (const footnote of footnotes) oldFootnotes.push(footnote);
+  }
+  if (!Scan.adoptFootnotes(oldFootnotes, regionPages)) return fail('numbered its footnotes differently');
   let oldHeadings = [];
   for (let index = plan.first; index < rest && oldHeadings; index += 1) {
     const headings = await record.renderPages.headingsAt(light[index].sourceStart, light[index].sourceEnd).catch(() => null);
@@ -3822,7 +3880,8 @@ async function regionScanPages(record, store, length, { createCollector, streamT
     return fail('does not cover the document');
   }
   return { pageIndex, collectedContext: { worker: regionWorker, indexed: true,
-    references: record.references, referenceGeneration: null, footnoteIds: null, footnoteCount: 0, aliasMap: record.aliases } };
+    references: record.references, referenceGeneration: null, footnoteIds: record.footnoteIds, footnoteCount: record.footnoteCount,
+    footer: record.footer, noteAliases: record.noteAliases, aliasMap: record.aliases } };
 }
 
 function renderLargeMarkdown(renderOptions) {
@@ -3986,11 +4045,8 @@ function renderLargeMarkdown(renderOptions) {
   let streamedFootnoteList = null;
   let streamedFootnoteItem = null;
   let readerFootnotePages = null;
-  const workerOptions = {
-    locale: counterLocale,
-    backReferenceLabel: interfaceText('Back to footnote reference'),
-    taskLabel: interfaceText('Task'), alertLabels: alertLabels()
-  };
+  let footerRecord = null;
+  const workerOptions = readerRenderLabels();
   const isStoredJson = /\.json$/i.test(currentDocument?.name || '');
   const needsDocumentContext = isStoredJson ? false : typeof documentNeedsContext === 'boolean'
     ? documentNeedsContext
@@ -4334,8 +4390,13 @@ function renderLargeMarkdown(renderOptions) {
     }
     if (data.type === 'stream-footer-end' && (streamPass === 'render' || streamPass === 'footer')) {
       if (readerFootnotePages) {
-        await readerFootnotePages.finish();
+        const resident = await readerFootnotePages.finish();
         readerFootnotePages = null;
+        if (footerRecord) {
+          footerRecord.resident = resident;
+          footerRecord.stored = readerPageVirtualizer?.storedFooterPages || [];
+          footerRecord.complete = true;
+        }
         return;
       }
       streamedFootnoteList = null;
@@ -4402,11 +4463,14 @@ function renderLargeMarkdown(renderOptions) {
         estimatedHeight, sourceBacked: true })) throw new Error('A Reader page could not be registered');
     }
     streamedAnyPage = indexedPages.pages.length > 0;
-    if (!collectedContext.footnoteCount
-        && typeof indexedPages.takeRecord === 'function') {
+    if (typeof indexedPages.takeRecord === 'function') {
+      const footerKey = JSON.stringify(workerOptions);
+      footerRecord = collectedContext.footer?.key === footerKey ? collectedContext.footer : { key: footerKey, complete: false };
       setReaderScanRecord({ ...indexedPages.takeRecord(), store: documentStore, revision,
         references: collectedContext.references || {},
-        aliases: collectedContext.aliasMap || new Map() });
+        aliases: collectedContext.aliasMap || new Map(), noteAliases: collectedContext.noteAliases || null,
+        footnoteIds: collectedContext.footnoteIds || null, footnoteCount: collectedContext.footnoteCount || 0,
+        footer: footerRecord });
     } else {
       setReaderScanRecord(null);
       indexedPages.release();
@@ -4430,6 +4494,16 @@ function renderLargeMarkdown(renderOptions) {
       if (largeMarkdownWorker !== worker) return;
       // Footnotes render into stored footer pages; the render completes
       // when the worker's footer pass ends (stream-done).
+      if (collectedContext.footnoteCount > 0 && footerRecord?.complete) {
+        void readerPageVirtualizer.adoptFooter(footerRecord).then(() => {
+          if (largeMarkdownWorker !== worker) return;
+          renderBatch({ type: 'batch', sourceStart: sourceLength, sourceEnd: sourceLength, progress: 1, done: true,
+            referenceGeneration });
+        }).catch((error) => {
+          if (largeMarkdownWorker === worker) fail(error.message || 'document footer rendering failed');
+        });
+        return;
+      }
       if (collectedContext.footnoteCount > 0) {
         streamPass = 'footer';
         stream.start('footer');
@@ -6671,11 +6745,11 @@ function createDocumentPageIndex({ sharedStorage = null, renderPages: derivedPag
   let rangeCount = 0;
   let aliasPairCount = 0;
   // What a later region scan needs to know of a page's link aliases
-  // (mergeRegionAliases); most pages have none.
-  const aliasFields = ({ aliasSum, aliasPairs, aliasedHeadings }) => {
+  // (mergeRegionAliases) and footnotes (sameFootnotes); most pages have none.
+  const aliasFields = ({ aliasSum, aliasPairs, aliasedHeadings, noteKeys }) => {
     aliasPairCount += aliasPairs?.length || 0;
     return { ...(aliasSum ? { aliasSum, aliasPairs: aliasPairCount <= PAGE_INDEX_MAX_ALIAS_PAIRS ? aliasPairs : null } : {}),
-      ...(aliasedHeadings ? { aliasedHeadings } : {}) };
+      ...(aliasedHeadings ? { aliasedHeadings } : {}), ...(noteKeys ? { noteKeys } : {}) };
   };
   let starts = new Float64Array(4096);
   let ends = new Float64Array(4096);
@@ -6819,21 +6893,9 @@ function createScanRecord(pages, starts, ends, codes, kinds) {
   starts = keep(starts);
   ends = keep(ends);
   codes = keep(codes);
-  const kindIndex = (kind) => kinds.indexOf(kind);
   return {
     pages,
     raw: { starts, ends, codes, kinds },
-    // True when a page holds a reference or footnote definition.
-    definesSomething(index) {
-      const page = pages[index];
-      if (page.referenceDefinitions > 0) return true;
-      const footnoteCode = kindIndex('footnote-definition');
-      if (footnoteCode < 0) return false;
-      for (let offset = 0; offset < page.rangeLength; offset += 1) {
-        if (codes[page.rangeOffset + offset] === footnoteCode) return true;
-      }
-      return false;
-    },
   };
 }
 
@@ -6922,7 +6984,7 @@ function createIndexingContextCollector(byteLength, { onIndexPage = null, onInde
         return { worker, indexed: true, references: result.references ?? null,
           referenceStorageName: result.referenceStorageName, referenceGeneration: result.referenceGeneration ?? null,
           footnoteIds: result.footnoteIds ?? null, footnoteCount: result.footnoteCount || 0,
-          aliasMap: result.aliasMap || null, convergedAt: Number.isSafeInteger(result.converged) ? result.converged : null };
+          aliasMap: result.aliasMap || null, noteAliases: result.noteAliases || null, convergedAt: Number.isSafeInteger(result.converged) ? result.converged : null };
       }
       return { worker, references: result.references ?? null, needsResolution: result.needsResolution === true,
         candidateRanges: result.candidateRanges, referenceStorageName: result.referenceStorageName,
