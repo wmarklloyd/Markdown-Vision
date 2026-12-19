@@ -2,7 +2,7 @@
 const assert = require('node:assert/strict');
 const path = require('node:path');
 const web = path.join(__dirname, '../../src/web');
-const { DocumentWordCount, WordStream, countedLength } = require(path.join(web, 'word-count.js'));
+const { DocumentWordCount, WordStream, SEGMENT_LATER, readStats, countedLength } = require(path.join(web, 'word-count.js'));
 const { OpenDocumentStore } = require(path.join(web, 'open-document-store.js'));
 const { createTextSession } = require(path.join(web, 'document-core.js'));
 const segmenter = new Intl.Segmenter('ja', { granularity: 'word' });
@@ -120,25 +120,21 @@ async function checkoutsRetraceEdits() {
   for (const release of releases) release?.();
 }
 
-// Past its segmenting budget a stream leaves chunks that need a segmenter to
-// the background count, and still counts the others.
-async function segmentingIsBounded() {
+// The scan leaves chunks that need a segmenter to the page, which reads only
+// those again.
+async function segmentingIsLeftToThePage() {
   const text = `${'日本語の文章 and words\n'.repeat(400)}${'plain words only\n'.repeat(400)}`;
-  let segmented = 0;
-  const counting = { segment: (run) => { segmented += run.length; return segmenter.segment(run); } };
-  const stream = new WordStream({ segmenter: counting, chunkChars: 1024, segmentChars: 500 });
+  const stream = new WordStream({ segmenter: SEGMENT_LATER, chunkChars: 1024 });
   stream.push(text);
   const chunks = stream.finish();
-  assert.ok(segmented <= 1024, `${segmented} characters segmented in the stream`);
   assert.equal(countedLength(chunks), text.length);
   const store = open(text);
-  const read = store.readTextRange.bind(store);
-  let chars = 0;
-  store.readTextRange = (start, end, options) => { chars += end - start; return read(start, end, options); };
   const counter = new DocumentWordCount(store, { segmenter, chunkChars: 1024, counted: { revision: store.revision, chunks } });
   assert.equal(counter.totals, null, 'the count is not complete yet');
+  const before = readStats.chars;
   assert.deepEqual(await totals(counter), { count: expected(text), approximate: false });
-  assert.ok(chars < text.length * 0.6, 'the plain chunks are not read again');
+  const read = readStats.chars - before;
+  assert.ok(read > 0 && read < text.length * 0.65, `the plain chunks are not read again (${read} of ${text.length})`);
 }
 
 async function editsRecountOnlyTheirChunks() {
@@ -194,7 +190,7 @@ async function pausesAndResumes() {
 (async () => {
   await countsWholeDocument();
   await streamedCountsSeedTheDocument();
-  await segmentingIsBounded();
+  await segmentingIsLeftToThePage();
   await checkoutsRetraceEdits();
   await editsRecountOnlyTheirChunks();
   await pausesAndResumes();

@@ -5999,7 +5999,8 @@ window.markdownVisionReader = {
   },
   fileReadStats() {
     const text = window.MarkdownVisionOpenDocumentStore?.textReadStats;
-    return { ...fileReadStats, textChars: text?.chars ?? null, textReads: text?.reads ?? null };
+    return { ...fileReadStats, textChars: text?.chars ?? null, textReads: text?.reads ?? null,
+      wordChars: window.MarkdownVisionWordCount.readStats.chars };
   },
   getMarkdownSourceContext(start, end, store, revision) {
     const job = markdownContextRebuild;

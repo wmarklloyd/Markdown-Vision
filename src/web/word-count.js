@@ -24,6 +24,13 @@
   // No script that needs a segmenter has characters before Thai.
   const FIRST_SEGMENTED_CODE = 0x0e00;
 
+  // In place of a segmenter: leaves chunks that need one pending. Segmenting
+  // makes an object for every word, and the scan worker, which lives as long
+  // as the document, would keep the heap that takes (about 150 MiB).
+  const SEGMENT_LATER = Object.freeze({});
+  // Characters counters read from their stores, for the QA driver.
+  const readStats = { chars: 0 };
+
   // Where a chunk of this text should end: after its last separator, so that
   // words stay whole. Text without one is part of a run longer than a chunk.
   function chunkEnd(text) {
@@ -45,7 +52,7 @@
     chunk.continues = !isWordSeparator(text.charCodeAt(text.length - 1));
     // Counts every run as one word, then corrects the runs of a script
     // without spaces between words. They are segmented in one call: each
-    // call holds memory outside the heap until a later collection.
+    // call holds memory until a later collection.
     const runs = [];
     let headChars = 0;
     const correct = (runStart, runEnd) => {
@@ -78,6 +85,7 @@
       if (word) codes |= code;
     }
     if (codes >= FIRST_SEGMENTED_CODE) correct(runStart, text.length);
+    if (runs.length && segmenter === SEGMENT_LATER) return { chars: text.length, pending: true };
     if (runs.length) {
       count -= runs.length;
       if (headChars) chunk.headCount = 0;
@@ -94,21 +102,9 @@
   // Counts text that arrives in pieces, in the chunks DocumentWordCount makes.
   const PACKED_FIELDS = 6;
   const MAX_REMEMBERED_EDITS = 10_000;
-  // Segmenting is several times slower than the rest, so a stream segments
-  // this much (about half a second) and leaves later chunks that need it to
-  // the background count.
-  const STREAM_SEGMENT_CHARS = 50_000_000;
   class WordStream {
-    constructor({ segmenter = null, chunkChars = CHUNK_CHARS, segmentChars = STREAM_SEGMENT_CHARS } = {}) {
-      this._segmentChars = segmentChars;
-      this._unsegmented = false;
-      this.segmenter = segmenter && {
-        segment: (run) => {
-          if (this._segmentChars <= 0) { this._unsegmented = true; return []; }
-          this._segmentChars -= run.length;
-          return segmenter.segment(run);
-        },
-      };
+    constructor({ segmenter = null, chunkChars = CHUNK_CHARS } = {}) {
+      this.segmenter = segmenter;
       this.chunkChars = chunkChars;
       this._rest = '';
       this._packed = [];
@@ -128,10 +124,9 @@
       this._rest = text.slice(offset);
     }
 
-    _add({ chars, count, approximate, headCount, headApproximate, opens, continues }) {
-      if (this._unsegmented) this._packed.push(chars, 0, 0, 0, 0, 4);
+    _add({ chars, pending, count, approximate, headCount, headApproximate, opens, continues }) {
+      if (pending) this._packed.push(chars, 0, 0, 0, 0, 4);
       else this._packed.push(chars, count, approximate, headCount, headApproximate, (opens ? 1 : 0) | (continues ? 2 : 0));
-      this._unsegmented = false;
     }
 
     // The counted chunks, for DocumentWordCount's counted option.
@@ -317,6 +312,7 @@
         const offset = this._offset;
         const wanted = Math.min(this.chunkChars, pending.chars);
         const text = await store.readTextRange(offset, offset + wanted, { revision, maxChars: wanted });
+        readStats.chars += wanted;
         // An edit or a new store while reading: look again.
         if (store !== this.store || revision !== this.revision || this.chunks[index] !== pending) continue;
         const end = wanted < pending.chars ? chunkEnd(text) : text.length;
@@ -334,5 +330,5 @@
     }
   }
 
-  return { DocumentWordCount, WordStream, countedLength, countChunk, CHUNK_CHARS };
+  return { DocumentWordCount, WordStream, SEGMENT_LATER, readStats, countedLength, countChunk, CHUNK_CHARS };
 });

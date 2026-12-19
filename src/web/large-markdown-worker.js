@@ -1660,14 +1660,12 @@ function startScanStream(data) {
   });
   // The whole document passes through here, so its words are counted too.
   if (!region) {
-    // The page counts the edits, so it decides whether words are segmented.
-    if (data.options?.segmentWords) wordSegmenter ??= new Intl.Segmenter(undefined, { granularity: 'word' });
-    state.words = new self.MarkdownVisionWordCount.WordStream({ segmenter: data.options?.segmentWords ? wordSegmenter : null });
+    // The page segments the chunks that need it, if it can.
+    const { WordStream, SEGMENT_LATER } = self.MarkdownVisionWordCount;
+    state.words = new WordStream({ segmenter: data.options?.segmentWords ? SEGMENT_LATER : null });
   }
   streamState = state;
 }
-
-let wordSegmenter = null;
 
 function reportScanAbandoned(state) {
   if (state.abandoned || state.scan.eligible) return;

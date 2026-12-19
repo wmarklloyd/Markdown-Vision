@@ -409,11 +409,15 @@ async function runEditStep({ evaluate, command, sample, stopIfHidden, result, fi
       result.checks.fileReads.editStepBytes = before.bytes - readsAtEditStart.bytes;
       result.checks.fileReads.editStepTextChars = before.textChars - readsAtEditStart.textChars;
       if (argument('log-page', '')) log('page:', JSON.stringify(await evaluate(argument('log-page', ''))));
-      log('edit: file bytes read before Save', result.checks.fileReads.editStepBytes);
       // Edits, Undo and Redo read the parts they touch, never the whole file.
-      if (result.checks.fileReads.editStepBytes > 32 * 1048576) {
-        result.failures.push(`the edits read ${Math.round(result.checks.fileReads.editStepBytes / 1048576)} MiB of the file`);
-      }
+      // The word count reads the parts the scan left to it once, and then the
+      // chunks around each edit.
+      const wordChars = before.wordChars - readsAtEditStart.wordChars;
+      const otherChars = result.checks.fileReads.editStepTextChars - wordChars;
+      Object.assign(result.checks.fileReads, { wordChars, otherChars });
+      log('edit: read before Save', JSON.stringify(result.checks.fileReads));
+      if (otherChars > 32e6) result.failures.push(`the edits read ${Math.round(otherChars / 1e6)} million characters of the document`);
+      if (wordChars > bytes + 4e6) result.failures.push(`the word count read ${Math.round(wordChars / 1e6)} million characters`);
     }
   }
   log('edit: save');

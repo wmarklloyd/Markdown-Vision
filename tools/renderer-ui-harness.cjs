@@ -5364,7 +5364,6 @@ async function run() {
     }
     await evaluate(window, `(async () => {
       await __act(window.markdownVisionReader.showDocument('# Find page coordinates', 'reader-find-pages.md'));
-      currentDocument.batched = true;
       const output = document.querySelector('#markdownOutput');
       output.replaceChildren();
       for (let page = 0; page < 4; page++) {
@@ -8048,7 +8047,7 @@ async function run() {
     const rangedContext = await evaluate(window, `({ sourceLength: window.__rangedContextFixture.source.length,
       reads: window.__rangedContextFixture.reads.length,
       closed: document.title === 'ranged-context.md' })`);
-    assert.ok(rangedContext.sourceLength > 1_000_000, 'context handoff is exercised on batched file rendering');
+    assert.ok(rangedContext.sourceLength > 1_000_000, 'context handoff is exercised on a file longer than one editor window');
     assert.ok(rangedContext.reads > 10, 'native file bytes are decoded over multiple ranges');
     assert.equal(rangedContext.closed, true);
     await evaluate(window, 'window.__rangedContextFixture.restore()');
@@ -10810,7 +10809,6 @@ async function run() {
           resolve({ retainedStore: documentState.documentStore === store, partial: documentState.partial,
             storeDisposed: store._disposed, closeCalls, fallbackLength: fallback.textContent.length,
             fallbackMatches: fallback.textContent === source.slice(0, 64 * 1024),
-            batched: documentState.batched, sourceLength: documentState.sourceLength,
             toggleDisabled: document.querySelector('#editorToggle').disabled,
             statusHidden: document.querySelector('#documentOpenStatus').hidden,
             progressHidden: progress.hidden, label: label.textContent, sourceLength: store.length });
@@ -10835,7 +10833,7 @@ async function run() {
           { name: 'partial-saved.md', imageBase: 'https://saved.invalid/partial/' });
         const after = reader.getDocument();
         const result = { updated, sameStore: before.documentStore === after.documentStore,
-          loading: after.loading, partial: after.partial, batched: after.batched,
+          loading: after.loading, partial: after.partial,
           sourceLength: after.sourceLength, name: after.name, imageBase: after.imageBase,
           title: document.title, visibleName: document.querySelector('#fileName').textContent };
         reader.updateCurrentDocumentMetadata(before.documentId,
@@ -10846,8 +10844,6 @@ async function run() {
       assert.equal(partialMetadataUpdate.sameStore, true, 'metadata-only completion keeps the same source store');
       assert.equal(partialMetadataUpdate.loading, false, 'metadata-only completion preserves settled loading state');
       assert.equal(partialMetadataUpdate.partial, true, 'metadata-only completion preserves incomplete Reader state');
-      assert.equal(partialMetadataUpdate.batched, storeRenderFailure.batched,
-        'metadata-only completion does not mark a partial render complete');
       assert.equal(partialMetadataUpdate.sourceLength, storeRenderFailure.sourceLength,
         'metadata-only completion preserves the source length');
       assert.equal(partialMetadataUpdate.name, 'partial-saved.md', 'metadata-only completion updates the saved name');

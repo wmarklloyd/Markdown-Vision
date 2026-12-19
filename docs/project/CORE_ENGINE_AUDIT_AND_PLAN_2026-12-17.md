@@ -229,7 +229,49 @@ Still open from this audit:
 | 3 One semantic index | Exit passes on Windows. Semantic oracle passes and gates again. The editor's formatting context comes from the scan, one page at a time: exact at every size, ready 0.9 s after a structural edit at 100 MB and 1 GB; classified pages carry across edits; large selections are checked in the background. **Exit passes on Windows:** an edit near the start reads the same 328 K characters at 100 MB and 1 GB, and no file bytes. The module merge behind `rev.blocks` moves to Phases 4–5, driven by Find and Print. |
 | 4 Find | Exit passes on Windows. Reader Find renders and searches pages in up to four workers and settles matches that span pages on the main thread; it reads the same text as the page on screen. At 100 MB: first match 110 ms, full count 4.0–4.2 s (was 87 s). At 1 GB: exact counts (3,048,779), first match 116 ms, navigation while counting, count 51–58 s, peak 1,821 MiB. Results below. |
 | 5 Print | Part A done on Windows: Print asks what to print at every size (whole document, current section, sections through a chosen heading), limited to 1,000 estimated pages to stay within the memory budget. Passes at 20 KB, 2 MB, 100 MB and 1 GB, while reading and while editing. Part B (whole document to a PDF file, in 100-page batches joined by the host) passes on Windows. After every other step, 100 MB gives 122,793 pages in 10.8 min at a peak of 1,209 MiB (budget 1,536), and 1 GB gives 1,227,932 pages in six files in 116 min; that run's highest peak, over every step, is 1,758 MiB (budget 2,048). **Exit passes on Windows.** |
-| 6–7 | Not started |
+| 6 macOS and Linux | Not started. |
+| 7 Feature equivalence, one mode | In progress. One mode is done on Windows: every document of every size opens in the same store, editor, Find and Print, and the small-file code is deleted. Build `test-build-2026-12-19g` passes the native driver at 200 KB and 100 MB through the PDF, and at 1 GB through Print. Open: the features marked "small" below are checked only on small documents, and nothing here has run on Tauri. See "Phase 7 progress". |
+
+### Phase 7 progress (19 December 2026)
+
+- **One mode.** `showDocument`, a new file, a pasted note and an opened file all get an `OpenDocumentStore` and the `PagedSourceEditor`. Removed: string-mode editing with its undo history and snapshots, the editor's "virtual search" above 1 million characters, the in-page (`<mark>`) Find, the whole-document print renderer and parser fallbacks, and the size thresholds. Only the short preview shown while a file opens has no store.
+- **Word count.** The scan worker counts words as it reads the file. Chunks with Japanese, Chinese, Thai, Lao, Khmer or Myanmar text are left to the page, which segments them in the background while the document is edited: segmenting makes an object per word, and in the worker that grew a heap that stays for the document's life (about 150 MiB). The counter follows Undo and Redo; it used to start over, and showed the undone text until it did. An intermediate version that segmented every word group on its own took the 100 MB edit step to 1,750 MiB.
+- **The background check of wide selections is gone.** It existed to enable formatting buttons for selections wider than the context cache. The Markdown view now offers formatting always, as 2.8.16 did, so nothing asks.
+- **Driver.** The edit step now also checks formatting after a structural edit and for Select All, and fails when edits read more than 32 million characters or the word count reads the document more than once.
+
+Measured on `test-build-2026-12-19g`:
+
+| | 200 KB | 100 MB | 1 GB |
+| --- | --- | --- | --- |
+| Steps passed | all, with the PDF | all, with the PDF | all through Print |
+| Open complete | 1.3 s | 2.1 s | 16.0 s |
+| Typing p95 | 16 ms | 24 ms | 31 ms |
+| Peak private memory | 849 MiB | 1,209 MiB (budget 1,536) | 1,772 MiB (budget 2,048) |
+
+**Feature inventory against 2.8.16.** "All sizes" is the native driver at 200 KB, 100 MB and 1 GB. "Small" is the UI suite, which runs the same engine on documents up to a few MB. Windows only.
+
+| Feature | Checked |
+| --- | --- |
+| Open, progress, cancel, read errors | All sizes; cancel and errors small |
+| Reader scrolling and page windowing | All sizes |
+| GFM rendering, footnotes, alerts, task lists, code highlighting, copy buttons | Small, and the semantic oracle |
+| Headings, links and anchors | Small, and the semantic oracle |
+| Find in the Reader, next and previous | All sizes |
+| Find in the editor | Small |
+| Markdown editing, Undo, Redo, Select All | All sizes |
+| Toolbar formatting and shortcuts | Availability at all sizes; results small |
+| Visual view: text, lists, tables, pictures, links, code and JSON blocks | Small |
+| Word count | Reads at all sizes; values small |
+| Save, Save As, reopen | All sizes, compared byte for byte |
+| Pictures carried by Save As, including ones Undo can restore | Small |
+| Mixed line endings: Save explains, Save As writes a copy | Small |
+| Crash recovery | All sizes |
+| Close and Quit prompts | Small |
+| Print | All sizes; 1,000 pages at most in one job |
+| Save as PDF | 200 KB and 100 MB on this build; 1 GB on 18j |
+| Themes, fonts, localization, About, updates | Small |
+
+Known differences from 2.8.16: a footnote backlink has no space before it, and Visual view shows a document of more than 256 K characters one section at a time.
 
 ### Phase 2 progress (17 December 2026)
 
@@ -323,7 +365,7 @@ Still open from this audit:
   - The worker's `search-page` renders one page with plain code fences, derives its text, and counts only the matches that cannot reach the next page. The page side keeps a pool of `max(1, min(4, cores − 2))` workers and asks for pages ahead of the merge.
   - `RenderedFindMerger` joins the pages in order and settles the matches near each page boundary as one left-to-right scan of the whole text would. If a match across a boundary covers the start of the next page's count, it asks for that page again from the right offset. It keeps checkpoints, so the n-th match maps to its page and offset without holding the text.
   - Navigation works while counting: the next match mounts its page and locates the match in the page's DOM text. The driver checks that this DOM text equals the worker's text on sample pages, and the app counts any page where the two disagree (`searchState().mismatches`).
-  - The old DOM Find stays as the reference (`window.markdownVisionDomFind`). The driver compares the two at 2 MB and below. It goes in Phase 7.
+  - The old DOM Find stays as the reference (`window.markdownVisionDomFind`). The driver compares the two at 2 MB and below. It went in Phase 7.
 - **Faults found on the way.** Every page went to the DOM: the worker reported HTML from the document because the task-list checkboxes, which the renderer adds after parsing, were counted as document HTML. Now the check runs on the parser's output, before decoration. Then a growing string flattened on every text node, which cost 37 ms per page. Now the text is joined once (2 ms per page). Last, the text's end differed by the whitespace the sanitizer trims.
 - **Measured (native host, mixed fixture).** Per 64 KiB page in a worker: render 7.5–8.8 ms, text 1.5 ms, count 1.9 ms, read 0.3 ms.
 
