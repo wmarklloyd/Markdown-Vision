@@ -1175,7 +1175,7 @@ mod tests {
     fn an_abandoned_export_leaves_nothing() {
         let folder = tempfile::tempdir().unwrap();
         let mut joiner = Joiner::begin(&folder.path().join("x.pdf"), PART_LIMIT).unwrap();
-        assert!(joiner.add(b"not a PDF", &HashSet::new()).is_err());
+        assert!(joiner.add(b"not a PDF", &HashSet::new(), &[]).is_err());
         drop(joiner);
         assert_eq!(fs::read_dir(folder.path()).unwrap().count(), 0);
     }
