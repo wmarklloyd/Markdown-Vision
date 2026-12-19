@@ -247,7 +247,7 @@ Every document opens through the scan index, and the render-pass path is deleted
 
 Open:
 
-- The Windows app checks on `test-build-2026-12-19v`, plain and with footnotes, at 200 KB, 100 MB and 1 GB. The last footnoted 200 KB run, on build 19u, failed four checks. Two, video and list text, were faults of the checks; the two about printing a section while editing are not explained; the footnoted 1 GB run was invalid, because the screen was locked.
+- The Windows app checks on `test-build-2026-12-19w`, plain and with footnotes, at 200 KB, 100 MB and 1 GB. The last footnoted 200 KB run, on build 19u, failed four checks. Two, video and list text, were faults of the checks; the two about printing a section while editing are not explained; the footnoted 1 GB run was invalid, because the screen was locked.
 - On selections wider than the loaded text, only Bold, Italic, Strikethrough and Code work. Code Block declines when a fence's closing end is not loaded, and can wrap a fence again when its opening end is not loaded and no fence line is in view. Both need an edit in two places.
 - The host adds no Print to the right-click menu on macOS and Linux, and WebKit's own menu is not known to have one. Not tried in the app.
 

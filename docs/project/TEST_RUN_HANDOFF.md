@@ -25,7 +25,7 @@ Run them in this order, one at a time. Each prints only its outcome; full logs a
 3. Windows app checks on the latest build. The screen must be unlocked and stay unlocked, and nothing else may run beside them:
 
    ```powershell
-   node tools/qa/run-tests.cjs app test-build-2026-12-19v
+   node tools/qa/run-tests.cjs app test-build-2026-12-19w
    ```
 
    This runs `200kb`, `200kb-footnotes`, `100mb`, `100mb-footnotes`, `1gb` and `1gb-footnotes`, in that order. To run only some, add their names to the end. The app's window opens and drives itself; nobody should touch it.
@@ -33,7 +33,7 @@ Run them in this order, one at a time. Each prints only its outcome; full logs a
 If the request names another build, use that folder name from `dist` instead. If it asks for a new build, run this first, with the next letter after the newest `test-build-…` folder in `dist`:
 
 ```powershell
-cmd /c "native-cpp\build.bat test-build-2026-12-19w x64 isolated-test"
+cmd /c "native-cpp\build.bat test-build-2026-12-19x x64 isolated-test"
 ```
 
 Run steps 2 and 3 in the background and wait for the notice that they ended. Do not check on them in between: that work can spoil the timings. A 1 GB check can take up to 40 minutes.
