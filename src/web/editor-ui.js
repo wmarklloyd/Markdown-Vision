@@ -16,6 +16,27 @@
   const workspace = $('#editorWorkspace');
   const reader = $('#readerShell');
   const source = $('#markdownSource');
+  // WebKit keeps text given to a box in the page as one run, and lays all of
+  // it out four times for every key typed. Text given to a box outside the
+  // page becomes a run per line, which takes one layout.
+  if (navigator.vendor?.startsWith('Apple')) {
+    const value = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value');
+    Object.defineProperty(source, 'value', {
+      configurable: true,
+      get() { return value.get.call(source); },
+      set(text) {
+        if (!source.isConnected || String(text).length < 8192 || text === value.get.call(source)) { value.set.call(source, text); return; }
+        const { parentNode, nextSibling, scrollTop, scrollLeft } = source;
+        const focused = document.activeElement === source;
+        source.remove();
+        value.set.call(source, text);
+        parentNode.insertBefore(source, nextSibling);
+        if (focused) source.focus({ preventScroll: true });
+        if (scrollTop) source.scrollTop = scrollTop;
+        if (scrollLeft) source.scrollLeft = scrollLeft;
+      },
+    });
+  }
   const preview = $('#editorPreview');
   const jsonStates = new WeakMap();
   let jsonField = null;

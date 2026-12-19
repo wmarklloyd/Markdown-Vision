@@ -32,6 +32,9 @@
   const ANCHOR_ATTRIBUTE = /\s(?:id|data-section-anchor)="([^"]+)"/g;
   const MAX_CONTEXT_RANGES_PER_PAGE = 2048;
   const MAX_ALIASES = 65536;
+  // Pages with more link aliases than this keep only their sum.
+  const MAX_PAGE_ALIAS_PAIRS = 256;
+  const headingSlug = (text) => text.replace(/[^\p{L}\p{N}_ -]/gu, '').replace(/\s+/g, '-');
 
   const isSpace = (code) => code === SPACE || code === TAB;
 
@@ -260,7 +263,7 @@
     // the document parses as it did before the edit (converged).
     constructor({ parser, headingText, pageChars, maxPageChars, maxReferenceBytes = 64 * 1024 * 1024,
       maxHeadingIdBytes = 256 * 1024 * 1024, maxFootnoteBytes = 64 * 1024 * 1024, onPage,
-      startOffset = 0, references = null, cutAt = null, maxContextRanges = MAX_CONTEXT_RANGES_PER_PAGE }) {
+      startOffset = 0, references = null, aliases = null, cutAt = null, maxContextRanges = MAX_CONTEXT_RANGES_PER_PAGE }) {
       // A whole-document scan bounds the ranges it keeps per page; a caller
       // that classifies one page on demand (the editor) keeps them all.
       this.maxContextRanges = maxContextRanges;
@@ -288,7 +291,10 @@
       this.converged = null;
       this.referenceCount = 0;
       this.referenceBytes = 0;
-      this.aliases = new Map();
+      // A region scan is given the document's aliases and changes none; an
+      // alias it cannot tell is null (see mergeRegionAliases).
+      this.fixedAliases = aliases instanceof Map;
+      this.aliases = this.fixedAliases ? aliases : new Map();
       this.headingTexts = new HashSet32();
       this.usedIds = new HeadingIdSet();
       this.nextSuffix = new Map();
@@ -307,7 +313,7 @@
 
     _newPage() {
       return { firstLine: this.lineNumber, headings: [], anchors: [], ranges: [], footnotes: [], overflow: false,
-        accessibility: null, label: '', referenceDefinitions: 0 };
+        accessibility: null, label: '', referenceDefinitions: 0, aliasPairs: [], aliasSum: 0, aliasedHeadings: [] };
     }
 
     _newGroup() {
@@ -369,7 +375,7 @@
       const footnotes = this._numberFootnotes();
       if (!this.eligible) return null;
       return { pages: this.pages, references: this.references, length: this.offset, footnotes,
-        converged: this.converged, aliases: this.aliases.size + (this.noteAliases?.length || 0) };
+        converged: this.converged, aliases: this.aliases.size + (this.noteAliases?.length || 0), aliasMap: this.aliases };
     }
 
     // Numbers every ordinal whose label is defined; inline notes always
@@ -820,12 +826,20 @@
         if (!href || !/^#[\w-]+$/.test(href) || label.type !== 'text' || children[index + 2].type !== 'link_close') continue;
         const text = label.content.toLowerCase();
         const anchor = href.slice(1);
-        if (this.aliases.get(text) !== anchor && this.headingTexts.has(hash32(text))) {
-          this.ineligible('heading aliases');
-          return;
+        const known = this.aliases.get(text);
+        // A link to the ID its text gives a heading anyway changes nothing.
+        if (known === undefined && anchor === headingSlug(text)) continue;
+        if (!this.fixedAliases) {
+          if (known !== anchor && this.headingTexts.has(hash32(text))) {
+            this.ineligible('heading aliases');
+            return;
+          }
+          this.aliases.set(text, anchor);
+          if (this.aliases.size > MAX_ALIASES) { this.ineligible('heading aliases'); return; }
         }
-        this.aliases.set(text, anchor);
-        if (this.aliases.size > MAX_ALIASES) { this.ineligible('heading aliases'); return; }
+        const { aliasPairs } = this.page;
+        this.page.aliasSum += hash32(text + '\n' + anchor) + 1;
+        if (aliasPairs.length <= MAX_PAGE_ALIAS_PAIRS) aliasPairs.push([text, anchor]);
       }
     }
 
@@ -853,13 +867,16 @@
         if (!children) text = content.trim().toLowerCase();
         const section = text.match(/^(\d+)\.\s/);
         derived = { text, label: children ? label : plainLabel(content), hash: hash32(text),
-          slug: text.replace(/[^\p{L}\p{N}_ -]/gu, '').replace(/\s+/g, '-'),
+          slug: headingSlug(text),
           shortId: section ? 'section-' + section[1] : null };
         if (cacheKey !== null && this.fastText.size < 4096) this.fastText.set(cacheKey, derived);
       }
       ({ text, label } = derived);
       this.headingTexts.add(derived.hash);
-      const base = this.aliases.get(text) || derived.slug || 'section';
+      const alias = this.aliases.get(text);
+      if (alias === null) { this.ineligible('heading aliases'); return; }
+      if (alias) this.page.aliasedHeadings.push(text);
+      const base = alias || derived.slug || 'section';
       const shortId = derived.shortId;
       const used = this.usedIds;
       let id = base;
@@ -897,6 +914,9 @@
         anchors: page.anchors,
         accessibility: page.accessibility || { headingTag: '', headingId: '', label: page.label },
         referenceDefinitions: page.referenceDefinitions,
+        ...(page.aliasSum ? { aliasSum: page.aliasSum,
+          aliasPairs: page.aliasPairs.length <= MAX_PAGE_ALIAS_PAIRS ? page.aliasPairs : null } : {}),
+        ...(page.aliasedHeadings.length ? { aliasedHeadings: page.aliasedHeadings } : {}),
       });
       this.pages += 1;
       this.pageStart = end;
@@ -1262,6 +1282,47 @@
 
   // True when a class's headings in the region did not change: renumbered
   // only because the old IDs were not given, its later IDs stand.
+  // Whether the link aliases of a region scan's pages, which replace pages
+  // [first, rest), leave every heading's ID as it is. An alias gives a
+  // heading with its text another ID, so a changed alias matters only when
+  // the document has such a heading. Texts whose aliases changed go into
+  // `aliases` as null: a later region scan that meets a heading with one
+  // scans everything. On false nothing has changed.
+  function mergeRegionAliases(aliases, pages, first, rest, regionPages, table) {
+    const sum = (list) => list.reduce((total, page) => total + (page.aliasSum || 0), 0);
+    const replaced = pages.slice(first, rest);
+    const changes = new Map();
+    let known = true;
+    const count = (list, step) => {
+      for (const page of list) {
+        if (page.aliasSum && !page.aliasPairs) known = false;
+        for (const [text, anchor] of page.aliasPairs || []) {
+          const key = text + '\n' + anchor;
+          const entry = changes.get(key) || { text, count: 0 };
+          entry.count += step;
+          changes.set(key, entry);
+        }
+      }
+    };
+    count(replaced, -1);
+    count(regionPages, 1);
+    if (!known) return sum(replaced) === sum(regionPages);
+    const texts = new Set([...changes.values()].filter((entry) => entry.count).map((entry) => entry.text));
+    if (!texts.size) return true;
+    if (!table?.valid || aliases.size + texts.size > MAX_ALIASES) return false;
+    const bases = new Set([...texts].map((text) => headingSlug(text) || 'section'));
+    const codes = new Set([...bases].map((base) => table.strings.codes.get(base)).filter((code) => code !== undefined));
+    for (let index = 0; codes.size && index < table.length; index += 1) if (codes.has(table.bases[index])) return false;
+    for (const page of regionPages) {
+      for (const heading of page.headingAssignments || []) if (bases.has(heading.base)) return false;
+    }
+    for (const list of [pages, regionPages]) {
+      for (const page of list) if (page.aliasedHeadings?.some((text) => texts.has(text))) return false;
+    }
+    for (const text of texts) aliases.set(text, null);
+    return true;
+  }
+
   function sameSequence(entry) {
     return Boolean(entry) && entry.old.length === entry.fresh.length
       && entry.old.every((code, index) => code === entry.fresh[index]);
@@ -1314,7 +1375,7 @@
     for (const entry of item.refs) {
       const id = ids[entry.ordinal];
       const key = ':' + entry.label;
-      if (id < 0 || env.footnotes.refs[key] !== undefined) continue;
+      if (entry.label === null || id < 0 || env.footnotes.refs[key] !== undefined) continue;
       env.footnotes.refs[key] = id;
       env.footnotes.list[id] = { label: entry.label, count: entry.subId };
     }
@@ -1329,11 +1390,22 @@
     }
     if (open < 0 || close < 0) throw new Error('A footnote definition could not be read again');
     const body = state.tokens.slice(open + 1, close);
+    // markdown-it numbers an inline note by the notes it has seen, here only
+    // this definition's; the scan has its number in the document.
+    const inlineNotes = item.refs.filter((entry) => entry.label === null);
+    for (const token of body) {
+      for (const child of token.children || []) {
+        if (child.type !== 'footnote_ref' || typeof child.meta?.label === 'string') continue;
+        const entry = inlineNotes.shift();
+        if (!entry) throw new Error('A footnote definition could not be read again');
+        child.meta = { ...child.meta, id: ids[entry.ordinal] };
+      }
+    }
     decorate?.(body, source.split('\n'));
     return { html: parser.renderer.render(body, parser.options, env), endsParagraph: body.at(-1)?.type === 'paragraph_close' };
   }
 
   root.MarkdownVisionScanIndex = { MarkdownScanIndex, HeadingIdSet, atxHeading, listMarkerEnd, renumberHeadings, adoptHeadingIds, HeadingTable, assignRegionHeadingIds,
-    planRegionScan, mergeRegionScan,
+    planRegionScan, mergeRegionScan, mergeRegionAliases,
     resolveFootnoteAssignments, renderFootnoteBody };
 })(typeof self === 'undefined' ? globalThis : self);

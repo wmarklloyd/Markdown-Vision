@@ -8923,7 +8923,9 @@ async function run() {
           const name = (id) => new URL('#' + id, 'https://markdownvision.invalid/').hash.slice(1);
           const links = [...target.querySelectorAll('a[href^="#"]')].map((anchor) => ({ name: anchor.hash.slice(1),
             hidden: Boolean(anchor.closest('[style*="display: none"]')) }));
-          fixture.batches.push({ placeholders, links, ids: [...target.querySelectorAll('[id]')].map((element) => name(element.id)),
+          // A link leads to the first element with its name, so that one must be printed.
+          const unprinted = links.map((link) => link.name).filter((name) => !target.contains(document.getElementById(decodeURIComponent(name))));
+          fixture.batches.push({ placeholders, links, unprinted, ids: [...target.querySelectorAll('[id]')].map((element) => name(element.id)),
             sections: target.querySelectorAll('section').length });
           if (${cancelAfterFirstBatch}) await __act(document.querySelector('#cancelPrint').click());
           return { pages: 1, totalPages: fixture.batches.length };
@@ -8969,6 +8971,7 @@ async function run() {
     assert.equal(pdfRun.printChildren, 0, 'the print document is cleared afterwards');
     const destinations = new Set();
     for (const batch of pdfRun.batches) {
+      assert.deepEqual(batch.unprinted, [], 'every link leads into the printed copy, not to the Reader behind it');
       const ids = new Set(batch.ids);
       const placeholders = new Set(batch.placeholders);
       for (const link of batch.links) if (ids.has(link.name) && !placeholders.has(link.name)) destinations.add(link.name);

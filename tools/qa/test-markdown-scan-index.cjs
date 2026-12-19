@@ -21,7 +21,7 @@ for (const script of ['vendor/markdown-it.js', 'vendor/markdown-it-footnote.js',
 }
 const { decorateMarkdown, applyHeadingAssignments, applyFootnoteAssignments, headingText, configureGfmLinks } = context.markdownVisionRendering;
 const { MarkdownScanIndex, HeadingIdSet, resolveFootnoteAssignments, renderFootnoteBody, planRegionScan,
-  mergeRegionScan, renumberHeadings, adoptHeadingIds, HeadingTable, assignRegionHeadingIds } = context.MarkdownVisionScanIndex;
+  mergeRegionScan, mergeRegionAliases, renumberHeadings, adoptHeadingIds, HeadingTable, assignRegionHeadingIds } = context.MarkdownVisionScanIndex;
 const parser = context.markdownit({ html: true, linkify: true, maxNesting: 100 }).use(context.markdownitFootnote);
 configureGfmLinks(parser);
 parser.renderer.rules.softbreak = () => '\n';
@@ -109,26 +109,38 @@ function verifyPages(source, pages, result, label) {
 
 // After an edit, a region scan from the page before the edit to the first
 // old page start where it converges, merged with the shifted old pages and
-// renumbered, must render as the whole edited document. Documents with link
-// aliases or footnotes, and edits that touch reference definitions, take a
-// full scan in the Reader; so they do here.
+// renumbered, must render as the whole edited document. Documents with
+// footnotes, edits that touch reference definitions, and edits to links that
+// give headings their IDs take a full scan in the Reader; so they do here.
+// Each document takes several edits, each from the last one's pages.
 function regionEditsMatchTheWholeDocument() {
   const next = random(Number(process.env.SCAN_INDEX_SEED || 20261218));
   const count = Number(process.env.SCAN_INDEX_EDITS || 3000);
   const touchesDefinitions = (list) => list.some((page) => page.referenceDefinitions > 0
     || (page.contextRanges || []).some((range) => range.kind === 'footnote-definition'));
-  const outcomes = { merged: 0, adopted: 0, numbered: 0, renumbered: 0, converged: 0, fallback: 0, ineligible: 0 };
+  const outcomes = { merged: 0, adopted: 0, numbered: 0, renumbered: 0, converged: 0, fallback: 0, ineligible: 0,
+    withAliases: 0, aliasesChanged: 0, aliasesRefused: 0, chained: 0 };
+  let carried = null;
   for (let documentIndex = 0; documentIndex < count; documentIndex += 1) {
-    const parts = [];
-    const length = 4 + Math.floor(next() * 30);
-    for (let index = 0; index < length; index += 1) {
-      parts.push(SNIPPETS[Math.floor(next() * SNIPPETS.length)]);
-      parts.push(next() < 0.7 ? '\n\n' : next() < 0.8 ? '\n' : '\n\n\n');
+    let source, pageChars, old;
+    if (carried && next() < 0.7) {
+      ({ source, pageChars, old } = carried);
+      outcomes.chained += 1;
+    } else {
+      const parts = [];
+      const length = 4 + Math.floor(next() * 30);
+      for (let index = 0; index < length; index += 1) {
+        parts.push(SNIPPETS[Math.floor(next() * SNIPPETS.length)]);
+        parts.push(next() < 0.7 ? '\n\n' : next() < 0.8 ? '\n' : '\n\n\n');
+      }
+      source = parts.join('');
+      pageChars = 8 + Math.floor(next() * 200);
+      old = scan(source, pageChars, next);
     }
-    const source = parts.join('');
-    const pageChars = 8 + Math.floor(next() * 200);
-    const old = scan(source, pageChars, next);
-    if (!old.result || old.result.aliases || old.result.footnotes) { outcomes.ineligible += 1; continue; }
+    carried = null;
+    if (!old.result || old.result.footnotes) { outcomes.ineligible += 1; continue; }
+    const aliases = old.result.aliasMap;
+    if (aliases.size) outcomes.withAliases += 1;
     // An edit: replace a random span with text, a snippet, a line break or nothing.
     const start = Math.floor(next() * (source.length + 1));
     const end = Math.min(source.length, start + (next() < 0.5 ? 0 : Math.floor(next() * 40)));
@@ -141,7 +153,7 @@ function regionEditsMatchTheWholeDocument() {
     const plan = planRegionScan(old.pages, start, end, inserted.length);
     const regionPages = [];
     const region = new MarkdownScanIndex({ parser, headingText, pageChars, maxPageChars: 1024 * 1024,
-      startOffset: plan.regionStart, references: old.result.references, cutAt: plan.cutAt,
+      startOffset: plan.regionStart, references: old.result.references, aliases, cutAt: plan.cutAt,
       onPage: (page) => regionPages.push(page) });
     for (let position = plan.regionStart; position < edited.length && region.converged === null;) {
       const size = 1 + Math.floor(next() * 97);
@@ -151,7 +163,7 @@ function regionEditsMatchTheWholeDocument() {
     const result = region.finish();
     const oldRegion = old.pages.slice(plan.first, result?.converged === null || !result
       ? old.pages.length : plan.oldIndexAt(result.converged));
-    if (!result || result.aliases || result.footnotes || touchesDefinitions(regionPages) || touchesDefinitions(oldRegion)) {
+    if (!result || result.footnotes || touchesDefinitions(regionPages) || touchesDefinitions(oldRegion)) {
       outcomes.fallback += 1;
       continue;
     }
@@ -162,6 +174,9 @@ function regionEditsMatchTheWholeDocument() {
     const rest = result.converged === null ? old.pages.length : plan.oldIndexAt(result.converged);
     const table = new HeadingTable();
     for (const page of old.pages) table.appendPage(page.headingAssignments);
+    const unknown = [...aliases.values()].filter((anchor) => anchor === null).length;
+    if (!mergeRegionAliases(aliases, old.pages, plan.first, rest, regionPages, table)) { outcomes.aliasesRefused += 1; continue; }
+    if ([...aliases.values()].filter((anchor) => anchor === null).length > unknown) outcomes.aliasesChanged += 1;
     const adopted = adoptHeadingIds(oldRegion.flatMap((page) => page.headingAssignments), regionPages);
     const numbered = !adopted && assignRegionHeadingIds(table, plan.first, rest, regionPages,
       next() < 0.8 ? oldRegion.flatMap((page) => page.headingAssignments) : null);
@@ -182,6 +197,7 @@ function regionEditsMatchTheWholeDocument() {
     assert.deepEqual(Array.from(replaced.pageStarts.subarray(0, replaced.pageCount + 1)),
       Array.from(rebuilt.pageStarts.subarray(0, rebuilt.pageCount + 1)), `${label}: replaced page starts`);
     verifyPages(edited, merged, { references: old.result.references, footnotes: null }, label);
+    carried = { source: edited, pageChars, old: { pages: merged, result: { references: old.result.references, footnotes: null, aliasMap: aliases } } };
     outcomes.merged += 1;
     if (result.converged !== null) outcomes.converged += 1;
   }
@@ -189,6 +205,8 @@ function regionEditsMatchTheWholeDocument() {
   assert.ok(outcomes.adopted > outcomes.merged * 0.5, `most merges keep their heading IDs: ${JSON.stringify(outcomes)}`);
   assert.ok(outcomes.numbered > 0, `some heading edits number only their region: ${JSON.stringify(outcomes)}`);
   assert.ok(outcomes.converged > outcomes.merged * 0.15, `many region scans converge early: ${JSON.stringify(outcomes)}`);
+  assert.ok(outcomes.withAliases > count * 0.1 && outcomes.aliasesChanged > 0 && outcomes.aliasesRefused > 0,
+    `links that name headings are covered: ${JSON.stringify(outcomes)}`);
   return outcomes;
 }
 
@@ -232,7 +250,8 @@ const SNIPPETS = [
   '## Closing ##', '#', '## Trailing #  ', '  ## Indented heading', '    # code heading', '## Heading\twith tab',
   '> quoted line\n> - ', '> - item\n>   - ', '> quoted\n> ===',
   'Plain paragraph text.', 'Paragraph with `code` and **bold** and *em*.', 'Text with [link](https://example.test/x).',
-  'Uses [ref one][r1] and [r2].', 'Inline <span id="inline-anchor">html</span> here.', 'Go to [Custom Title](#chosen-id).',
+  'Uses [ref one][r1] and [r2].', 'Inline <span id="inline-anchor">html</span> here.', 'Go to [Custom Title](#chosen-id).', '## Custom Title', 'See [Repeated](#repeated), then [Title](#title).',
+  'See [repeated](#again) and [elsewhere](#title).', '[Elsewhere](#nowhere)', '## Elsewhere',
   'Setext heading\n===', 'Setext two\n---', 'para line\n- - -',
   '- a\n- b', '- a\n\n  continued\n- b', '1. one\n2. two', '- [ ] task\n  - [x] nested', '- # heading in list',
   `- ${fence}\n  # in fence\n  ${fence}`, '* item\n\n      code in item', '- a\nlazy continuation', '2020. not a list?',

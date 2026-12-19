@@ -701,8 +701,8 @@ let markdownContextScanHold = null;
 // included), spans holds the edits composed into one changed span,
 // { start, end, delta }: new offsets [start, end) hold all the changed text,
 // and old offsets after it are new offsets minus delta. The Reader rescans
-// only around that span (renderAfterStoreScan). Documents with link aliases
-// or footnotes keep no record: their pages depend on text anywhere.
+// only around that span (renderAfterStoreScan). Documents with footnotes
+// keep no record: their pages depend on text anywhere.
 let readerScanRecord = null;
 const SCAN_RECORD_MAX_REVISIONS = 4096;
 
@@ -838,7 +838,7 @@ async function classifyScanPage(store, start, end, revision, references) {
   let complete = true;
   const scan = new Scan.MarkdownScanIndex({ parser: scanContextParser, headingText: rendering.headingText,
     pageChars: text.length + 1, maxPageChars: Math.max(text.length + 1, 1024 * 1024), startOffset: start,
-    references: references || null, maxContextRanges: Number.MAX_SAFE_INTEGER,
+    references: references || null, aliases: new Map(), maxContextRanges: Number.MAX_SAFE_INTEGER,
     onPage: (page) => {
       if (page.contextOverflow || !Array.isArray(page.contextRanges)) complete = false;
       else for (const range of page.contextRanges) ranges.push(range);
@@ -910,6 +910,7 @@ async function rebuildContextFromScanRecord(store, revision, generation) {
       collector = createIndexingContextCollector(length, {
         onIndexPage: (message) => { regionPages.push(message); },
         onIndexAbandoned: () => { abandoned = true; },
+        // No aliases: the editor's context does not depend on heading IDs.
         region: { start: plan.regionStart, references: record.references, cutOffsets: Float64Array.from(cuts) },
       });
       for (let start = plan.regionStart; start < length && !collector.converged && !abandoned;) {
@@ -923,7 +924,7 @@ async function rebuildContextFromScanRecord(store, revision, generation) {
       const result = await collector.finish(collector.offset);
       result?.worker?.terminate();
       if (!current()) return true;
-      if (!result?.indexed || result.aliases || result.footnoteCount) return false;
+      if (!result?.indexed || result.footnoteCount) return false;
       rest = result.convergedAt === null ? light.length : plan.oldIndexAt(result.convergedAt);
       if (rest < 0 || !Scan.mergeRegionScan(light, plan, regionPages, result.convergedAt)) return false;
       for (let index = plan.first; index < rest; index += 1) if (record.definesSomething(index)) return false;
@@ -3734,7 +3735,7 @@ async function renderAfterStoreScan(renderOptions) {
 // region takes the heading IDs of the pages it replaces, which is valid
 // while its sequence of headings is unchanged (adoptHeadingIds). Returns
 // null whenever the region could change something outside it (a heading
-// sequence, a reference or footnote definition, a link alias), and the
+// sequence, a reference or footnote definition, a heading's link alias), and the
 // caller scans everything. The record's storage hold ends here.
 async function regionScanFromRecord(record, store, length, options) {
   try {
@@ -3757,7 +3758,7 @@ async function regionScanPages(record, store, length, { createCollector, streamT
   const regionPages = [];
   const collector = createCollector({
     onIndexPage: (message) => { regionPages.push(message); },
-    region: { start: plan.regionStart, references: record.references, cutOffsets: Float64Array.from(cuts) },
+    region: { start: plan.regionStart, references: record.references, aliases: record.aliases, cutOffsets: Float64Array.from(cuts) },
   });
   await streamText(plan.regionStart);
   if (!isCurrent()) return null;
@@ -3770,13 +3771,16 @@ async function regionScanPages(record, store, length, { createCollector, streamT
     return null;
   };
   const rest = result.convergedAt === null ? light.length : plan.oldIndexAt(result.convergedAt);
-  if (result.aliases || result.footnoteCount || rest < 0) return fail('changes document-wide context');
+  if (result.footnoteCount || rest < 0) return fail('changes document-wide context');
   for (let index = plan.first; index < rest; index += 1) {
     if (record.definesSomething(index)) return fail('held a definition');
   }
   for (const page of regionPages) {
     if (page.referenceDefinitions > 0 || page.footnoteAssignments?.length > 0
         || page.contextRanges?.some((range) => range.kind === 'footnote-definition')) return fail('holds a definition');
+  }
+  if (!Scan.mergeRegionAliases(record.aliases, record.pages, plan.first, rest, regionPages, record.headingTable)) {
+    return fail('changed links that give headings their IDs');
   }
   // The region takes the old IDs when its headings are unchanged, or is
   // numbered by itself when no later heading depends on its headings.
@@ -3814,7 +3818,7 @@ async function regionScanPages(record, store, length, { createCollector, streamT
     return fail('does not cover the document');
   }
   return { pageIndex, collectedContext: { worker: regionWorker, indexed: true,
-    references: record.references, referenceGeneration: null, footnoteIds: null, footnoteCount: 0, aliases: 0 } };
+    references: record.references, referenceGeneration: null, footnoteIds: null, footnoteCount: 0, aliasMap: record.aliases } };
 }
 
 function renderLargeMarkdown(renderOptions) {
@@ -4394,10 +4398,11 @@ function renderLargeMarkdown(renderOptions) {
         estimatedHeight, sourceBacked: true })) throw new Error('A Reader page could not be registered');
     }
     streamedAnyPage = indexedPages.pages.length > 0;
-    if (!collectedContext.aliases && !collectedContext.footnoteCount
+    if (!collectedContext.footnoteCount
         && typeof indexedPages.takeRecord === 'function') {
       setReaderScanRecord({ ...indexedPages.takeRecord(), store: documentStore, revision,
-        spans: new Map([[revision, null]]), references: collectedContext.references || {} });
+        spans: new Map([[revision, null]]), references: collectedContext.references || {},
+        aliases: collectedContext.aliasMap || new Map() });
     } else {
       setReaderScanRecord(null);
       indexedPages.release();
@@ -5479,6 +5484,10 @@ async function saveReaderAsPdf(virtualizer, draft) {
   // of the garbage. So from the second batch on the Reader is hidden; a
   // document of one batch does not flicker.
   const startScrollTop = elements.readerShell.scrollTop;
+  // A link leads to the first element with its name on the page. The Reader's
+  // own copy of a heading is hidden in print, so the print area goes first.
+  const { parentNode: targetParent, nextSibling: targetNext } = target;
+  targetParent.prepend(target);
   let readerScrollTop = null;
   const hideReader = () => {
     if (readerScrollTop !== null) return;
@@ -5557,6 +5566,7 @@ async function saveReaderAsPdf(virtualizer, draft) {
     signal.removeEventListener('abort', cancelHost);
     pdfExportActive = false;
     target.replaceChildren();
+    targetParent.insertBefore(target, targetNext);
     showReader();
     // The first batch prints with the Reader shown (see beforeprint).
     if (elements.readerShell.scrollTop !== startScrollTop) elements.readerShell.scrollTop = startScrollTop;
@@ -6592,6 +6602,8 @@ const READER_SEMANTIC_CACHE_BYTES = 64 * 1024 * 1024; // per semantic family, in
 const READER_PAGE_METADATA_BYTES = 128 * 1024 * 1024; // heading and footnote assignments
 // MarkdownContextIndex keeps at most this many context ranges by default.
 const PAGE_INDEX_MAX_RANGES = Math.floor(32 * 1024 * 1024 / 26);
+// Link aliases kept page by page; beyond this a page keeps only their sum.
+const PAGE_INDEX_MAX_ALIAS_PAIRS = 65536;
 
 // Pages that the context pass indexes while the store is still loading. When
 // the whole document is indexed, renderLargeMarkdown registers every page for
@@ -6643,6 +6655,14 @@ function createDocumentPageIndex({ sharedStorage = null, renderPages: derivedPag
   const kinds = [];
   const kindCodes = new Map();
   let rangeCount = 0;
+  let aliasPairCount = 0;
+  // What a later region scan needs to know of a page's link aliases
+  // (mergeRegionAliases); most pages have none.
+  const aliasFields = ({ aliasSum, aliasPairs, aliasedHeadings }) => {
+    aliasPairCount += aliasPairs?.length || 0;
+    return { ...(aliasSum ? { aliasSum, aliasPairs: aliasPairCount <= PAGE_INDEX_MAX_ALIAS_PAIRS ? aliasPairs : null } : {}),
+      ...(aliasedHeadings ? { aliasedHeadings } : {}) };
+  };
   let starts = new Float64Array(4096);
   let ends = new Float64Array(4096);
   let codes = new Uint8Array(4096);
@@ -6686,7 +6706,7 @@ function createDocumentPageIndex({ sharedStorage = null, renderPages: derivedPag
       if (overflow) rangeCount = rangeOffset;
       pages.push({ start, end, anchors: Array.isArray(message.anchors) ? message.anchors : [],
         accessibility: message.accessibility || null, rangeOffset, rangeLength: rangeCount - rangeOffset, overflow,
-        referenceDefinitions: Number(message.referenceDefinitions) || 0 });
+        referenceDefinitions: Number(message.referenceDefinitions) || 0, ...aliasFields(message) });
       return true;
     },
     // Adds a page kept from a scan record, shifted by delta, copying its
@@ -6729,7 +6749,8 @@ function createDocumentPageIndex({ sharedStorage = null, renderPages: derivedPag
       } else overflow = true;
       if (overflow) rangeCount = rangeOffset;
       pages.push({ start, end, anchors: page.anchors, accessibility: page.accessibility,
-        rangeOffset, rangeLength: rangeCount - rangeOffset, overflow, referenceDefinitions: page.referenceDefinitions });
+        rangeOffset, rangeLength: rangeCount - rangeOffset, overflow, referenceDefinitions: page.referenceDefinitions,
+        ...aliasFields(page) });
       return true;
     },
     // Hands the page list over as a scan record (see readerScanRecord), so
@@ -6881,7 +6902,7 @@ function createIndexingContextCollector(byteLength, { onIndexPage = null, onInde
         return { worker, indexed: true, references: result.references ?? null,
           referenceStorageName: result.referenceStorageName, referenceGeneration: result.referenceGeneration ?? null,
           footnoteIds: result.footnoteIds ?? null, footnoteCount: result.footnoteCount || 0,
-          aliases: result.aliases || 0, convergedAt: Number.isSafeInteger(result.converged) ? result.converged : null };
+          aliasMap: result.aliasMap || null, convergedAt: Number.isSafeInteger(result.converged) ? result.converged : null };
       }
       return { worker, references: result.references ?? null, needsResolution: result.needsResolution === true,
         candidateRanges: result.candidateRanges, referenceStorageName: result.referenceStorageName,
