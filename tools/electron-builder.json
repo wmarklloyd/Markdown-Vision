@@ -17,7 +17,6 @@
     "src/web/markdown-page-reconstruction.js",
     "src/web/rendered-search.js",
     "src/web/word-count.js",
-    "src/web/search-count-worker.js",
     "src/web/open-document-store.js",
     "src/web/document-core.js",
     "src/web/streaming-inline-format.js",

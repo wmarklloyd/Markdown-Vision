@@ -55,7 +55,7 @@ const copyFiles = [
   'indexeddb-insert-buffer.js',
   'markdown-page-reconstruction.js',
   'rendered-search.js',
-  'word-count.js', 'search-count-worker.js',
+  'word-count.js',
   'reader-page-virtualizer.js',
   'paged-source-editor.js',
   'markdown-rendering.js',
