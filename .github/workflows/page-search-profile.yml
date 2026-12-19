@@ -1,6 +1,6 @@
 name: Page search profile
 
-# Where Find's worker spends its time on WebKit's engine (through Bun).
+# Where Find's worker spends its time on the systems' WebKit.
 on:
   push:
     paths:
@@ -24,6 +24,13 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 24
-      - uses: oven-sh/setup-bun@v2
-      - run: node tools/qa/profile-page-search.cjs
-      - run: bash tools/qa/run-annotated.sh 'Page search profile' bun tools/qa/profile-page-search.cjs
+      - name: Find WebKit's shell
+        run: |
+          if [ "$RUNNER_OS" = Linux ]; then
+            sudo apt-get update
+            sudo apt-get install -y libjavascriptcoregtk-4.1-bin
+            echo "JSC=$(dpkg -L libjavascriptcoregtk-4.1-bin | grep '/jsc$' | head -1)" >> "$GITHUB_ENV"
+          else
+            echo "JSC=/System/Library/Frameworks/JavaScriptCore.framework/Versions/Current/Helpers/jsc" >> "$GITHUB_ENV"
+          fi
+      - run: bash tools/qa/run-annotated.sh 'Page search profile' node tools/qa/profile-page-search.cjs
