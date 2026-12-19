@@ -51,6 +51,10 @@ pub fn path(name: &str) -> Option<PathBuf> {
     std::env::var_os(name).filter(|value| !value.is_empty()).map(PathBuf::from)
 }
 
+/// Adds a line to the app's output.
+#[tauri::command]
+pub fn qa_note(note: String) { eprintln!("note: {note}"); }
+
 /// Prints the page as it stands to a PDF file.
 #[tauri::command]
 pub async fn qa_print(window: tauri::WebviewWindow, path: PathBuf) -> Result<(), String> {

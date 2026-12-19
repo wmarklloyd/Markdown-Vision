@@ -12,7 +12,7 @@
 //                --timeout-minutes N  --no-guard
 //                --limit-minutes N   stop a run that takes longer, and report where it was
 //                --smoke   open and Find must succeed; timing budgets are reported, not enforced
-//                --until open|scroll|edit|find|print   --console   print the page's console messages
+//                --until open|scroll|edit|recover|saveas|find|features|print|pdf   --console   print the page's console messages
 //
 // The DevTools port reaches WebView2 through WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS. An elevated
 // host ignores that variable; there, set the machine policy instead (see core-engine-check.yml):
@@ -130,7 +130,7 @@ function pdfTemporaryFiles(pdfPath) {
 }
 // 'pdf' (the whole document to a PDF file) runs only when asked for, with
 // --until pdf: at 1 GB it writes about a million pages.
-const STEPS = ['open', 'scroll', 'edit', 'recover', 'saveas', 'find', 'print', 'pdf'];
+const STEPS = ['open', 'scroll', 'edit', 'recover', 'saveas', 'find', 'features', 'print', 'pdf'];
 // --skip edit,recover,saveas runs the later steps without these.
 const skipped = new Set(argument('skip', '').split(',').filter(Boolean));
 const runs = (step) => STEPS.indexOf(step) <= STEPS.indexOf(until) && !skipped.has(step);
@@ -364,7 +364,36 @@ async function runEditStep({ evaluate, command, sample, stopIfHidden, result, fi
 
   // --before-edit <script>: tries a change of the page without a build.
   if (argument('before-edit', '')) await evaluate(`(() => { ${argument('before-edit', '')}; return true; })()`);
+  // What each keystroke spends in the text box itself: the engine's cost of
+  // the same text in a bare box, then the page's reads and writes of its own.
+  result.checks.textBox = await evaluate(`(async () => {
+    const source = document.querySelector('#markdownSource');
+    const probe = source.cloneNode(); probe.id = ''; probe.value = source.value;
+    source.after(probe); probe.focus(); probe.setSelectionRange(0, 0);
+    const bare = { chars: probe.value.length, insert: [], layout: [], value: [], caret: [] };
+    const timed = (list, action) => { const at = performance.now(); action(); list.push(Math.round((performance.now() - at) * 10) / 10); };
+    for (let i = 0; i < 6; i += 1) {
+      timed(bare.insert, () => document.execCommand('insertText', false, 'x'));
+      timed(bare.value, () => probe.value.length);
+      timed(bare.caret, () => probe.selectionStart);
+      timed(bare.layout, () => probe.scrollHeight);
+      await new Promise((resolve) => requestAnimationFrame(resolve));
+    }
+    probe.remove();
+    const own = window.__mvTextBox = {};
+    for (const name of ['value', 'selectionStart', 'selectionEnd']) {
+      const native = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, name);
+      const count = (kind, action) => { const at = performance.now(); try { return action(); } finally {
+        const entry = own[kind] ||= { calls: 0, ms: 0 }; entry.calls += 1; entry.ms += performance.now() - at; } };
+      Object.defineProperty(source, name, { configurable: true, get() { return count('get ' + name, () => native.get.call(this)); },
+        set(value) { count('set ' + name, () => native.set.call(this, value)); } });
+    }
+    return bare; })()`);
   if (!await editAt('start', MARKERS.start)) return;
+  result.checks.textBox = { bare: result.checks.textBox, keys: await evaluate('window.__mvTyping.length'),
+    own: await evaluate(`(() => { const source = document.querySelector('#markdownSource');
+      for (const name of ['value', 'selectionStart', 'selectionEnd']) delete source[name]; return window.__mvTextBox; })()`) };
+  log('edit: text box', JSON.stringify(result.checks.textBox));
   // The edit's reads: typing, the context rebuild and the Reader's rescan
   // after the 750 ms pause.
   await sleep(2500);
@@ -1131,6 +1160,12 @@ async function main() {
       if (differing.length) result.failures.push(`find: ${differing.length} pages' DOM text differs from the worker text`);
     }
 
+    if (result.checks.open && runs('features')) {
+      await logWorkers('features');
+      await require('./driver-features.cjs')({ evaluate, command, sample, stopIfHidden, result, log, bytes,
+        file: runs('saveas') ? saveAsPath : fixture, sections: countInFile(original, 'Arboryx') });
+    }
+
     // Print. The dialog chooses what to print; the system dialog is replaced
     // by a recorder that keeps the prepared print document in place while
     // Chromium paginates it (Page.printToPDF does the work of the dialog's
@@ -1256,6 +1291,7 @@ async function main() {
         // Only Chromium can paginate for the check.
         const pdf = tauri ? null : await command('Page.printToPDF', { printBackground: true, transferMode: 'ReturnAsStream',
           preferCSSPageSize: true, ...pdfOptions }, timeoutMs).finally(() => clearInterval(sampler));
+        if (tauri) clearInterval(sampler);
         if (guardError) throw guardError;
         if (!pdf) check.paginated = false;
         else if (pdf.error) result.failures.push(`print ${scope}: Chromium could not paginate (${pdf.error})`);
@@ -1628,9 +1664,11 @@ if (limitMinutes) {
   }, limitMinutes * 60000).unref();
 }
 
-main().catch((error) => {
+// Ends the run even while something of the app still holds a pipe open.
+main().then(() => process.stdout.write('', () => process.exit())).catch((error) => {
   console.error(error);
   if (process.env.GITHUB_ACTIONS) console.log(`::error title=Native document check error::${String(error?.stack || error).split(/\r?\n/).slice(0, 8).join('%0A')}`);
   try { stopHost(); } catch { /* best effort */ }
   process.exitCode = 2;
+  process.stdout.write('', () => process.exit());
 });

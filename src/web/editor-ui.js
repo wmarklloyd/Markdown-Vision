@@ -46,6 +46,8 @@
   const current = window.markdownVisionReader?.getDocument();
   let pagedSavedRevision = current?.documentStore?.revision ?? null;
   let pagedEditor = null;
+  // The editor of a document now shown in the Reader: it has the Undo history.
+  let parkedEditor = null;
   let pagedDocumentSelection = null;
   function supportsPagedDocumentSelection(editor) {
     return typeof editor?.store.acceptSavedFileSession === 'function'
@@ -57,6 +59,7 @@
   let pagedActivation = false;
   // Opening a file cancels an editor that is still opening.
   let pagedActivationSequence = 0;
+  let pagedActivationDone = Promise.resolve();
   let pagedRepageSequence = 0;
   let pagedSelectionExpansionSequence = 0;
   let pagedRebindRequired = false;
@@ -1758,7 +1761,7 @@
     const before = editor.text.slice(Math.max(0, at - 128), at);
     const after = editor.text.slice(at + insertedText.length, at + insertedText.length + 128);
     for (const text of [before + removedText + after, before + insertedText + after]) {
-      for (const match of text.matchAll(managedImagePattern)) if (editedImages.size < 10000) editedImages.add(match[1]);
+      for (const match of text.matchAll(managedImagePattern)) editedImages.add(match[1]);
     }
   }
 
@@ -2009,6 +2012,13 @@
 
   async function saveDraft(saveAs = false) {
     if (window.markdownVisionReader.isOpeningDocument() || window.markdownVisionReader.isPrintBusy?.()) return;
+    // From the Reader, the editor opens first: it holds the draft.
+    if (!active && !saving) {
+      const generation = documentGeneration;
+      setActive(true);
+      await pagedActivationDone;
+      if (generation !== documentGeneration) return;
+    }
     if (!active || saving || pictureBusy || (!saveAs && !dirty && documentId) || !canSaveCurrentDocument()) return;
     await savePagedStore(saveAs || !documentId || typeof getPagedSaveHost()?.beginSave !== 'function');
   }
@@ -5688,8 +5698,13 @@
     try {
       const Editor = window.MarkdownVisionPagedSourceEditor?.PagedSourceEditor;
       if (!Editor) throw new Error(interfaceText('Markdown Vision could not read this file.'));
-      let editor;
-      editor = new Editor(document.documentStore, {
+      let editor = parkedEditor;
+      parkedEditor = null;
+      if (editor && (editor.store !== document.documentStore || editor.revision !== editor.store.revision)) {
+        void editor.dispose();
+        editor = null;
+      }
+      editor ||= new Editor(document.documentStore, {
         onEdit: (edit) => {
           rememberEditedImages(editor, edit);
           window.markdownVisionReader.recordMarkdownSourceEdit(editor.store, edit);
@@ -5902,7 +5917,7 @@
           const offset = largeReaderViewportOffset();
           readerPosition = { start: { sourceOffset: offset }, end: { sourceOffset: offset }, backward: false };
         }
-        void hydratePagedSourceEditor(document);
+        if (!pagedActivation) pagedActivationDone = hydratePagedSourceEditor(document);
       }
       return;
     }
@@ -6000,7 +6015,7 @@
       if (document?.documentStore) void window.markdownVisionReader.refreshCurrentDocumentStore(document.documentId);
       pagedRepageSequence += 1;
       pagedSelectionExpansionSequence += 1;
-      void pagedEditor?.dispose();
+      parkedEditor = pagedEditor;
       pagedEditor = null;
       source.readOnly = false;
       source.value = '';
@@ -8024,7 +8039,6 @@
     if (key !== 's' || !canSaveCurrentDocument()) return;
     event.preventDefault();
     if (event.repeat) return;
-    if (!active) setActive(true);
     void saveDraft(event.shiftKey);
   });
   divider.addEventListener('pointerdown', (event) => {
@@ -8749,6 +8763,8 @@
     pagedSavedRevision = event.detail.savedRevision ?? event.detail.documentStore?.revision ?? null;
     void pagedEditor?.dispose();
     pagedEditor = null;
+    void parkedEditor?.dispose();
+    parkedEditor = null;
     pagedDocumentSelection = null;
     pagedActivation = false;
     pagedRebindRequired = false;

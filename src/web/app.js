@@ -5400,8 +5400,9 @@ async function pdfSourceLinkTargets(store, revision, signal, onProgress) {
 }
 
 // Adds the link targets a batch needs (see above). `linked` collects every
-// fragment linked so far. Returns the placeholder names.
-function addPdfLinkTargets(target, linked) {
+// fragment linked so far. Returns the placeholder names and, for a host that
+// asks for it, the names in the list of links at the batch's end.
+function addPdfLinkTargets(target, linked, listLinks) {
   const present = new Map();
   for (const element of target.querySelectorAll('[id]')) {
     const name = pdfFragmentName(element.id);
@@ -5430,8 +5431,26 @@ function addPdfLinkTargets(target, linked) {
     link.href = `#${name}`;
     hidden.append(link);
   }
+  if (listLinks) {
+    // One visible link to a line, on pages the host takes off again. A
+    // placeholder is its own link's target: no two share a position.
+    const listed = [...[...hidden.children].map((link) => link.getAttribute('href').slice(1)), ...placeholders];
+    const list = document.createElement('div');
+    list.className = 'print-link-list';
+    for (const name of listed) {
+      const line = document.createElement('div');
+      if (placeholders.has(name)) line.id = pdfFragmentId(name);
+      const link = document.createElement('a');
+      link.href = `#${name}`;
+      link.textContent = '.';
+      line.append(link);
+      list.append(line);
+    }
+    if (listed.length) target.append(list);
+    return { placeholders: [...placeholders], listed };
+  }
   target.append(holder, hidden);
-  return [...placeholders];
+  return { placeholders: [...placeholders], listed: [] };
 }
 
 async function saveReaderAsPdf(virtualizer, draft) {
@@ -5511,10 +5530,10 @@ async function saveReaderAsPdf(virtualizer, draft) {
         syncPictureSourcesToTheme(section, 'light');
         target.append(section);
       }
-      const placeholders = addPdfLinkTargets(target, linked);
+      const { placeholders, listed } = addPdfLinkTargets(target, linked, desktop.listsPdfLinks === true);
       await waitForPrintResources(signal);
       if (signal.aborted) throw new DOMException('Saving the PDF was cancelled', 'AbortError');
-      const written = await desktop.savePdfBatch(placeholders);
+      const written = await desktop.savePdfBatch(placeholders, listed);
       if (signal.aborted) throw new DOMException('Saving the PDF was cancelled', 'AbortError');
       if (!Number.isFinite(written?.pages)) throw new Error('The PDF batch could not be written');
       progress(0.02 + 0.97 * (next / Math.max(1, sourcePages.length)));

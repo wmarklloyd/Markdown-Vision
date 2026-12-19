@@ -36,6 +36,10 @@ setTimeout(() => {
   const output = path.join(os.tmpdir(), 'sample.pdf');
   fs.rmSync(output, { force: true });
   const paragraphs = Array.from({ length: 60 }, (_, i) => `<p>Paragraph ${i} of café text with <b>bold</b> and <code>code</code>.</p>`).join('');
+  // A script dialog or print() would block the page: report it and go on.
+  await call(`(() => { window.__calls = []; for (const name of ['alert', 'confirm', 'prompt', 'print']) window[name] = (...args) => {
+    const note = name + ' ' + String(args[0] ?? '').slice(0, 120) + ' ' + String(new Error().stack).slice(0, 600);
+    window.__calls.push(note); window.__TAURI__.core.invoke('qa_note', { note }); return false; }; return true; })()`);
   const reply = await call(`(async () => {
     window.addEventListener('beforeprint', (event) => event.stopImmediatePropagation(), true);
     document.querySelector('.print-document').innerHTML = '<h1 id="first">First</h1><p><a href="#second">to second</a> '

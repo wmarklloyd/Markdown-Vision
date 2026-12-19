@@ -695,6 +695,8 @@ kbd { background: var(--surface); border: 1px solid var(--faint); border-radius:
     --faint: #aaa; --accent: #222; --muted: #444; --code-bg: #f5f5f5;
   }
   .print-document .large-markdown-section { content-visibility: visible; contain-intrinsic-size: none; }
+  .print-link-list { break-before: page; font: 3px/4px sans-serif; }
+  .print-link-list div { height: 4px; }
   .print-document :is(h1, h2, h3, h4, h5, h6) { break-after: avoid; }
   .print-document :is(p, li) { orphans: 3; widows: 3; }
   .print-document .syntax-code span { color: inherit; }

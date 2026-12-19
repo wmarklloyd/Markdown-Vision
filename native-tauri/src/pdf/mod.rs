@@ -72,7 +72,7 @@ pub async fn pdf_begin(export: State<'_, Export>, name: String, title: String,
 
 /// Prints the batch on the page and joins it to the output.
 #[tauri::command]
-pub async fn pdf_batch(window: tauri::WebviewWindow, export: State<'_, Export>, placeholders: Vec<String>) -> Result<Value, String> {
+pub async fn pdf_batch(window: tauri::WebviewWindow, export: State<'_, Export>, placeholders: Vec<String>, listed: Vec<String>) -> Result<Value, String> {
     let (number, mut joiner, _) = export.take()?;
     let folder = tempfile::Builder::new().prefix("markdown-vision-pdf-").tempdir().map_err(|error| report(error.to_string()))?;
     let file: PathBuf = folder.path().join("batch.pdf");
@@ -81,7 +81,8 @@ pub async fn pdf_batch(window: tauri::WebviewWindow, export: State<'_, Export>, 
         let bytes = std::fs::read(&file).map_err(|error| error.to_string())?;
         drop(folder);
         let placeholders: HashSet<Vec<u8>> = placeholders.into_iter().map(String::into_bytes).collect();
-        let pages = joiner.add(&bytes, &placeholders)?;
+        let listed: Vec<Vec<u8>> = listed.into_iter().map(String::into_bytes).collect();
+        let pages = joiner.add(&bytes, &placeholders, &listed)?;
         Ok((joiner, pages))
     }).await?;
     let mut running = export.0.lock().map_err(|error| error.to_string())?;

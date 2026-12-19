@@ -539,7 +539,47 @@ impl<'a> Batch<'a> {
         if found.is_some() { link.take("A"); }
         Ok(found)
     }
+
+    /// The place a link inside the file goes to: a name, or a page and a
+    /// position on it. Null for other links.
+    fn link_place(&self, link: &Dict) -> Result<Value> {
+        if let Some(target) = link.get("Dest") { return self.resolve(target.clone()); }
+        let Some(Value::Dict(action)) = link.get("A").cloned().map(|action| self.resolve(action)).transpose()? else { return Ok(Value::Null) };
+        if !action.get("S").is_some_and(|kind| kind.is_name("GoTo")) { return Ok(Value::Null); }
+        self.resolve(action.get("D").cloned().unwrap_or(Value::Null))
+    }
+
+    /// Takes the list of `count` links off the end of the file. It is on
+    /// pages of its own, one link to a line. Returns the links' places.
+    fn take_link_list(&self, pages: &mut Vec<(u32, Dict)>, count: usize) -> Result<Vec<Value>> {
+        let mut taken = Vec::new();
+        let mut found = 0;
+        while found < count {
+            let Some((_, mut page)) = pages.pop() else { break };
+            let mut links = Vec::new();
+            for annotation in self.take_array(&mut page, "Annots")? {
+                let Value::Dict(mut link) = self.resolve(annotation)? else { continue };
+                let place = self.link_place(&link)?;
+                let mut top = f64::MIN;
+                for edge in self.take_array(&mut link, "Rect")?.into_iter().skip(1).step_by(2) {
+                    let mut text = Vec::new();
+                    write_value(&self.resolve(edge)?, &mut text);
+                    let edge = std::str::from_utf8(&text).ok().and_then(|text| text.trim().parse::<f64>().ok()).ok_or("a bad link")?;
+                    top = top.max(edge);
+                }
+                links.push((top, place));
+            }
+            links.sort_by(|one, other| other.0.total_cmp(&one.0));
+            found += links.len();
+            taken.push(links);
+        }
+        if found != count || pages.is_empty() { return Err(format!("{found} of {count} listed links")); }
+        Ok(taken.into_iter().rev().flatten().map(|(_, place)| place).collect())
+    }
 }
+
+/// A place to compare: the page's number and the position as written.
+fn place_key(place: &Value) -> String { format!("{place:?}") }
 
 // ---- Writing ----------------------------------------------------------------
 
@@ -693,13 +733,22 @@ impl Joiner {
     }
 
     /// Appends a file's pages and returns how many. Destinations named in
-    /// `placeholders` are dropped from it.
-    pub fn add(&mut self, data: &[u8], placeholders: &HashSet<Vec<u8>>) -> Result<u64> {
+    /// `placeholders` are dropped from it. `listed` names the links of the
+    /// list at its end (see take_link_list), which is dropped too: where
+    /// WebKit writes a link's place without its name, the list tells it.
+    pub fn add(&mut self, data: &[u8], placeholders: &HashSet<Vec<u8>>, listed: &[Vec<u8>]) -> Result<u64> {
         let batch = Batch::open(data)?;
         let catalog = batch.dict(batch.trailer.get("Root"), "catalog")?;
-        let pages = batch.pages(&catalog)?;
-        let destinations = batch.destinations(&catalog)?;
+        let mut pages = batch.pages(&catalog)?;
+        let mut destinations = batch.destinations(&catalog)?;
         let placeholders: HashSet<Vec<u8>> = placeholders.iter().map(|name| plain(name)).collect();
+        let mut leaving: HashMap<String, Vec<u8>> = HashMap::new();
+        let places = batch.take_link_list(&mut pages, listed.len())?;
+        for (name, place) in listed.iter().map(|name| plain(name)).zip(places) {
+            if !matches!(place, Value::Array(_)) { continue; }
+            if placeholders.contains(&name) { leaving.insert(place_key(&place), name); }
+            else { destinations.push((name, place)); }
+        }
         let full = self.parts.last()
             .is_some_and(|part| !part.nodes.is_empty() && part.position + data.len() as u64 > self.part_limit);
         if full { self.start_part()?; }
@@ -729,6 +778,11 @@ impl Joiner {
                 if let Some(name) = batch.take_link_name(&mut annotation)?.map(|name| plain(&name)) {
                     if placeholders.contains(&name) { annotation.set("A", Value::New(part.action(name))); }
                     else { annotation.set("Dest", Value::Name(name)); }
+                } else if !leaving.is_empty() {
+                    if let Some(name) = leaving.get(&place_key(&batch.link_place(&annotation)?)).cloned() {
+                        annotation.take("Dest");
+                        annotation.set("A", Value::New(part.action(name)));
+                    }
                 }
                 annotations.push(Value::Dict(annotation));
             }
@@ -1022,10 +1076,10 @@ mod tests {
         let folder = tempfile::tempdir().unwrap();
         let target = folder.path().join("Notes.pdf");
         let mut joiner = Joiner::begin(&target, PART_LIMIT).unwrap();
-        assert_eq!(joiner.add(&classic("one", "a", ["a", "gone"]), &placeholders(&["gone"])), Ok(1));
+        assert_eq!(joiner.add(&classic("one", "a", ["a", "gone"]), &placeholders(&["gone"]), &[]), Ok(1));
         // The second batch links back to "a" in the first.
-        assert_eq!(joiner.add(&packed("two", "b#c", "a"), &placeholders(&["a"])), Ok(1));
-        assert_eq!(joiner.add(&classic("three", "c", ["b#2523c", "c"]), &placeholders(&["b%23c", "gone"])), Ok(1));
+        assert_eq!(joiner.add(&packed("two", "b#c", "a"), &placeholders(&["a"]), &[]), Ok(1));
+        assert_eq!(joiner.add(&classic("three", "c", ["b#2523c", "c"]), &placeholders(&["b%23c", "gone"]), &[]), Ok(1));
         assert_eq!(joiner.finish("Notes", ""), Ok(vec![target.clone()]));
         assert_eq!(read(&target), vec![
             ("one".into(), vec!["page 1".into(), "nowhere".into()]),
@@ -1035,12 +1089,66 @@ mod tests {
         assert_eq!(fs::read_dir(folder.path()).unwrap().count(), 1, "nothing is left beside the file");
     }
 
+    /// Two pages as macOS writes them: links have places and no names. The
+    /// second page is the list of links, given out of order.
+    fn placed(text: &str, links: [&str; 2], listed: [&str; 2]) -> Vec<u8> {
+        let place = |name: &str| if name == "here" { "[3 0 R /XYZ 0 700 0]".to_string() } else { "[5 0 R /XYZ 0 790 0]".to_string() };
+        let link = |name: &str, y: u32| format!("<</Type /Annot /Subtype /Link /Rect [0 {y} 9 {}.5] /Dest {}>>", y + 9, place(name));
+        let objects = [
+            "<</Type /Catalog /Pages 2 0 R>>".to_string(),
+            "<</Type /Pages /Count 2 /Kids [3 0 R 5 0 R] /MediaBox [0 0 600 800]>>".to_string(),
+            page(4, &format!("{} {}", link(links[0], 500), link(links[1], 400))),
+            format!("<</Length {}>>\nstream\n{text}\nendstream", text.len()),
+            page(4, &format!("{} {}", link(listed[1], 700), link(listed[0], 780))),
+        ];
+        let mut file = b"%PDF-1.3\n".to_vec();
+        let mut table = String::from("0000000000 65535 f\r\n");
+        for (at, object) in objects.iter().enumerate() {
+            table += &format!("{:010} 00000 n\r\n", file.len());
+            file.extend_from_slice(format!("{} 0 obj\n{object}\nendobj\n", at + 1).as_bytes());
+        }
+        let at = file.len();
+        file.extend_from_slice(format!("xref\n0 6\n{table}trailer\n<</Size 6 /Root 1 0 R>>\nstartxref\n{at}\n%%EOF\n").as_bytes());
+        file
+    }
+
+    #[test]
+    fn links_batches_whose_links_have_no_names() {
+        let folder = tempfile::tempdir().unwrap();
+        let target = folder.path().join("Notes.pdf");
+        let mut joiner = Joiner::begin(&target, PART_LIMIT).unwrap();
+        let names = |names: [&str; 2]| names.map(|name| name.as_bytes().to_vec());
+        // The first batch has "a" and links on to "b"; the second the reverse.
+        assert_eq!(joiner.add(&placed("one", ["there", "here"], ["here", "there"]), &placeholders(&["b"]), &names(["a", "b"])), Ok(1));
+        assert_eq!(joiner.add(&placed("two", ["there", "here"], ["there", "here"]), &placeholders(&["a"]), &names(["a", "b"])), Ok(1));
+        assert!(joiner.add(&placed("bad", ["there", "here"], ["here", "there"]), &placeholders(&[]), &[vec![b'a']]).is_err());
+        joiner.finish("Notes", "").unwrap();
+        let data = fs::read(&target).unwrap();
+        let batch = Batch::open(&data).unwrap();
+        let catalog = batch.dict(batch.trailer.get("Root"), "catalog").unwrap();
+        let destinations: HashMap<_, _> = batch.destinations(&catalog).unwrap().into_iter().collect();
+        let pages = batch.pages(&catalog).unwrap();
+        let numbers: Vec<u32> = pages.iter().map(|page| page.0).collect();
+        let links: Vec<Vec<usize>> = pages.into_iter().map(|(_, mut page)| batch.take_array(&mut page, "Annots").unwrap().into_iter().map(|link| {
+            let Value::Dict(link) = link else { panic!("bad link") };
+            let place = match batch.link_place(&link).unwrap() {
+                Value::Name(name) => destinations[&name].clone(),
+                Value::Text(text) => destinations[&decode_text(&text)].clone(),
+                place => place,
+            };
+            let Value::Array(place) = place else { panic!("no place") };
+            let Value::Ref(number) = place[0] else { panic!("no page") };
+            numbers.iter().position(|page| *page == number).unwrap() + 1
+        }).collect()).collect();
+        assert_eq!(links, [[2, 1], [1, 2]]);
+    }
+
     #[test]
     fn continues_in_parts_past_the_limit() {
         let folder = tempfile::tempdir().unwrap();
         let mut joiner = Joiner::begin(&folder.path().join("Nötes.pdf"), 10).unwrap();
-        joiner.add(&classic("one", "a", ["a", "b"]), &placeholders(&["b", "gone"])).unwrap();
-        joiner.add(&classic("two", "b", ["a", "b"]), &placeholders(&["a", "gone"])).unwrap();
+        joiner.add(&classic("one", "a", ["a", "b"]), &placeholders(&["b", "gone"]), &[]).unwrap();
+        joiner.add(&classic("two", "b", ["a", "b"]), &placeholders(&["a", "gone"]), &[]).unwrap();
         let files = joiner.finish("Nötes", "{name} ({part}/{count})").unwrap();
         let names: Vec<_> = files.iter().map(|file| file.file_name().unwrap().to_str().unwrap()).collect();
         assert_eq!(names, ["Nötes (12).pdf", "Nötes (22).pdf"]);
@@ -1054,7 +1162,7 @@ mod tests {
         let target = folder.path().join("long.pdf");
         let mut joiner = Joiner::begin(&target, PART_LIMIT).unwrap();
         for number in 0..70 {
-            joiner.add(&classic(&number.to_string(), &format!("t{number}"), ["t0", "gone"]), &placeholders(&["t0", "gone"])).unwrap();
+            joiner.add(&classic(&number.to_string(), &format!("t{number}"), ["t0", "gone"]), &placeholders(&["t0", "gone"]), &[]).unwrap();
         }
         assert_eq!(joiner.pages(), 70);
         joiner.finish("", "").unwrap();
