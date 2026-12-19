@@ -30,14 +30,20 @@ module.exports = function createTauriHost({ port }) {
   const kind = (command) => (/WebKitWebProcess|WebContent/.test(command) ? '--type=renderer'
     : /Network/.test(command) ? '--type=network' : /GPU/.test(command) ? '--type=gpu' : 'markdown-vision.exe');
 
+  let footprint = new Map();
+  let footprintAt = 0;
   function processesMac() {
     const own = listMac().filter((item) => item.pid === hostPid || (webKit.test(item.command) && !before.has(item.pid)));
     if (!own.length) return [];
-    // The memory Activity Monitor shows (physical footprint).
+    // The memory Activity Monitor shows (physical footprint). Reading it takes
+    // about a second, so a reading serves for five.
     const units = { K: 1024, M: 1048576, G: 1073741824, B: 1 };
-    const footprint = new Map(run('top', ['-l', '1', '-stats', 'pid,mem']).split('\n')
-      .map((line) => /^\s*(\d+)\s+([\d.]+)([BKMG])/.exec(line)).filter(Boolean)
-      .map(([, pid, size, unit]) => [Number(pid), Number(size) * units[unit]]));
+    if (Date.now() - footprintAt > 5000) {
+      footprint = new Map(run('top', ['-l', '1', '-stats', 'pid,mem']).split('\n')
+        .map((line) => /^\s*(\d+)\s+([\d.]+)([BKMG])/.exec(line)).filter(Boolean)
+        .map(([, pid, size, unit]) => [Number(pid), Number(size) * units[unit]]));
+      footprintAt = Date.now();
+    }
     return own.map((item) => ({ pid: item.pid, privateBytes: footprint.get(item.pid) ?? item.rss, workingSet: item.rss,
       command: kind(item.command) }));
   }
@@ -121,9 +127,14 @@ module.exports = function createTauriHost({ port }) {
     try { return /\/open-documents\/.* \(deleted\)$/.test(fs.readlinkSync(file)) && fs.statSync(file).size === size; } catch { return false; }
   });
 
+  // What the app and WebKit print.
+  const outputFile = path.join(os.tmpdir(), `markdown-vision-qa-${port}.log`);
+  const output = () => { try { return fs.readFileSync(outputFile, 'utf8'); } catch { return ''; } };
+
   return {
     processes,
     hasPrivateCopy,
+    stdio() { const file = fs.openSync(outputFile, 'w'); return ['ignore', file, file]; },
     paginates: false,
     launched(host) { hostPid = host.pid; },
     environment: () => ({
@@ -133,16 +144,19 @@ module.exports = function createTauriHost({ port }) {
     }),
     async connect(result) {
       const started = Date.now();
+      let last = null;
       for (;;) {
         try {
           if (!channel) await openChannel();
-          const ready = await Promise.race([evaluate(`document.readyState === 'complete' && Boolean(window.markdownVisionReader)`),
+          last = await Promise.race([evaluate(`({ ready: document.readyState === 'complete' && Boolean(window.markdownVisionReader),
+            state: document.readyState, page: location.href, text: document.body?.innerText.slice(0, 200) })`),
             sleep(1000).then(() => ({ error: 'no answer' }))]);
-          if (ready.value === true) break;
-        } catch { /* not listening yet */ }
+          if (last.value?.ready === true) break;
+        } catch (error) { last = { error: String(error.message || error) }; }
         if (Date.now() - started > 60000) {
           throw new Error(`The app did not answer within 60 s. Host exit: ${JSON.stringify(result.hostExit ?? 'still running')}. `
-            + `Processes: ${processes().map((item) => item.command).join(', ')}`);
+            + `Page: ${JSON.stringify(last)}. Processes: ${processes().map((item) => item.command).join(', ')}. `
+            + `Output: ${output().slice(-1500).replace(/\s*\n/g, ' | ')}`);
         }
         await sleep(200);
       }

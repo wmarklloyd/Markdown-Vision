@@ -10,6 +10,7 @@
 // Then:          npm run qa:native-100mb   |   npm run qa:native-1gb
 // Options:       --bytes N  --exe PATH  --fixture-dir DIR  --out FILE.json  --port N
 //                --timeout-minutes N  --no-guard
+//                --limit-minutes N   stop a run that takes longer, and report where it was
 //                --smoke   open and Find must succeed; timing budgets are reported, not enforced
 //                --until open|scroll|edit|find|print   --console   print the page's console messages
 //
@@ -152,7 +153,13 @@ const budget = responsive
 // Stop a run that is far over budget before it destabilizes the machine.
 const guardBytes = budget.peakBytes * 3;
 
-const log = (...values) => console.log(new Date().toISOString().slice(11, 19), ...values);
+const recentLog = [];
+const log = (...values) => {
+  const line = [new Date().toISOString().slice(11, 19), ...values];
+  recentLog.push(line.join(' ').slice(0, 300));
+  if (recentLog.length > 12) recentLog.shift();
+  console.log(...line);
+};
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 const mib = (value) => Math.round(value / 1048576);
 const hostDirectory = path.dirname(exe).toLowerCase();
@@ -813,7 +820,7 @@ async function main() {
   if (fs.existsSync(saveAsPath)) fs.rmSync(saveAsPath);
   const pdfPath = path.join(path.dirname(fixture), `saved-${path.basename(fixture, '.md')}.pdf`);
   for (const file of [...savedPdfFiles(pdfPath), ...pdfTemporaryFiles(pdfPath)]) fs.rmSync(file);
-  const host = spawn(exe, ['--markdown-vision-detached', fixture], { stdio: 'ignore',
+  const host = spawn(exe, ['--markdown-vision-detached', fixture], { stdio: tauri?.stdio() ?? 'ignore',
     env: { ...process.env, ...tauri?.environment(), WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS: `--remote-debugging-port=${port}`,
       MARKDOWN_VISION_TEST_SAVE_AS_PATH: saveAsPath, MARKDOWN_VISION_TEST_OPEN_PATH: saveAsPath,
       MARKDOWN_VISION_TEST_PDF_PATH: pdfPath, ...(pdfPartBytes ? { MARKDOWN_VISION_TEST_PDF_PART_BYTES: String(pdfPartBytes) } : {}),
@@ -1594,6 +1601,17 @@ async function main() {
     console.log(`::error title=Native document check failed::${[...result.failures, JSON.stringify({ checks: result.checks, peak: result.peak, hostExit: result.hostExit })].join('%0A')}`);
   }
   process.exitCode = result.passed ? 0 : 1;
+}
+
+const limitMinutes = Number(argument('limit-minutes', '0'));
+if (limitMinutes) {
+  setTimeout(() => {
+    const report = [`The check was still running after ${limitMinutes} minutes.`, ...recentLog];
+    console.error(report.join('\n'));
+    if (process.env.GITHUB_ACTIONS) console.log(`::error title=Native document check stopped::${report.join('%0A')}`);
+    try { stopHost(); } catch { /* best effort */ }
+    process.exit(3);
+  }, limitMinutes * 60000).unref();
 }
 
 main().catch((error) => {

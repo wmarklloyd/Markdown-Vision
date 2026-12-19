@@ -58,7 +58,7 @@ jobs:
         run: bash tools/qa/run-annotated.sh 'App build' cargo build --release --locked --features qa,tauri/custom-protocol --manifest-path native-tauri/Cargo.toml
       - name: Drive the app with a small document
         id: small
-        run: bash tools/qa/drive-tauri.sh --bytes 200000 --until print
+        run: bash tools/qa/drive-tauri.sh --bytes 200000 --until print --limit-minutes 5
       - name: Drive the app with 100 MB
         if: always() && steps.small.outcome != 'skipped'
-        run: bash tools/qa/drive-tauri.sh --bytes 100000000 --until print --timeout-minutes 10
+        run: bash tools/qa/drive-tauri.sh --bytes 100000000 --until print --timeout-minutes 5 --limit-minutes 10
