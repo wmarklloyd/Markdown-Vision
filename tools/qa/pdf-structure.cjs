@@ -177,8 +177,8 @@ function checkOpenPdf(pdf) {
   }
   // Links: to a destination here (/Dest, or a GoTo action), to a destination
   // in another file (GoToR: counted by file and name), or out (URI).
-  // names lists the first destinations linked to, and unnamed counts links
-  // to a place that has no name.
+  // names lists the first destinations linked to, and unnamed counts the
+  // internal links that give their page themselves, not by a name.
   const links = { internal: 0, resolved: 0, external: 0, unnamed: 0, names: [], unresolved: [], remote: new Map() };
   const internal = (name, index) => {
     links.internal += 1;
@@ -186,6 +186,13 @@ function checkOpenPdf(pdf) {
     if (destinations.has(name)) links.resolved += 1;
     else links.unresolved.push(`${name} on page ${index + 1}`);
   };
+  const direct = (place, index) => {
+    links.internal += 1;
+    links.unnamed += 1;
+    if (pageSet.has(place.items[0]?.ref)) links.resolved += 1;
+    else links.unresolved.push(`a place on page ${index + 1}`);
+  };
+  const placeOf = (value) => { const place = value?.ref ? load(value.ref) : value; return place?.items ? place : null; };
   for (const [index, number] of pages.entries()) {
     const page = load(number).dict;
     if (!page.get('/MediaBox') || !page.get('/Contents')) problems.push(`page ${number} lacks a media box or contents`);
@@ -195,7 +202,9 @@ function checkOpenPdf(pdf) {
       const actionValue = annotation?.get('/A');
       const action = actionValue?.ref ? load(actionValue.ref)?.dict : actionValue?.dict;
       const kind = action?.get('/S')?.token;
-      if (dest?.token) internal(dest.token, index);
+      const place = placeOf(dest) || (kind === '/GoTo' ? placeOf(action.get('/D')) : null);
+      if (place) direct(place, index);
+      else if (dest?.token) internal(dest.token, index);
       else if (kind === '/GoTo' && action.get('/D')?.token) internal(action.get('/D').token, index);
       else if (kind === '/GoToR') {
         const spec = action.get('/F');
@@ -205,7 +214,6 @@ function checkOpenPdf(pdf) {
         const key = `${file}\n${action.get('/D')?.token}`;
         links.remote.set(key, (links.remote.get(key) || 0) + 1);
       } else if (action) links.external += 1;
-      else if (dest) links.unnamed += 1;
     }
   }
   return { pages: pageCount, objects: inUse, bytes: pdf.size, destinations: Object.fromEntries(destinations),

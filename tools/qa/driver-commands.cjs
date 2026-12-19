@@ -92,8 +92,7 @@ async function runInPage(commands, line) {
   const visual = [
     ['list text', 'Nested taskEDIT\n', () => {
       // The first one: only the document's start is read back.
-      const item = [...preview.querySelectorAll('li')].find((entry) => entry.textContent.trim() === 'Nested task');
-      const field = item?.querySelector('[data-editable-list-link]') || item;
+      const field = [...preview.querySelectorAll('[data-editable-list-link], li')].find((item) => item.textContent.trim() === 'Nested task');
       if (field) typeAtEnd(field, 'EDIT');
       return Boolean(field);
     }],
@@ -102,7 +101,15 @@ async function runInPage(commands, line) {
       if (cell) typeAtEnd(cell, 'EDIT');
       return Boolean(cell);
     }],
+    // Below the selected cell's row; with none selected, below the header.
     ['a new table row', null, async () => {
+      // A cell is selected as it gets the focus, which it may have already. A
+      // window in the background sends no focus events.
+      document.activeElement?.blur();
+      const cell = [...preview.querySelectorAll('[data-direct-table-cell]')].find((item) => item.textContent.trim() === 'Wrapped text');
+      cell?.focus();
+      if (!document.hasFocus()) cell?.dispatchEvent(new FocusEvent('focusin', { bubbles: true }));
+      if (preview.querySelector('[data-table-selected="true"]')?.textContent.trim() !== 'Wrapped text') return false;
       preview.querySelector('[data-visual-edit="table-options"]').click();
       return submit({ operation: 'add-row' });
     }, (text) => /\| Wrapped text[^\n]*\n\|[^\n]*\|\n/.test(text)],
