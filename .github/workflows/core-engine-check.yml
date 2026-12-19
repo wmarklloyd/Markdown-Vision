@@ -36,19 +36,44 @@ jobs:
         run: node tools/check-web-asset-lists.cjs
       - name: Run core component tests
         run: |
-          set -e
+          failed=0
           for test in test-markdown-page-stream test-markdown-page-worker test-markdown-context-index \
             test-paged-source-editor test-open-document-store test-markdown-page-reconstruction \
             test-streaming-inline-format test-large-markdown-worker-blob test-editor-virtual-search \
             test-durable-session-registry test-experimental-durable-session test-experimental-owner \
-            test-file-insert-storage test-electron-stream-save test-safe-console test-document-core test-markdown-page-index test-markdown-scan-index test-rendered-search test-edit-journal; do
+            test-file-insert-storage test-electron-stream-save test-safe-console test-document-core test-markdown-page-index test-markdown-scan-index test-rendered-search; do
             echo "::group::$test"
-            node "tools/qa/$test.cjs"
+            # Name the failed test in an annotation, which is readable without log access.
+            node "tools/qa/$test.cjs" || { failed=1; echo "::error title=$test failed::See the job log."; }
             echo "::endgroup::"
           done
-          node tools/test-document-file.cjs
+          node tools/test-document-file.cjs || { failed=1; echo "::error title=test-document-file failed::See the job log."; }
+          exit $failed
       - name: Semantic oracle (chunk-size independence)
         run: node tools/qa/check-markdown-semantic-oracle.cjs
+
+  edit-journal:
+    # Needs a real IndexedDB, so this test runs in Electron.
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: package-lock.json
+      - name: Install Electron
+        run: |
+          npm ci
+          npx --no-install install-electron
+      - name: Recover journaled edits after a crash
+        run: |
+          xvfb-run -a node tools/qa/test-edit-journal.cjs > "$RUNNER_TEMP/journal.log" 2>&1 && code=0 || code=$?
+          cat "$RUNNER_TEMP/journal.log"
+          if [ "$code" -ne 0 ]; then
+            echo "::error title=Edit journal test failed (exit $code)::$(tail -n 20 "$RUNNER_TEMP/journal.log" | sed ':a;N;$!ba;s/\n/%0A/g')"
+            exit "$code"
+          fi
 
   native-windows-host:
     runs-on: windows-latest
