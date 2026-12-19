@@ -5,8 +5,9 @@
 })(typeof self !== 'undefined' ? self : globalThis, () => {
   'use strict';
 
-  // The document's word count, at every size. The text is counted once, in
-  // chunks, in the background; an edit recounts only the chunks it touches.
+  // The document's word count, at every size. The scan that opens a document
+  // counts its words in chunks (WordStream); an edit recounts only the chunks
+  // it touches. Text no scan counted is read and counted in the background.
   const CHUNK_CHARS = 32 * 1024;
   const SLICE_MS = 6;
   const SCRIPT_WITHOUT_WORD_SPACES = /[\p{sc=Han}\p{sc=Hiragana}\p{sc=Katakana}\p{sc=Thai}\p{sc=Lao}\p{sc=Khmer}\p{sc=Myanmar}]/u;
@@ -16,6 +17,12 @@
       || (code >= 0x2000 && code <= 0x200a) || code === 0x2028 || code === 0x2029 || code === 0x202f
       || code === 0x205f || code === 0x3000 || code === 0xfeff;
   }
+
+  // 1 for a character that belongs to a word.
+  const WORD = new Uint8Array(0x10000);
+  for (let code = 0; code < WORD.length; code += 1) WORD[code] = isWordSeparator(code) ? 0 : 1;
+  // No script that needs a segmenter has characters before Thai.
+  const FIRST_SEGMENTED_CODE = 0x0e00;
 
   // Where a chunk of this text should end: after its last separator, so that
   // words stay whole. Text without one is part of a run longer than a chunk.
@@ -36,39 +43,126 @@
     if (!text) return chunk;
     chunk.opens = !isWordSeparator(text.charCodeAt(0));
     chunk.continues = !isWordSeparator(text.charCodeAt(text.length - 1));
-    const scripts = SCRIPT_WITHOUT_WORD_SPACES.test(text);
-    let runStart = -1;
-    let first = true;
-    for (let offset = 0; offset <= text.length; offset += 1) {
-      if (offset < text.length && !isWordSeparator(text.charCodeAt(offset))) {
-        if (runStart < 0) runStart = offset;
-        continue;
+    // Counts every run as one word, then corrects the runs of a script
+    // without spaces between words. They are segmented in one call: each
+    // call holds memory outside the heap until a later collection.
+    const runs = [];
+    let headChars = 0;
+    const correct = (runStart, runEnd) => {
+      const run = text.slice(runStart, runEnd);
+      if (!SCRIPT_WITHOUT_WORD_SPACES.test(run)) return;
+      if (!segmenter || oversized) {
+        chunk.approximate += 1;
+        if (runStart === 0) chunk.headApproximate = 1;
+        return;
       }
-      if (runStart < 0) continue;
-      let count = 1;
-      let approximate = 0;
-      if (scripts) {
-        const run = text.slice(runStart, offset);
-        if (SCRIPT_WITHOUT_WORD_SPACES.test(run)) {
-          if (!segmenter || oversized) approximate = 1;
-          else {
-            count = 0;
-            for (const segment of segmenter.segment(run)) if (segment.isWordLike) count += 1;
-          }
+      if (runStart === 0) headChars = run.length;
+      runs.push(run);
+    };
+    if (chunk.opens) chunk.headCount = 1;
+    let count = 0;
+    let previous = 0;
+    let runStart = 0;
+    let codes = 0;
+    for (let offset = 0; offset < text.length; offset += 1) {
+      const code = text.charCodeAt(offset);
+      const word = WORD[code];
+      if (word !== previous) {
+        if (word) { count += 1; runStart = offset; }
+        else {
+          if (codes >= FIRST_SEGMENTED_CODE) correct(runStart, offset);
+          codes = 0;
         }
+        previous = word;
       }
-      chunk.count += count;
-      chunk.approximate += approximate;
-      if (first && runStart === 0) { chunk.headCount = count; chunk.headApproximate = approximate; }
-      first = false;
-      runStart = -1;
+      if (word) codes |= code;
     }
+    if (codes >= FIRST_SEGMENTED_CODE) correct(runStart, text.length);
+    if (runs.length) {
+      count -= runs.length;
+      if (headChars) chunk.headCount = 0;
+      for (const { index, isWordLike } of segmenter.segment(runs.join('\n'))) {
+        if (!isWordLike) continue;
+        count += 1;
+        if (index < headChars) chunk.headCount += 1;
+      }
+    }
+    chunk.count = count;
     return chunk;
+  }
+
+  // Counts text that arrives in pieces, in the chunks DocumentWordCount makes.
+  const PACKED_FIELDS = 6;
+  const MAX_REMEMBERED_EDITS = 10_000;
+  // Segmenting is several times slower than the rest, so a stream segments
+  // this much (about half a second) and leaves later chunks that need it to
+  // the background count.
+  const STREAM_SEGMENT_CHARS = 50_000_000;
+  class WordStream {
+    constructor({ segmenter = null, chunkChars = CHUNK_CHARS, segmentChars = STREAM_SEGMENT_CHARS } = {}) {
+      this._segmentChars = segmentChars;
+      this._unsegmented = false;
+      this.segmenter = segmenter && {
+        segment: (run) => {
+          if (this._segmentChars <= 0) { this._unsegmented = true; return []; }
+          this._segmentChars -= run.length;
+          return segmenter.segment(run);
+        },
+      };
+      this.chunkChars = chunkChars;
+      this._rest = '';
+      this._packed = [];
+    }
+
+    push(text) {
+      text = this._rest + text;
+      let offset = 0;
+      // A chunk of the full size is cut only once more text follows it.
+      while (text.length - offset > this.chunkChars) {
+        const wanted = text.slice(offset, offset + this.chunkChars);
+        const part = wanted.slice(0, chunkEnd(wanted));
+        this._add(countChunk(part, this.segmenter,
+          part.length === wanted.length && !isWordSeparator(part.charCodeAt(part.length - 1))));
+        offset += part.length;
+      }
+      this._rest = text.slice(offset);
+    }
+
+    _add({ chars, count, approximate, headCount, headApproximate, opens, continues }) {
+      if (this._unsegmented) this._packed.push(chars, 0, 0, 0, 0, 4);
+      else this._packed.push(chars, count, approximate, headCount, headApproximate, (opens ? 1 : 0) | (continues ? 2 : 0));
+      this._unsegmented = false;
+    }
+
+    // The counted chunks, for DocumentWordCount's counted option.
+    finish() {
+      if (this._rest) this._add(countChunk(this._rest, this.segmenter, false));
+      this._rest = '';
+      return Uint32Array.from(this._packed);
+    }
+  }
+
+  function countedLength(packed) {
+    let length = 0;
+    for (let index = 0; index < packed.length; index += PACKED_FIELDS) length += packed[index];
+    return length;
+  }
+
+  function unpackChunks(packed) {
+    const chunks = [];
+    for (let index = 0; index < packed.length; index += PACKED_FIELDS) {
+      if (packed[index + 5] & 4) { chunks.push({ chars: packed[index], pending: true }); continue; }
+      chunks.push({ chars: packed[index], pending: false, count: packed[index + 1], approximate: packed[index + 2],
+        headCount: packed[index + 3], headApproximate: packed[index + 4],
+        opens: (packed[index + 5] & 1) !== 0, continues: (packed[index + 5] & 2) !== 0 });
+    }
+    return chunks;
   }
 
   class DocumentWordCount {
     // onChange runs when the count of the current revision is complete.
-    constructor(store, { segmenter = null, onChange = null, chunkChars = CHUNK_CHARS } = {}) {
+    // counted: { revision, chunks } of the store from a WordStream.
+    constructor(store, { segmenter = null, onChange = null, chunkChars = CHUNK_CHARS, counted = null } = {}) {
       this.segmenter = segmenter;
       this.onChange = onChange;
       this.chunkChars = chunkChars;
@@ -76,12 +170,18 @@
       this._active = false;
       this._paused = true;
       this._open(store);
+      if (counted) {
+        this.revision = counted.revision;
+        this.chunks = unpackChunks(counted.chunks);
+      }
     }
 
     _open(store) {
       this.store = store;
       this.revision = store.revision;
       this.chunks = store.length ? [{ chars: store.length, pending: true }] : [];
+      // The edit that made each revision, so Undo and Redo can retrace it.
+      this._edits = new Map();
       this._restartAt();
     }
 
@@ -115,6 +215,39 @@
     edit({ previousRevision, revision, start, removedLength, insertedLength }) {
       if (previousRevision !== this.revision) { this._open(this.store); this.resume(); return; }
       this.revision = revision;
+      this._edits.set(revision, { previousRevision, start, removedLength, insertedLength });
+      if (this._edits.size > MAX_REMEMBERED_EDITS) this._edits.delete(this._edits.keys().next().value);
+      this._change(start, removedLength, insertedLength);
+      this.resume();
+    }
+
+    // Undo or Redo put the store back at a revision it had: retraces the
+    // edits between them, or counts everything again if one is forgotten.
+    checkout(revision) {
+      if (revision === this.revision) return;
+      const back = [];
+      const depths = new Map([[this.revision, 0]]);
+      for (let at = this._edits.get(this.revision); at; at = this._edits.get(at.previousRevision)) {
+        back.push(at);
+        depths.set(at.previousRevision, back.length);
+      }
+      const forward = [];
+      let at = revision;
+      while (at !== undefined && !depths.has(at)) {
+        const made = this._edits.get(at);
+        if (made) forward.push(made);
+        at = made?.previousRevision;
+      }
+      if (at === undefined) this._open(this.store);
+      else {
+        for (const made of back.slice(0, depths.get(at))) this._change(made.start, made.insertedLength, made.removedLength);
+        for (const made of forward.reverse()) this._change(made.start, made.removedLength, made.insertedLength);
+        this.revision = revision;
+      }
+      this.resume();
+    }
+
+    _change(start, removedLength, insertedLength) {
       const end = start + removedLength;
       let first = -1;
       let last = -1;
@@ -134,7 +267,6 @@
       if (first < 0) this.chunks = replacement;
       else this.chunks.splice(first, last - first + 1, ...replacement);
       if (first <= this._index) this._restartAt(Math.max(0, first), firstOffset);
-      this.resume();
     }
 
     // The same text in another store (the document was saved and reopened).
@@ -142,6 +274,7 @@
       if (savedRevision === this.revision && store.length === this.chunks.reduce((total, { chars }) => total + chars, 0)) {
         this.store = store;
         this.revision = store.revision;
+        this._edits.clear();
       } else this._open(store);
       this.resume();
     }
@@ -201,5 +334,5 @@
     }
   }
 
-  return { DocumentWordCount, countChunk, CHUNK_CHARS };
+  return { DocumentWordCount, WordStream, countedLength, countChunk, CHUNK_CHARS };
 });

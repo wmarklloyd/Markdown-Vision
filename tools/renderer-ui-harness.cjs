@@ -11307,11 +11307,70 @@ async function run() {
       await __act(document.querySelector('[data-command="italic"]').click());
       results.linkFormat = source.value.slice(link);
       await __act(toggle.click());
+      // The word count follows typing, Undo and Redo.
+      await __act(reader.showDocument('one two three', 'words.md'));
+      await __act(toggle.click());
+      const countShown = async (count) => {
+        const wanted = reader.wordCountLabel(count);
+        for (let wait = 0; wait < 200 && document.querySelector('#editorStats').textContent !== wanted; wait += 1) {
+          await new Promise((resolve) => setTimeout(resolve, 10));
+        }
+        return document.querySelector('#editorStats').textContent === wanted;
+      };
+      results.wordCount = [await countShown(3)];
+      source.setRangeText(' four five', 13, 13, 'end');
+      await __act(source.dispatchEvent(new Event('input', { bubbles: true })));
+      results.wordCount.push(await countShown(5));
+      await __act(document.querySelector('[data-command="undo"]').click());
+      results.wordCount.push(source.value === 'one two three' && await countShown(3));
+      await __act(document.querySelector('[data-command="redo"]').click());
+      results.wordCount.push(source.value === 'one two three four five' && await countShown(5));
+      await __act(toggle.click());
+      // Save As carries the pictures that Undo can bring back.
+      const calls = window.__desktopFixture.calls;
+      const saves = () => calls.filter(([name]) => name === 'save');
+      const picture = (digit) => 'mv-' + [8, 4, 4, 4, 12].map((length) => digit.repeat(length)).join('-') + '.png';
+      await __act(reader.showDocument('![a](assets/' + picture('1') + ')', 'picture.md'));
+      await __act(toggle.click());
+      source.value = '![a](assets/' + picture('2') + ')';
+      await __act(source.dispatchEvent(new Event('input', { bubbles: true })));
+      let saved = saves().length;
+      await __act(document.querySelector('#editorSaveAs').click());
+      for (let wait = 0; wait < 200 && saves().length === saved; wait += 1) await new Promise((resolve) => setTimeout(resolve, 10));
+      results.savedPictures = saves().at(-1)[4].sort().join() === [picture('1'), picture('2')].join();
+      // A file with mixed line endings opens for editing; Save explains why
+      // it needs a copy, and Save As writes one with consistent endings.
+      for (let wait = 0; wait < 500 && reader.isSaving(); wait += 1) await new Promise((resolve) => setTimeout(resolve, 10));
+      const bytes = new TextEncoder().encode('# Mixed\\r\\n\\r\\none\\ntwo\\r\\n');
+      const { openMarkdownFile, readDocumentRange, closeDocumentReadSession } = window.desktop;
+      window.desktop.openMarkdownFile = async () => ({ name: 'mixed.md', documentId: 'mixed-endings',
+        fileSession: { id: 'mixed-endings', byteLength: bytes.length, chunkBytes: 32768 } });
+      window.desktop.readDocumentRange = async (id, offset) => bytes.slice(offset, offset + 32768);
+      window.desktop.closeDocumentReadSession = async () => {};
+      document.querySelector('#openButton').click();
+      for (let wait = 0; wait < 500 && (reader.getDocument().name !== 'mixed.md' || reader.getDocument().loading || toggle.disabled);
+        wait += 1) await new Promise((resolve) => setTimeout(resolve, 10));
+      await __act(toggle.click());
+      source.setRangeText('X', source.value.length - 1, source.value.length - 1, 'end');
+      await __act(source.dispatchEvent(new Event('input', { bubbles: true })));
+      saved = saves().length;
+      await __act(document.querySelector('#editorSave').click());
+      results.mixedSave = saves().length === saved && document.querySelector('#editorSaveError').textContent
+        .includes(reader.interfaceText('This file uses mixed line endings. Use Save As to create a copy with consistent line endings.'));
+      await __act(document.querySelector('#editorSaveAs').click());
+      for (let wait = 0; wait < 200 && saves().length === saved; wait += 1) await new Promise((resolve) => setTimeout(resolve, 10));
+      const copy = saves().at(-1)[2];
+      results.mixedCopy = copy.replace(/\\r\\n/g, '\\n') === '# Mixed\\n\\none\\ntwoX\\n'
+        && [copy.replace(/\\r\\n/g, '\\n'), copy.replace(/\\r\\n/g, '\\n').replace(/\\n/g, '\\r\\n')].includes(copy);
+      for (let wait = 0; wait < 500 && reader.isSaving(); wait += 1) await new Promise((resolve) => setTimeout(resolve, 10));
+      Object.assign(window.desktop, { openMarkdownFile, readDocumentRange, closeDocumentReadSession });
+      if (document.body.classList.contains('is-editing')) await __act(toggle.click());
       return results;
     })()`);
     assert.deepEqual(engineCommands, { dialogEdit: true, left: true, lastEdit: 'Last words',
       listFormat: '**- one**\n**- new**\n**- two**\n\n[link](https://example.invalid)',
-      linkFormat: '*[link](https://example.invalid)*' }, 'commands given during or just after an edit take effect');
+      linkFormat: '*[link](https://example.invalid)*', wordCount: [true, true, true, true], savedPictures: true, mixedSave: true, mixedCopy: true },
+    'commands given during or just after an edit take effect');
     await waitFor(window, '!window.markdownVisionReader.isLargeDocumentRendering()', 'lazy source fixture reader render completion', 30000);
     await window.loadFile(indexFile, { query: { previewLocale: 'fr' } });
     await waitFor(window, 'window.markdownVisionReader && window.__desktopFixture.calls.some(([name]) => name === "getInitialDocument")', 'localized alert initialization');

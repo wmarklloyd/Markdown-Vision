@@ -425,17 +425,6 @@ body.is-editing .search-panel { width: min(430px, calc(100vw - 24px)); }
   opacity: .38;
 }
 .search-nav-button:disabled:hover { background: transparent; }
-.search-highlight {
-  border-radius: 3px;
-  background: color-mix(in srgb, var(--accent) 45%, transparent);
-  color: inherit;
-  padding: 0 .08em;
-}
-.search-highlight.is-active {
-  background: var(--accent);
-  color: #fff;
-}
-
 .settings {
   position: absolute; right: 0; top: 48px; width: 290px; padding: 22px;
   max-height: calc(100vh - 60px); overflow-y: auto; overflow-wrap: anywhere;

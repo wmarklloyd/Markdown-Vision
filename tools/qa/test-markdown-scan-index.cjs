@@ -419,10 +419,7 @@ async function scanContextMatchesWholeScan() {
       const spanned = index._pageAt(start === end ? start : Math.max(start, end - 1)) - firstPage + 1;
       const expected = reference.query(start, end, 0, options);
       if (spanned > maxCachedPages) {
-        // Checked page by page: whether formatting is safe is exact. A wide
-        // dependency check (never wider than one editor window) is refused.
-        if (options.dependenciesOnly || start === end) assert.equal(actual.safe, false, 'a wide dependency check is refused');
-        else assert.equal(actual.safe, expected.safe, `document ${documentIndex}: wide selection [${start}, ${end}) is checked exactly`);
+        assert.equal(actual.safe, false, 'a query wider than the page cache is never called safe');
         outcomes.wide = (outcomes.wide || 0) + 1;
         continue;
       }
@@ -516,8 +513,8 @@ async function scanContextMatchesWholeScan() {
     `scan context covers varied documents: ${JSON.stringify(outcomes)}`);
   if (process.env.SCAN_INDEX_VERBOSE) console.log(JSON.stringify(outcomes), JSON.stringify(ScanContextIndex.stats));
   assert.ok(outcomes.adopted > outcomes.documents, `edits keep most classified pages: ${JSON.stringify(outcomes)}`);
-  assert.ok(outcomes.wide > 0 && ScanContextIndex.stats.wideChecks > 0 && ScanContextIndex.stats.classified > 0,
-    `wide selections are checked: ${JSON.stringify(outcomes)} ${JSON.stringify(ScanContextIndex.stats)}`);
+  assert.ok(outcomes.wide > 0 && ScanContextIndex.stats.classified > 0,
+    `wide queries are covered: ${JSON.stringify(outcomes)} ${JSON.stringify(ScanContextIndex.stats)}`);
   return outcomes;
 }
 

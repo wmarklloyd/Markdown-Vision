@@ -306,21 +306,8 @@
     return true;
   }
 
-  function usesBatchedMarkdown(source, name = '') {
-    if (/\.json$/i.test(name)) return false;
-    if (source.length > 1_000_000) return true;
-    if (source.length < 128_000) return false;
-    // Dense tables and lists can produce more nodes than much larger prose files.
-    let offset = -1;
-    for (let lines = 0; lines < 8000; lines++) {
-      offset = source.indexOf('\n', offset + 1);
-      if (offset < 0) return false;
-    }
-    return true;
-  }
-
   root.markdownVisionRendering = { readListItem, renderFence, decorateMarkdown, captureHeadingAssignments,
     applyHeadingAssignments, captureFootnoteAssignments, applyFootnoteAssignments, allocateResidentHeadings, setHeadingId,
     headingText,
-    usesBatchedMarkdown, configureGfmLinks };
+    configureGfmLinks };
 })(typeof self === 'undefined' ? globalThis : self);

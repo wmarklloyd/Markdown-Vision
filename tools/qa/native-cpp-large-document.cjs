@@ -323,10 +323,10 @@ async function runEditStep({ evaluate, command, sample, stopIfHidden, result, fi
       await sleep(1000);
     }
     await evaluate(`(() => { window.getSelection().removeAllRanges(); return true; })()`);
-    log(`edit: the Reader is at ${fraction === null ? 'an unknown place' : `${(fraction * 100).toFixed(1)}%`}`);
+    log(`edit: ${mib(sample('edit', true))} MiB; the Reader is at ${fraction === null ? 'an unknown place' : `${(fraction * 100).toFixed(1)}%`}`);
     log(`edit: open the editor at the ${where}`);
     if (!await waitFor(`open the editor at the ${where}`, editorState, 120000)) return false;
-    log(`edit: type at the ${where}`);
+    log(`edit: type at the ${where}  ${mib(sample('edit', true))} MiB`);
     await evaluate(`(() => { const source = document.querySelector('#markdownSource'); source.focus();
       const at = ${where === 'start' ? '0' : where === 'end' ? 'source.value.length' : "source.value.indexOf(String.fromCharCode(10), Math.floor(source.value.length / 2)) + 1"};
       source.setSelectionRange(at, at); return { at, length: source.value.length }; })()`).then((placed) => {
@@ -348,6 +348,8 @@ async function runEditStep({ evaluate, command, sample, stopIfHidden, result, fi
     return true;
   };
 
+  // --before-edit <script>: tries a change of the page without a build.
+  if (argument('before-edit', '')) await evaluate(`(() => { ${argument('before-edit', '')}; return true; })()`);
   if (!await editAt('start', MARKERS.start)) return;
   // The edit's reads: typing, the context rebuild and the Reader's rescan
   // after the 750 ms pause.
@@ -372,77 +374,29 @@ async function runEditStep({ evaluate, command, sample, stopIfHidden, result, fi
   await key('z', 'KeyZ', 90);
   if (!await waitFor('Undo after Redo', `({ ready: !document.querySelector('#markdownSource').value.includes(${JSON.stringify(MARKERS.undo)}) })`, 10000)) return;
   if (!await editAt('middle', MARKERS.middle)) return;
-  // Enter then Backspace: two structural edits that leave the text as it
-  // was. The toolbar's context at the caret is unknown until the context
-  // index is rebuilt; time that.
-  {
-    const blocked = ['structural-edit', 'local-syntax-edit', 'global-syntax-edit', 'missing-index', 'index-incomplete',
-      'stale-revision', 'edit-log-limit', 'missing-editor'];
-    const reason = `document.querySelector('#editorTools, .editor-tools, [data-context-reason]')?.dataset.contextReason ?? null`;
-    // The reason before the edit, once the typing above has settled.
-    await sleep(1500);
-    const before = await evaluate(reason);
+  // Formatting is available right after a structural edit (Enter then
+  // Backspace leaves the text as it was) and for the whole document.
+  if (!skipped.has('formatting')) {
+    // Timed in the page: resolves with the milliseconds until the check holds.
+    const formattingReady = (check) => evaluate(`(async () => { const started = performance.now();
+      const source = document.querySelector('#markdownSource'), button = document.querySelector('[data-command="bold"]');
+      const length = window.markdownVisionReader.getDocument().documentStore.length;
+      while (!(${check})) {
+        if (performance.now() - started > 10000) return null;
+        await new Promise((resolve) => setTimeout(resolve, 5));
+      }
+      return { ms: Math.round(performance.now() - started), whole: source.value.length >= length }; })()`, 30000);
     await command('Input.insertText', { text: '\n' });
-    await sleep(100);
     await key('Backspace', 'Backspace', 8, 0);
-    const started = Date.now();
-    await sleep(200);
-    const ready = await waitFor('the formatting context after a structural edit', `(() => { const value = ${reason};
-      return { ready: value !== null && value !== '' && !${JSON.stringify(blocked)}.includes(value), reason: value }; })()`,
-    Math.max(120000, bytes / 1e6 * 2000));
-    if (!ready) return;
-    result.checks.context = { readyMs: Date.now() - started, reason: ready.reason, before };
-    log('edit: formatting context ready', JSON.stringify(result.checks.context));
-    // Select All: the selection is checked page by page in the background,
-    // stopping at the first range that blocks formatting.
-    const selection = `document.querySelector('#editorTools, .editor-tools, [data-context-reason]')?.dataset.selectionReason ?? null`;
-    const selectStarted = Date.now();
+    const edited = await formattingReady('!button.disabled');
+    if (!Number.isFinite(edited?.ms)) return fail('formatting is not available after a structural edit');
     await key('a', 'KeyA', 65);
-    // A document the editor holds whole is selected in the text box alone,
-    // and the caret's context covers it.
-    const wholeInWindow = await evaluate(`(() => { const store = window.markdownVisionReader.getDocument()?.documentStore;
-      return !!store && document.querySelector('#markdownSource').value.length >= store.length; })()`);
-    if (wholeInWindow === true) {
-      await key('a', 'KeyA', 65);
-      const selectedWindow = await waitFor('the Select All formatting check', `(() => { const value = ${reason};
-        const source = document.querySelector('#markdownSource');
-        return { ready: !!value && value !== 'index-incomplete' && source.selectionStart === 0 && source.selectionEnd === source.value.length, reason: value }; })()`, 60000);
-      if (!selectedWindow) return;
-      result.checks.selectAll = { readyMs: Date.now() - selectStarted, reason: selectedWindow.reason, inWindow: true };
-    }
-    const firstSeen = wholeInWindow === true ? { reason: result.checks.selectAll.reason } : await waitFor('the Select All selection', `(() => { const value = ${selection};
-      return { ready: !!value, reason: value }; })()`, Math.max(60000, bytes / 1e6 * 200));
-    const firstMs = Date.now() - selectStarted;
-    if (!wholeInWindow) {
-      const selected = await waitFor('the Select All formatting check', `(() => { const value = ${selection};
-        return { ready: !!value && value !== 'index-incomplete', reason: value }; })()`, Math.max(60000, bytes / 1e6 * 200));
-      if (!selected) return;
-      result.checks.selectAll = { readyMs: Date.now() - selectStarted, reason: selected.reason,
-        firstMs, firstReason: firstSeen?.reason };
-    }
+    const selected = await formattingReady('source.selectionStart === 0 && source.selectionEnd === source.value.length && !button.disabled');
+    if (!Number.isFinite(selected?.ms)) return fail('formatting is not available for Select All');
+    result.checks.formatting = { afterEditMs: edited.ms, selectAllMs: selected.ms, wholeInWindow: selected.whole };
     await key('ArrowRight', 'ArrowRight', 39, 0);
     await sleep(200);
-    result.checks.contextPages = await evaluate(`(() => { const stats = window.MarkdownVisionMarkdownContext?.ScanContextIndex?.stats;
-      return stats ? { ...stats, classifyMs: Math.round(stats.classifyMs), wideMs: Math.round(stats.wideMs),
-        maxClassifyMs: Math.round(stats.maxClassifyMs * 10) / 10,
-        meanClassifyMs: stats.classified ? Math.round(stats.classifyMs / stats.classified * 10) / 10 : null } : null; })()`);
-    // What a selection check pays per page: pages classified one after
-    // another from the middle of the document, the text read included.
-    result.checks.contextPages.sequential = await evaluate(`(async () => {
-      const index = [...(window.MarkdownVisionMarkdownContext?.ScanContextIndex?.live || [])].pop();
-      if (!index) return null;
-      const count = Math.min(64, index.pageStarts.length);
-      const first = Math.max(0, Math.floor(index.pageStarts.length / 2) - count / 2);
-      const started = performance.now();
-      let ranges = 0;
-      for (let page = first; page < first + count; page += 1) {
-        const found = await index.classify(index.pageStarts[page], index._pageEnd(page), index.baseRevision);
-        ranges += found?.length || 0;
-      }
-      const elapsed = performance.now() - started;
-      return { pages: count, meanMs: Math.round(elapsed / count * 10) / 10, rangesPerPage: Math.round(ranges / count) };
-    })()`, 120000);
-    log('edit: Select All checked', JSON.stringify(result.checks.selectAll), 'pages', JSON.stringify(result.checks.contextPages));
+    log('edit: formatting available', JSON.stringify(result.checks.formatting), mib(sample('edit', true)), 'MiB');
   }
   if (!await editAt('end', MARKERS.end)) return;
   const typing = await evaluate('window.__mvTyping.slice()');
@@ -454,7 +408,12 @@ async function runEditStep({ evaluate, command, sample, stopIfHidden, result, fi
     if (before && readsAtEditStart && result.checks.fileReads) {
       result.checks.fileReads.editStepBytes = before.bytes - readsAtEditStart.bytes;
       result.checks.fileReads.editStepTextChars = before.textChars - readsAtEditStart.textChars;
+      if (argument('log-page', '')) log('page:', JSON.stringify(await evaluate(argument('log-page', ''))));
       log('edit: file bytes read before Save', result.checks.fileReads.editStepBytes);
+      // Edits, Undo and Redo read the parts they touch, never the whole file.
+      if (result.checks.fileReads.editStepBytes > 32 * 1048576) {
+        result.failures.push(`the edits read ${Math.round(result.checks.fileReads.editStepBytes / 1048576)} MiB of the file`);
+      }
     }
   }
   log('edit: save');
@@ -523,7 +482,7 @@ async function runRecoverStep({ evaluate, command, sample, stopIfHidden, result,
     const dirty = document.querySelector('#editorDirty').textContent.trim();
     const source = document.querySelector('#markdownSource');
     return { ready: store.revision !== ${Number(before)} && source.value.includes(${JSON.stringify(MARKERS.recover)})
-      && !document.querySelector('#editorToggle').disabled, revision: store.revision, dirty }; })()`, 60000);
+      && !window.markdownVisionReader.isEditingDocumentBusy(), revision: store.revision, dirty }; })()`, 60000);
   if (!stored) return;
   await sleep(500);
   const renderers = hostProcesses().filter((item) => /--type=renderer/.test(item.command));
@@ -1069,13 +1028,12 @@ async function main() {
         ...(bytes <= 200_000_000 ? [{ query: 'CAFÉ', expected: sections }, { query: 'example', expected: sections }] : []),
       ];
       const state = `window.markdownVisionReader.searchState()`;
-      const runFind = async ({ query, expected, navigate }, engine) => {
+      const runFind = async ({ query, expected, navigate }) => {
         const started = Date.now();
-        await evaluate(`(() => { window.markdownVisionDomFind = ${engine === 'dom'};
-          if (!document.querySelector('#searchPanel')?.offsetParent) document.querySelector('#searchButton').click();
+        await evaluate(`(() => { if (!document.querySelector('#searchPanel')?.offsetParent) document.querySelector('#searchButton').click();
           const input = document.querySelector('#searchInput');
           input.value = ${JSON.stringify(query)}; input.dispatchEvent(new Event('input', { bubbles: true })); return true; })()`);
-        const check = { query, expected, engine };
+        const check = { query, expected };
         let navigated = 0;
         for (;;) {
           await sleep(100);
@@ -1098,7 +1056,8 @@ async function main() {
             check.ms = Date.now() - started;
             check.count = now.count;
             check.mismatches = now.mismatches;
-            if (engine === 'rendered') { check.stats = now.stats; check.skips = now.skips; }
+            check.stats = now.stats;
+            check.skips = now.skips;
             break;
           }
           if (Date.now() - started > timeoutMs) {
@@ -1113,7 +1072,7 @@ async function main() {
       };
       result.checks.find = [];
       for (const query of queries) {
-        const check = await runFind(query, 'rendered');
+        const check = await runFind(query);
         if (!check) break;
         result.checks.find.push(check);
         if (check.count !== check.expected) result.failures.push(`find ${check.query}: ${check.count} matches, expected ${check.expected}`);
@@ -1121,15 +1080,7 @@ async function main() {
         for (const step of check.navigation || []) {
           if (!step.highlighted) result.failures.push(`find ${check.query}: the next match is not shown`);
         }
-        // The DOM engine is the reference at small sizes.
-        if (bytes <= 2_000_000) {
-          const reference = await runFind(query, 'dom');
-          if (reference && reference.count !== check.count) {
-            result.failures.push(`find ${check.query}: ${check.count} matches, the DOM search finds ${reference.count}`);
-          }
-        }
       }
-      await evaluate(`(() => { window.markdownVisionDomFind = false; return true; })()`);
       // Pages whose DOM search text differs from the worker's.
       const pageCount = await evaluate(`document.querySelector('#markdownOutput').childNodes.length`);
       const differing = [];
@@ -1491,7 +1442,8 @@ async function main() {
             if (showWorkerHeaps) log('pdf', `workers: ${await workerHeaps()}`);
             if (showAllocators) log('pdf', `allocators: ${await allocatorDump(port).catch((error) => error.message)}`);
           }
-          if (Date.now() - started > timeoutMs) { result.failures.push(`pdf: not written in time (${state.status})`); break; }
+          // 100 MB takes about 11 minutes.
+          if (Date.now() - started > Math.max(timeoutMs, bytes / 100e6 * 20 * 60000)) { result.failures.push(`pdf: not written in time (${state.status})`); break; }
         }
         check.ms = Date.now() - started;
         sample('pdf written', true);

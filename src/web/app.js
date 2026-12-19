@@ -15,7 +15,6 @@ const BROWSER_FILE_CHUNK_BYTES = 256 * 1024;
 // sized to a few screens rather than to the transport chunk.
 const READER_PAGE_CHARS = 64 * 1024;
 const BROWSER_SAVE_FALLBACK_LIMIT_BYTES = 32 * 1024 * 1024;
-const MAX_LEGACY_MARKDOWN_FALLBACK_CHARS = 16 * 1024 * 1024;
 
 function applyShortcutLabels(platform = navigator.platform, userAgent = navigator.userAgent) {
   const mac = /Mac|iPhone|iPad/i.test(`${platform} ${userAgent}`);
@@ -663,7 +662,6 @@ let readerSearchAbort = null;
 let largeSearchGeneration = 0;
 let largeSearchNavigationGeneration = 0;
 let largeSearchMatches = null;
-let hasReaderDomSearchHighlights = false;
 let currentDocument = null;
 let openingDocument = false;
 let activeDocumentOpen = null;
@@ -1647,7 +1645,6 @@ function sanitizeHtml(rawHtml, asFragment = false) {
 }
 
 const inlineCodePattern = /(?<![\\\x60])(\x60+)(?!\x60)([^\n]*?)(?<!\x60)\1(?!\x60)/g;
-const inlineHtmlPattern = /<\/?[a-z][\w:-]*(?=[ \t/>])[^>\n]*>/gi;
 
 function withoutInlineCode(text) {
   return text.replace(inlineCodePattern, (code) => ' '.repeat(code.length));
@@ -1692,11 +1689,7 @@ function tableCellRanges(line) {
   return cells;
 }
 
-function splitTableRow(line) {
-  return tableCellRanges(line).map(({ start, end }) => line.slice(start, end));
-}
-
-const { readListItem, renderFence, decorateMarkdown, usesBatchedMarkdown } = window.markdownVisionRendering;
+const { readListItem, renderFence, decorateMarkdown } = window.markdownVisionRendering;
 
 function alertLabels() {
   return { note: interfaceText('Note'), tip: interfaceText('Tip'), important: interfaceText('Important'),
@@ -1909,8 +1902,6 @@ document.addEventListener('click', (event) => {
   target.scrollIntoView({ block: 'start' });
 });
 
-
-
 function syncPictureSourcesToTheme(container = elements.markdownOutput, theme = preferences.theme) {
   container.querySelectorAll('picture source[media]').forEach((source) => {
     const originalMedia = source.dataset.markdownVisionMedia || source.getAttribute('media') || '';
@@ -1942,14 +1933,6 @@ function clearSearchHighlights() {
   readerSearchPending = false;
   window.CSS?.highlights?.delete('markdown-search');
   window.CSS?.highlights?.delete('markdown-search-active');
-  if (hasReaderDomSearchHighlights) {
-    const highlights = elements.markdownOutput.querySelectorAll('mark.search-highlight');
-    highlights.forEach((highlight) => {
-      highlight.replaceWith(document.createTextNode(highlight.textContent || ''));
-    });
-    if (highlights.length) elements.markdownOutput.normalize();
-    hasReaderDomSearchHighlights = false;
-  }
   resetSearchPosition();
 }
 
@@ -1960,7 +1943,7 @@ function resetSearchPosition() {
 
 function readerSearchIsIncomplete() {
   return currentDocument?.loading === true || currentDocument?.partial === true
-    || Boolean(largeMarkdownWorker && currentDocument?.batched);
+    || Boolean(largeMarkdownWorker);
 }
 
 function updateSearchCount() {
@@ -1982,10 +1965,6 @@ function updateSearchCount() {
     ? `${elements.searchCount.textContent} — ${interfaceText('Loading document…')}` : elements.searchCount.textContent);
   elements.previousSearchMatch.disabled = !hasQuery || searchMatchCount < 1;
   elements.nextSearchMatch.disabled = !hasQuery || searchMatchCount < 1;
-}
-
-function getSearchHighlights() {
-  return [...elements.markdownOutput.querySelectorAll('mark.search-highlight')];
 }
 
 function setActiveSearchMatch(index, options = {}) {
@@ -2019,35 +1998,14 @@ function setActiveSearchMatch(index, options = {}) {
         elements.searchCount.removeAttribute('aria-busy');
         elements.searchCount.textContent = interfaceText('Search could not be completed.');
       });
-      return;
     }
     const match = pendingMatch;
     if (!match) return;
     displayLargeReaderSearchMatch(match, options);
     return;
   }
-  const highlights = getSearchHighlights();
-  if (!highlights.length) {
-    activeSearchMatchIndex = -1;
-    updateSearchCount();
-    return;
-  }
-
-  const nextIndex = (index + searchMatchCount) % searchMatchCount;
-  let activeHighlight = null;
-  highlights.forEach((highlight) => {
-    const active = Number(highlight.dataset.searchMatch) === nextIndex;
-    highlight.classList.toggle('is-active', active);
-    if (active && !activeHighlight) activeHighlight = highlight;
-  });
-  activeSearchMatchIndex = nextIndex;
+  activeSearchMatchIndex = -1;
   updateSearchCount();
-  if (options.scroll !== false) {
-    for (let parent = activeHighlight?.parentElement; parent && parent !== elements.markdownOutput; parent = parent.parentElement) {
-      if (parent.tagName === 'DETAILS' && !parent.querySelector(':scope > summary')?.contains(activeHighlight)) parent.open = true;
-    }
-    activeHighlight?.scrollIntoView({ block: 'center', behavior: 'smooth' });
-  }
 }
 
 function displayLargeReaderSearchMatch(match, options = {}) {
@@ -2120,11 +2078,6 @@ function moveSearchMatch(delta) {
   setActiveSearchMatch(startIndex + delta);
 }
 
-// Shared with the search workers (rendered-search.js).
-function searchFold(text) {
-  return window.MarkdownVisionRenderedSearch.searchFold(text, counterLocale);
-}
-
 function caseInsensitivePositions(text, query) {
   return window.MarkdownVisionRenderedSearch.caseInsensitivePositions(text, query, counterLocale);
 }
@@ -2155,22 +2108,6 @@ function* readerSearchEvents(root, first = root.firstChild) {
     }
     node = node.nextSibling;
   }
-}
-
-function readerSearchText(root) {
-  const segments = [];
-  let text = '';
-  let boundary = false;
-  for (const node of readerSearchEvents(root)) {
-    if (node === null) boundary = true;
-    else if (node) {
-      if (boundary && text && !text.endsWith('\n')) text += '\n';
-      boundary = false;
-      segments.push({ node, textIndex: segments.length, start: text.length, end: text.length + node.length });
-      text += node.data;
-    }
-  }
-  return { text, segments };
 }
 
 function* readerWindowMatches(text, segments, cutoff, needle) {
@@ -2228,178 +2165,6 @@ function replayReaderSearchWindow(root, checkpoint, needle) {
   return [...readerWindowMatches(text, segments, cutoff, needle)];
 }
 
-async function searchVirtualizedReader(query, options, generation) {
-  const root = elements.markdownOutput;
-  const virtualizer = readerPageVirtualizer;
-  if (!virtualizer) return;
-  readerSearchAbort?.abort();
-  const searchController = new AbortController();
-  readerSearchAbort = searchController;
-  const needle = query.trim();
-  const checkpoints = [];
-  const overlap = needle.length * 4 + 8;
-  const windowSize = overlap + 16_384;
-  let count = 0;
-  let text = '';
-  let segments = [];
-  let boundary = false;
-  const pageCount = root.childNodes.length;
-  readerSearchPending = true;
-  readerSearchProgressPercent = 0;
-  elements.searchCount.setAttribute('aria-busy', 'true');
-  elements.previousSearchMatch.disabled = true;
-  elements.nextSearchMatch.disabled = true;
-
-  // Checkpoints are appended in source order and become navigable as soon as
-  // their scan window has completed. They retain coordinates, not DOM nodes.
-  largeSearchMatches = {
-    async find(index, isCurrent) {
-      let low = 0;
-      let high = checkpoints.length;
-      while (low < high) {
-        const middle = Math.floor((low + high) / 2);
-        if (checkpoints[middle].firstResult + checkpoints[middle].matchCount <= index) low = middle + 1;
-        else high = middle;
-      }
-      const checkpoint = checkpoints[low];
-      if (!checkpoint || index < checkpoint.firstResult) return null;
-      const first = checkpoint.first.pageIndex;
-      const last = checkpoint.last.pageIndex;
-      const pins = [];
-      for (let pageIndex = first; pageIndex <= last; pageIndex += 1) {
-        const pin = virtualizer.pinPageIndex(pageIndex);
-        if (pin) pins.push(pin);
-      }
-      try {
-        const mounted = await virtualizer.mountPageRange(first, last, { alignPage: first });
-        if (!mounted) throw new Error('The selected match does not fit in the bounded Reader window');
-        if (isCurrent?.() === false) return null;
-        const matches = replayReaderSearchWindow(root, checkpoint, needle);
-        return matches[index - checkpoint.firstResult] || null;
-      } finally {
-        for (const pin of pins) virtualizer.releasePagePin(pin);
-      }
-    },
-  };
-  let lastProgressTime = 0;
-  const publishProgress = (pageIndex) => {
-    const now = performance.now();
-    if (lastProgressTime && now - lastProgressTime < 200 && (activeSearchMatchIndex >= 0 || count === 0)) return false;
-    lastProgressTime = now;
-    const pageEnd = Number(root.childNodes[pageIndex]?.dataset?.sourceEnd);
-    const sourceLength = currentDocument?.sourceLength;
-    readerSearchProgressPercent = Number.isSafeInteger(pageEnd) && Number.isSafeInteger(sourceLength) && sourceLength > 0
-      ? Math.min(99, Math.floor(pageEnd / sourceLength * 100))
-      : Math.min(99, Math.floor((pageIndex + 1) / Math.max(1, pageCount) * 100));
-    searchMatchCount = count;
-    if (count && activeSearchMatchIndex < 0) return setActiveSearchMatch(0, options) || false;
-    updateSearchCount();
-    return false;
-  };
-
-  const scanWindow = (done) => {
-    const cutoff = done ? text.length : Math.max(0, text.length - overlap);
-    let discard = cutoff;
-    const firstResult = count;
-    for (const match of readerWindowMatches(text, segments, cutoff, needle)) {
-      count += 1;
-      discard = Math.max(discard, match.textEnd);
-    }
-    if (count > firstResult) {
-      const first = segments[0];
-      checkpoints.push({ firstResult, matchCount: count - firstResult,
-        first: readerSearchPosition(first), last: readerSearchPosition(segments.at(-1)),
-        leading: text.slice(0, first.start), cutoff });
-    }
-    text = text.slice(discard);
-    segments = segments.filter((part) => part.end > discard).map((part) => ({
-      ...part, start: Math.max(0, part.start - discard), end: part.end - discard,
-      offset: part.offset + Math.max(0, discard - part.start),
-    }));
-  };
-
-  try {
-    for (let pageIndex = 0; pageIndex < pageCount; pageIndex += 1) {
-      if (generation !== largeSearchGeneration) return;
-      const page = await virtualizer.getSearchPageContent(pageIndex, { signal: searchController.signal });
-      if (generation !== largeSearchGeneration) return;
-      if (!page) continue;
-      const pagePin = virtualizer.pinPageIndex(pageIndex);
-      try {
-        const events = readerSearchEvents(page);
-        let pendingNode = null;
-        let textIndex = -1;
-        let offset = 0;
-        let deadline = performance.now() + 8;
-        let exhausted = false;
-        while (!exhausted) {
-          if (generation !== largeSearchGeneration) return;
-          if (!pendingNode) {
-            const event = events.next();
-            if (event.done) {
-              exhausted = true;
-              break;
-            }
-            if (event.value === null) boundary = true;
-            if (!event.value) continue;
-            pendingNode = event.value;
-            textIndex += 1;
-            offset = 0;
-            if (boundary && text && !text.endsWith('\n')) text += '\n';
-            boundary = false;
-          }
-          let end = Math.min(pendingNode.length, offset + windowSize - text.length);
-          if (end < pendingNode.length && /[\uDC00-\uDFFF]/.test(pendingNode.data[end])) end += 1;
-          const start = text.length;
-          text += pendingNode.data.slice(offset, end);
-          segments.push({ node: pendingNode, pageIndex, textIndex, start, end: text.length, offset });
-          offset = end;
-          if (offset === pendingNode.length) pendingNode = null;
-          if (text.length >= windowSize) scanWindow(false);
-          if (performance.now() >= deadline) {
-            await new Promise((resolve) => setTimeout(resolve, 0));
-            deadline = performance.now() + 8;
-          }
-        }
-        if (generation !== largeSearchGeneration) return;
-        // Carry a bounded overlap into the next rendered page. This lets Find
-        // match a phrase across virtualized page boundaries without retaining
-        // the full document text.
-        scanWindow(false);
-      } finally {
-        virtualizer.releasePagePin(pagePin);
-      }
-      const firstNavigation = publishProgress(pageIndex);
-      if (firstNavigation) await firstNavigation;
-      if ((pageIndex & 7) === 7) {
-        if (generation !== largeSearchGeneration) return;
-        await new Promise((resolve) => setTimeout(resolve, 0));
-      }
-    }
-    if (generation !== largeSearchGeneration) return;
-    scanWindow(true);
-    searchMatchCount = count;
-    readerSearchPending = false;
-    if (readerSearchAbort === searchController) readerSearchAbort = null;
-    elements.searchCount.removeAttribute('aria-busy');
-    updateSearchCount();
-    if (activeSearchMatchIndex < 0) setActiveSearchMatch(0, options);
-  } catch (error) {
-    if (generation !== largeSearchGeneration) return;
-    // The Reader is refreshing after an edit and searches again when done.
-    if (error?.name === 'AbortError' && !searchController.signal.aborted && virtualizer.isSourceCurrent?.() === false) return;
-    readerSearchPending = false;
-    if (readerSearchAbort === searchController) readerSearchAbort = null;
-    elements.searchCount.removeAttribute('aria-busy');
-    elements.searchCount.textContent = interfaceText('Search could not be completed.');
-    elements.previousSearchMatch.disabled = true;
-    elements.nextSearchMatch.disabled = true;
-    console.error('Could not search virtualized reader pages:', error);
-  }
-}
-
-// A page's search text as rendered-search.js defines it, with the text
-// nodes that make it up.
 function readerSearchTextInfo(root) {
   const segments = [];
   const parts = [];
@@ -2636,12 +2401,7 @@ function searchLargeReader(query, options, generation) {
   }
   if (readerPageVirtualizer && (readerPageVirtualizer.hasVirtualizedPages
       || readerPageVirtualizer.records.length > readerPageVirtualizer.maxResidentPages)) {
-    // QA compares the two engines (window.markdownVisionDomFind).
-    if (readerPageVirtualizer.searchSourcePage && window.MarkdownVisionRenderedSearch && !window.markdownVisionDomFind) {
-      void searchRenderedReader(query, options, generation);
-    } else {
-      void searchVirtualizedReader(query, options, generation);
-    }
+    void searchRenderedReader(query, options, generation);
     return;
   }
   const root = elements.markdownOutput;
@@ -2771,7 +2531,8 @@ function searchLargeReader(query, options, generation) {
     channel.port2.postMessage(null);
   };
   channel.port1.onmessage = scan;
-  channel.port2.postMessage(null);
+  // The first slice runs now: a small document has its result at once.
+  scan();
 }
 
 // Find again once the Reader has rendered. While the editor is open, Find
@@ -2819,36 +2580,7 @@ function runSearch(options = {}) {
     return;
   }
 
-  if ((currentDocument?.batched || currentDocument?.content.length > 1_000_000) && !editorSearch()) {
-    searchLargeReader(query, options, largeSearchGeneration);
-    return;
-  }
-
-  const { text, segments } = readerSearchText(elements.markdownOutput);
-  const positions = caseInsensitivePositions(text, query);
-  const parts = [];
-  let segmentIndex = 0;
-  positions.forEach(({ start, end }, match) => {
-    while (segmentIndex < segments.length && segments[segmentIndex].end <= start) segmentIndex += 1;
-    for (let i = segmentIndex; i < segments.length && segments[i].start < end; i += 1) {
-      const segment = segments[i];
-      const from = Math.max(start, segment.start) - segment.start;
-      const to = Math.min(end, segment.end) - segment.start;
-      if (from < to) parts.push({ node: segment.node, from, to, match });
-    }
-  });
-  searchMatchCount = positions.length;
-  for (const { node, from, to, match } of parts.reverse()) {
-    node.splitText(to);
-    const matched = node.splitText(from);
-    const mark = document.createElement('mark');
-    mark.className = 'search-highlight';
-    mark.dataset.searchMatch = String(match);
-    matched.replaceWith(mark);
-    mark.append(matched);
-  }
-  hasReaderDomSearchHighlights = parts.length > 0;
-  setActiveSearchMatch(0);
+  searchLargeReader(query, options, largeSearchGeneration);
 }
 
 document.addEventListener('markdownvision:editorsearchprogress', (event) => {
@@ -3250,7 +2982,6 @@ function finishCurrentDocumentLoad(documentId, complete, { editablePartial = fal
     delete currentDocument.previewContent;
   } else if (currentDocument.previewContent !== undefined) {
     currentDocument.content = currentDocument.previewContent;
-    currentDocument.batched = false;
     currentDocument.partialContent = currentDocument.previewContent;
     delete currentDocument.previewContent;
     try {
@@ -3496,7 +3227,7 @@ function readerTailNearViewport() {
   return rect.top < box.bottom + box.height * 2;
 }
 
-function createReaderPageVirtualizer(store, revision, readSourceRange = null, renderOptions = null, renderPages = null,
+function createReaderPageVirtualizer(store, revision, renderOptions = null, renderPages = null,
   referenceStorageName = undefined, sharedStorage = null) {
   const pageMetadata = record => renderPages?.get(record.sourceStart, record.sourceEnd);
   const ReaderPageVirtualizer = window.MarkdownVisionReaderPageVirtualizer?.ReaderPageVirtualizer;
@@ -3618,9 +3349,6 @@ function createReaderPageVirtualizer(store, revision, readSourceRange = null, re
         revision,
         maxChars: record.sourceLength, signal,
       });
-    }
-    if (!store && currentDocument?.documentStore == null && typeof readSourceRange === 'function') {
-      return readSourceRange(record.sourceStart, record.sourceEnd);
     }
     throw new Error('The source for this streamed code page is no longer available');
   };
@@ -3768,8 +3496,6 @@ function createReaderPageVirtualizer(store, revision, readSourceRange = null, re
               revision,
               maxChars: record.sourceLength,
             });
-          } else if (!store && currentDocument?.documentStore == null && typeof readSourceRange === 'function') {
-            source = await readSourceRange(record.sourceStart, record.sourceEnd);
           }
           if (typeof source !== 'string' || source.length > record.sourceLength) {
             throw new Error('The Markdown source range could not be recovered');
@@ -3880,11 +3606,11 @@ function needsStoreScan(documentStore, collectedContext, renderOptions) {
     && !/\.json$/i.test(currentDocument?.name || '') && typeof documentStore.readTextRange === 'function');
 }
 
-async function renderAfterStoreScan(markdown, renderOptions) {
+async function renderAfterStoreScan(renderOptions) {
   const store = renderOptions.documentStore;
   const revision = store.revision;
   const length = store.length;
-  const render = (collectedContext) => renderLargeMarkdown(markdown, { ...renderOptions, collectedContext, storeScanned: true });
+  const render = (collectedContext) => renderLargeMarkdown({ ...renderOptions, collectedContext, storeScanned: true });
   // The record is used once; the render takes a new one.
   const record = readerScanRecord?.store === store && readerScanRecord.spans.has(revision) ? readerScanRecord : null;
   if (record) readerScanRecord = null;
@@ -3970,6 +3696,7 @@ async function renderAfterStoreScan(markdown, renderOptions) {
         collector = createIndexingContextCollector(length, {
           onIndexPage: (message) => pageIndex.add(message),
           onIndexAbandoned: () => { abandoned = true; },
+          onWords: (words) => { if (store.revision === revision) rememberScannedWords(store, revision, words); },
         });
         await streamText(0);
         if (!abandoned && !scanError) collectedContext = await collector.finish(length);
@@ -3994,7 +3721,7 @@ async function renderAfterStoreScan(markdown, renderOptions) {
   collectedContext?.worker?.terminate();
   pageIndex?.dispose();
   if (scanError && store.revision === revision) {
-    return renderLargeMarkdown(markdown, { ...renderOptions, collectedContext: null, storeScanned: true, scanError });
+    return renderLargeMarkdown({ ...renderOptions, collectedContext: null, storeScanned: true, scanError });
   }
   if (store.revision === revision) store.scanIndexAbandonedRevision = revision;
   return render(null);
@@ -4090,15 +3817,15 @@ async function regionScanPages(record, store, length, { createCollector, streamT
     references: record.references, referenceGeneration: null, footnoteIds: null, footnoteCount: 0, aliases: 0 } };
 }
 
-function renderLargeMarkdown(markdown, renderOptions = {}) {
+function renderLargeMarkdown(renderOptions) {
   if (needsStoreScan(renderOptions.documentStore, renderOptions.collectedContext, renderOptions)) {
-    return renderAfterStoreScan(markdown, renderOptions);
+    return renderAfterStoreScan(renderOptions);
   }
-  const { preserveUntilFirstBatch = false, onFirstBatch, documentStore = null,
+  const { preserveUntilFirstBatch = false, onFirstBatch, documentStore,
     sourceReadComplete = false, documentNeedsContext = null, keepStoreOnFailure = false,
     disposeStoreOnCancel = false, collectedContext = null } = renderOptions;
-  const revision = documentStore?.revision;
-  const previousIndex = documentStore && readerMarkdownContextIndex?.store === documentStore
+  const { revision } = documentStore;
+  const previousIndex = readerMarkdownContextIndex?.store === documentStore
     ? readerMarkdownContextIndex : null;
   const savedContext = !collectedContext ? previousIndex?.contextAt(revision) : null;
   const destinationEdit = previousIndex?.verifiedDestinationContext?.edit;
@@ -4108,16 +3835,12 @@ function renderLargeMarkdown(markdown, renderOptions = {}) {
   recentMarkdownContextIndices = [];
   readerPageVirtualizer?.dispose();
   readerPageVirtualizer = null;
-  // Native range reads and the editor model normalize line endings. Normalize
-  // direct string opens here too so the page worker receives LF-only ranges;
-  // keep currentDocument.content untouched for its existing save semantics.
-  const renderSource = markdown.includes('\r') ? markdown.replace(/\r\n?/g, '\n') : markdown;
   renderedReaderStore = null;
-  const sourceLength = documentStore?.length ?? renderSource.length;
+  const sourceLength = documentStore.length;
   const indexedPages = collectedContext?.indexed ? collectedContext.pageIndex : null;
   // An indexed render knows every page: the editor's context comes from
   // those pages, each classified when first needed.
-  const renderContextIndex = savedContext ? previousIndex : documentStore && Number.isSafeInteger(revision)
+  const renderContextIndex = savedContext ? previousIndex : Number.isSafeInteger(revision)
     && window.MarkdownVisionMarkdownContext?.MarkdownContextIndex
     ? (indexedPages?.pages?.length && createScanContextIndex(documentStore, revision,
       Float64Array.from(indexedPages.pages, (page) => page.start), sourceLength, collectedContext.references))
@@ -4134,9 +3857,9 @@ function renderLargeMarkdown(markdown, renderOptions = {}) {
     console.debug('Reader page index not used: it does not match the document revision');
     indexedPages?.dispose();
     collectedContext.worker?.terminate();
-    return renderLargeMarkdown(markdown, { ...renderOptions, collectedContext: null, storeScanned: true });
+    return renderLargeMarkdown({ ...renderOptions, collectedContext: null, storeScanned: true });
   }
-  if (renderPages && documentStore) {
+  if (renderPages) {
     const governor = documentCoreFor(documentStore)?.governor;
     governor?.register('render-pages', { usage: () => renderPages.bytes });
     renderPages.maxBytes = Math.max(renderPages.maxBytes, READER_PAGE_METADATA_BYTES);
@@ -4149,17 +3872,11 @@ function renderLargeMarkdown(markdown, renderOptions = {}) {
         || end - start > LARGE_MARKDOWN_STREAM_CHARS) {
       throw new RangeError('The requested source range is outside the bounded read size');
     }
-    if (documentStore) {
-      if (currentDocument?.documentId !== renderDocumentId || currentDocument?.documentStore !== documentStore
-          || documentStore.revision !== renderBinding.revision) {
-        throw new Error('The document source changed before code could be copied');
-      }
-      return documentStore.readTextRange(start, end, { revision: renderBinding.revision, maxChars: end - start });
-    }
-    if (currentDocument?.documentId !== renderDocumentId || currentDocument?.documentStore) {
+    if (currentDocument?.documentId !== renderDocumentId || currentDocument?.documentStore !== documentStore
+        || documentStore.revision !== renderBinding.revision) {
       throw new Error('The document source changed before code could be copied');
     }
-    return renderSource.slice(start, end);
+    return documentStore.readTextRange(start, end, { revision: renderBinding.revision, maxChars: end - start });
   };
   const progressStart = sourceReadComplete ? DOCUMENT_READ_PROGRESS_SHARE : 0;
   const contextRenderStart = progressStart + (0.99 - progressStart) * 0.2;
@@ -4200,12 +3917,12 @@ function renderLargeMarkdown(markdown, renderOptions = {}) {
     resolveFirstBatch(ready);
   };
   const releaseDocumentStore = (force = false) => {
-    if (!documentStore || (keepStoreOnFailure && !force)) return;
+    if (keepStoreOnFailure && !force) return;
     void documentStore.dispose();
     if (currentDocument?.documentStore === documentStore) delete currentDocument.documentStore;
   };
   const leaveStoreRecoveryAvailable = () => {
-    if (!keepStoreOnFailure || !documentStore) return;
+    if (!keepStoreOnFailure) return;
     showOpeningDocumentStatus = true;
     $('#editorWorkspace').inert = $('#editorTools').inert = false;
     elements.openButton.disabled = false;
@@ -4214,7 +3931,7 @@ function renderLargeMarkdown(markdown, renderOptions = {}) {
     setDocumentOpenPhase('partial');
   };
   const showStoreSourceFallback = () => {
-    if (!keepStoreOnFailure || !documentStore || streamedAnyPage) return;
+    if (!keepStoreOnFailure || streamedAnyPage) return;
     const fallbackLength = Math.min(sourceLength, 64 * 1024);
     void documentStore.readTextRange(0, fallbackLength, { revision, maxChars: fallbackLength }).then((text) => {
       if (currentDocument?.documentStore !== documentStore || currentDocument.partial !== true) return;
@@ -4266,35 +3983,11 @@ function renderLargeMarkdown(markdown, renderOptions = {}) {
     backReferenceLabel: interfaceText('Back to footnote reference'),
     taskLabel: interfaceText('Task'), alertLabels: alertLabels()
   };
-  if (!preservedReader && !documentStore && sourceLength > 1_000_000) {
-    const previewSource = progressivePreviewSource(renderSource);
-    if (previewSource.trim()) {
-      try {
-        const section = document.createElement('section');
-        section.className = 'large-markdown-section';
-        section.dataset.sourceStart = '0';
-        section.dataset.sourceEnd = String(previewSource.length);
-        section.dataset.sourceLength = String(previewSource.length);
-        section.append(parseMarkdown(previewSource, { asFragment: true }));
-        containWideTables(section);
-        addCodeCopyButtons(section);
-        syncPictureSourcesToTheme(section);
-        elements.markdownOutput.replaceChildren(section);
-        preservedReader = true;
-      } catch {
-        // The worker still has the original source if even the bounded preview
-        // cannot be allocated under current memory pressure.
-        elements.markdownOutput.replaceChildren();
-      }
-    }
-  }
-  const isStoredJson = Boolean(documentStore && /\.json$/i.test(currentDocument?.name || ''));
+  const isStoredJson = /\.json$/i.test(currentDocument?.name || '');
   const needsDocumentContext = isStoredJson ? false : typeof documentNeedsContext === 'boolean'
     ? documentNeedsContext
-    : documentStore
-      ? documentStore.needsDocumentContext === true
-      : /\]:|\]\(\s*<?#/.test(renderSource);
-  if (collectedContext && documentStore) {
+    : documentStore.needsDocumentContext === true;
+  if (collectedContext) {
     if (renderContextIndex) {
       if (collectedContext.semanticContextJson) {
         renderContextIndex.setSemanticContext(JSON.parse(collectedContext.semanticContextJson));
@@ -4302,45 +3995,27 @@ function renderLargeMarkdown(markdown, renderOptions = {}) {
       renderContextIndex.referencePages = collectedContext.candidateRanges ?? null;
     }
     else largeMarkdownReferences = { store: documentStore, revision, values: collectedContext.references };
-  } else if (!needsDocumentContext && documentStore) {
+  } else if (!needsDocumentContext) {
     renderContextIndex?.setDocumentReferences({});
   }
-  const startLegacyParser = () => {
-    if (documentStore) {
-      readerPageVirtualizer?.dispose();
-      readerPageVirtualizer = null;
-      clearSearchHighlights();
-      elements.markdownOutput.replaceChildren();
-      streamedAnyPage = false;
-      streamedCodeBlock = null;
-      fail('A document block is larger than the bounded streaming window', 'MARKDOWN_BLOCK_TOO_LARGE');
-      return;
-    }
-    if (sourceLength > MAX_LEGACY_MARKDOWN_FALLBACK_CHARS) {
-      fail('A document block is larger than the bounded streaming window', 'MARKDOWN_BLOCK_TOO_LARGE');
-      return;
-    }
-    streamPass = 'legacy';
-    if (streamedAnyPage) {
-      elements.markdownOutput.replaceChildren();
-      firstBatch = false;
-      preservedReader = false;
-      tableBody = null;
-    }
-    const source = typeof Blob === 'function' ? new Blob([renderSource], { type: 'text/plain' }) : renderSource;
-    worker.postMessage({ type: 'start', source, options: workerOptions });
+  const failOversizedBlock = () => {
+    readerPageVirtualizer?.dispose();
+    readerPageVirtualizer = null;
+    clearSearchHighlights();
+    elements.markdownOutput.replaceChildren();
+    streamedAnyPage = false;
+    streamedCodeBlock = null;
+    fail('A document block is larger than the bounded streaming window', 'MARKDOWN_BLOCK_TOO_LARGE');
   };
   const stream = new window.MarkdownVisionMarkdownContext.MarkdownSession({
     worker, length: sourceLength, pageChars: LARGE_MARKDOWN_STREAM_CHARS,
-    current: () => largeMarkdownWorker === worker && streamPass !== 'legacy',
-    read: (start, end) => documentStore
-      ? documentStore.readTextRange(start, end, { revision, maxChars: end - start })
-      : renderSource.slice(start, end),
-    options: reuseContext => ({ ...workerOptions, returnContext: !documentStore,
+    current: () => largeMarkdownWorker === worker,
+    read: (start, end) => documentStore.readTextRange(start, end, { revision, maxChars: end - start }),
+    options: reuseContext => ({ ...workerOptions, returnContext: false,
       semanticCacheBytes: READER_SEMANTIC_CACHE_BYTES,
-      shareSemanticSnapshot: Boolean(documentStore),
-      retainReferenceGeneration: Boolean(documentStore),
-      verifyPageReconstruction: Boolean(documentStore && (reuseContext || savedContext)),
+      shareSemanticSnapshot: true,
+      retainReferenceGeneration: true,
+      verifyPageReconstruction: Boolean(reuseContext || savedContext),
       plainCode: isStoredJson, codeInfo: isStoredJson ? 'json' : '' }),
     onContext: (data, mode, previousMode) => {
       if (data.referenceStorageName) referenceStorageName = data.referenceStorageName;
@@ -4350,10 +4025,10 @@ function renderLargeMarkdown(markdown, renderOptions = {}) {
       const references = data.references ?? data.context?.references;
       if (data.semanticContextJson && renderContextIndex) {
         renderContextIndex.setSemanticContext(JSON.parse(data.semanticContextJson));
-      } else if (references && documentStore) {
+      } else if (references) {
         if (renderContextIndex) renderContextIndex.setDocumentReferences(references);
         else largeMarkdownReferences = { store: documentStore, revision, values: references };
-      } else if (references) largeMarkdownReferences = { source: renderSource, values: references };
+      }
       streamPass = mode;
       if (mode === 'render') setDocumentOpenPhase('rendering');
       if (previousMode === 'resolve') updateRenderProgress(contextRenderStart, true);
@@ -4422,21 +4097,19 @@ function renderLargeMarkdown(markdown, renderOptions = {}) {
           elements.markdownOutput.replaceChildren();
         }
         preservedReader = false;
-        if (documentStore || sourceLength > 1_000_000) {
-          readerPageVirtualizer = createReaderPageVirtualizer(documentStore, revision,
-            documentStore ? null : readRenderSourceRange, workerOptions, renderPages, referenceStorageName);
-        }
+        readerPageVirtualizer = createReaderPageVirtualizer(documentStore, revision, workerOptions,
+          renderPages, referenceStorageName);
         setDocumentOpenPhase('rendering');
         onFirstBatch?.();
         document.dispatchEvent(new Event('markdownvision:largefirstbatch'));
       }
       if (data.references) {
-        largeMarkdownReferences = { source: renderSource, values: data.references };
+        largeMarkdownReferences = { store: documentStore, revision, values: data.references };
       }
       const completionOnly = data.done && data.html === undefined && data.code === undefined
         && data.codeChunk === undefined && data.paragraphChunk === undefined
         && data.sourceBlockChunk === undefined && data.rows === undefined;
-      if (!savedContext && documentStore && readerMarkdownContextIndex === renderContextIndex
+      if (!savedContext && readerMarkdownContextIndex === renderContextIndex
           && readerMarkdownContextIndex?.store === documentStore
           && documentStore.revision === revision) {
         if (data.done) {
@@ -4481,7 +4154,7 @@ function renderLargeMarkdown(markdown, renderOptions = {}) {
           section.dataset.sourceStart = String(data.sourceStart);
           section.dataset.sourceEnd = String(data.sourceEnd);
           section.dataset.sourceLength = String(Math.max(0, data.sourceEnd - data.sourceStart));
-          if (documentStore && readerPageVirtualizer?.enabled && !data.tableStart && !data.code
+          if (readerPageVirtualizer?.enabled && !data.tableStart && !data.code
               && data.pageDescriptor?.kind === 'markdown' && typeof data.html === 'string'
               && readerPageVirtualizer.records.length >= READER_LEAD_MOUNTED_PAGES && !readerTailNearViewport()) {
             elements.markdownOutput.append(section);
@@ -4512,7 +4185,7 @@ function renderLargeMarkdown(markdown, renderOptions = {}) {
             )}px`;
           }
           elements.markdownOutput.append(section);
-          if (documentStore && data.pageDescriptor?.kind === 'markdown' && !data.tableStart) {
+          if (data.pageDescriptor?.kind === 'markdown' && !data.tableStart) {
             readerPageVirtualizer?.scheduleReconstructionProof(data);
           }
           readerPageVirtualizer?.register(section);
@@ -4528,7 +4201,7 @@ function renderLargeMarkdown(markdown, renderOptions = {}) {
       }
       if (data.done) {
         readerPageVirtualizer?.markComplete();
-        if (documentStore && currentDocument?.documentStore === documentStore) {
+        if (currentDocument?.documentStore === documentStore) {
           renderedReaderStore = renderBinding;
           if (data.referenceGeneration && retainDocumentReferenceGeneration(worker, documentStore, revision,
             data.referenceGeneration)) {
@@ -4555,12 +4228,6 @@ function renderLargeMarkdown(markdown, renderOptions = {}) {
           }
         }, 0);
         if (!loadCompleted && elements.searchInput.value.trim()) runSearchAfterRender();
-      } else {
-        if (streamPass === 'legacy') {
-          setTimeout(() => {
-            if (largeMarkdownWorker === worker) worker.postMessage({ type: 'next' });
-          }, 0);
-        }
       }
     } catch (error) {
       fail(error.message || 'rendering error');
@@ -4624,7 +4291,7 @@ function renderLargeMarkdown(markdown, renderOptions = {}) {
       return;
     }
     if (data.type === 'stream-footer-start' && (streamPass === 'render' || streamPass === 'footer')) {
-      if (documentStore && readerPageVirtualizer?.enabled && typeof indexedDB !== 'undefined'
+      if (readerPageVirtualizer?.enabled && typeof indexedDB !== 'undefined'
           && typeof crypto?.randomUUID === 'function') {
         appendFootnoteSeparator(elements.markdownOutput);
         readerFootnotePages = createReaderFootnotePages(readerPageVirtualizer);
@@ -4684,17 +4351,11 @@ function renderLargeMarkdown(markdown, renderOptions = {}) {
     if (largeMarkdownWorker !== worker) return;
     const data = event.data;
     if (data.type === 'error') {
-      if (streamPass !== 'legacy' && data.code === 'MARKDOWN_BLOCK_TOO_LARGE') {
-        try { startLegacyParser(); }
-        catch (error) { fail(error.message || 'full parser fallback could not start'); }
+      if (data.code === 'MARKDOWN_BLOCK_TOO_LARGE') {
+        failOversizedBlock();
       } else {
         fail(data.message || 'worker error', data.code || null);
       }
-      return;
-    }
-    if (streamPass === 'legacy') {
-      if (data.type === 'batch') renderBatch({ ...data,
-        progress: data.done ? 1 : progressStart + data.progress * (0.99 - progressStart) });
       return;
     }
     try { processStreamMessage(data); }
@@ -4716,7 +4377,7 @@ function renderLargeMarkdown(markdown, renderOptions = {}) {
     }
     preservedReader = false;
     firstBatch = false;
-    readerPageVirtualizer = createReaderPageVirtualizer(documentStore, revision, null, workerOptions, renderPages,
+    readerPageVirtualizer = createReaderPageVirtualizer(documentStore, revision, workerOptions, renderPages,
       referenceStorageName, { open: indexedPages.openStorage, dispose: () => indexedPages.dispose() });
     if (!readerPageVirtualizer?.enabled) throw new Error('The Reader cannot render indexed pages');
     sectionHeightMetrics ||= markdownSectionHeightMetrics();
@@ -4733,7 +4394,7 @@ function renderLargeMarkdown(markdown, renderOptions = {}) {
         estimatedHeight, sourceBacked: true })) throw new Error('A Reader page could not be registered');
     }
     streamedAnyPage = indexedPages.pages.length > 0;
-    if (documentStore && !collectedContext.aliases && !collectedContext.footnoteCount
+    if (!collectedContext.aliases && !collectedContext.footnoteCount
         && typeof indexedPages.takeRecord === 'function') {
       setReaderScanRecord({ ...indexedPages.takeRecord(), store: documentStore, revision,
         spans: new Map([[revision, null]]), references: collectedContext.references || {} });
@@ -4892,6 +4553,27 @@ document.addEventListener('click', async (event) => {
 
 // The open document's word count, kept for as long as the document is open.
 let documentWordCount = null;
+// Word counts from the scan of a store's revision: { revision, chunks }.
+const scannedWordCounts = new WeakMap();
+
+function rememberScannedWords(store, revision, words) {
+  if (!words || documentWordCount?.store === store
+      || window.MarkdownVisionWordCount.countedLength(words) !== store.length) return;
+  scannedWordCounts.set(store, { revision, chunks: words });
+}
+
+// The word counter of the store. revision is the one the caller knows; a scan
+// of another revision does not describe it.
+function wordCounterFor(store, revision) {
+  if (documentWordCount?.store !== store) {
+    documentWordCount?.pause();
+    const counted = scannedWordCounts.get(store);
+    scannedWordCounts.delete(store);
+    documentWordCount = new window.MarkdownVisionWordCount.DocumentWordCount(store, { segmenter: wordSegmenter,
+      counted: counted?.revision === revision ? counted : null });
+  }
+  return documentWordCount;
+}
 const wordSegmenter = typeof Intl.Segmenter === 'function' ? new Intl.Segmenter(undefined, { granularity: 'word' }) : null;
 
 function createTextDocumentStore(text) {
@@ -4913,8 +4595,7 @@ function showDocument(markdown, name = interfaceText('Untitled.md'), documentId 
   // A new or text document is a stored document too: one engine, at every
   // size. Only the bounded preview shown while a file opens has no store.
   const documentStore = loadState.documentStore
-    || (loadState.partialContent === undefined && !window.desktop?.isIsolatedPrintWindow
-      ? createTextDocumentStore(markdown) : null);
+    || (loadState.partialContent === undefined ? createTextDocumentStore(markdown) : null);
   if (documentReferenceGeneration?.store !== documentStore) releaseDocumentReferenceGeneration();
   if (readerScanRecord && (readerScanRecord.store !== documentStore || !documentStore)) setReaderScanRecord(null);
   if (preparedPrintDocument && (preparedPrintDocument.documentId !== documentId
@@ -4934,11 +4615,10 @@ function showDocument(markdown, name = interfaceText('Untitled.md'), documentId 
   const previewContent = currentDocument?.partial && currentDocument.documentId === documentId
     ? currentDocument.content : null;
   const preserveReaderUntilBatch = previewContent !== null && loadState.loading === true;
-  const batched = Boolean(documentStore) || usesBatchedMarkdown(markdown, name);
   currentDocument = {
     content: nextContent,
     sourceLength: documentStore?.length ?? markdown.length,
-    name, documentId, imageBase, batched,
+    name, documentId, imageBase,
     ...documentLoadState,
     ...(documentStore ? { documentStore } : {}),
     ...(documentStore && !loadState.saveHost && typeof window.desktop?.beginSaveAs !== 'function'
@@ -4950,41 +4630,22 @@ function showDocument(markdown, name = interfaceText('Untitled.md'), documentId 
   elements.searchInput.disabled = currentDocument.loading === true;
   elements.searchButton.disabled = currentDocument.loading === true;
   let renderReady = Promise.resolve(true);
-  if (/\.json$/i.test(name) && !documentStore) {
-    elements.markdownOutput.innerHTML = '<pre data-code-info="json"><code class="syntax-code">'
-      + (highlightCode(markdown, 'json') ?? escapeHtml(markdown)) + '</code></pre>';
-    if (currentDocument.loading && !currentDocument.preview) {
-      currentDocument.loading = false;
-      currentDocument.partial = false;
-      delete currentDocument.partialContent;
-      delete currentDocument.previewContent;
-      elements.searchInput.disabled = false;
-      elements.searchButton.disabled = false;
-    }
-  } else if (batched && !deferRender) {
-    renderReady = renderLargeMarkdown(markdown, {
+  if (documentStore && deferRender) elements.markdownOutput.replaceChildren();
+  else if (documentStore) {
+    renderReady = renderLargeMarkdown({
       preserveUntilFirstBatch: preserveReaderUntilBatch,
       onFirstBatch,
       documentStore,
       sourceReadComplete: sourceReadComplete === true,
       documentNeedsContext,
-      keepStoreOnFailure: Boolean(documentStore),
+      keepStoreOnFailure: true,
       disposeStoreOnCancel,
       collectedContext,
     });
-  } else if (batched) {
-    elements.markdownOutput.replaceChildren();
-  } else {
-    elements.markdownOutput.replaceChildren(parseMarkdown(markdown, { asFragment: true }));
-    if (currentDocument.loading && !currentDocument.preview) {
-      currentDocument.loading = false;
-      currentDocument.partial = false;
-      delete currentDocument.partialContent;
-      delete currentDocument.previewContent;
-      elements.searchInput.disabled = false;
-      elements.searchButton.disabled = false;
-    }
-  }
+  } else if (/\.json$/i.test(name)) {
+    elements.markdownOutput.innerHTML = '<pre data-code-info="json"><code class="syntax-code">'
+      + (highlightCode(markdown, 'json') ?? escapeHtml(markdown)) + '</code></pre>';
+  } else elements.markdownOutput.replaceChildren(parseMarkdown(markdown, { asFragment: true }));
   updateDocumentSearchAvailability();
   addCodeCopyButtons(elements.markdownOutput);
   containWideTables(elements.markdownOutput);
@@ -5122,80 +4783,6 @@ function renderPrintDocument(document) {
 function reportNativePrintPhase(phase) {
   try { window.__markdownVisionNativePrintPhase?.(phase); }
   catch { /* Optional native QA instrumentation must not affect Print. */ }
-}
-
-function renderLargePrintDocument(draft, signal, onProgress) {
-  return new Promise((resolve, reject) => {
-    let worker;
-    try { worker = new Worker('large-markdown-worker.js'); }
-    catch (error) { reject(error); return; }
-    const target = elements.printDocument;
-    renderedForPrint = null;
-    target.replaceChildren();
-    let settled = false;
-    let tableBody = null;
-    const removeAbortListener = () => signal?.removeEventListener('abort', abort);
-    const fail = (error) => {
-      if (settled) return;
-      settled = true;
-      removeAbortListener();
-      worker.terminate();
-      target.replaceChildren();
-      reject(error instanceof Error ? error : new Error(String(error)));
-    };
-    const abort = () => fail(new DOMException('Print preparation was cancelled', 'AbortError'));
-    if (signal?.aborted) { abort(); return; }
-    signal?.addEventListener('abort', abort, { once: true });
-    worker.onerror = (event) => fail(new Error(event.message || 'Print preparation failed'));
-    worker.onmessage = (event) => {
-      const data = event.data;
-      if (data.type === 'error') { fail(new Error(data.message)); return; }
-      if (data.type !== 'batch') return;
-      try {
-          onProgress?.(data.progress);
-        const group = data.rows === undefined ? document.createElement('div') : markdownTableRows(data.rows);
-        if (data.rows === undefined) appendMarkdownBatch(group, data);
-        group.querySelectorAll('details').forEach((details) => { details.open = true; });
-        group.querySelectorAll('img').forEach((image) => { image.loading = 'eager'; });
-        syncPictureSourcesToTheme(group, 'light');
-        if (data.rows !== undefined) {
-          tableBody.append(group);
-          if (data.tableDone) tableBody = null;
-        } else {
-          if (data.tableStart) tableBody = group.querySelector('table > tbody');
-          target.append(group);
-        }
-        if (data.done) {
-          settled = true;
-          removeAbortListener();
-          worker.terminate();
-          renderedForPrint = draft.content;
-          reportNativePrintPhase('stream-done');
-          resolve();
-        } else {
-          setTimeout(() => {
-            if (!settled) {
-              try { worker.postMessage({ type: 'next' }); }
-              catch (error) { fail(error); }
-            }
-          }, 0);
-        }
-      } catch (error) {
-        fail(error);
-      }
-    };
-    const source = typeof Blob === 'function' ? new Blob([draft.content], { type: 'text/plain' }) : draft.content;
-    try {
-      worker.postMessage({
-        type: 'start', source,
-        options: {
-          locale: counterLocale,
-          backReferenceLabel: interfaceText('Back to footnote reference'),
-          taskLabel: interfaceText('Task'), alertLabels: alertLabels(), plainCodeFences: true,
-        }
-      });
-    } catch (error) { fail(error); }
-  });
 }
 
 function renderLargeStoredPrintDocument(draft, signal, onProgress) {
@@ -6212,7 +5799,8 @@ async function startIsolatedPrint() {
       showDocument('', snapshot.name, snapshot.documentId || null, snapshot.imageBase || '', false,
         { documentStore: store, deferRender: true });
     } else if (snapshot.kind === 'content') {
-      showDocument(snapshot.content, snapshot.name, snapshot.documentId || null, snapshot.imageBase || '');
+      showDocument(snapshot.content, snapshot.name, snapshot.documentId || null, snapshot.imageBase || '', false,
+        { deferRender: true });
     } else throw new Error('The source document returned an unsupported Print snapshot.');
     await prepareAndPrintCurrentDocument();
     const failed = elements.printStatusLabel.textContent === interfaceText('Could not open the print dialog.');
@@ -6242,9 +5830,8 @@ function showPrintFailure(source) {
 
 async function prepareAndPrintCurrentDocument(choice = null) {
   const draft = printableDocument();
-  if (!draft?.documentStore && !draft?.content?.trim()) return;
-  const draftStoreRevision = draft.documentStore
-    ? (draft.storeRevision ?? draft.documentStore.revision) : null;
+  if (!draft?.documentStore) return;
+  const draftStoreRevision = draft.storeRevision ?? draft.documentStore.revision;
   const releasePrintRevision = await draft.documentStore?.retainRevision?.(draftStoreRevision);
   const draftStoreLength = draft.documentStore?.lengthAtRevision?.(draftStoreRevision);
   if (draftStoreLength > MAX_PRINT_TREE_CACHE_SOURCE_CODE_UNITS) clearPreparedPrintDocument();
@@ -6263,7 +5850,7 @@ async function prepareAndPrintCurrentDocument(choice = null) {
       setPrintPreparationProgress(0);
       await renderReaderPartForPrint(partVirtualizer, choice.part, controller.signal,
         (progress) => setPrintPreparationProgress(progress));
-    } else if (draft.documentStore) {
+    } else {
       setPrintPreparationProgress(0);
       if (document.body.classList.contains('is-editing')) {
         // Store-backed editing hides the reader and its rendered revision may
@@ -6276,10 +5863,7 @@ async function prepareAndPrintCurrentDocument(choice = null) {
       }
       await renderLargeStoredPrintDocument(draft, controller.signal,
         (progress) => setPrintPreparationProgress(progress));
-    } else if (usesBatchedMarkdown(draft.content, draft.name)) {
-      setPrintPreparationProgress(0);
-      await renderLargePrintDocument(draft, controller.signal, (progress) => setPrintPreparationProgress(progress));
-    } else renderPrintDocument(draft);
+    }
     await waitForPrintResources(controller.signal);
     reportNativePrintPhase('resource-wait-complete');
     if (controller.signal.aborted) throw new DOMException('Print preparation was cancelled', 'AbortError');
@@ -6444,10 +6028,7 @@ window.markdownVisionReader = {
   startWordCount(onChange) {
     const store = currentDocument?.documentStore;
     if (!store) return;
-    if (documentWordCount?.store !== store) {
-      documentWordCount?.pause();
-      documentWordCount = new window.MarkdownVisionWordCount.DocumentWordCount(store, { segmenter: wordSegmenter });
-    }
+    wordCounterFor(store, store.revision);
     documentWordCount.onChange = onChange;
     documentWordCount.start();
   },
@@ -6459,7 +6040,9 @@ window.markdownVisionReader = {
     const insertedLength = Number.isSafeInteger(edit.insertedLength) && edit.insertedLength >= 0
       ? edit.insertedLength : edit.insertedText.length;
     noteScanRecordEdit(store, edit, removedLength, insertedLength);
-    if (documentWordCount?.store === store) documentWordCount.edit({ ...edit, removedLength, insertedLength });
+    if (documentWordCount?.store === store || scannedWordCounts.has(store)) {
+      wordCounterFor(store, edit.previousRevision).edit({ ...edit, removedLength, insertedLength });
+    }
     const previousEnd = edit.start + removedLength;
     const covered = job?.mode === 'render' && job.store === store && job.revision === edit.previousRevision
       && !job.index.invalid && previousEnd <= job.index.coveredThrough
@@ -6497,6 +6080,7 @@ window.markdownVisionReader = {
     if (deferred && currentDocument?.documentStore === store) scheduleMarkdownContextRebuild(store);
   },
   checkoutMarkdownSourceRevision(store, revision) {
+    if (documentWordCount?.store === store) documentWordCount.checkout(revision);
     cancelMarkdownContextRebuild();
     const candidates = [readerMarkdownContextIndex, ...recentMarkdownContextIndices]
       .filter((index, position, all) => index && all.indexOf(index) === position && index.store === store
@@ -7185,7 +6769,7 @@ function createScanRecord(pages, starts, ends, codes, kinds) {
 // Collect document-wide Markdown references while the store is already
 // decoding the file. One bounded page is in flight, so a slow parser applies
 // backpressure instead of accumulating a second copy of the document.
-function createIndexingContextCollector(byteLength, { onIndexPage = null, onIndexAbandoned = null, region = null } = {}) {
+function createIndexingContextCollector(byteLength, { onIndexPage = null, onIndexAbandoned = null, onWords = null, region = null } = {}) {
   const worker = createMarkdownWorker();
   let pending = null;
   let closed = false;
@@ -7233,7 +6817,8 @@ function createIndexingContextCollector(byteLength, { onIndexPage = null, onInde
       sourceLengthUpperBound: true, pageChars: onIndexPage ? READER_PAGE_CHARS : LARGE_MARKDOWN_STREAM_CHARS,
       maxCarryChars: 1024 * 1024,
       ...(region ? { region } : {}),
-      options: { returnContext: false, shareSemanticSnapshot: true, semanticCacheBytes: READER_SEMANTIC_CACHE_BYTES } });
+      options: { returnContext: false, shareSemanticSnapshot: true, semanticCacheBytes: READER_SEMANTIC_CACHE_BYTES,
+        segmentWords: Boolean(wordSegmenter) } });
   } catch (error) { worker.terminate(); throw error; }
   return {
     // A region scan that has converged takes no more source.
@@ -7257,6 +6842,7 @@ function createIndexingContextCollector(byteLength, { onIndexPage = null, onInde
       const result = await send({ type: 'stream-finish' }, ['stream-context-ready', 'stream-indexed', 'stream-scan-abandoned']);
       closed = true;
       worker.onmessage = worker.onerror = worker.onmessageerror = null;
+      if (result.words) onWords?.(result.words);
       if (result.type === 'stream-scan-abandoned') {
         worker.terminate();
         return null;
@@ -7455,6 +7041,7 @@ async function loadOpenedDocumentIntoStore(entry, reportReadProgress, operation,
           return false;
         },
         onIndexAbandoned: abandonPageIndex,
+        onWords: (words) => rememberScannedWords(store, store.revision, words),
       } : {});
     } catch { collector = null; }
   }
@@ -7687,6 +7274,9 @@ function replaceCurrentDocumentStore(documentId, store, metadata = {}) {
   }
   currentDocument.documentStore = store;
   if (documentWordCount?.store === previous) documentWordCount.rebind(store, metadata.savedRevision);
+  else if (scannedWordCounts.get(previous)?.revision === metadata.savedRevision) {
+    rememberScannedWords(store, store.revision, scannedWordCounts.get(previous)?.chunks);
+  }
   // The saved file holds exactly the saved revision, so the Reader's page
   // record carries over: the next refresh rescans only what changed since
   // the Reader last rendered, instead of the whole document.
@@ -7709,7 +7299,6 @@ function replaceCurrentDocumentStore(documentId, store, metadata = {}) {
   if (typeof metadata.imageBase === 'string') currentDocument.imageBase = metadata.imageBase;
   currentDocument.loading = false;
   currentDocument.partial = false;
-  currentDocument.batched = true;
   elements.fileName.textContent = currentDocument.name;
   document.title = currentDocument.name;
   if (previous !== store) void previous.dispose();
@@ -7786,7 +7375,7 @@ async function refreshCurrentDocumentStore(documentId) {
   currentDocument.partial = true;
   currentDocument.preview = false;
   $('#editorWorkspace').inert = $('#editorTools').inert = false;
-  const rendered = await renderLargeMarkdown('', {
+  const rendered = await renderLargeMarkdown({
     documentStore: currentDocument.documentStore,
     sourceReadComplete: true,
     documentNeedsContext: currentDocument.documentStore.needsDocumentContext,

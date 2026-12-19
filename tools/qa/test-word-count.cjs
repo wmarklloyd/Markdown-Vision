@@ -2,7 +2,7 @@
 const assert = require('node:assert/strict');
 const path = require('node:path');
 const web = path.join(__dirname, '../../src/web');
-const { DocumentWordCount } = require(path.join(web, 'word-count.js'));
+const { DocumentWordCount, WordStream, countedLength } = require(path.join(web, 'word-count.js'));
 const { OpenDocumentStore } = require(path.join(web, 'open-document-store.js'));
 const { createTextSession } = require(path.join(web, 'document-core.js'));
 const segmenter = new Intl.Segmenter('ja', { granularity: 'word' });
@@ -30,6 +30,115 @@ async function countsWholeDocument() {
   assert.deepEqual(await totals(new DocumentWordCount(open('漢'.repeat(200_000)), { segmenter })), { count: 1, approximate: true });
   assert.deepEqual(await totals(new DocumentWordCount(open('你好世界 example'))), { count: 2, approximate: true },
     'without a word segmenter the count is approximate');
+}
+
+// Text counted as it streams in, in pieces of any size, gives the count the
+// store's own pass gives; edits then read only the chunks they touch.
+async function streamedCountsSeedTheDocument() {
+  const samples = ['', ' ', 'one', 'a'.repeat(5000), '漢'.repeat(3000), `x ${'日本語の文章 and words\n'.repeat(900)}`, 'one two\tthree\n'.repeat(700)];
+  for (const text of samples) {
+    for (const piece of [1, 7, 333, 1024, 1025, 9000]) {
+      const stream = new WordStream({ segmenter, chunkChars: 1024 });
+      for (let offset = 0; offset < text.length; offset += piece) stream.push(text.slice(offset, offset + piece));
+      const chunks = stream.finish();
+      assert.equal(countedLength(chunks), text.length);
+      const store = open(text);
+      const direct = new DocumentWordCount(store, { segmenter, chunkChars: 1024 });
+      const wanted = await totals(direct);
+      const read = store.readTextRange.bind(store);
+      let chars = 0;
+      store.readTextRange = (start, end, options) => { chars += end - start; return read(start, end, options); };
+      const counter = new DocumentWordCount(store, { segmenter, chunkChars: 1024, counted: { revision: store.revision, chunks } });
+      assert.deepEqual(await totals(counter), wanted, `${text.length} characters in pieces of ${piece}`);
+      assert.equal(chars, 0, 'counted text is not read again');
+      assert.deepEqual(counter.chunks, direct.chunks, 'the same chunks');
+      const previousRevision = store.revision;
+      const at = text.length >> 1;
+      const { revision } = await store.applyEdits([{ start: at, end: at, text: ' new words ' }]);
+      counter.edit({ previousRevision, revision, start: at, removedLength: 0, insertedLength: 11 });
+      await counter.settled();
+      assert.ok(chars <= 4096, `an edit read ${chars} characters`);
+      const recounted = await totals(new DocumentWordCount(store, { segmenter, chunkChars: 1024 }));
+      assert.equal(counter.totals.approximate, recounted.approximate);
+      // An approximate count depends on where the chunks fall.
+      if (!recounted.approximate) assert.equal(counter.totals.count, recounted.count);
+    }
+  }
+}
+
+// Undo and Redo move between revisions; only the chunks of the edits between
+// them are read again, also when the last count had not finished.
+async function checkoutsRetraceEdits() {
+  let seed = 11;
+  const random = (limit) => { seed = (seed * 1103515245 + 12345) & 0x7fffffff; return (seed >> 8) % limit; };
+  let text = 'some plain words and 日本語の文章 here\n'.repeat(3000);
+  const store = open(text);
+  const read = store.readTextRange.bind(store);
+  let chars = 0;
+  store.readTextRange = (start, end, options) => { chars += end - start; return read(start, end, options); };
+  const counter = new DocumentWordCount(store, { segmenter, chunkChars: 1024 });
+  await totals(counter);
+  const texts = new Map([[store.revision, text]]);
+  const releases = [store.retainRevision(store.revision)];
+  for (let round = 0; round < 300; round += 1) {
+    chars = 0;
+    if (round % 3 === 2) {
+      const revisions = [...texts.keys()];
+      const revision = revisions[random(revisions.length)];
+      await store.checkoutRevision(revision);
+      counter.checkout(revision);
+      text = texts.get(revision);
+    } else {
+      const start = random(text.length);
+      const end = Math.min(text.length, start + random(30));
+      const inserted = ['new words ', 'x', '\n', ' 日本語 '][random(4)];
+      const previousRevision = store.revision;
+      const { revision } = await store.applyEdits([{ start, end, text: inserted }]);
+      text = text.slice(0, start) + inserted + text.slice(end);
+      texts.set(revision, text);
+      releases.push(store.retainRevision(revision));
+      counter.edit({ previousRevision, revision, start, removedLength: end - start, insertedLength: inserted.length });
+      assert.ok(chars <= 8192, `round ${round} read ${chars} characters again`);
+    }
+    if (round % 4) {
+      await counter.settled();
+      assert.deepEqual(counter.totals, { count: expected(text), approximate: false }, `round ${round}`);
+    }
+  }
+  // One step back after a settled count reads a chunk or two.
+  await counter.settled();
+  const before = store.revision;
+  const { revision } = await store.applyEdits([{ start: 500, end: 500, text: 'undone words ' }]);
+  counter.edit({ previousRevision: before, revision, start: 500, removedLength: 0, insertedLength: 13 });
+  await counter.settled();
+  chars = 0;
+  await store.checkoutRevision(before);
+  counter.checkout(before);
+  await counter.settled();
+  assert.equal(counter.totals.count, expected(text));
+  assert.ok(chars <= 8192, `Undo read ${chars} characters`);
+  for (const release of releases) release?.();
+}
+
+// Past its segmenting budget a stream leaves chunks that need a segmenter to
+// the background count, and still counts the others.
+async function segmentingIsBounded() {
+  const text = `${'日本語の文章 and words\n'.repeat(400)}${'plain words only\n'.repeat(400)}`;
+  let segmented = 0;
+  const counting = { segment: (run) => { segmented += run.length; return segmenter.segment(run); } };
+  const stream = new WordStream({ segmenter: counting, chunkChars: 1024, segmentChars: 500 });
+  stream.push(text);
+  const chunks = stream.finish();
+  assert.ok(segmented <= 1024, `${segmented} characters segmented in the stream`);
+  assert.equal(countedLength(chunks), text.length);
+  const store = open(text);
+  const read = store.readTextRange.bind(store);
+  let chars = 0;
+  store.readTextRange = (start, end, options) => { chars += end - start; return read(start, end, options); };
+  const counter = new DocumentWordCount(store, { segmenter, chunkChars: 1024, counted: { revision: store.revision, chunks } });
+  assert.equal(counter.totals, null, 'the count is not complete yet');
+  assert.deepEqual(await totals(counter), { count: expected(text), approximate: false });
+  assert.ok(chars < text.length * 0.6, 'the plain chunks are not read again');
 }
 
 async function editsRecountOnlyTheirChunks() {
@@ -84,6 +193,9 @@ async function pausesAndResumes() {
 
 (async () => {
   await countsWholeDocument();
+  await streamedCountsSeedTheDocument();
+  await segmentingIsBounded();
+  await checkoutsRetraceEdits();
   await editsRecountOnlyTheirChunks();
   await pausesAndResumes();
   console.log('The document word count matches a full count after every edit.');

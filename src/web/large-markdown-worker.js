@@ -1,5 +1,5 @@
 'use strict';
-importScripts('vendor/markdown-it.js', 'vendor/markdown-it-footnote.js', 'vendor/highlight.min.js', 'vendor/highlight-powershell.min.js', 'code-highlighting.js', 'markdown-rendering.js', 'markdown-page-stream.js', 'markdown-scan-index.js', 'rendered-search.js');
+importScripts('vendor/markdown-it.js', 'vendor/markdown-it-footnote.js', 'vendor/highlight.min.js', 'vendor/highlight-powershell.min.js', 'code-highlighting.js', 'markdown-rendering.js', 'markdown-page-stream.js', 'markdown-scan-index.js', 'rendered-search.js', 'word-count.js');
 const { renderFence, decorateMarkdown, captureHeadingAssignments, captureFootnoteAssignments,
   applyHeadingAssignments, applyFootnoteAssignments, allocateResidentHeadings, setHeadingId,
   headingText } = self.markdownVisionRendering;
@@ -1658,8 +1658,16 @@ function startScanStream(data) {
     onPage: (page) => self.postMessage({ type: 'stream-index-page', ...page,
       progress: state.sourceLength ? Math.min(1, page.sourceEnd / state.sourceLength) : 1 }),
   });
+  // The whole document passes through here, so its words are counted too.
+  if (!region) {
+    // The page counts the edits, so it decides whether words are segmented.
+    if (data.options?.segmentWords) wordSegmenter ??= new Intl.Segmenter(undefined, { granularity: 'word' });
+    state.words = new self.MarkdownVisionWordCount.WordStream({ segmenter: data.options?.segmentWords ? wordSegmenter : null });
+  }
   streamState = state;
 }
+
+let wordSegmenter = null;
 
 function reportScanAbandoned(state) {
   if (state.abandoned || state.scan.eligible) return;
@@ -1681,6 +1689,7 @@ function appendScanStream(data) {
   }
   state.receivedChars += data.source.length;
   state.scan.push(data.source);
+  state.words?.push(data.source);
   reportScanAbandoned(state);
   // A converged region scan needs no more source.
   self.postMessage({ type: 'stream-ack', id: data.id, converged: state.scan.converged !== null });
@@ -1693,9 +1702,10 @@ function finishScanStream() {
   }
   const result = state.scan.finish();
   streamState = null;
+  const words = state.words?.finish() ?? null;
   if (!result) {
     reportScanAbandoned(state);
-    self.postMessage({ type: 'stream-scan-abandoned', reason: state.scan.reason });
+    self.postMessage({ type: 'stream-scan-abandoned', reason: state.scan.reason, words });
     return;
   }
   // The footer renders once the Reader holds the pages (startScanFooter).
@@ -1704,7 +1714,7 @@ function finishScanStream() {
     ? { items: footnotes.items, ids: footnotes.ids, references: result.references, sourceLength: result.length } : null;
   self.postMessage({ type: 'stream-indexed', pages: result.pages, references: cloneContextRecord(result.references),
     referenceGeneration: null, footnoteIds: footnotes?.ids ?? null, footnoteCount: footnotes?.items.length || 0,
-    aliases: result.aliases, converged: result.converged });
+    aliases: result.aliases, converged: result.converged, words });
 }
 
 // The scan's footnotes, kept for the footer pass that follows it.
