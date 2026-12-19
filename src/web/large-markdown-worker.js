@@ -1735,6 +1735,17 @@ function startScanFooter(data) {
   sendNextStreamFooter();
 }
 
+// A definition longer than one request, read in parts.
+async function readLongFootnoteSource(state, { sourceStart, sourceEnd }) {
+  const parts = [];
+  for (let start = sourceStart; start < sourceEnd && streamState === state;) {
+    const end = Math.min(sourceEnd, start + FOOTNOTE_SOURCE_BATCH_MAX_CHARS);
+    parts.push(...await requestFootnoteSources(state, [{ sourceStart: start, sourceEnd: end }]));
+    start = end;
+  }
+  return parts.join('');
+}
+
 // The footer of an indexed document, in the messages the render pass sends.
 // Definitions are read again from the document in bounded batches.
 async function* renderScanFootnotes(state, { items, ids, references }) {
@@ -1751,7 +1762,7 @@ async function* renderScanFootnotes(state, { items, ids, references }) {
     let end = start;
     while (end < count && end - start < FOOTNOTE_SOURCE_BATCH_MAX_ITEMS) {
       const item = items[end];
-      if (item.label !== null) {
+      if (item.sourceEnd > item.sourceStart) {
         const size = item.sourceEnd - item.sourceStart;
         if (records.length && chars + size > FOOTNOTE_SOURCE_BATCH_MAX_CHARS) break;
         records.push(item);
@@ -1759,7 +1770,8 @@ async function* renderScanFootnotes(state, { items, ids, references }) {
       }
       end += 1;
     }
-    const sources = records.length ? await requestFootnoteSources(state, records) : [];
+    const sources = !records.length ? [] : chars > FOOTNOTE_SOURCE_BATCH_MAX_CHARS
+      ? [await readLongFootnoteSource(state, records[0])] : await requestFootnoteSources(state, records);
     if (streamState !== state) return;
     const sourceOf = new Map(records.map((record, index) => [record, sources[index]]));
     for (let id = start; id < end; id += 1) {

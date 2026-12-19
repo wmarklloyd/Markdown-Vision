@@ -14,8 +14,21 @@
 // cannot contain a heading, reference definition, link alias, footnote or
 // HTML ID needs no parse at all. Column-0 ATX headings are read directly.
 // Any other group is block-parsed by markdown-it, alone, to get its facts
-// exactly. A document the scanner cannot index exactly is reported as
-// ineligible, and the caller falls back to the full context pass.
+// exactly.
+//
+// Some facts can be defined after the text that depends on them: a link in a
+// heading whose reference comes later, a link that names a heading above it,
+// a reference to another place in the document, or a footnote label that is
+// never defined. When a document has one that matters, finish() returns
+// { again: facts } and the caller scans the source once more with those
+// facts given; at most three passes settle every document.
+//
+// A page is about pageChars long. A block longer than maxPageChars becomes
+// several pages, each with a `part` saying which piece of the block it is
+// (see parsePage): code by lines, a list, quote or table by its items, blocks
+// or rows. Each part renders and is searched from its own source like any
+// other page. A block that has no such pieces stays one page up to
+// maxWholeChars; beyond that it is shown as pieces of running text.
 (function (root) {
   const SPACE = 32;
   const TAB = 9;
@@ -31,9 +44,26 @@
   const LOCAL_LINK = /\]\([ \t]*(?:<[ \t]*)?#|\]\([ \t]*$/;
   const ANCHOR_ATTRIBUTE = /\s(?:id|data-section-anchor)="([^"]+)"/g;
   const MAX_CONTEXT_RANGES_PER_PAGE = 2048;
+  // Beyond this many link aliases only those naming a heading are kept, and
+  // beyond this many unknown labels in headings the scan repeats unasked.
   const MAX_ALIASES = 65536;
+  const LOCAL_HREF = /^#[\w-]+$/;
+  const BRACKETED = /\[([^[\]]*)\]/g;
   // Pages with more link aliases than this keep only their sum.
   const MAX_PAGE_ALIAS_PAIRS = 256;
+  // An embedded picture's data counts for nothing in a page's length (it
+  // makes one element), up to this much data.
+  const MAX_DATA_CHARS = 64 * 1024 * 1024;
+  const DATA_URI = /data:[\w.+-]+\/[\w.+-]+[;,][\w;=,+/%.~-]*/g;
+  function dataChars(text) {
+    if (text.length < 4096 || text.indexOf('data:') === -1) return 0;
+    let total = 0;
+    for (const match of text.matchAll(DATA_URI)) total += match[0].length;
+    return total;
+  }
+  // What ends an HTML block that starts with this line, where a blank line
+  // does not.
+  const htmlCloser = (line) => HTML_SPAN_OPENERS.find(([opener]) => opener.test(line.trimStart()))?.[1] || null;
   const headingSlug = (text) => text.replace(/[^\p{L}\p{N}_ -]/gu, '').replace(/\s+/g, '-');
 
   const isSpace = (code) => code === SPACE || code === TAB;
@@ -56,8 +86,6 @@
     }, { alt: [...rule.alt] });
   }
   const hasFootnoteSyntax = (text) => text.indexOf('[^') !== -1 || text.indexOf('^[') !== -1;
-  // The footer reads each definition again; one read is bounded.
-  const MAX_FOOTNOTE_SOURCE_CHARS = 256 * 1024;
 
   // One pass over a line records which special characters it holds, so each
   // check below scans the line only when its characters are present.
@@ -93,6 +121,18 @@
   // for telling whether an edit left a page's notes as they were.
   function noteKey(text) {
     return hash32(text) * 2 ** 20 + (hash32(text.length + '\n' + text) & 0xfffff);
+  }
+
+  // The links to a place in the document that name it with plain text, as
+  // [lowercase text, anchor]. A heading with that text gets that ID.
+  function* localLinks(children) {
+    for (let index = 0; index < children.length - 2; index += 1) {
+      const link = children[index];
+      const label = children[index + 1];
+      const href = link.type === 'link_open' && link.attrGet('href');
+      if (!href || !LOCAL_HREF.test(href) || label.type !== 'text' || children[index + 2].type !== 'link_close') continue;
+      yield [label.content.toLowerCase(), href.slice(1)];
+    }
   }
 
   // Open-addressing set of nonzero 32-bit values.
@@ -267,9 +307,17 @@
     // with the document's references, and may stop at the first offset where
     // cutAt(offset) is true and a page can be cut there: from that line on,
     // the document parses as it did before the edit (converged).
-    constructor({ parser, headingText, pageChars, maxPageChars, maxReferenceBytes = 64 * 1024 * 1024,
+    constructor({ parser, headingText, pageChars, maxPageChars, partChars = null, maxWholeChars = 4 * 1024 * 1024,
+      plainCode = null, maxReferenceBytes = 64 * 1024 * 1024,
       maxHeadingIdBytes = 256 * 1024 * 1024, maxFootnoteBytes = 64 * 1024 * 1024, onPage,
-      startOffset = 0, references = null, aliases = null, noteAliases = null, cutAt = null, maxContextRanges = MAX_CONTEXT_RANGES_PER_PAGE }) {
+      startOffset = 0, references = null, aliases = null, noteAliases = null, cutAt = null, maxContextRanges = MAX_CONTEXT_RANGES_PER_PAGE,
+      facts = null }) {
+      // What an earlier pass over the whole document found (finish().again):
+      // its references, the defined footnote labels and, once they are
+      // final, the link aliases.
+      this.facts = facts;
+      // A scan of part of a document gives up where the whole one repeats.
+      this.partial = startOffset !== 0 || references !== null || aliases !== null || cutAt !== null;
       // A whole-document scan bounds the ranges it keeps per page; a caller
       // that classifies one page on demand (the editor) keeps them all.
       this.maxContextRanges = maxContextRanges;
@@ -287,20 +335,39 @@
       this.headingText = headingText;
       this.pageChars = pageChars;
       this.maxPageChars = maxPageChars;
+      this.partChars = partChars || Math.max(1, Math.min(maxPageChars >> 1, 64 * 1024));
+      this.maxWholeChars = Math.max(maxPageChars, maxWholeChars);
+      // The long list, quote or table, code block, or running text whose
+      // parts are being made.
+      this.block = null;
+      this.code = null;
+      this.text = null;
       this.maxReferenceBytes = maxReferenceBytes;
       this.maxHeadingIdBytes = maxHeadingIdBytes;
       this.onPage = onPage;
       this.eligible = true;
       this.reason = '';
-      this.references = Object.assign(Object.create(null), references || {});
+      this.references = facts ? facts.references : Object.assign(Object.create(null), references || {});
+      // Labels of references to a place in the document, whose links can
+      // name a heading without "](".
+      this.localLabels = null;
+      for (const label in this.references) {
+        if (LOCAL_HREF.test(this.references[label]?.href || '')) (this.localLabels ||= new Set()).add(label);
+      }
       this.cutAt = cutAt;
       this.converged = null;
       this.referenceCount = 0;
       this.referenceBytes = 0;
       // A region scan is given the document's aliases and changes none; an
       // alias it cannot tell is null (see mergeRegionAliases).
-      this.fixedAliases = aliases instanceof Map;
-      this.aliases = this.fixedAliases ? aliases : new Map();
+      const givenAliases = aliases || facts?.aliases;
+      this.fixedAliases = givenAliases instanceof Map;
+      this.aliases = this.fixedAliases ? givenAliases : new Map();
+      // Too many aliases: only those whose text (hash) is a heading's.
+      this.aliasFilter = facts?.aliasFilter || null;
+      this.aliasOverflow = false;
+      // A link named a heading that already had its ID.
+      this.aliasLate = false;
       // The document's link aliases inside footnote definitions (hashes), for a
       // region scan: a heading with such a text needs the whole document.
       this.fixedNoteAliases = noteAliases?.length ? new Set(noteAliases) : null;
@@ -308,8 +375,12 @@
       this.usedIds = new HeadingIdSet();
       this.nextSuffix = new Map();
       this.missedHeadingKeys = new Set();
+      this.missedOverflow = false;
       this.fastText = new Map();
-      this.carry = '';
+      // The line so far, in the pieces it arrived in.
+      this.carry = [];
+      this.carryLength = 0;
+      this.carryCheckAt = maxPageChars;
       this.offset = startOffset;
       this.pages = 0;
       this.pageStart = startOffset;
@@ -318,15 +389,17 @@
       this.group = this._newGroup();
       this.prevBlank = true;
       this.span = null;
+      // The whole document is one code block (a JSON file).
+      if (plainCode) this.code = this._newCode(null, plainCode, startOffset);
     }
 
     _newPage() {
-      return { firstLine: this.lineNumber, headings: [], anchors: [], ranges: [], footnotes: [], overflow: false,
+      return { weight: 0, firstLine: this.lineNumber, headings: [], anchors: [], ranges: [], footnotes: [], overflow: false,
         accessibility: null, label: '', referenceDefinitions: 0, aliasPairs: [], aliasSum: 0, aliasedHeadings: [], noteKeys: [] };
     }
 
     _newGroup() {
-      return { lines: [], sizes: [], firstLine: this.lineNumber, start: this.offset, complex: false, containerSeen: false,
+      return { lines: [], sizes: [], weight: 0, drainAt: 0, prefix: null, firstLine: this.lineNumber, start: this.offset, complex: false, containerSeen: false,
         htmlMaybe: false, uncertain: false, verifyAfter: 0, fence: null, previousBlank: true, natives: [] };
     }
 
@@ -342,71 +415,175 @@
 
     push(text) {
       if (!this.eligible || this.converged !== null) return;
-      let source = this.carry + text;
       let position = 0;
       for (;;) {
-        const newline = source.indexOf('\n', position);
+        const newline = text.indexOf('\n', position);
         if (newline < 0) break;
-        this._line(source.slice(position, newline), true);
-        if (!this.eligible) return;
-        if (this.converged !== null) { this.carry = ''; return; }
+        this._line(this._takeCarry(text.slice(position, newline)), true);
+        if (!this.eligible || this.converged !== null) return;
         position = newline + 1;
       }
-      this.carry = source.slice(position);
-      source = null;
-      if (this.carry.length > this.maxPageChars) this.ineligible('oversized block');
+      if (position < text.length) {
+        this.carry.push(text.slice(position));
+        this.carryLength += text.length - position;
+        if (this.code || this.text ? this.carryLength > this.partChars : this.carryLength > this.carryCheckAt) this._longLine();
+      }
+    }
+
+    _takeCarry(rest = '') {
+      if (!this.carryLength) return rest;
+      const line = this.carry.join('') + rest;
+      this.carry = [];
+      this.carryLength = 0;
+      this.carryCheckAt = this.maxPageChars;
+      return line;
+    }
+
+    // A line that has not ended yet is already long: parts of code and text
+    // are made as it arrives, and any other line becomes text once it is too
+    // long to be a page.
+    _longLine() {
+      const line = this._takeCarry();
+      if (!this.code && !this.text) {
+        const data = dataChars(line);
+        if (line.length - data <= this.maxWholeChars && line.length <= MAX_DATA_CHARS) {
+          this.carry = [line];
+          this.carryLength = line.length;
+          this.carryCheckAt = line.length + this.maxPageChars;
+          return;
+        }
+      }
+      if (!this.code && !this.text && !this._continueOpenBlock()) {
+        this._finishGroup();
+        if (!this.eligible || this.converged !== null) return;
+        this._emitPage(this.offset);
+        const tokens = [];
+        this.parser.block.parse(line.slice(0, 4096), this.parser, { references: Object.create(null) }, tokens);
+        const type = tokens[0]?.type;
+        const closer = type === 'html_block' ? htmlCloser(line) : null;
+        this._beginText(type === 'html_block' || type === 'code_block' ? 'source' : 'inline', type === 'paragraph_open' ? 'paragraph'
+          : type === 'code_block' ? 'code' : closer ? 'closer' : type === 'html_block' ? 'blank' : 'line');
+        this.text.closer = closer;
+      }
+      if (!this.eligible || this.converged !== null) return;
+      if (this.text && !this.text.midLine && !this.text.first
+          && (!line.trim() ? line.length <= this.maxPageChars : this._textEnds(line, false))) {
+        // Blank so far, or the start of something else.
+        if (line.trim()) this._endText();
+        this.carry = [line];
+        this.carryLength = line.length;
+        return;
+      }
+      // Half a surrogate pair waits for the other; so does a line that may
+      // yet close the code block.
+      const last = line.charCodeAt(line.length - 1);
+      const take = line.length - (last >= 0xd800 && last <= 0xdbff ? 1 : 0);
+      if (this.code ? this.code.fence && !this.code.midLine && line.length <= this.maxPageChars && /^ {0,3}[`~]*[ \t]*$/.test(line)
+        : take === 0) {
+        this.carry = [line];
+        this.carryLength = line.length;
+        return;
+      }
+      if (this.code) this._codeText(line.slice(0, take));
+      else {
+        this.text.midLine = true;
+        const seen = this.text.tail + line.slice(0, take);
+        // Closed on this line, which is the text's last.
+        if (this.text.closer?.test(seen)) { this.text.closer = null; this.text.ends = 'line'; }
+        this.text.tail = seen.slice(-16);
+        this._addText(line.slice(0, take));
+      }
+      if (take < line.length) {
+        this.carry = [line.slice(take)];
+        this.carryLength = line.length - take;
+      }
     }
 
     finish() {
       if (!this.eligible) return null;
       if (this.converged === null) {
-        if (this.carry || this.offset === 0) this._line(this.carry, false);
-        this.carry = '';
+        if (this.carryLength || this.offset === 0) this._line(this._takeCarry(), false);
         if (!this.eligible) return null;
         if (this.converged === null) {
-          this._closeGroup();
-          if (this.eligible) this._emitPage(this.offset);
+          this._finishGroup();
+          if (this.eligible && this.converged === null) this._emitPage(this.offset);
         }
       }
       if (!this.eligible) return null;
-      for (const key of this.missedHeadingKeys) {
-        if (this.references[key] !== undefined) {
-          this.ineligible('heading references');
-          return null;
-        }
-      }
-      for (const label in this.references) {
-        if (/^#[\w-]+$/.test(this.references[label]?.href || '')) {
-          this.ineligible('local references');
-          return null;
-        }
+      const unsettled = this.facts ? null : this._unsettledFact();
+      if (unsettled) {
+        if (this.partial) { this.ineligible(unsettled); return null; }
+        return { again: { reason: unsettled, references: this.references, notes: new Set(this.noteDefinitions.keys()),
+          aliasFilter: this.aliasOverflow ? this.headingTexts : null, aliases: null } };
       }
       const footnotes = this._numberFootnotes();
-      if (!this.eligible) return null;
-      return { pages: this.pages, references: this.references, length: this.offset, footnotes,
-        converged: this.converged, aliases: this.aliases.size + (this.noteAliases?.length || 0), aliasMap: this.aliases,
-        noteAliases: this.noteAliases || null };
+      const noteAliases = this._shownNoteAliases(footnotes);
+      if (!this.fixedAliases) {
+        // The document's last alias for a text counts, and its notes come last.
+        for (const [text, anchor] of noteAliases) {
+          if (!this.headingTexts.has(hash32(text)) || this.aliases.get(text) === anchor) continue;
+          this.aliases.set(text, anchor);
+          this.aliasLate = true;
+        }
+        if (this.aliasLate) {
+          return { again: { reason: 'heading aliases', references: this.references,
+            notes: this.facts?.notes || new Set(this.noteDefinitions.keys()), aliasFilter: this.aliasFilter,
+            aliases: this.aliases } };
+        }
+      } else if (this.partial && noteAliases.some(([text]) => this.headingTexts.has(hash32(text)))) {
+        this.ineligible('heading aliases');
+        return null;
+      }
+      const noteHeadings = this._numberNoteHeadings(footnotes);
+      return { pages: this.pages, references: this.references, length: this.offset, footnotes, noteHeadings,
+        converged: this.converged, aliases: this.aliases.size + noteAliases.length,
+        // A region scan needs every alias, also those no heading has yet.
+        aliasMap: this.aliasFilter ? null : this.aliases,
+        noteAliases: noteAliases.length ? noteAliases.map(([text]) => hash32(text)) : null };
+    }
+
+    // Why this pass read something before the fact it depends on, or null.
+    _unsettledFact() {
+      if (this.missedOverflow) return 'heading references';
+      for (const key of this.missedHeadingKeys) if (this.references[key] !== undefined) return 'heading references';
+      if (!this.localLabels) {
+        for (const label in this.references) if (LOCAL_HREF.test(this.references[label]?.href || '')) return 'local references';
+      }
+      for (const [label, note] of this.noteLabels) if (note.risky && !this.noteDefinitions.has(label)) return 'footnotes';
+      return this.aliasOverflow ? 'heading aliases' : null;
+    }
+
+    // The headings in the notes the document shows take their IDs after every
+    // heading of the body, in footer order. Returns whether there are any.
+    _numberNoteHeadings(footnotes) {
+      let found = false;
+      for (const item of footnotes?.items || []) {
+        item.headings = item.headings?.map(({ line, text, slug, shortId }) => {
+          found = true;
+          const { id, section } = this._allocateId(this.aliases.get(text) || slug || 'section', shortId);
+          return { line, id, section };
+        }) || null;
+      }
+      return found;
+    }
+
+    // The link aliases in the notes the document shows, in footer order.
+    _shownNoteAliases(footnotes) {
+      const aliases = [];
+      for (const item of footnotes?.items || []) {
+        for (const alias of item.aliases || []) aliases.push(alias);
+        item.aliases = undefined;
+      }
+      return aliases;
     }
 
     // Numbers every ordinal whose label is defined; inline notes always
     // count. A reference to a label that is never defined is plain text, so
-    // its ordinal gets -1. The scan parsed such a reference as a footnote;
-    // that changes nothing else except in a heading or a link, which the
-    // label's risky flag records.
+    // its ordinal gets -1. The first pass parses such a reference as a
+    // footnote; that changes nothing else except in a heading or a link,
+    // which the label's risky flag records.
     _numberFootnotes() {
-      for (const hash of this.noteAliases || []) {
-        if (this.headingTexts.has(hash)) {
-          this.ineligible('heading aliases');
-          return null;
-        }
-      }
       if (!this.noteOrdinals.length) return null;
-      for (const [label, note] of this.noteLabels) {
-        if (note.risky && !this.noteDefinitions.has(label)) {
-          this.ineligible('footnotes');
-          return null;
-        }
-      }
       const ids = new Int32Array(this.noteOrdinals.length);
       const items = [];
       for (let ordinal = 0; ordinal < this.noteOrdinals.length; ordinal += 1) {
@@ -415,8 +592,9 @@
           const definition = this.noteDefinitions.get(entry);
           if (!definition) { ids[ordinal] = -1; continue; }
           items.push({ label: entry, count: this.noteLabels.get(entry).count,
-            sourceStart: definition.sourceStart, sourceEnd: definition.sourceEnd, refs: definition.refs });
-        } else items.push({ label: null, content: entry.content });
+            sourceStart: definition.sourceStart, sourceEnd: definition.sourceEnd, line: definition.line,
+            refs: definition.refs, aliases: definition.aliases, headings: definition.headings });
+        } else items.push({ label: null, content: entry.content, refs: entry.refs, aliases: entry.aliases });
         ids[ordinal] = items.length - 1;
       }
       return { ids, items };
@@ -424,6 +602,8 @@
 
     _line(raw, terminated) {
       if (!this.eligible) return;
+      if (this.code) { this._codeLine(raw, raw.length + (terminated ? 1 : 0)); return; }
+      if (this.text && this._textLine(raw, terminated)) return;
       const lineStart = this.offset;
       const lineLength = raw.length + (terminated ? 1 : 0);
       let body = raw.charCodeAt(raw.length - 1) === 13 ? raw.slice(0, -1) : raw;
@@ -443,8 +623,9 @@
         // A region scan converges at an old page start where a page can be
         // cut: the rest of the document is unchanged and parses as before.
         if (this.cutAt && !this.group.uncertain && !this.span && this.cutAt(lineStart)) {
-          this._closeGroup();
-          if (!this.eligible) return;
+          this._finishGroup();
+          // (Lines read again can converge earlier.)
+          if (!this.eligible || this.converged !== null) return;
           this._emitPage(lineStart);
           if (!this.eligible) return;
           this.converged = lineStart;
@@ -457,8 +638,8 @@
           if (!cut) this.group.verifyAfter = lineStart + 64 * 1024;
         }
         if (cut) {
-          this._closeGroup();
-          if (!this.eligible) return;
+          this._finishGroup();
+          if (!this.eligible || this.converged !== null) return;
           if (pageDue) {
             this._emitPage(lineStart);
             if (!this.eligible) return;
@@ -478,7 +659,484 @@
       this.prevBlank = blank;
       this.offset += lineLength;
       this.lineNumber += 1;
-      if (this.offset - this.pageStart > this.maxPageChars) this.ineligible('oversized block');
+      const weight = lineLength - dataChars(body);
+      group.weight += weight;
+      this.page.weight += weight;
+      if (this.page.weight > this.maxPageChars || this.offset - this.pageStart > MAX_DATA_CHARS) {
+        // The blocks before the open group are a page of their own.
+        if (group.start > this.pageStart) this._emitPage(group.start);
+        if (this._tooLong(group) && this.offset >= group.drainAt) this._drain(false);
+      }
+    }
+
+    _tooLong(group) {
+      return group.weight > this.maxPageChars || this.offset - group.start > MAX_DATA_CHARS;
+    }
+
+    // Closes the open group, whose last block ends here.
+    _finishGroup() {
+      for (;;) {
+        if (this.code) {
+          this._emitCode(true, this.offset);
+          this.code = null;
+          this.group = this._newGroup();
+        }
+        if (this.text) this._endText();
+        const { group } = this;
+        if (!group?.lines.length) return;
+        if (!this.block && !this._tooLong(group)) { this._closeGroup(); return; }
+        if (group.start > this.pageStart) this._emitPage(group.start);
+        this._drain(true);
+        if (!this.eligible || this.converged !== null) return;
+      }
+    }
+
+    // Makes pages of a group too long to be one page, as far as its blocks
+    // are settled: the last block, or the last item of a list, can still
+    // grow unless this is the group's end (final).
+    _drain(final) {
+      while (this.eligible && this.converged === null && this.group?.lines.length) {
+        const { group, block } = this;
+        if (!this._tooLong(group) && !(final && block)) return;
+        const tokens = [];
+        this.parser.block.parse((block?.prefix || '') + group.lines.join('\n') + '\n', this.parser,
+          { references: Object.create(null) }, tokens);
+        const skip = block?.prefix ? 2 : 0;
+        const count = group.lines.length;
+        const roots = tokens.filter((token) => token.level === 0 && token.nesting !== -1 && token.map);
+        const first = roots[0];
+        const firstLine = first ? Math.max(0, first.map[0] - skip) : count;
+        if (firstLine > 0) {
+          // Blank lines and reference definitions come before any block.
+          const end = this._definitionsEnd(group, firstLine, Boolean(first) || final);
+          if (!end) break;
+          this._emitLines(end, null);
+          this.block = null;
+          continue;
+        }
+        // The first block ends where another starts, or a definition (which
+        // makes no block).
+        const ended = first.map[1] - skip;
+        const resumes = first.type === 'code_block' || first.type === 'bullet_list_open' || first.type === 'ordered_list_open';
+        const next = roots.length > 1 ? Math.min(ended, roots[1].map[0] - skip)
+          : group.lines.slice(ended).some((line) => line.trim() || !resumes) ? ended
+            : final || (first.type === 'html_block' && htmlCloser(group.lines[0])?.test(group.lines[ended - 1])) ? count : null;
+        const starts = this._childStarts(tokens, first, skip, next ?? count);
+        const weight = next === null ? Infinity : this._linesWeight(group, 0, next);
+        if (next !== null && weight <= (starts.length ? this.maxPageChars : this.maxWholeChars)
+            && this._linesSize(group, 0, next) <= MAX_DATA_CHARS) {
+          if (block) {
+            this._emitBlockPart(next, tokens, true);
+            this.block = null;
+          } else {
+            // With any settled blocks after it that fit the page.
+            let end = next;
+            for (const root of roots.slice(1)) {
+              if (this._linesWeight(group, 0, root.map[0]) > this.partChars) break;
+              end = root.map[0];
+            }
+            this._emitLines(end, null);
+          }
+          continue;
+        }
+        if (first.type === 'fence') { this._beginCode(first); return; }
+        if (starts.length) {
+          if (!block) {
+            // Later parts of a table get its column count and alignment from
+            // an inert header; its own would repeat links and footnotes.
+            const columns = tokens.filter((token) => token.type === 'th_open' && token.level === 3).length;
+            this.block = { type: first.type, ordinal: first.type === 'ordered_list_open' ? Number(first.attrGet('start') ?? 1) : null,
+              prefix: null, nextPrefix: first.type === 'table_open' ? '|' + 'x|'.repeat(columns) + '\n' + group.lines[1] + '\n' : null,
+              first: true, loose: false };
+          }
+          let size = 0;
+          let from = 0;
+          let made = 0;
+          const cuts = [];
+          for (const start of starts) {
+            size = this._linesWeight(group, from, start);
+            if (size < this.partChars) continue;
+            cuts.push(start);
+            from = start;
+          }
+          if (!cuts.length) cuts.push(starts[starts.length - 1]);
+          for (const cut of cuts) {
+            this._emitBlockPart(cut - made, tokens, false, starts.filter((start) => start > made && start < cut).length + 1);
+            made = cut;
+            if (!this.eligible) return;
+          }
+          continue;
+        }
+        if (group.weight > this.maxWholeChars || this.offset - group.start > MAX_DATA_CHARS) {
+          this._blockAsText(first, next);
+          if (this.text || this.code) return;
+          continue;
+        }
+        break;
+      }
+      if (this.group) this.group.drainAt = this.offset + (this.maxPageChars >> 2);
+    }
+
+    // The lines where a list's items, a quote's blocks or a table's rows
+    // start, after the first one.
+    _childStarts(tokens, root, skip, end) {
+      const table = root.type === 'table_open';
+      const quote = root.type === 'blockquote_open';
+      if (!table && !quote && root.type !== 'bullet_list_open' && root.type !== 'ordered_list_open') return [];
+      const starts = [];
+      for (const token of tokens) {
+        if (!token.map || token.nesting === -1 || token.map[0] >= root.map[1]) continue;
+        if (table ? token.type !== 'tr_open' || token.level !== 2 : quote ? token.level !== 1
+          : token.type !== 'list_item_open' || token.level !== 1) continue;
+        const line = token.map[0] - skip;
+        if (line <= (starts.length ? starts[starts.length - 1] : 0) || line >= end) continue;
+        if (quote && !/^ {0,3}>/.test(this.group.lines[line])) continue;
+        starts.push(line);
+      }
+      return starts;
+    }
+
+    _linesWeight(group, from, to) {
+      let weight = 0;
+      for (let index = from; index < to; index += 1) {
+        weight += group.sizes[index] - (group.sizes[index] < 4096 ? 0 : dataChars(group.lines[index]));
+      }
+      return weight;
+    }
+
+    _linesSize(group, from, to) {
+      let size = 0;
+      for (let index = from; index < to; index += 1) size += group.sizes[index];
+      return size;
+    }
+
+    // Where a page of reference definitions, the group's first `end` lines,
+    // can end: there if they fit (and nothing more can join them), else
+    // before a line that starts a definition.
+    _definitionsEnd(group, end, settled) {
+      let size = 0;
+      let cut = 0;
+      for (let index = 0; index < end; index += 1) {
+        if (index && /^ {0,3}\[[^\]]+\]:/.test(group.lines[index]) && /\]:[ \t]*\S/.test(group.lines[index - 1])) {
+          if (size > this.partChars && cut) return cut;
+          cut = index;
+        }
+        size += group.sizes[index];
+      }
+      return settled && (size <= this.partChars || !cut) ? end : cut;
+    }
+
+    // Makes a page of the group's first `count` lines.
+    _emitLines(count, part, prefix = null) {
+      const { group } = this;
+      const size = this._linesSize(group, 0, count);
+      const weight = this._linesWeight(group, 0, count);
+      const lines = { ...group, lines: group.lines.slice(0, count), sizes: group.sizes.slice(0, count), prefix, natives: [] };
+      const end = group.start + size;
+      // What is left is read again in full when its turn comes.
+      this.group = { ...group, lines: group.lines.slice(count), sizes: group.sizes.slice(count), start: end,
+        firstLine: group.firstLine + count, weight: group.weight - weight, drainAt: 0, complex: true, natives: [] };
+      this.page.firstLine = lines.firstLine;
+      this._parseGroup(lines);
+      if (!this.eligible) return;
+      this._labelPage(lines);
+      this._emitPage(end, part);
+    }
+
+    _emitBlockPart(count, tokens, done, items = 0) {
+      const { block } = this;
+      const list = block.type === 'bullet_list_open' || block.type === 'ordered_list_open';
+      // One item followed by a blank line spaces out the whole list.
+      if (list) {
+        const end = tokens.find((token) => token.level === 0 && token.map)?.map[1];
+        block.loose ||= tokens.some((token) => token.type === 'paragraph_open' && token.level === 2 && !token.hidden && token.map[0] < end)
+          || (!done && !this.group.lines[count - 1].trim());
+      }
+      this._emitLines(count, { kind: list ? 'list' : block.type === 'table_open' ? 'table' : 'quote', first: block.first, done,
+        ...(block.ordinal === null ? {} : { ordinal: block.ordinal }), ...(block.prefix ? { prefix: block.prefix } : {}),
+        ...(done && block.loose ? { loose: true } : {}) }, block.prefix);
+      block.first = false;
+      block.prefix = block.nextPrefix;
+      if (block.ordinal !== null) block.ordinal += items;
+    }
+
+    // Where the last block so far is code or HTML that has not been closed,
+    // makes it the long code or text that the next characters belong to.
+    _continueOpenBlock() {
+      const { group, block } = this;
+      if (!group.lines.length) return false;
+      const tokens = [];
+      this.parser.block.parse((block?.prefix || '') + group.lines.join('\n') + '\n', this.parser,
+        { references: Object.create(null) }, tokens);
+      const last = tokens.filter((token) => token.level === 0 && token.nesting !== -1 && token.map).pop();
+      if (last?.type !== 'fence' && last?.type !== 'html_block') return false;
+      const line = last.map[0] - (block?.prefix ? 2 : 0);
+      const ended = last.map[1] - (block?.prefix ? 2 : 0);
+      const opener = group.lines[line];
+      const closer = last.type === 'html_block' ? htmlCloser(opener) : null;
+      if (ended < group.lines.length || (last.type === 'fence'
+        ? ended - line > 1 && closesFence(group.lines[ended - 1], fenceOpener(opener, opener.length - opener.trimStart().length))
+        : closer && group.lines.slice(line).some((text) => closer.test(text)))) return false;
+      const { offset } = this;
+      const lineNumber = this.lineNumber;
+      const start = group.start + this._linesSize(group, 0, line);
+      if (line > 0) {
+        this.group = { ...group, lines: group.lines.slice(0, line), sizes: group.sizes.slice(0, line),
+          weight: this._linesWeight(group, 0, line), complex: true, natives: [] };
+        this.offset = start;
+        this.lineNumber = group.firstLine + line;
+        this._finishGroup();
+        if (!this.eligible) return true;
+      }
+      this.block = null;
+      this._emitPage(start);
+      this.page = this._newPage();
+      this.offset = offset;
+      this.lineNumber = lineNumber;
+      this.group = { ...this._newGroup(), lines: group.lines.slice(line), sizes: group.sizes.slice(line), start,
+        firstLine: group.firstLine + line };
+      if (last.type === 'fence') this._beginCode(last);
+      else this._blockAsText(last, null);
+      return Boolean(this.code || this.text);
+    }
+
+    // Goes back to the group's line `from` and reads the lines again.
+    _replay(group, from) {
+      this.offset = group.start + this._linesSize(group, 0, from);
+      this.lineNumber = group.firstLine + from;
+      this.span = null;
+      this.prevBlank = true;
+      if (!this.code && !this.text) {
+        this.page = this._newPage();
+        this.group = this._newGroup();
+      }
+      for (let index = from; index < group.lines.length && this.eligible && this.converged === null; index += 1) {
+        const extra = group.sizes[index] - group.lines[index].length;
+        this._line(extra > 1 ? group.lines[index] + '\r' : group.lines[index], extra > 0);
+      }
+    }
+
+    _newCode(fence, info, bodyStart) {
+      return { fence, info, bodyStart, size: 0, visible: 0, first: true, midLine: false, newline: false, cuts: [] };
+    }
+
+    _beginCode(token) {
+      const { group } = this;
+      const opener = group.lines[0];
+      const indent = opener.length - opener.trimStart().length;
+      this.code = this._newCode({ ...fenceOpener(opener, indent), indent },
+        token.info.trim().split(/\s+/, 1)[0].slice(0, 80), group.start + group.sizes[0]);
+      this._replay(group, 1);
+    }
+
+    _codeLine(raw, length) {
+      const { code } = this;
+      // (Nor are spaces at the document's very end a line of the code.)
+      if (code.fence && !code.midLine && (closesFence(raw.charCodeAt(raw.length - 1) === 13 ? raw.slice(0, -1) : raw, code.fence)
+          || (length === raw.length && !raw.trim()))) {
+        const end = this.offset;
+        this.offset += length;
+        this.lineNumber += 1;
+        this._emitCode(true, end);
+        this.code = null;
+        this.prevBlank = true;
+        this.group = this._newGroup();
+        return;
+      }
+      this._codeText(raw, length);
+      code.midLine = false;
+      code.newline = length > raw.length;
+      this.lineNumber += 1;
+    }
+
+    _codeText(text, length = text.length) {
+      const { code } = this;
+      // A long line is cut inside, but not inside a character.
+      for (let from = 0; text.length - from > 2 * this.partChars || from;) {
+        if (code.size >= this.partChars) this._cutCode();
+        if (text.length - from <= 2 * this.partChars) { length -= from; break; }
+        const end = from + this.partChars - ((text.charCodeAt(from + this.partChars - 1) & 0xfc00) === 0xd800 ? 1 : 0);
+        code.size = this.partChars;
+        this.offset += end - from;
+        code.midLine = true;
+        from = end;
+      }
+      if (code.size >= this.partChars) this._cutCode();
+      code.size += length;
+      this.offset += length;
+      code.midLine = true;
+      code.newline = false;
+    }
+
+    // Ends a part here. A document that is all code stays one page while it
+    // is short enough (its language can then be highlighted).
+    _cutCode() {
+      const { code } = this;
+      code.cuts.push({ offset: this.offset, midLine: code.midLine });
+      code.size = 0;
+      if (!code.fence && code.first && this.offset - code.bodyStart <= this.maxPageChars) return;
+      const { cuts } = code;
+      code.cuts = [];
+      for (const cut of cuts) this._emitCode(false, cut.offset, cut.midLine);
+    }
+
+    _emitCode(done, bodyEnd, midLine = false) {
+      const { code } = this;
+      if (done && code.cuts.length && this.offset - code.bodyStart > this.maxPageChars) {
+        const { cuts } = code;
+        code.cuts = [];
+        for (const cut of cuts) this._emitCode(false, cut.offset, cut.midLine);
+      }
+      const start = this.pageStart;
+      const end = done ? this.offset : bodyEnd;
+      if (end <= start) return;
+      const { page } = this;
+      page.overflow = false;
+      page.ranges = [{ start, end, kind: 'code' }];
+      if (code.bodyStart > start) page.ranges.push({ start, end: code.bodyStart, kind: 'fence-open' });
+      if (bodyEnd < end) page.ranges.push({ start: bodyEnd, end, kind: 'fence-close' });
+      this._emitPage(end, { kind: 'code', first: code.first, done, info: code.info, indent: code.fence?.indent || 0,
+        bodyOffset: code.bodyStart - start, bodyLength: bodyEnd - code.bodyStart, visibleStart: code.visible,
+        ...(code.continues ? { midLine: true } : {}), ...(done ? { terminalNewline: code.newline } : {}) });
+      code.continues = midLine;
+      code.visible += bodyEnd - code.bodyStart;
+      code.bodyStart = bodyEnd;
+      code.first = false;
+    }
+
+    // Shows a block too long for one page, and without pieces of its own, as
+    // running text: a paragraph keeps its inline formatting, anything else is
+    // shown as it is written. next is the line where the block ends, if known.
+    _blockAsText(root, next) {
+      const { group } = this;
+      this.block = null;
+      const paragraph = root.type === 'paragraph_open';
+      const closer = root.type === 'html_block' ? htmlCloser(group.lines[0]) : null;
+      // A list's next item ends a long one.
+      this._beginText(paragraph ? 'inline' : 'source', paragraph ? 'paragraph' : closer ? 'closer' : root.type === 'code_block' ? 'code'
+        : root.type === 'bullet_list_open' || root.type === 'ordered_list_open' ? 'item' : root.type === 'html_block' ? 'blank'
+          : root.type === 'blockquote_open' ? 'quote' : 'unindented');
+      this.text.closer = closer;
+      // A footnote's definition does not end a quoted paragraph.
+      this.text.lazyNotes = !/^(?:`{3}|~{3}|<)/.test(containerRemainder(group.lines[0].slice(0, 4096), 0));
+      const end = next ?? group.lines.length;
+      this.offset = group.start;
+      for (let index = 0; index < end; index += 1) {
+        const extra = group.sizes[index] - group.lines[index].length;
+        this._addText(group.lines[index] + (extra > 1 ? '\r\n' : extra > 0 ? '\n' : ''));
+      }
+      this.lineNumber = group.firstLine + end;
+      if (next === null) return;
+      this._endText();
+      this._replay(group, end);
+    }
+
+    _beginText(kind, ends) {
+      this.page = this._newPage();
+      this.text = { kind, ends, closer: null, lazyNotes: false, tail: '', previous: null, first: true, midLine: false, buffer: '' };
+    }
+
+    // Takes a line into the running text, or returns false when the text
+    // ended before it.
+    _textLine(raw, terminated) {
+      const { text } = this;
+      const body = raw.charCodeAt(raw.length - 1) === 13 ? raw.slice(0, -1) : raw;
+      const blank = !text.midLine && !body.trim();
+      const { midLine, previous } = text;
+      text.midLine = false;
+      text.previous = midLine || blank ? null : raw;
+      if (!midLine && this._textEnds(body, blank)) {
+        this._endText();
+        return false;
+      }
+      if (text.ends === 'paragraph' && previous && this._startsTable(previous, body)) {
+        // The line before was the header of a table.
+        const length = previous.length + 1;
+        text.buffer = text.buffer.slice(0, -length);
+        this.offset -= length;
+        this.lineNumber -= 1;
+        this._endText();
+        this._line(previous, true);
+        return false;
+      }
+      this.prevBlank = blank;
+      this._addText(raw + (terminated ? '\n' : ''));
+      this.lineNumber += 1;
+      const tail = text.tail + body;
+      text.tail = '';
+      if (text.ends === 'line' || text.closer?.test(tail)) this._endText();
+      return true;
+    }
+
+    _startsTable(header, body) {
+      if (!/^ {0,3}[|:-][-:| \t]*$/.test(body) || header.length >= this.text.buffer.length) return false;
+      const tokens = [];
+      this.parser.block.parse('x\n' + header + '\n' + body + '\n', this.parser, { references: Object.create(null) }, tokens);
+      return tokens.some((token) => token.type === 'table_open');
+    }
+
+    // Whether the running text ends before the line that starts like this.
+    _textEnds(body, blank) {
+      switch (this.text.ends) {
+        case 'paragraph': return blank || this._endsParagraph(body);
+        case 'blank': return blank;
+        case 'code': return !blank && /^ {0,3}\S/.test(body);
+        case 'item': return !blank && /^ ?\S/.test(body)
+          && (this.prevBlank || listMarkerEnd(body, 0) >= 0 || this._endsParagraph(body));
+        case 'quote': return !blank && /^ {0,3}\S/.test(body)
+          && (this.prevBlank || (!/^ {0,3}>/.test(body) && !(this.text.lazyNotes && /^ {0,3}\[\^/.test(body)) && this._endsParagraph(body)));
+        case 'unindented': return !blank && /^ {0,3}\S/.test(body) && (this.prevBlank || this._endsParagraph(body));
+        default: return false;
+      }
+    }
+
+    // Whether a paragraph ends before this line (a heading, a list, ...).
+    _endsParagraph(body) {
+      if (!/^ {0,3}[^\s\p{L}]/u.test(body)) return false;
+      const tokens = [];
+      this.parser.block.parse('x\n' + body.slice(0, 4096) + '\n', this.parser, { references: Object.create(null) }, tokens);
+      return tokens.length !== 3 || tokens[0].type !== 'paragraph_open';
+    }
+
+    _addText(addition) {
+      const { text } = this;
+      text.buffer += addition;
+      this.offset += addition.length;
+      while (text.buffer.length >= 2 * this.partChars) {
+        // At a line's end or a space near the part's end, if there is one.
+        let cut = this.partChars;
+        const newline = text.buffer.lastIndexOf('\n', cut - 1) + 1;
+        const space = text.buffer.lastIndexOf(' ', cut - 1) + 1;
+        if (newline > cut * 0.75) cut = newline;
+        else if (space > cut * 0.75) cut = space;
+        else if ((text.buffer.charCodeAt(cut) & 0xfc00) === 0xdc00) cut += 1;
+        this._emitText(cut, false);
+      }
+    }
+
+    _endText() {
+      this._emitText(this.text.buffer.length, true);
+      this.text = null;
+      this.span = null;
+      this.prevBlank = true;
+      this.group = this._newGroup();
+    }
+
+    _emitText(length, done) {
+      const { text, page } = this;
+      const source = text.buffer.slice(0, length);
+      text.buffer = text.buffer.slice(length);
+      const start = this.pageStart;
+      if (text.kind === 'inline') {
+        const { children, notes } = this._parseInline(textPartContent(source));
+        if (notes) this._footnoteReferences(children, notes, null, true);
+        this._aliasesFrom(children);
+        for (const child of children) if (child.type === 'html_inline') this._anchorsFrom(child.content);
+      }
+      page.ranges = [{ start, end: start + length, kind: 'unknown' }];
+      page.label = plainLabel(source.slice(0, 1024));
+      this._emitPage(start + length, { kind: text.kind, first: text.first, done });
+      text.first = false;
     }
 
     _startsRootBlock(group, body) {
@@ -579,6 +1237,7 @@
         group.complex = true;
       }
       if ((flags & F_CLOSE) && (flags & F_PAREN) && body.indexOf('](') !== -1 && LOCAL_LINK.test(body)) group.complex = true;
+      if (this.localLabels && (flags & (F_OPEN | F_CLOSE)) && !group.complex && this._mayUseLocalLabel(body)) group.complex = true;
       if ((flags & F_EQUALS) && (flags & F_QUOTE) && body.indexOf('="') !== -1
           && /(?:\sid|data-section-anchor)="/.test(body)) group.complex = true;
       if (flags & F_TICK) this._range(lineStart, lineEnd, 'inline-code');
@@ -586,6 +1245,27 @@
       else if (flags & (F_OPEN | F_CLOSE | F_BANG)) this._range(lineStart, lineEnd, 'link');
       if (flags & F_OPEN) this._range(lineStart, lineEnd, 'potential-reference-definition');
       if (flags & F_PIPE) this._range(lineStart, lineEnd, 'table');
+    }
+
+    // Whether a line may use a reference to a place in the document. A label
+    // split over two lines leaves a bracket open on the first.
+    _mayUseLocalLabel(body) {
+      if (body.indexOf('\\') !== -1) return true;
+      const normalize = this.parser.utils.normalizeReference;
+      let depth = 0;
+      for (let index = 0; index < body.length; index += 1) {
+        const code = body.charCodeAt(index);
+        if (code === 91) depth += 1;
+        else if (code === 93 && depth > 0) depth -= 1;
+      }
+      if (depth > 0) return true;
+      for (const match of body.matchAll(BRACKETED)) if (this.localLabels.has(normalize(match[1]))) return true;
+      return false;
+    }
+
+    // Whether inline content may hold a link to a place in the document.
+    _mayAlias(content) {
+      return content.indexOf('](') !== -1 || (this.localLabels !== null && content.indexOf('[') !== -1);
     }
 
     _range(start, end, kind) {
@@ -619,15 +1299,18 @@
           if (!this.eligible) return;
         }
       }
-      if (this.eligible && !this.page.label) {
-        const text = group.lines.find((line) => line.trim());
-        if (text) this.page.label = plainLabel(containerRemainder(text, 0).replace(/^#+[ \t]*/, ''));
-      }
+      if (this.eligible) this._labelPage(group);
+    }
+
+    _labelPage(group) {
+      if (this.page.label) return;
+      const text = group.lines.find((line) => line.trim());
+      if (text) this.page.label = plainLabel(containerRemainder(text.slice(0, 4096), 0).replace(/^#+[ \t]*/, ''));
     }
 
     _parseGroup(group) {
       const parser = this.parser;
-      const source = group.lines.join('\n') + '\n';
+      const source = (group.prefix || '') + group.lines.join('\n') + '\n';
       const scan = this;
       const page = this.page;
       const references = new Proxy(this.references, {
@@ -649,14 +1332,15 @@
       });
       const tokens = [];
       parser.block.parse(source, parser, { references }, tokens);
+      if (group.prefix) dropTableHeader(tokens);
       if (this.referenceBytes > this.maxReferenceBytes) { this.ineligible('reference definitions'); return; }
       // Aliases first: the full render collects every alias before it
       // assigns any heading ID.
       const inlineChildren = new Map();
       const inlineNotes = new Map();
-      const children = (token) => {
+      const children = (token, inHeading = false) => {
         if (!inlineChildren.has(token)) {
-          const inline = this._parseInline(token.content);
+          const inline = this._parseInline(token.content, inHeading);
           inlineChildren.set(token, inline.children);
           inlineNotes.set(token, inline.notes);
         }
@@ -666,37 +1350,42 @@
       // definitions too, as markdown-it parses inline content.
       let definition = null;
       let lineOffsets = null;
-      const definitionInlines = new Set();
+      // The list items, quotes and definitions open at a token.
+      const containers = [];
+      const definitionInlines = new Map();
       for (let index = 0; index < tokens.length; index += 1) {
         const token = tokens[index];
-        if (token.type === 'footnote_reference_open') {
+        if (token.type === 'list_item_open' || token.type === 'blockquote_open') containers.push(token);
+        else if (token.type === 'list_item_close' || token.type === 'blockquote_close') containers.pop();
+        else if (token.type === 'footnote_reference_open') {
           lineOffsets ||= this._groupLineOffsets(group);
-          definition = this._footnoteDefinition(group, token, definition, lineOffsets);
+          definition = this._footnoteDefinition(group, token, definition, lineOffsets, containers);
           if (!this.eligible) return;
-        } else if (token.type === 'footnote_reference_close') definition = null;
-        else if (definition && token.type === 'heading_open') {
-          // The whole document moves definitions after every heading before
-          // it assigns heading IDs. The scan keeps source order.
-          this.ineligible('footnotes');
-          return;
-        } else if (token.type === 'inline' && definition) definitionInlines.add(token);
+          containers.push(token);
+        } else if (token.type === 'footnote_reference_close') {
+          definition = null;
+          containers.pop();
+        } else if (token.type === 'inline' && definition) definitionInlines.set(token, definition);
         if (token.type === 'inline' && hasFootnoteSyntax(token.content)) {
-          const parts = children(token);
+          const inHeading = tokens[index - 1]?.type === 'heading_open';
+          const parts = children(token, inHeading);
           this._footnoteReferences(parts, inlineNotes.get(token), definition,
-            tokens[index - 1]?.type === 'heading_open' || token.content.indexOf('](') !== -1);
+            inHeading || token.content.indexOf('](') !== -1);
           if (!this.eligible) return;
         }
       }
-      for (const token of tokens) {
+      for (let index = 0; index < tokens.length; index += 1) {
+        const token = tokens[index];
         if (token.type === 'html_block') this._anchorsFrom(token.content);
         if (token.type !== 'inline') continue;
-        if (token.content.indexOf('](') !== -1) {
-          if (definitionInlines.has(token)) this._definitionAliases(children(token));
-          else this._aliasesFrom(children(token));
+        const inHeading = tokens[index - 1]?.type === 'heading_open';
+        if (this._mayAlias(token.content)) {
+          if (definitionInlines.has(token)) this._noteAliases(children(token, inHeading), definitionInlines.get(token));
+          else this._aliasesFrom(children(token, inHeading));
           if (!this.eligible) return;
         }
         if (token.content.indexOf('<') !== -1) {
-          for (const child of children(token)) if (child.type === 'html_inline') this._anchorsFrom(child.content);
+          for (const child of children(token, inHeading)) if (child.type === 'html_inline') this._anchorsFrom(child.content);
         }
       }
       for (let index = 0; index < tokens.length; index += 1) {
@@ -704,35 +1393,44 @@
         if (token.type !== 'heading_open') continue;
         const inline = tokens[index + 1];
         const level = Number(token.tag.slice(1));
-        this._heading(group.firstLine + token.map[0], level, inline.content,
-          HEADING_FAST_UNSAFE.test(inline.content) ? children(inline) : null);
+        const parts = HEADING_FAST_UNSAFE.test(inline.content) ? children(inline, true) : null;
+        if (definitionInlines.has(inline)) this._noteHeading(definitionInlines.get(inline), token.map[0], inline.content, parts);
+        else this._heading(group.firstLine + token.map[0], level, inline.content, parts);
         if (!this.eligible) return;
       }
     }
 
-    // Inline parse with the references known so far. Labels it looks up and
-    // does not find are checked against the final references at the end.
-    _parseInline(content) {
-      const references = this.references;
-      const missed = this.missedHeadingKeys;
-      const lookup = new Proxy(references, {
+    // Inline parse with the references known so far. Labels that decide a
+    // heading's text and are not found are checked against the final
+    // references at the end; elsewhere a link matters only when it names a
+    // place in the document (localLabels).
+    _parseInline(content, inHeading = false) {
+      const { references, missedHeadingKeys: missed, facts } = this;
+      const hasNotes = hasFootnoteSyntax(content);
+      const scan = this;
+      const lookup = facts || !(inHeading || (hasNotes && content.indexOf('![') !== -1)) ? references : new Proxy(references, {
         get(target, key) {
           const value = target[key];
-          if (value === undefined && typeof key === 'string') missed.add(key);
+          if (value === undefined && typeof key === 'string') {
+            if (missed.size < MAX_ALIASES) missed.add(key);
+            else scan.missedOverflow = true;
+          }
           return value;
         },
       });
-      // Every footnote label counts as defined here; finish() drops the
-      // references to labels that never are.
-      const notes = hasFootnoteSyntax(content) ? {
+      // Every footnote label counts as defined in the first pass; finish()
+      // drops the references to labels that never are.
+      const notes = hasNotes ? {
         refs: new Proxy(Object.create(null), {
-          get(target, key) { return target[key] ?? (typeof key === 'string' && key.startsWith(':') ? -1 : undefined); },
+          get(target, key) {
+            return target[key] ?? (typeof key === 'string' && key.startsWith(':')
+              && (!facts || facts.notes.has(key.slice(1))) ? -1 : undefined);
+          },
         }),
         list: [],
       } : null;
       const tokens = this.parser.parseInline(content, notes ? { references: lookup, footnotes: notes }
         : { references: lookup });
-      if (missed.size > MAX_ALIASES) this.ineligible('heading references');
       const inline = tokens[0] || { children: [] };
       return { children: inline.children || [], notes: notes?.list || null };
     }
@@ -748,81 +1446,87 @@
       return offsets;
     }
 
-    _footnoteDefinition(group, token, open, lineOffsets) {
-      const label = token.meta?.label;
-      const map = token.map;
-      if (open || typeof label !== 'string' || !Array.isArray(map) || map[1] <= map[0] || map[1] > group.lines.length) {
-        this.ineligible('footnotes');
-        return null;
+    _footnoteDefinition(group, token, open, lineOffsets, containers) {
+      const { label } = token.meta;
+      const [firstLine, endLine] = token.map;
+      // markdown-it shows nothing for a definition that holds another: the
+      // text after the inner one returns to the document.
+      if (open) {
+        this.noteDefinitions.set(open.label, open.previous
+          || { ...open, sourceStart: 0, sourceEnd: 0, refs: [], aliases: null, headings: null });
       }
-      // The footer parses the definition's lines on their own. A definition
-      // indented under a container marker on an earlier line would parse
-      // differently there.
-      const first = group.lines[map[0]];
-      let indent = 0;
-      while (indent < first.length && isSpace(first.charCodeAt(indent))) indent += 1;
-      const sourceStart = lineOffsets[map[0]];
-      const sourceEnd = Math.min(lineOffsets[map[1]], this.offset);
-      if ((indent > 0 && first.charCodeAt(indent) === 91) || sourceEnd <= sourceStart
-          || sourceEnd - sourceStart > MAX_FOOTNOTE_SOURCE_CHARS) {
-        this.ineligible('footnotes');
-        return null;
+      // The footer parses the definition's lines again. One inside a list
+      // item or definition that began on an earlier line parses the same
+      // only together with the lines from there on.
+      let contextLine = firstLine;
+      if (containers.some(({ type, map }) => type !== 'blockquote_open' && map[0] < firstLine)) {
+        contextLine = containers[0].map[0];
       }
       // The last definition of a label is the one shown.
-      const definition = { label, sourceStart, sourceEnd, refs: [] };
+      const definition = { label, sourceStart: lineOffsets[contextLine], sourceEnd: Math.min(lineOffsets[endLine], this.offset),
+        contextLine, line: firstLine - contextLine, refs: [], aliases: null, headings: null,
+        previous: this.noteDefinitions.get(label) || null };
+      if (definition.previous) definition.previous.previous = null;
       this.noteDefinitions.set(label, definition);
-      this.page.noteKeys.push(noteKey('d' + group.lines.slice(map[0], map[1]).join('\n')));
+      this.page.noteKeys.push(noteKey('d' + group.lines.slice(contextLine, endLine).join('\n')));
       this._chargeFootnotes(96 + 2 * label.length);
       return definition;
     }
 
-    _footnoteReferences(children, notes, definition, risky) {
+    // Takes the next ordinals for a block's references and inline notes, in
+    // order. An inline note comes before the notes its own text refers to.
+    _footnoteReferences(children, notes, owner, risky) {
       for (const child of children) {
         if (child.type !== 'footnote_ref') continue;
         const label = child.meta?.label;
         let entry;
         if (typeof label !== 'string') {
-          // markdown-it numbers a note nested in an inline note with the
-          // outer note's number. The scan does not reproduce that.
-          const content = notes?.[child.meta?.id]?.content;
-          if (typeof content !== 'string' || hasFootnoteSyntax(content)) { this.ineligible('footnotes'); return; }
+          const { content } = notes[child.meta.id];
           entry = { ordinal: this.noteOrdinals.length, subId: null, label: null };
-          if (!definition) this.page.noteKeys.push(noteKey('i' + content));
-          this.noteOrdinals.push({ content });
-          this._chargeFootnotes(64 + 2 * content.length);
-        } else {
-          // A definition that refers to itself would be numbered again when
-          // the footer parses it on its own.
-          if (definition?.label === label) { this.ineligible('footnotes'); return; }
-          let note = this.noteLabels.get(label);
-          if (!note) {
-            note = { ordinal: this.noteOrdinals.length, count: 0, risky: false };
-            this.noteLabels.set(label, note);
-            this.noteOrdinals.push(label);
-            this._chargeFootnotes(128 + 2 * label.length);
-          }
-          if (risky) note.risky = true;
-          entry = { ordinal: note.ordinal, subId: note.count, label };
-          if (!definition) this.page.noteKeys.push(noteKey('r' + label));
-          note.count += 1;
+          if (!owner) this.page.noteKeys.push(noteKey('i' + content));
+          const inlineNote = { content, refs: [], aliases: null };
+          this.noteOrdinals.push(inlineNote);
+          // Parsed by itself: markdown-it gives a note and the first one
+          // inside it the same number.
+          const inline = this._parseInline(content);
+          this._noteAliases(inline.children, inlineNote);
+          (owner ? owner.refs : this.page.footnotes).push(entry);
+          this._chargeFootnotes(128 + 2 * content.length);
+          if (inline.notes) this._footnoteReferences(inline.children, inline.notes, inlineNote, risky);
+          continue;
         }
-        (definition ? definition.refs : this.page.footnotes).push(entry);
-        this._chargeFootnotes(64 + 2 * (label?.length || 0));
+        let note = this.noteLabels.get(label);
+        if (!note) {
+          note = { ordinal: this.noteOrdinals.length, count: 0, risky: false };
+          this.noteLabels.set(label, note);
+          this.noteOrdinals.push(label);
+          this._chargeFootnotes(128 + 2 * label.length);
+        }
+        if (risky) note.risky = true;
+        entry = { ordinal: note.ordinal, subId: note.count, label };
+        if (!owner) this.page.noteKeys.push(noteKey('r' + label));
+        note.count += 1;
+        (owner ? owner.refs : this.page.footnotes).push(entry);
+        this._chargeFootnotes(64 + 2 * label.length);
         if (!this.eligible) return;
       }
     }
 
-    // The whole document collects link aliases only from the definitions it
-    // shows. An alias changes nothing unless a heading has its text, so the
-    // scan checks those texts at the end instead of applying them.
-    _definitionAliases(children) {
-      for (let index = 0; index < children.length - 2; index += 1) {
-        const link = children[index];
-        const label = children[index + 1];
-        const href = link.type === 'link_open' && link.attrGet('href');
-        if (!href || !/^#[\w-]+$/.test(href) || label.type !== 'text' || children[index + 2].type !== 'link_close') continue;
-        (this.noteAliases ||= []).push(hash32(label.content.toLowerCase()));
-        this._chargeFootnotes(16);
+    // A heading in a footnote definition gets its ID at the end.
+    _noteHeading(definition, line, content, children) {
+      const { text, hash, slug, shortId } = this._deriveHeading(content, children);
+      this.headingTexts.add(hash);
+      if (this.aliases.get(text) === null || this.fixedNoteAliases?.has(hash)) { this.ineligible('heading aliases'); return; }
+      (definition.headings ||= []).push({ line: line - definition.contextLine, text, slug, shortId });
+      this._chargeFootnotes(96 + 4 * text.length);
+    }
+
+    // The whole document collects link aliases only from the notes it shows,
+    // after the body's. finish() applies them (_shownNoteAliases).
+    _noteAliases(children, note) {
+      for (const [text, anchor] of localLinks(children)) {
+        (note.aliases ||= []).push([text, anchor]);
+        this._chargeFootnotes(64 + 2 * (text.length + anchor.length));
       }
     }
 
@@ -832,23 +1536,15 @@
     }
 
     _aliasesFrom(children) {
-      for (let index = 0; index < children.length - 2; index += 1) {
-        const link = children[index];
-        const label = children[index + 1];
-        const href = link.type === 'link_open' && link.attrGet('href');
-        if (!href || !/^#[\w-]+$/.test(href) || label.type !== 'text' || children[index + 2].type !== 'link_close') continue;
-        const text = label.content.toLowerCase();
-        const anchor = href.slice(1);
+      for (const [text, anchor] of localLinks(children)) {
         const known = this.aliases.get(text);
         // A link to the ID its text gives a heading anyway changes nothing.
         if (known === undefined && anchor === headingSlug(text)) continue;
         if (!this.fixedAliases) {
-          if (known !== anchor && this.headingTexts.has(hash32(text))) {
-            this.ineligible('heading aliases');
-            return;
-          }
-          this.aliases.set(text, anchor);
-          if (this.aliases.size > MAX_ALIASES) { this.ineligible('heading aliases'); return; }
+          if (known !== anchor && this.headingTexts.has(hash32(text))) this.aliasLate = true;
+          if (this.aliasFilter ? this.aliasFilter.has(hash32(text)) : known !== undefined || this.aliases.size < MAX_ALIASES) {
+            this.aliases.set(text, anchor);
+          } else if (!this.aliasFilter) this.aliasOverflow = true;
         }
         const { aliasPairs } = this.page;
         this.page.aliasSum += hash32(text + '\n' + anchor) + 1;
@@ -860,37 +1556,22 @@
       for (const match of html.matchAll(ANCHOR_ATTRIBUTE)) this.page.anchors.push(match[1]);
     }
 
-    _heading(line, level, content, children) {
-      let text;
-      let label;
-      if (children) {
-        this._aliasesFrom(children);
-        if (!this.eligible) return;
-        text = this.headingText({ children });
-        label = plainLabel(children.map(({ type, content: value }) => (type === 'text' || type === 'code_inline'
-          ? value : ' ')).join('') || content);
-      } else if (HEADING_FAST_UNSAFE.test(content)) {
-        const inline = this._parseInline(content);
-        return this._heading(line, level, content, inline.children);
-      }
+    // What a heading's ID is made from. children is null when its text holds
+    // no inline syntax.
+    _deriveHeading(content, children) {
       // Repeated heading texts are common; their derived values are cached.
-      const cacheKey = children ? null : content;
-      let derived = cacheKey === null ? undefined : this.fastText.get(cacheKey);
-      if (derived === undefined) {
-        if (!children) text = content.trim().toLowerCase();
-        const section = text.match(/^(\d+)\.\s/);
-        derived = { text, label: children ? label : plainLabel(content), hash: hash32(text),
-          slug: headingSlug(text),
-          shortId: section ? 'section-' + section[1] : null };
-        if (cacheKey !== null && this.fastText.size < 4096) this.fastText.set(cacheKey, derived);
-      }
-      ({ text, label } = derived);
-      this.headingTexts.add(derived.hash);
-      const alias = this.aliases.get(text);
-      if (alias === null || this.fixedNoteAliases?.has(derived.hash)) { this.ineligible('heading aliases'); return; }
-      if (alias) this.page.aliasedHeadings.push(text);
-      const base = alias || derived.slug || 'section';
-      const shortId = derived.shortId;
+      let derived = children ? undefined : this.fastText.get(content);
+      if (derived) return derived;
+      const text = children ? this.headingText({ children }) : content.trim().toLowerCase();
+      const label = plainLabel(children ? children.map(({ type, content: value }) => (type === 'text' || type === 'code_inline'
+        ? value : ' ')).join('') || content : content);
+      const section = text.match(/^(\d+)\.\s/);
+      derived = { text, label, hash: hash32(text), slug: headingSlug(text), shortId: section ? 'section-' + section[1] : null };
+      if (!children && this.fastText.size < 4096) this.fastText.set(content, derived);
+      return derived;
+    }
+
+    _allocateId(base, shortId) {
       const used = this.usedIds;
       let id = base;
       if (used.has(id)) {
@@ -899,9 +1580,24 @@
         this.nextSuffix.set(base, suffix);
       }
       used.add(id);
-      const sectionAnchor = shortId && !used.has(shortId) ? shortId : null;
-      if (sectionAnchor) used.add(sectionAnchor);
-      if (used.bytes + this.nextSuffix.size * 64 + this.headingTexts.bytes > this.maxHeadingIdBytes) {
+      const section = shortId && !used.has(shortId) ? shortId : null;
+      if (section) used.add(section);
+      return { id, section };
+    }
+
+    _heading(line, level, content, children) {
+      if (!children && HEADING_FAST_UNSAFE.test(content)) ({ children } = this._parseInline(content, true));
+      if (children) this._aliasesFrom(children);
+      const derived = this._deriveHeading(content, children);
+      const { text, label } = derived;
+      this.headingTexts.add(derived.hash);
+      const alias = this.aliases.get(text);
+      if (alias === null || this.fixedNoteAliases?.has(derived.hash)) { this.ineligible('heading aliases'); return; }
+      if (alias) this.page.aliasedHeadings.push(text);
+      const base = alias || derived.slug || 'section';
+      const shortId = derived.shortId;
+      const { id, section: sectionAnchor } = this._allocateId(base, shortId);
+      if (this.usedIds.bytes + this.nextSuffix.size * 64 + this.headingTexts.bytes > this.maxHeadingIdBytes) {
         this.ineligible('heading ids');
         return;
       }
@@ -914,17 +1610,18 @@
       page.accessibility ||= { headingTag: 'h' + level, headingId: id, label };
     }
 
-    _emitPage(end) {
+    _emitPage(end, part = null) {
       const page = this.page;
       const start = this.pageStart;
       if (end <= start) return;
       this.onPage({
         sourceStart: start, sourceEnd: end, headingAssignments: page.headings, footnoteAssignments: page.footnotes,
-        contextRanges: page.overflow ? [] : page.ranges.map((range) => ({
+        contextRanges: page.overflow ? [] : page.ranges.filter((range) => range.start < end).map((range) => ({
           start: range.start, end: Math.min(range.end, end), kind: range.kind,
         })).filter((range) => range.end > range.start && range.start >= start),
         contextOverflow: page.overflow,
         anchors: page.anchors,
+        ...(part ? { part } : {}),
         accessibility: page.accessibility || { headingTag: '', headingId: '', label: page.label },
         referenceDefinitions: page.referenceDefinitions,
         ...(page.aliasSum ? { aliasSum: page.aliasSum,
@@ -935,8 +1632,98 @@
       this.pages += 1;
       this.pageStart = end;
       this.page = this._newPage();
+      // The lines of a group that is still open belong to the next page.
+      if (this.group?.lines.length && this.group.start >= end) {
+        this.page.firstLine = this.group.firstLine;
+        this.page.weight = this.group.weight;
+        this.page.overflow = page.overflow;
+        this.page.ranges = page.ranges.filter((range) => range.end > end)
+          .map((range) => ({ ...range, start: Math.max(range.start, end) }));
+      }
     }
   }
+
+  const textPartContent = (source) => source.trim();
+
+  // Removes the inert header that gave a table's later rows their columns.
+  function dropTableHeader(tokens) {
+    const end = tokens.findIndex((token) => token.type === 'thead_close');
+    if (tokens[0]?.type !== 'table_open' || end < 0) throw new Error('Invalid Markdown table continuation');
+    tokens.splice(1, end);
+    for (const token of tokens) if (token.map) token.map = token.map.map((line) => Math.max(0, line - 2));
+  }
+
+  // The tokens of a page's source. `part` is the page's, if it is a piece of
+  // a longer block: { kind, first, done } and, for a list, quote or table,
+  // what its pieces need from the whole: a table's inert header (prefix), an
+  // ordered list's number (ordinal), and whether a list is spaced (loose).
+  // Parts of code and running text are not parsed as blocks (renderTextPart).
+  function parsePage(parser, source, env, part = null) {
+    const tokens = parser.parse((part?.prefix || '') + source, env);
+    if (part?.prefix) dropTableHeader(tokens);
+    if (part?.ordinal !== undefined && !part.first && tokens[0]?.type === 'ordered_list_open') {
+      tokens[0].attrSet('start', String(part.ordinal));
+    }
+    if (part?.loose) {
+      let depth = 0;
+      for (const token of tokens) {
+        if (token.hidden && token.level === 2) token.hidden = false;
+        depth += token.nesting;
+        if (depth === 0) break;
+      }
+    }
+    return tokens;
+  }
+
+  // The HTML of a part that is code, or running text (kind 'inline' with its
+  // formatting, 'source' as written). sourceStart is the page's offset.
+  function renderTextPart(parser, source, part, env, sourceStart, { escapeHtml, sourceLabel = '', prepare = null }) {
+    if (part.kind === 'code') {
+      const start = sourceStart + part.bodyOffset;
+      let text = source.slice(part.bodyOffset, part.bodyOffset + part.bodyLength);
+      if (part.indent) {
+        // The fence's own indent comes off every line that starts here.
+        const line = part.midLine ? text.indexOf('\n') + 1 || text.length : 0;
+        text = text.slice(0, line) + text.slice(line).replace(new RegExp('^[ \\t]{1,' + part.indent + '}', 'gm'), (space) => {
+          let column = 0;
+          let index = 0;
+          for (; index < space.length && column < part.indent; index += 1) column += space[index] === '\t' ? 4 - column % 4 : 1;
+          return ' '.repeat(Math.max(0, column - part.indent)) + space.slice(index);
+        });
+      }
+      return '<pre class="large-code-fragment" data-code-info="' + escapeHtml(part.info) + '" data-code-detected=""'
+        + (part.terminalNewline ? ' data-code-terminal-newline="true"' : '') + '><code class="large-code-streamed">'
+        + '<span class="large-code-segment" data-source-start="' + start + '" data-source-end="' + (start + part.bodyLength)
+        + '" data-visible-start="' + part.visibleStart + '" data-visible-end="' + (part.visibleStart + text.length) + '">'
+        + escapeHtml(text) + '</span></code></pre>';
+    }
+    const range = ' data-md-start="' + sourceStart + '" data-md-end="' + (sourceStart + source.length) + '"';
+    if (part.kind === 'source') {
+      return '<pre class="reader-page-source-fallback large-source-block-fragment" aria-label="' + escapeHtml(sourceLabel)
+        + '"><code' + range + '>' + escapeHtml(source) + '</code></pre>';
+    }
+    const content = textPartContent(source);
+    const tokens = parser.parseInline(content, env);
+    prepare?.(tokens);
+    const { children } = tokens[0];
+    const literal = children.length === 1 && children[0].type === 'text' && children[0].content === source.trimEnd()
+      ? ' data-md-literal-start="' + sourceStart + '"' : '';
+    return '<p class="large-paragraph-fragment"' + range + literal + '>'
+      + parser.renderer.renderInline(children, parser.options, env) + '</p>';
+  }
+  // Whether a long list is spaced out is known at its last part; gives it to
+  // the parts before. The last page of `pages` (with a `part`) may end one.
+  function settlePart(pages, last = pages.length - 1) {
+    const { part } = pages[last];
+    if (!part?.done || !part.loose) return;
+    for (let index = last; index >= 0 && pages[index].part; index -= 1) {
+      pages[index].part.loose = true;
+      if (pages[index].part.first) break;
+    }
+  }
+  function settleParts(pages) { for (let index = 0; index < pages.length; index += 1) settlePart(pages, index); }
+
+  const isTextPart = (part) => part?.kind === 'code' || part?.kind === 'inline' || part?.kind === 'source';
 
   // The edits that lead from one revision to another, in order: those made
   // since they parted taken back, then the ones that led to the other. edits
@@ -976,7 +1763,8 @@
   // characters, plans the region scan over a document's page records
   // ({ sourceStart, sourceEnd } in old offsets). The scan starts one page
   // before the edit, since an edit at a page's first line can change how
-  // the previous page ends (a list item continued by indented text, say).
+  // the previous page ends (a list item continued by indented text, say),
+  // and at the first part of a long block, whose parts need the whole.
   // It may stop at any old page start after the edit, in new offsets.
   function planRegionScan(pages, start, end, insertedLength) {
     if (!pages.length || !(start >= 0) || end < start || !(insertedLength >= 0)) return null;
@@ -988,10 +1776,16 @@
       if (pages[middle].sourceStart <= start) low = middle;
       else high = middle - 1;
     }
-    const first = Math.max(0, low - 1);
+    const continues = (page) => page.part && !page.part.first;
+    // (A list without an end was interrupted by an item shown as text.)
+    const blockStart = (index) => {
+      while (index > 0 && (continues(pages[index]) || pages[index - 1].part?.done === false)) index -= 1;
+      return index;
+    };
+    const first = blockStart(Math.max(0, blockStart(low) - 1));
     const starts = new Map();
     for (let index = low + 1; index < pages.length; index += 1) {
-      if (pages[index].sourceStart > end) starts.set(pages[index].sourceStart, index);
+      if (pages[index].sourceStart > end && !continues(pages[index])) starts.set(pages[index].sourceStart, index);
     }
     return {
       first, delta, regionStart: pages[first].sourceStart,
@@ -1360,7 +2154,8 @@
   // the document has such a heading. Texts whose aliases changed go into
   // `aliases` as null: a later region scan that meets a heading with one
   // scans everything. On false nothing has changed.
-  function mergeRegionAliases(aliases, pages, first, rest, regionPages, table) {
+  // noteHeadings: some headings are in footnotes, which the table omits.
+  function mergeRegionAliases(aliases, pages, first, rest, regionPages, table, noteHeadings = false) {
     const sum = (list) => list.reduce((total, page) => total + (page.aliasSum || 0), 0);
     const replaced = pages.slice(first, rest);
     const changes = new Map();
@@ -1381,7 +2176,7 @@
     if (!known) return sum(replaced) === sum(regionPages);
     const texts = new Set([...changes.values()].filter((entry) => entry.count).map((entry) => entry.text));
     if (!texts.size) return true;
-    if (!table?.valid || aliases.size + texts.size > MAX_ALIASES) return false;
+    if (noteHeadings || !table?.valid || aliases.size + texts.size > MAX_ALIASES) return false;
     const bases = new Set([...texts].map((text) => headingSlug(text) || 'section'));
     const codes = new Set([...bases].map((base) => table.strings.codes.get(base)).filter((code) => code !== undefined));
     for (let index = 0; codes.size && index < table.length; index += 1) if (codes.has(table.bases[index])) return false;
@@ -1425,12 +2220,18 @@
   }
 
   // The HTML of one footer note's body, as the whole document renders it.
-  // A labeled note parses its definition's source again with the numbers
-  // its references were given; an inline note parses its content.
+  // A labeled note parses its definition's source again; an inline note
+  // parses its content. Either way the references in it take the numbers
+  // the scan gave them, and the headings their IDs.
   function renderFootnoteBody(parser, item, source, ids, references, decorate = null) {
+    mapFootnoteDefinitions(parser);
+    const assigned = item.refs.filter((entry) => ids[entry.ordinal] >= 0);
     const env = { references: references || {}, footnotes: { refs: Object.create(null), list: [] } };
-    if (item.label === null) {
-      const state = new parser.core.State(item.content, parser, env);
+    for (const { label } of assigned) if (label !== null) env.footnotes.refs[':' + label] = -1;
+    const inlineNote = item.label === null;
+    const state = new parser.core.State(inlineNote ? item.content : source, parser, env);
+    let body;
+    if (inlineNote) {
       const children = [];
       parser.inline.parse(item.content, parser, env, children);
       const open = new state.Token('paragraph_open', 'p', 1);
@@ -1439,45 +2240,45 @@
       open.block = close.block = true;
       inline.content = item.content;
       inline.children = children;
-      state.tokens = [open, inline, close];
+      body = state.tokens = [open, inline, close];
       runCoreRules(parser, state, 'footnote_tail');
-      decorate?.(state.tokens, item.content.split('\n'));
-      return { html: parser.renderer.render(state.tokens, parser.options, env), endsParagraph: true };
+    } else {
+      // A definition with no text of its own to show.
+      if (item.sourceEnd <= item.sourceStart) return { html: '', endsParagraph: false };
+      runCoreRules(parser, state);
+      const open = state.tokens.findIndex((token) => token.type === 'footnote_reference_open'
+        && token.meta?.label === item.label && token.map?.[0] === item.line);
+      const close = state.tokens.findIndex((token, index) => index > open && token.type === 'footnote_reference_close');
+      if (open < 0 || close < 0) throw new Error('A footnote definition could not be read again');
+      body = state.tokens.slice(open + 1, close);
     }
-    for (const entry of item.refs) {
-      const id = ids[entry.ordinal];
-      const key = ':' + entry.label;
-      if (entry.label === null || id < 0 || env.footnotes.refs[key] !== undefined) continue;
-      env.footnotes.refs[key] = id;
-      env.footnotes.list[id] = { label: entry.label, count: entry.subId };
-    }
-    const state = new parser.core.State(source, parser, env);
-    runCoreRules(parser, state);
-    let open = -1;
-    let close = -1;
-    for (let index = 0; index < state.tokens.length; index += 1) {
-      const token = state.tokens[index];
-      if (token.type === 'footnote_reference_open' && token.meta?.label === item.label) { open = index; close = -1; }
-      else if (token.type === 'footnote_reference_close' && open >= 0 && close < 0) close = index;
-    }
-    if (open < 0 || close < 0) throw new Error('A footnote definition could not be read again');
-    const body = state.tokens.slice(open + 1, close);
-    // markdown-it numbers an inline note by the notes it has seen, here only
-    // this definition's; the scan has its number in the document.
-    const inlineNotes = item.refs.filter((entry) => entry.label === null);
+    let position = 0;
     for (const token of body) {
       for (const child of token.children || []) {
-        if (child.type !== 'footnote_ref' || typeof child.meta?.label === 'string') continue;
-        const entry = inlineNotes.shift();
-        if (!entry) throw new Error('A footnote definition could not be read again');
-        child.meta = { ...child.meta, id: ids[entry.ordinal] };
+        if (child.type !== 'footnote_ref') continue;
+        const entry = assigned[position++];
+        if (!entry || entry.label !== (child.meta?.label ?? null)) throw new Error('A footnote definition could not be read again');
+        child.meta = entry.label === null ? { id: ids[entry.ordinal] }
+          : { id: ids[entry.ordinal], subId: entry.subId, label: entry.label };
       }
     }
-    decorate?.(body, source.split('\n'));
+    decorate?.(body, state.src.split('\n'));
+    const headings = body.filter((token) => token.type === 'heading_open');
+    if (position !== assigned.length || headings.length !== (item.headings?.length || 0)) {
+      throw new Error('A footnote definition could not be read again');
+    }
+    headings.forEach((token, index) => {
+      const { id, section } = item.headings[index];
+      token.attrSet('id', id);
+      const at = token.attrIndex('data-section-anchor');
+      if (section) token.attrSet('data-section-anchor', section);
+      else if (at >= 0) token.attrs.splice(at, 1);
+    });
     return { html: parser.renderer.render(body, parser.options, env), endsParagraph: body.at(-1)?.type === 'paragraph_close' };
   }
 
   root.MarkdownVisionScanIndex = { MarkdownScanIndex, HeadingIdSet, atxHeading, listMarkerEnd, renumberHeadings, adoptHeadingIds, HeadingTable, assignRegionHeadingIds,
     editsBetween, composeEditSpan, planRegionScan, mergeRegionScan, mergeRegionAliases, sameFootnotes, adoptFootnotes,
-    resolveFootnoteAssignments, renderFootnoteBody };
+    resolveFootnoteAssignments, renderFootnoteBody, parsePage, isTextPart, renderTextPart,
+    settlePart, settleParts };
 })(typeof self === 'undefined' ? globalThis : self);
