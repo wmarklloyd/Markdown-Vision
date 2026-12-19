@@ -268,10 +268,14 @@ async function runEditStep({ evaluate, command, sample, stopIfHidden, result, fi
     }
   };
   // Records, for each typed character, the time from the input event to the
-  // next frame.
+  // next frame, and how much of it the page was busy.
   await evaluate(`(() => { window.__mvTyping = []; const source = document.querySelector('#markdownSource');
     if (!source.__mvTyping) { source.__mvTyping = true; source.addEventListener('input', (event) => {
-      const at = event.timeStamp; requestAnimationFrame(() => window.__mvTyping.push(performance.now() - at)); }); }
+      const at = event.timeStamp; let busy = null;
+      const free = new MessageChannel(); free.port1.onmessage = () => { busy ??= performance.now() - at; free.port1.close(); };
+      free.port2.postMessage(0);
+      requestAnimationFrame(() => { const frame = performance.now() - at; window.__mvTyping.push(frame);
+        (window.__mvTypingBusy ||= []).push(Math.min(frame, busy ?? frame)); }); }); }
     return true; })()`);
   const typeText = async (text) => {
     for (const character of text) await command('Input.insertText', { text: character });
@@ -411,7 +415,9 @@ async function runEditStep({ evaluate, command, sample, stopIfHidden, result, fi
   if (!await editAt('end', MARKERS.end)) return;
   const typing = await evaluate('window.__mvTyping.slice()');
   const sorted = Array.isArray(typing) ? typing.slice().sort((a, b) => a - b) : [];
-  const typingP95Ms = sorted.length ? Math.round(sorted[Math.floor(sorted.length * 0.95)]) : null;
+  const p95 = (times) => (times.length ? Math.round(times[Math.floor(times.length * 0.95)]) : null);
+  const typingP95Ms = p95(sorted);
+  const typingBusyP95Ms = p95((await evaluate('(window.__mvTypingBusy || []).slice().sort((a, b) => a - b)')) || []);
 
   {
     const before = await fileReads();
@@ -449,7 +455,7 @@ async function runEditStep({ evaluate, command, sample, stopIfHidden, result, fi
   // The saved file without the markers must equal the original.
   const verify = await verifySavedFile(fixture, original);
   if (verify.error) { fail(verify.error); return; }
-  result.checks.edit = { typingP95Ms, typedCharacters: sorted.length, saveMs, totalMs: Date.now() - begun,
+  result.checks.edit = { typingP95Ms, typingBusyP95Ms, typedCharacters: sorted.length, saveMs, totalMs: Date.now() - begun,
     savedBytes: verify.savedBytes, markers: verify.markers, positions: verify.positions };
   log('edit complete', JSON.stringify(result.checks.edit));
 }
@@ -1564,6 +1570,7 @@ async function main() {
       processesAtPeak: phaseProcesses };
     try { socket.close(); } catch { /* closed */ }
     stopHost();
+    tauri?.close();
   }
 
   // Compare against the standard.

@@ -10,7 +10,18 @@ const host = require('./host-tauri.cjs')({ port });
 const exe = path.resolve('native-tauri/target/release/markdown-vision');
 const say = (title, text, level = 'notice') => console.log(`::${level} title=${title}::${text.slice(0, 3700).replace(/%/g, '%25').replace(/\r?\n/g, '%0A')}`);
 const inflate = (bytes) => { try { return zlib.inflateSync(bytes); } catch { return null; } };
-setTimeout(() => { say('PDF sample stopped', 'no result in 90 s', 'error'); process.exit(1); }, 90000).unref();
+setTimeout(() => {
+  say('PDF sample stopped', `no result in 45 s\n${host.output()}`, 'error');
+  if (process.platform === 'linux') {
+    // Where the app and the web process wait.
+    for (const { pid, command } of host.processes()) {
+      if (/network/.test(command)) continue;
+      const stack = require('node:child_process').spawnSync('sudo', ['gdb', '-p', String(pid), '-batch', '-ex', 'thread apply 1 bt 45'], { encoding: 'utf8' });
+      say(`PDF sample: ${command}`, stack.stdout.split('\n').filter((line) => line.startsWith('#')).join('\n') || stack.stderr, 'error');
+    }
+  }
+  process.exit(1);
+}, 45000).unref();
 (async () => {
   const file = path.join(os.tmpdir(), 'sample.md');
   fs.writeFileSync(file, '# Sample\n\ntext\n');
@@ -26,6 +37,7 @@ setTimeout(() => { say('PDF sample stopped', 'no result in 90 s', 'error'); proc
   fs.rmSync(output, { force: true });
   const paragraphs = Array.from({ length: 60 }, (_, i) => `<p>Paragraph ${i} of café text with <b>bold</b> and <code>code</code>.</p>`).join('');
   const reply = await call(`(async () => {
+    window.addEventListener('beforeprint', (event) => event.stopImmediatePropagation(), true);
     document.querySelector('.print-document').innerHTML = '<h1 id="first">First</h1><p><a href="#second">to second</a> '
       + '<a href="#mv-missing">to missing</a> <a href="https://example.com/a?b=1">outside</a></p>' + ${JSON.stringify(paragraphs)}
       + '<h2 id="second">Second</h2><p><a href="#first">to first</a></p><div class="print-link-targets"><span id="mv-missing"></span></div>';

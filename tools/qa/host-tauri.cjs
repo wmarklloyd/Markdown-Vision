@@ -135,6 +135,8 @@ module.exports = function createTauriHost({ port }) {
     processes,
     hasPrivateCopy,
     output,
+    // Ends the test channel, which keeps Node running.
+    close() { channel?.destroy(); },
     // What the system's PDF reader (PDFKit, or Poppler on Linux) finds: the
     // pages, and the letters on the first and the last.
     readPdf(file, last) {

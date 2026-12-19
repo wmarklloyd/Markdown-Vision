@@ -1025,7 +1025,7 @@ mod tests {
         assert_eq!(joiner.add(&classic("one", "a", ["a", "gone"]), &placeholders(&["gone"])), Ok(1));
         // The second batch links back to "a" in the first.
         assert_eq!(joiner.add(&packed("two", "b#c", "a"), &placeholders(&["a"])), Ok(1));
-        assert_eq!(joiner.add(&classic("three", "c", ["b%23c", "c"]), &placeholders(&["b%23c", "gone"])), Ok(1));
+        assert_eq!(joiner.add(&classic("three", "c", ["b#2523c", "c"]), &placeholders(&["b%23c", "gone"])), Ok(1));
         assert_eq!(joiner.finish("Notes", ""), Ok(vec![target.clone()]));
         assert_eq!(read(&target), vec![
             ("one".into(), vec!["page 1".into(), "nowhere".into()]),
