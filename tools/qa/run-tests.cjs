@@ -50,8 +50,13 @@ function takeLock() {
   process.on('exit', () => fs.rmSync(lock, { force: true }));
 }
 
+// The lock screen of this Windows session. While someone works over Remote
+// Desktop, the computer's own console is another session, with its own one.
+const sessionsOf = (filter) => [...(spawnSync('tasklist', ['/FO', 'CSV', '/NH', '/FI', filter], { encoding: 'utf8' }).stdout || '')
+  .matchAll(/^"[^"]*","\d+","[^"]*","(\d+)"/gm)].map((match) => match[1]);
+const ownSession = process.platform === 'win32' ? sessionsOf(`PID eq ${process.pid}`)[0] : null;
 const screenLocked = () => process.platform === 'win32'
-  && /LogonUI/i.test(spawnSync('tasklist', ['/FI', 'IMAGENAME eq LogonUI.exe'], { encoding: 'utf8' }).stdout || '');
+  && sessionsOf('IMAGENAME eq LogonUI.exe').some((session) => ownSession === undefined || session === ownSession);
 
 // Runs a script with its output in a log file; gives its exit code.
 const run = (name, args, env = {}) => new Promise((resolve) => {
