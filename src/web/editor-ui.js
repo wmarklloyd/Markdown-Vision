@@ -5739,7 +5739,7 @@
         // the text after the caret for every key, so a window on a longer
         // document is smaller there.
         ...(webkit && document.documentStore.length > window.MarkdownVisionPagedSourceEditor.DEFAULT_WINDOW_CHARS
-          ? { windowChars: 96 * 1024 } : {}),
+          ? { windowChars: 64 * 1024 } : {}),
         probeDocumentContext: (text) => new window.MarkdownVisionOpenDocumentStore.DocumentContextProbe().append(text),
         onCheckout: (revision) => window.markdownVisionReader.checkoutMarkdownSourceRevision(editor.store, revision),
       });

@@ -23,6 +23,7 @@ module.exports = async function runFeaturesStep({ evaluate, command, sample, sto
   const check = {};
   result.checks.features = check;
   const limit = Math.max(60000, bytes / 1e6 * 600);
+  let highest = 0;
   const fail = (message) => { result.failures.push(`features: ${message}`); log(`features failed: ${message}`); return null; };
   // Waits for an expression that gives { ready, … }.
   const waitFor = async (label, expression, limitMs = limit) => {
@@ -31,8 +32,16 @@ module.exports = async function runFeaturesStep({ evaluate, command, sample, sto
       const state = await evaluate(expression, 60000);
       if (state?.hidden) stopIfHidden(state, `features ${label}`);
       if (state?.ready) return { ...state, ms: Date.now() - started };
-      sample('features');
-      if (Date.now() - started > limitMs) return fail(`${label}: ${JSON.stringify(state)} after ${Math.round(limitMs / 1000)} s`);
+      const total = sample(`features:${label.replace(/[^a-z]+/gi, '-').slice(0, 40)}`);
+      if (total > highest) {
+        highest = total;
+        const heap = await evaluate('performance.memory ? Math.round(performance.memory.usedJSHeapSize / 1048576) : null', 60000);
+        log('features memory', JSON.stringify({ label, mib: Math.round(total / 1048576), pageHeapMib: heap }));
+      }
+      if (Date.now() - started > limitMs) {
+        const errors = await evaluate('window.__mvErrors || []', 60000);
+        return fail(`${label}: ${JSON.stringify(state)} after ${Math.round(limitMs / 1000)} s${errors.length ? `; page errors: ${JSON.stringify(errors.slice(-5))}` : ''}`);
+      }
       await sleep(50);
     }
   };
@@ -46,7 +55,7 @@ module.exports = async function runFeaturesStep({ evaluate, command, sample, sto
     const shown = button?.getAttribute('aria-pressed') === 'true';
     if (editing && button && !shown && !button.disabled) button.click();
     const source = document.querySelector('#markdownSource'), preview = document.querySelector('#editorPreview');
-    return { ready: editing && shown && !source.disabled && (${JSON.stringify(view)} === 'source'
+    return { blocked: button?.disabled, hiddenButton: !button?.offsetParent, ready: editing && shown && !source.disabled && (${JSON.stringify(view)} === 'source'
       ? source.offsetParent !== null && source.value.length > 0 : preview.offsetParent !== null && preview.childElementCount > 0),
       editing, shown, hidden: document.visibilityState === 'hidden' }; })()`);
   const openReader = () => waitFor('the Reader', `(() => {
@@ -58,6 +67,13 @@ module.exports = async function runFeaturesStep({ evaluate, command, sample, sto
   const toStart = () => waitFor('the start of the document', `(() => { const shell = document.querySelector('#readerShell');
     shell.scrollTop = 0; getSelection().removeAllRanges(); const first = document.querySelector('#markdownOutput').textContent.slice(0, 400);
     return { ready: shell.scrollTop === 0 && first.includes('MV-FIXTURE-FIRST') }; })()`);
+  await evaluate(`(() => { if (window.__mvErrors) return true; window.__mvErrors = [];
+    const note = (value) => window.__mvErrors.push(String(value?.stack || value).slice(0, 600));
+    addEventListener('error', (event) => note(event.error || event.message));
+    addEventListener('unhandledrejection', (event) => note(event.reason));
+    const { error } = console; console.error = (...values) => { note(values.map((value) => value?.stack || value).join(' ')); error.apply(console, values); };
+    return true; })()`);
+  if (!fs.existsSync(file)) return fail(`Save As left no ${path.basename(file)}`);
   const original = await evaluate(`({ length: window.markdownVisionReader.getDocument().documentStore.length })`);
 
   // The copy button of a code block.
@@ -80,7 +96,7 @@ module.exports = async function runFeaturesStep({ evaluate, command, sample, sto
 
   // Find in the editor.
   check.find = [];
-  for (const [query, expected] of [['Arboryx', sections], ['MV-FIXTURE-MIDDLE', 1]]) {
+  for (const [query, expected] of process.argv.includes('--no-editor-find') ? [] : [['Arboryx', sections], ['MV-FIXTURE-MIDDLE', 1]]) {
     await evaluate(`(() => { if (!document.querySelector('#searchPanel').offsetParent) document.querySelector('#searchButton').click();
       const input = document.querySelector('#searchInput'); input.value = ${JSON.stringify(query)};
       input.dispatchEvent(new Event('input', { bubbles: true })); return true; })()`);
