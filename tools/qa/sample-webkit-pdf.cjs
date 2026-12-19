@@ -12,11 +12,14 @@ const say = (title, text, level = 'notice') => console.log(`::${level} title=${t
 const inflate = (bytes) => { try { return zlib.inflateSync(bytes); } catch { return null; } };
 setTimeout(() => {
   say('PDF sample stopped', `no result in 45 s\n${host.output()}`, 'error');
+  if (process.platform === 'linux') say('WebKitGTK', require('node:child_process').spawnSync('dpkg-query', ['-W', 'libwebkit2gtk-4.1-0', 'libgtk-3-0t64', 'libcups2t64'], { encoding: 'utf8' }).stdout);
   if (process.platform === 'linux') {
     // Where the app and the web process wait.
     for (const { pid, command } of host.processes()) {
       if (/network/.test(command)) continue;
-      const stack = require('node:child_process').spawnSync('sudo', ['gdb', '-p', String(pid), '-batch', '-ex', 'thread apply 1 bt 45'], { encoding: 'utf8' });
+      const stack = require('node:child_process').spawnSync('sudo', ['env', 'DEBUGINFOD_URLS=https://debuginfod.ubuntu.com', 'gdb', '-batch', '-ex', 'set debuginfod enabled on',
+        '-ex', 'set auto-solib-add off', '-ex', `attach ${pid}`, '-ex', 'sharedlibrary libc\\.|libwebkit2gtk|libjavascriptcore|libgtk-3|libglib', '-ex', 'thread apply 1 bt 45'],
+        { encoding: 'utf8', timeout: 240000 });
       say(`PDF sample: ${command}`, stack.stdout.split('\n').filter((line) => line.startsWith('#')).join('\n') || stack.stderr, 'error');
     }
   }
@@ -25,7 +28,7 @@ setTimeout(() => {
 (async () => {
   const file = path.join(os.tmpdir(), 'sample.md');
   fs.writeFileSync(file, '# Sample\n\ntext\n');
-  const child = spawn(exe, [file], { stdio: host.stdio(), env: { ...process.env, ...host.environment() } });
+  const child = spawn(exe, [file], { stdio: host.stdio(), env: { ...process.env, ...host.environment(), WEBKIT_DEBUG: 'Printing,Process,IPC' } });
   host.launched(child);
   const result = {};
   const socket = await host.connect(result);
@@ -42,9 +45,13 @@ setTimeout(() => {
     window.__calls.push(note); window.__TAURI__.core.invoke('qa_note', { note }); return false; }; return true; })()`);
   const reply = await call(`(async () => {
     window.addEventListener('beforeprint', (event) => event.stopImmediatePropagation(), true);
+    const note = (text) => window.__TAURI__.core.invoke('qa_note', { note: text });
+    for (const name of ['beforeprint', 'afterprint']) window.addEventListener(name, () => note(name), true);
+    await note('start');
     document.querySelector('.print-document').innerHTML = '<h1 id="first">First</h1><p><a href="#second">to second</a> '
       + '<a href="#mv-missing">to missing</a> <a href="https://example.com/a?b=1">outside</a></p>' + ${JSON.stringify(paragraphs)}
       + '<h2 id="second">Second</h2><p><a href="#first">to first</a></p><div class="print-link-targets"><span id="mv-missing"></span></div>';
+    await note('content');
     const started = performance.now();
     await window.__TAURI__.core.invoke('qa_print', { path: ${JSON.stringify(output)} });
     return Math.round(performance.now() - started); })()`);

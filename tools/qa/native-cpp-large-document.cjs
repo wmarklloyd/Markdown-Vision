@@ -364,36 +364,7 @@ async function runEditStep({ evaluate, command, sample, stopIfHidden, result, fi
 
   // --before-edit <script>: tries a change of the page without a build.
   if (argument('before-edit', '')) await evaluate(`(() => { ${argument('before-edit', '')}; return true; })()`);
-  // What each keystroke spends in the text box itself: the engine's cost of
-  // the same text in a bare box, then the page's reads and writes of its own.
-  result.checks.textBox = await evaluate(`(async () => {
-    const source = document.querySelector('#markdownSource');
-    const probe = source.cloneNode(); probe.id = ''; probe.value = source.value;
-    source.after(probe); probe.focus(); probe.setSelectionRange(0, 0);
-    const bare = { chars: probe.value.length, insert: [], layout: [], value: [], caret: [] };
-    const timed = (list, action) => { const at = performance.now(); action(); list.push(Math.round((performance.now() - at) * 10) / 10); };
-    for (let i = 0; i < 6; i += 1) {
-      timed(bare.insert, () => document.execCommand('insertText', false, 'x'));
-      timed(bare.value, () => probe.value.length);
-      timed(bare.caret, () => probe.selectionStart);
-      timed(bare.layout, () => probe.scrollHeight);
-      await new Promise((resolve) => requestAnimationFrame(resolve));
-    }
-    probe.remove();
-    const own = window.__mvTextBox = {};
-    for (const name of ['value', 'selectionStart', 'selectionEnd']) {
-      const native = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, name);
-      const count = (kind, action) => { const at = performance.now(); try { return action(); } finally {
-        const entry = own[kind] ||= { calls: 0, ms: 0 }; entry.calls += 1; entry.ms += performance.now() - at; } };
-      Object.defineProperty(source, name, { configurable: true, get() { return count('get ' + name, () => native.get.call(this)); },
-        set(value) { count('set ' + name, () => native.set.call(this, value)); } });
-    }
-    return bare; })()`);
   if (!await editAt('start', MARKERS.start)) return;
-  result.checks.textBox = { bare: result.checks.textBox, keys: await evaluate('window.__mvTyping.length'),
-    own: await evaluate(`(() => { const source = document.querySelector('#markdownSource');
-      for (const name of ['value', 'selectionStart', 'selectionEnd']) delete source[name]; return window.__mvTextBox; })()`) };
-  log('edit: text box', JSON.stringify(result.checks.textBox));
   // The edit's reads: typing, the context rebuild and the Reader's rescan
   // after the 750 ms pause.
   await sleep(2500);
@@ -416,7 +387,37 @@ async function runEditStep({ evaluate, command, sample, stopIfHidden, result, fi
   if (!await waitFor('Redo', `({ ready: document.querySelector('#markdownSource').value.includes(${JSON.stringify(MARKERS.undo)}) })`, 10000)) return;
   await key('z', 'KeyZ', 90);
   if (!await waitFor('Undo after Redo', `({ ready: !document.querySelector('#markdownSource').value.includes(${JSON.stringify(MARKERS.undo)}) })`, 10000)) return;
+  // What each keystroke spends in the text box itself: the engine's cost of
+  // the same text in a bare box, then the page's reads and writes of its own.
+  result.checks.textBox = await evaluate(`(async () => {
+    window.__mvTypingFrom = window.__mvTyping.length;
+    const source = document.querySelector('#markdownSource');
+    const probe = source.cloneNode(); probe.id = ''; probe.value = source.value;
+    source.after(probe); probe.focus(); probe.setSelectionRange(0, 0);
+    const bare = { chars: probe.value.length, insert: [], layout: [], value: [], caret: [] };
+    const timed = (list, action) => { const at = performance.now(); action(); list.push(Math.round((performance.now() - at) * 10) / 10); };
+    for (let i = 0; i < 6; i += 1) {
+      timed(bare.insert, () => document.execCommand('insertText', false, 'x'));
+      timed(bare.value, () => probe.value.length);
+      timed(bare.caret, () => probe.selectionStart);
+      timed(bare.layout, () => probe.scrollHeight);
+      await new Promise((resolve) => requestAnimationFrame(resolve));
+    }
+    probe.remove();
+    const own = window.__mvTextBox = {};
+    for (const name of ['value', 'selectionStart', 'selectionEnd']) {
+      const native = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, name);
+      const count = (kind, action) => { const at = performance.now(); try { return action(); } finally {
+        const entry = own[kind] ||= { calls: 0, ms: 0 }; entry.calls += 1; entry.ms += performance.now() - at; } };
+      Object.defineProperty(source, name, { configurable: true, get() { return count('get ' + name, () => native.get.call(this)); },
+        set(value) { count('set ' + name, () => native.set.call(this, value)); } });
+    }
+    return bare; })()`);
   if (!await editAt('middle', MARKERS.middle)) return;
+  result.checks.textBox = { bare: result.checks.textBox, keys: await evaluate('window.__mvTyping.length - window.__mvTypingFrom'),
+    own: await evaluate(`(() => { const source = document.querySelector('#markdownSource');
+      for (const name of ['value', 'selectionStart', 'selectionEnd']) delete source[name]; return window.__mvTextBox; })()`) };
+  log('edit: text box', JSON.stringify(result.checks.textBox));
   // Formatting is available right after a structural edit (Enter then
   // Backspace leaves the text as it was) and for the whole document.
   if (!skipped.has('formatting')) {
@@ -446,6 +447,9 @@ async function runEditStep({ evaluate, command, sample, stopIfHidden, result, fi
   const sorted = Array.isArray(typing) ? typing.slice().sort((a, b) => a - b) : [];
   const p95 = (times) => (times.length ? Math.round(times[Math.floor(times.length * 0.95)]) : null);
   const typingP95Ms = p95(sorted);
+  const rounded = (times) => (Array.isArray(times) ? times.map(Math.round) : []);
+  result.checks.typingMs = { frame: rounded(typing), busy: rounded(await evaluate('window.__mvTypingBusy')) };
+  log('edit: each keystroke', JSON.stringify(result.checks.typingMs));
   const typingBusyP95Ms = p95((await evaluate('(window.__mvTypingBusy || []).slice().sort((a, b) => a - b)')) || []);
 
   {

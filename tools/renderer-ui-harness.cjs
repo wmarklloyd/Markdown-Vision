@@ -11291,6 +11291,30 @@ async function run() {
       await __act(toggle.click());
       results.left = !document.body.classList.contains('is-editing');
       results.lastEdit = await text();
+      // Undo reaches the edits made before a visit to the Reader.
+      await __act(toggle.click());
+      await __act(document.querySelector('[data-command="undo"]').click());
+      results.undoAfterReader = (await text()).split('\\n').length === 2;
+      await __act(document.querySelector('[data-command="redo"]').click());
+      results.undoAfterReader &&= await text() === 'Last words';
+      // Ctrl+S in the Reader saves the draft.
+      await __act(toggle.click());
+      const savesBefore = window.__desktopFixture.calls.filter(([name]) => name === 'save').length;
+      await __act(document.dispatchEvent(new KeyboardEvent('keydown', { key: 's', ctrlKey: true, bubbles: true, cancelable: true })));
+      const draftSaves = () => window.__desktopFixture.calls.filter(([name]) => name === 'save').slice(savesBefore);
+      for (let wait = 0; wait < 300 && (!draftSaves().length || reader.isSaving()); wait += 1) await new Promise((resolve) => setTimeout(resolve, 10));
+      results.readerSave = draftSaves().length === 1 && draftSaves()[0][2] === 'Last words' && !reader.hasUnsavedChanges();
+      if (document.body.classList.contains('is-editing')) await __act(toggle.click());
+      // A selection recorded as a shorter document opens does not place its editor.
+      await __act(reader.showDocument('A long first document.\\n\\nIts last words', 'first.md'));
+      const lastWords = document.querySelector('#markdownOutput').querySelectorAll('p')[1].firstChild;
+      window.getSelection().setBaseAndExtent(lastWords, 8, lastWords, 8);
+      document.dispatchEvent(new Event('selectionchange'));
+      reader.showDocument('Short', 'second.md');
+      await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+      await __act(toggle.click());
+      results.shorterDocument = document.body.classList.contains('is-editing') && source.value === 'Short';
+      await __act(toggle.click());
       // Formatting right after Enter, and inside lists and links.
       await __act(reader.showDocument('- one\\n- two\\n\\n[link](https://example.invalid)', 'formatting.md'));
       await __act(toggle.click());
@@ -11366,7 +11390,7 @@ async function run() {
       if (document.body.classList.contains('is-editing')) await __act(toggle.click());
       return results;
     })()`);
-    assert.deepEqual(engineCommands, { dialogEdit: true, left: true, lastEdit: 'Last words',
+    assert.deepEqual(engineCommands, { dialogEdit: true, left: true, lastEdit: 'Last words', undoAfterReader: true, readerSave: true, shorterDocument: true,
       listFormat: '**- one**\n**- new**\n**- two**\n\n[link](https://example.invalid)',
       linkFormat: '*[link](https://example.invalid)*', wordCount: [true, true, true, true], savedPictures: true, mixedSave: true, mixedCopy: true },
     'commands given during or just after an edit take effect');

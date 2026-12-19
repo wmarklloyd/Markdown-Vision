@@ -5738,6 +5738,12 @@
           };
         }
       }
+      // A position the document does not have opens the editor where the Reader is.
+      if (Math.max(positionStart ?? 0, positionEnd ?? 0) > document.documentStore.length) {
+        readerPosition = null;
+        positionStart = undefined;
+        positionEnd = undefined;
+      }
       const hasRange = Number.isSafeInteger(positionStart) && Number.isSafeInteger(positionEnd)
         && positionStart !== positionEnd;
       const direction = readerPosition?.backward === true ? 'backward' : 'forward';
@@ -5746,7 +5752,8 @@
       const maxSelection = window.MarkdownVisionPagedSourceEditor?.MAX_WINDOW_CHARS ?? 512 * 1024;
       const keepReaderRange = hasRange && Math.abs(positionEnd - positionStart) <= maxSelection;
       const offset = Number.isSafeInteger(focus) ? focus
-        : Number.isSafeInteger(positionStart) ? positionStart : largeReaderViewportOffset();
+        : Number.isSafeInteger(positionStart) ? positionStart
+          : Math.min(largeReaderViewportOffset(), document.documentStore.length);
       const windowState = keepReaderRange
         ? await editor.openSelection(anchor, focus, direction) : await editor.open(offset);
       if (generation !== documentGeneration || activation !== pagedActivationSequence
@@ -5778,6 +5785,7 @@
         }
       }
     } catch (error) {
+      console.error('Could not open the editor:', error);
       if (generation === documentGeneration) {
         saveError.textContent = interfaceText('Could not open document');
         saveError.hidden = false;
@@ -8757,6 +8765,9 @@
   document.addEventListener('markdownvision:documentchanged', (event) => {
     resetReaderMetrics();
     resetLargeReaderSectionIndex($('#markdownOutput'));
+    // A selection of the previous document, still to be recorded, is void.
+    if (readerPositionFrame !== null) cancelAnimationFrame(readerPositionFrame);
+    readerPositionFrame = null;
     readerPosition = null;
     pendingReaderRestore = null;
     fileName = event.detail.name;
