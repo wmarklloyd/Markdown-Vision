@@ -74,3 +74,42 @@ function storeFor(value, chunkSize) {
   }
   console.log('Streaming inline formatting matches the existing editor on randomized chunk boundaries.');
 })().catch(error => { console.error(error); process.exitCode = 1; });
+
+// The line formats give the same text read from a store in pieces as held whole.
+(async () => {
+  const { planLines, applyLines, lineProgram } = require('../../src/web/streaming-inline-format.js');
+  const readFence = (line, opening = '') => {
+    const match = line.match(/^(`{3,}|~{3,})(.*)$/);
+    if (!match) return null;
+    const [, delimiter, info] = match;
+    if (opening) return delimiter[0] === opening[0] && delimiter.length >= opening.length && !info.trim() ? match : null;
+    return delimiter[0] === '`' && info.includes('`') ? null : match;
+  };
+  let seed = 29;
+  const random = (limit) => { seed = (seed * 1664525 + 1013904223) >>> 0; return Math.floor(seed / 4294967296 * limit); };
+  const bits = ['a', 'b', ' ', '\n', '\n', '# ', '- ', '1. ', '> ', '```', '~~~', '<ins>', '</ins>', '[!NOTE]'];
+  const commands = ['heading', 'list', 'ordered', 'task', 'quote', 'codeblock', 'underline', 'spoiler'];
+  for (let round = 0; round < 4000; round += 1) {
+    let value = '';
+    for (let count = 1 + random(16); count; count -= 1) value += bits[random(bits.length)];
+    const command = commands[random(commands.length)];
+    const size = 1 + random(9);
+    const store = {
+      lengthAtRevision: () => value.length,
+      async readTextRange(start, end) { return value.slice(start, end); },
+      async *iterateTextRanges({ start, end }) {
+        for (let offset = start; offset < end; offset += size) yield value.slice(offset, Math.min(end, offset + size));
+      },
+    };
+    // The whole document, so that what is held whole is the same text.
+    const plan = await planLines(store, { revision: 1, start: 0, end: value.length, command, readFence });
+    let text = '';
+    for await (const chunk of plan.chunks()) text += chunk;
+    assert.equal(text.length, plan.length);
+    const trimmed = plan.end < value.length && command !== 'underline' && command !== 'spoiler';
+    const whole = applyLines(lineProgram(command, { readFence, followed: trimmed }),
+      trimmed ? value.slice(0, -1) : value) + (trimmed ? '\n' : '');
+    assert.equal(value.slice(0, plan.start) + text + value.slice(plan.end), whole, JSON.stringify({ value, command, size }));
+  }
+  console.log('Line formats read from a store match the same formats on whole text.');
+})().catch((error) => { console.error(error); process.exitCode = 1; });

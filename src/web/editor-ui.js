@@ -1084,6 +1084,10 @@
   }
 
   function visualMarkdown(root, preserveWhitespace = false) {
+    // A line break typed in Visual view (BR) is marked, apart from the line
+    // wraps of the source, which a text node holds as they were.
+    const typedBreak = '\uE000';
+    const anyBreak = /[\n\uE000]/g;
     const escape = (text) => text.replace(/[\\<>\x60*_\[\]~|]/g, '\\$&');
     const inline = (node) => {
       if (node.nodeType === Node.TEXT_NODE) {
@@ -1100,8 +1104,8 @@
         case 'I': case 'EM': return mark('*');
         case 'DEL': case 'S': case 'STRIKE': return mark('~~');
         case 'CODE': return inlineCodeMarkdown(node.textContent);
-        case 'BR': return '\n';
-        case 'A': return '[' + value + '](' + node.getAttribute('href') + ')';
+        case 'BR': return typedBreak;
+        case 'A': return referenceLinkMarkdown(node, value) ?? '[' + value + '](' + node.getAttribute('href') + ')';
         case 'IMG': return '![' + escape(node.alt) + '](' + window.markdownVisionReader.imageMarkdownUrl(node.getAttribute('src')) + ')';
         case 'SUP': return '<sup>' + value + '</sup>';
         case 'SUB': return '<sub>' + value + '</sub>';
@@ -1121,8 +1125,8 @@
     };
     const block = (node, original) => {
       const tag = node.tagName;
-      if (/^H[1-6]$/.test(tag)) return '#'.repeat(Number(tag[1])) + ' ' + lines(node);
-      if (tag === 'BLOCKQUOTE') return lines(node).split('\n').map((line) => '> ' + line).join('\n');
+      if (/^H[1-6]$/.test(tag)) return '#'.repeat(Number(tag[1])) + ' ' + lines(node).replace(anyBreak, ' ');
+      if (tag === 'BLOCKQUOTE') return lines(node).split(anyBreak).map((line) => '> ' + line).join('\n');
       if (tag === 'PRE') return fenceCode(visualCodeText(node));
       if (tag === 'HR') return '---';
       if (tag === 'UL' || tag === 'OL') {
@@ -1144,26 +1148,29 @@
           }
           const task = checkbox ? `[${checkbox.checked ? 'x' : ' '}] ` : '';
           checkbox?.remove();
-          return prefix + task + lines(content).replace(/\n/g, ' ') + trailing;
+          return prefix + task + lines(content).replace(anyBreak, ' ') + trailing;
         }).join('\n');
       }
       if (tag === 'TABLE') {
         const makeRow = (cells) => '| ' + cells.join(' | ') + ' |';
-        const rows = Array.from(node.rows, (row) => Array.from(row.cells, (cell) => lines(cell).replace(/\n/g, ' ')));
+        const rows = Array.from(node.rows, (row) => Array.from(row.cells, (cell) => lines(cell).replace(anyBreak, ' ')));
         if (rows.length < 1) return '';
         const divider = Array.from(node.rows[0].cells, (cell) =>
           ({ center: ':---:', right: '---:' })[cell.style.textAlign] || '---');
         return [makeRow(rows[0]), makeRow(divider), ...rows.slice(1).map(makeRow)].join('\n');
       }
       if (node.hasAttribute('data-unfenced')) {
-        return protectParagraph(Array.from(node.childNodes, inline).join(''), '  \n');
+        // Shown with its spacing, so every line break in it is a real one.
+        return protectParagraph(Array.from(node.childNodes, inline).join('').replace(anyBreak, typedBreak), '  \n');
       }
       return protectParagraph(lines(node), preserveWhitespace ? '  \n' : '\n\n');
     };
     const protectParagraph = (text, lineBreak = '\n\n') => text
       .replace(/^([ \t]*)([#+-])(?=[ \t]|[#-])/gm, '$1\\$2')
       .replace(/^([ \t]*\d+)([.)])(?=[ \t])/gm, '$1\\$2')
-      .replace(/\n/g, lineBreak);
+      .replace(/\uE000([ \t]*)([#+-])(?=[ \t]|[#-])/g, '\uE000$1\\$2')
+      .replace(/\uE000([ \t]*\d+)([.)])(?=[ \t])/g, '\uE000$1\\$2')
+      .replace(/\uE000/g, lineBreak);
     const paragraphs = [];
     const used = new Set();
     let loose = '';
@@ -2078,6 +2085,45 @@
         .some((match) => referenceLabels.has(match[1].trim().toLowerCase())));
   }
 
+  // Reference links ([text][label]) are edited in Visual view like other links:
+  // each link there remembers its form, and is written back in it. Returns the
+  // block's text without them, or null if they cannot be told apart.
+  function referenceLinks(block, rendered, referenceLabels, documentReferences, definitions) {
+    if (!rendered || !/^(P|H[1-6]|BLOCKQUOTE|UL|OL)$/.test(rendered.tagName) || !referenceLabels.size) return null;
+    const found = [];
+    const text = window.markdownVisionReader.withoutInlineCode(block.source).replace(
+      /(!?)\[((?:[^\[\]\\\n]|\\.)+)\](?:\[([^\[\]\n]*)\])?(?![([:])/g,
+      (match, image, label, reference) => {
+        const name = (reference || label).trim();
+        if (image || name.startsWith('^') || !referenceLabels.has(name.toLowerCase())) return match;
+        found.push({ match, name, suffix: reference === undefined ? '' : '[' + reference + ']' });
+        return label;
+      });
+    if (!found.length) return null;
+    for (const link of found) {
+      const [first] = window.markdownVisionReader.renderBlockFragments(
+        link.match + '\n\n' + definitions, documentReferences);
+      link.href = first?.fragment.querySelector('a[href]')?.getAttribute('href');
+      if (!link.href) return null;
+    }
+    const anchors = [...rendered.querySelectorAll('a[href]')];
+    for (const href of new Set(found.map((link) => link.href))) {
+      const links = found.filter((link) => link.href === href);
+      const matching = anchors.filter((anchor) => anchor.getAttribute('href') === href);
+      if (matching.length !== links.length) return null;
+      matching.forEach((anchor, index) => { links[index].anchor = anchor; });
+    }
+    return { text, links: found };
+  }
+
+  function referenceLinkMarkdown(node, value) {
+    const { referenceSuffix: suffix, referenceName: name, referenceHref: href } = node.dataset;
+    if (name === undefined || node.getAttribute('href') !== href) return null;
+    // A label that is also the link's text stops naming it once that changes.
+    const own = suffix === '' || suffix === '[]';
+    return '[' + value + ']' + (own && value.toLowerCase() !== name.toLowerCase() ? '[' + name + ']' : suffix);
+  }
+
   function snapshotVisualHtml() {
     return [...preview.children].map((node) => {
       const id = node.dataset.visualBlock;
@@ -2145,6 +2191,7 @@
     const referenceLabels = new Set(blocks.filter(({ kind }) => !['code', 'indented-code'].includes(kind)).flatMap(({ source }) =>
       [...source.matchAll(/^[ \t]*\[([^\]\n]+)\]:/gm)].map((match) => match[1].trim().toLowerCase())));
     for (const label of Object.keys(documentReferences || {})) referenceLabels.add(label.toLowerCase());
+    const definitions = blocks.filter(({ kind }) => kind === 'definitions').map((block) => block.source).join('\n');
     let previousLocked = true;
     for (const [index, { fragment, ...block }] of blocks.entries()) {
       const previous = blocks[index - 1];
@@ -2154,7 +2201,10 @@
         && block.start === previous.end + 1;
       const hasIndentedChild = following?.start === block.end + 1 && /^[ \t]+\S/.test(following.source);
       const nestedList = (block.kind === 'list' && (indented || hasIndentedChild)) || continuation;
-      const inlineMarkup = block.kind !== 'code' && needsMarkdown(block.source, referenceLabels, block.kind === 'table');
+      const links = block.kind === 'code' ? null : referenceLinks(block, fragment.firstElementChild,
+        referenceLabels, documentReferences, definitions);
+      const inlineMarkup = block.kind !== 'code'
+        && needsMarkdown(links?.text ?? block.source, links ? new Set() : referenceLabels, block.kind === 'table');
       const locked = ['html', 'complex', 'indented-code', 'footnotes', 'definitions'].includes(block.kind)
         || (block.kind === 'code' && (window.markdownVisionReader.readCodeFence(firstLine(block.source))?.[2].trim()
           || !closedCodeBlock(block.source)?.closer))
@@ -2168,6 +2218,13 @@
       const protectedBlock = Boolean(locked || hasTasks || block.kind === 'table');
       const node = protectedBlock ? document.createElement('div') : rendered;
       if (!node) continue;
+      if (!protectedBlock) {
+        for (const { anchor, suffix, name, href } of links?.links || []) {
+          anchor.dataset.referenceSuffix = suffix;
+          anchor.dataset.referenceName = name;
+          anchor.dataset.referenceHref = href;
+        }
+      }
       if (protectedBlock) {
         if (previousLocked) appendTypingLine(draft);
         node.contentEditable = 'false';
@@ -6215,7 +6272,6 @@
     task: /^([ \t]*)[-+*][ \t]+\[[ xX]\][ \t]+/,
     quote: /^>[ \t]?/
   };
-  const listPrefix = /^([ \t]*)(?:[-+*]|\d+[.)])[ \t]+(?:\[[ xX]\][ \t]+)?/;
   const sourceMarkers = { bold: '**', italic: '*', strike: '~~', code: '\x60' };
   const pagedSafeInlineCommands = new Set(['bold', 'italic', 'strike']);
   const markerExpressions = {
@@ -6242,76 +6298,15 @@
     }
   }
 
-  function transformBlockLines(text, transform) {
-    const chunks = [];
-    let parts = [];
-    let chunkLength = 0;
-    let changed = false;
-    forEachBlockLine(text, (line, index, start, end, hasNewline) => {
-      const next = transform(line, index);
-      if (!changed && next !== line) {
-        changed = true;
-        parts.push(text.slice(0, start));
-        chunkLength += start;
-      }
-      if (!changed) return;
-      parts.push(next);
-      if (hasNewline) parts.push('\n');
-      chunkLength += next.length + (hasNewline ? 1 : 0);
-      if (chunkLength >= 64 * 1024) {
-        chunks.push(parts.join(''));
-        parts = [];
-        chunkLength = 0;
-      }
-    });
-    if (!changed) return text;
-    if (parts.length) chunks.push(parts.join(''));
-    return chunks.join('');
+  function lineFormats() { return window.MarkdownVisionStreamingInlineFormat; }
+
+  function formatLines(command, text, options) {
+    return lineFormats().applyLines(lineFormats().lineProgram(command, options), text);
   }
 
   function sourceBlockToggle(command) {
-    const pattern = sourceBlockFormats[command];
     replaceSelection((text) => {
-      if (command === 'heading') {
-        let firstLevel = null;
-        let uniform = true;
-        let hasNonblank = false;
-        forEachBlockLine(text, (line) => {
-          if (!line.trim()) return;
-          hasNonblank = true;
-          const level = line.match(pattern)?.[1].length || 0;
-          if (firstLevel === null) firstLevel = level;
-          else if (level !== firstLevel) uniform = false;
-        });
-        const level = uniform ? ((hasNonblank ? firstLevel : 0) + 1) % 7 : 1;
-        const prefix = level ? '#'.repeat(level) + ' ' : '';
-        const multipleLines = text.includes('\n');
-        const output = transformBlockLines(text, (line) => line.trim() || !multipleLines
-          ? prefix + line.replace(pattern, '') : line);
-        return { text: output, start: 0, end: output.length };
-      }
-      let hasNonblank = false;
-      let allFormatted = true;
-      forEachBlockLine(text, (line) => {
-        if (!line.trim()) return;
-        hasNonblank = true;
-        if (!pattern.test(line)) allFormatted = false;
-      });
-      const remove = hasNonblank && allFormatted;
-      let number = 0;
-      const multipleLines = text.includes('\n');
-      const output = transformBlockLines(text, (line) => {
-        if (!line.trim() && multipleLines) return line;
-        if (remove) return line.replace(pattern, command === 'quote' ? '' : '$1');
-        if (pattern.test(line) && command !== 'ordered') return line;
-        if (command === 'quote') return '> ' + line;
-        let indentEnd = 0;
-        while (line.charCodeAt(indentEnd) === 32 || line.charCodeAt(indentEnd) === 9) indentEnd += 1;
-        const indent = line.slice(0, indentEnd);
-        const prefix = command === 'ordered' ? (++number) + '. ' : command === 'task' ? '- [ ] ' : '- ';
-        const existingPrefix = line.match(listPrefix);
-        return indent + prefix + line.slice(existingPrefix ? existingPrefix[0].length : indentEnd);
-      });
+      const output = formatLines(command, text);
       return { text: output, start: 0, end: output.length };
     }, true);
   }
@@ -6466,79 +6461,6 @@
     return true;
   }
 
-  function forEachSourceRangeLine(text, start, end, callback) {
-    let lineStart = start;
-    let index = 0;
-    while (lineStart <= end) {
-      const newline = text.indexOf('\n', lineStart);
-      const hasNewline = newline >= 0 && newline < end;
-      const lineEnd = hasNewline ? newline : end;
-      callback(lineStart, lineEnd, hasNewline, index++);
-      if (!hasNewline) break;
-      lineStart = lineEnd + 1;
-    }
-  }
-
-  function createSourceLineWriter() {
-    const chunks = [];
-    let parts = [];
-    let chunkLength = 0;
-    let hasLine = false;
-    const flush = () => {
-      if (!parts.length) return;
-      chunks.push(parts.join(''));
-      parts = [];
-      chunkLength = 0;
-    };
-    const append = (text) => {
-      parts.push(text);
-      chunkLength += text.length;
-      if (chunkLength >= 64 * 1024 || parts.length >= 4096) flush();
-    };
-    return {
-      line(text) {
-        if (hasLine) append('\n');
-        append(text);
-        hasLine = true;
-      },
-      finish() {
-        flush();
-        return chunks.join('');
-      },
-    };
-  }
-
-  function appendSourceLines(writer, text, start, end, includeFinalEmpty = false) {
-    let lineStart = start;
-    while (lineStart < end) {
-      const newline = text.indexOf('\n', lineStart);
-      const hasNewline = newline >= 0 && newline < end;
-      const lineEnd = hasNewline ? newline : end;
-      writer.line(text.slice(lineStart, lineEnd));
-      if (!hasNewline) break;
-      lineStart = lineEnd + 1;
-    }
-    if (includeFinalEmpty) writer.line('');
-  }
-
-  function appendFenceCodeRange(writer, text, start, end) {
-    let longest = 0;
-    let offset = start;
-    while (offset < end) {
-      const runStart = text.indexOf('\x60', offset);
-      if (runStart < 0 || runStart >= end) break;
-      let runEnd = runStart + 1;
-      while (runEnd < end && text.charCodeAt(runEnd) === 96) runEnd += 1;
-      longest = Math.max(longest, runEnd - runStart);
-      offset = runEnd;
-    }
-    const delimiter = '\x60'.repeat(Math.max(3, longest + 1));
-    writer.line(delimiter);
-    if (start === end) writer.line('');
-    else appendSourceLines(writer, text, start, end);
-    writer.line(delimiter);
-  }
-
   function sourceFenceToggle() {
     const value = source.value;
     const caret = source.selectionStart === source.selectionEnd ? source.selectionStart : null;
@@ -6570,9 +6492,7 @@
     if (openFence && pagedEditor && pagedEditor.end < pagedEditor.length) {
       // The fence's other end is not loaded. Taking off or adding one end
       // alone would turn the text after it into code, or code into text.
-      restrictionAnnouncement.textContent = interfaceText(
-        'This selection is too large to edit in the current bounded source window. Reduce the selection and try again.'
-      );
+      void formatStoredRange('codeblock');
       return;
     }
     if (openFence) {
@@ -6580,66 +6500,12 @@
       rangeEnd = value.length;
     }
 
-    let opening = '';
-    let hasFence = false;
-    let allCodeOrBlank = true;
-    forEachSourceRangeLine(value, rangeStart, rangeEnd, (start, end) => {
-      const wasInside = Boolean(opening);
-      const fence = readCodeFenceAt(value, start, end, opening);
-      if (fence) {
-        hasFence = true;
-        opening = wasInside ? '' : fence[1];
-      }
-      if (!wasInside && !fence && !isBlankRange(value, start, end)) allCodeOrBlank = false;
-    });
-    const remove = hasFence && allCodeOrBlank;
-    const writer = createSourceLineWriter();
-    if (remove) {
-      opening = '';
-      forEachSourceRangeLine(value, rangeStart, rangeEnd, (start, end) => {
-        const fence = readCodeFenceAt(value, start, end, opening);
-        if (fence) opening = opening ? '' : fence[1];
-        else writer.line(value.slice(start, end));
-      });
-    } else if (!hasFence && value.indexOf('\n', rangeStart) >= rangeEnd
-        && isBlankRange(value, rangeStart, rangeEnd)) {
-      appendFenceCodeRange(writer, value, rangeStart, rangeEnd);
-    } else {
-      opening = '';
-      let groupStart = -1;
-      let lastNonblankEnd = -1;
-      const flushGroup = (boundary) => {
-        if (groupStart < 0) return;
-        appendFenceCodeRange(writer, value, groupStart, lastNonblankEnd);
-        let blankStart = lastNonblankEnd;
-        if (value.charCodeAt(blankStart) === 10) blankStart += 1;
-        appendSourceLines(writer, value, blankStart, boundary,
-          boundary === rangeEnd && rangeEnd > rangeStart && value.charCodeAt(rangeEnd - 1) === 10);
-        groupStart = -1;
-        lastNonblankEnd = -1;
-      };
-      forEachSourceRangeLine(value, rangeStart, rangeEnd, (start, end) => {
-        const wasInside = Boolean(opening);
-        const fence = readCodeFenceAt(value, start, end, opening);
-        if (fence) opening = wasInside ? '' : fence[1];
-        if (wasInside || fence) {
-          flushGroup(start);
-          writer.line(value.slice(start, end));
-          return;
-        }
-        if (isBlankRange(value, start, end)) {
-          if (groupStart < 0) writer.line(value.slice(start, end));
-          return;
-        }
-        if (groupStart < 0) groupStart = start;
-        lastNonblankEnd = end;
-      });
-      flushGroup(rangeEnd);
-    }
-
+    const before = value.slice(rangeStart, rangeEnd);
+    const program = lineFormats().lineProgram('codeblock', { readFence: window.markdownVisionReader.readCodeFence,
+      followed: rangeEnd < value.length });
+    const text = lineFormats().applyLines(program, before);
     source.setSelectionRange(rangeStart, rangeEnd, source.selectionDirection);
-    const text = writer.finish();
-    const inserted = !remove && closedCodeBlock(text)?.closer;
+    const inserted = !program.removes && closedCodeBlock(text)?.closer;
     if (inserted) {
       const bodyStart = text.indexOf('\n') + 1;
       const bodyEnd = text.lastIndexOf('\n');
@@ -6708,15 +6574,9 @@
       ['WARNING', 'Warning'], ['CAUTION', 'Caution']];
     showVisualEdit('Insert alert', [], (_data, type) => {
       if (!choices.some(([value]) => value === type)) return 'Invalid destination';
-      let lines = original.split('\n');
-      const nonblank = lines.filter((line) => line.trim());
-      if (nonblank.length && nonblank.every((line) => /^ {0,3}>[ \t]?/.test(line))) {
-        lines = lines.map((line) => line.replace(/^ {0,3}>[ \t]?/, ''));
-      }
-      if (/^\[!(?:NOTE|TIP|IMPORTANT|WARNING|CAUTION)\][ \t]*$/.test(lines[0])) lines.shift();
       const prefix = start && !hasBlankLineBefore(source.value, start) ? '\n' : '';
       const suffix = end < source.value.length && !hasBlankLineAfter(source.value, end) ? '\n' : '';
-      const text = prefix + '> [!' + type + ']\n' + (lines.length ? lines.map((line) => line ? '> ' + line : '> ').join('\n') : '> ') + suffix;
+      const text = formatLines('alert', original, { type, before: prefix, after: suffix });
       const caret = text.length - suffix.length;
       if (inSource) return { sourcePatch: [start, end, text, caret, caret] };
       return { applyVisual: () => {
@@ -6929,21 +6789,8 @@
       source.setSelectionRange(selectionStart - open.length, selectionEnd + close.length, selectionDirection);
     }
     replaceSelection((selected) => {
-      let hasText = false;
-      let allWrapped = true;
-      forEachBlockLine(selected, (line) => {
-        if (!line) return;
-        hasText = true;
-        if (!line.startsWith(open) || !line.endsWith(close)) allWrapped = false;
-      });
-      const removeLines = hasText && allWrapped;
-      const wrappedSelection = !removeLines && selected.startsWith(open) && selected.endsWith(close);
-      const text = wrappedSelection ? selected.slice(open.length, -close.length)
-        : transformBlockLines(selected, (line) => {
-          if (!line) return line;
-          if (removeLines) return line.slice(open.length, -close.length);
-          return line.startsWith(open) && line.endsWith(close) ? line : open + line + close;
-        });
+      const command = Object.keys(lineFormats().htmlMarks).find((name) => lineFormats().htmlMarks[name][0] === open);
+      const text = formatLines(command, selected);
       return selected ? { text, start: 0, end: text.length }
         : { text: open + close, start: open.length, end: open.length };
     });
@@ -7743,18 +7590,12 @@
   function updateToolbar(range) {
     const inCode = document.activeElement.matches('.visual-code-editor');
     const inTable = tableCellAt(document.activeElement) || tableCellAt(range?.startContainer);
-    const sourceWindowEdgeBlocked = editingSurface === source
-      && sourceSelectionTouchesUnknownWindowEdge();
     for (const button of tools.querySelectorAll('[data-command]')) {
       const { command } = button.dataset;
       const history = command === 'undo' || command === 'redo';
-      // A selection larger than the editing window takes inline formats only.
       const sourceWindowBlocked = editingSurface === source && !history
-        && (pagedDocumentSelection
-          ? pagedDocumentSelection.revision !== pagedEditor?.revision
-            || !['bold', 'italic', 'strike', 'code'].includes(command)
-          : sourceWindowEdgeBlocked);
-      const previewCommandBlocked = editingSurface === preview && (!preview.isContentEditable
+        && pagedDocumentSelection && pagedDocumentSelection.revision !== pagedEditor?.revision;
+      const previewCommandBlocked = editingSurface === preview && !visualWholeSelected() && (!preview.isContentEditable
         || (!history && ((inCode && command !== 'codeblock')
           || (inTable && (!tableFormatCell(range) || !tableInlineCommands.includes(command)
             || (command !== 'code' && tableSelectionContainsCode(range, tableFormatCell(range)))))
@@ -7763,9 +7604,10 @@
       const pagedHistoryBlocked = history
         && !pagedEditor?.[command === 'undo' ? 'canUndo' : 'canRedo'];
       button.disabled = sourceWindowBlocked || previewCommandBlocked || pagedHistoryBlocked || !!pagedFormatController;
-      if (editingSurface === preview && command === 'video' && !acceptablePictureRange(range)) button.disabled = true;
+      if (editingSurface === preview && command === 'video' && !visualWholeSelected()
+          && !acceptablePictureRange(range)) button.disabled = true;
       if (command in visualMarks || command in visualBlocksByCommand || command in sourceBlockFormats) {
-        if (editingSurface === preview && !button.disabled) {
+        if (editingSurface === preview && !button.disabled && !visualWholeSelected()) {
           button.setAttribute('aria-pressed', String((inCode && command === 'codeblock') || visualFormatState(command, range)));
         } else button.removeAttribute('aria-pressed');
       }
@@ -7824,11 +7666,25 @@
     }
   }
 
-  async function formatPagedDocumentSelection(command) {
+  const storedLineCommands = new Set(['heading', 'list', 'ordered', 'task', 'quote', 'codeblock', 'alert',
+    'superscript', 'subscript', 'underline', 'highlight', 'spoiler', 'link']);
+  const storedInlineCommands = new Set(['bold', 'italic', 'strike', 'code']);
+
+  // The selection in the document: all of one larger than the text box.
+  function storedSelection() {
+    if (pagedDocumentSelection) return pagedDocumentSelection;
+    return pagedEditor && { start: pagedEditor.start + source.selectionStart,
+      end: pagedEditor.start + source.selectionEnd, direction: source.selectionDirection,
+      revision: pagedEditor.revision };
+  }
+
+  async function formatStoredRange(command, options = {}) {
     await storePendingEdits();
     const editor = pagedEditor;
-    const selection = pagedDocumentSelection;
-    if (!editor || !selection || pagedInputPending || saving || selection.revision !== editor.revision) return;
+    const selection = storedSelection();
+    if (!editor || !selection || pagedFormatController || pagedInputPending || saving
+        || selection.revision !== editor.revision) return;
+    if (storedInlineCommands.has(command) && selection.start === selection.end) return;
     const controller = new AbortController();
     pagedFormatController = controller;
     pagedInputPending = true;
@@ -7838,27 +7694,35 @@
     let release;
     try {
       release = await editor.store.retainRevision(selection.revision);
-      const plan = await window.MarkdownVisionStreamingInlineFormat.plan(editor.store, {
-        revision: selection.revision, start: selection.start, end: selection.end, command, signal: controller.signal,
-      });
+      const request = { ...options, revision: selection.revision, start: selection.start, end: selection.end,
+        command, signal: controller.signal, readFence: window.markdownVisionReader.readCodeFence };
+      const formats = lineFormats();
+      const plan = storedInlineCommands.has(command) ? await formats.plan(editor.store, request)
+        : await formats.planLines(editor.store, request);
       controller.signal.throwIfAborted();
       if (editor !== pagedEditor || editor.revision !== selection.revision) return;
       const result = await editor.replaceSourceRangeFromChunks(plan.start, plan.end, plan.chunks(), plan.length,
         { signal: controller.signal });
       if (editor !== pagedEditor) return;
-      pagedDocumentSelection = { start: plan.start, end: plan.start + plan.length,
-        direction: selection.direction, revision: result.revision };
-      const anchor = selection.direction === 'backward' ? plan.start + plan.length : plan.start;
-      const focus = selection.direction === 'backward' ? plan.start : plan.start + plan.length;
-      editor.setSelection(anchor, focus, selection.direction);
+      const end = plan.start + plan.length;
+      const anchor = selection.direction === 'backward' ? end : plan.start;
+      const focus = selection.direction === 'backward' ? plan.start : end;
       source.value = result.window.text;
+      const shown = plan.start >= editor.start && end <= editor.end;
+      pagedDocumentSelection = shown ? null
+        : { start: plan.start, end, direction: selection.direction, revision: result.revision };
+      editor.setSelection(anchor, focus, selection.direction);
       source.setSelectionRange(Math.max(0, plan.start - editor.start),
-        Math.min(source.value.length, plan.start + plan.length - editor.start), selection.direction);
+        Math.max(0, Math.min(source.value.length, end - editor.start)), selection.direction);
       sourceRevision += 1;
       updateDirty(true);
-      scheduleCounterpart(80);
+      if (selection.visual) {
+        pagedDocumentSelection = { start: plan.start, end, visual: true, direction: 'forward',
+          revision: result.revision };
+      } else scheduleCounterpart(80);
     } catch (error) {
       if (editor !== pagedEditor || error?.name === 'AbortError') return;
+      console.error('Could not format the selection:', error);
       pagedInputError = true;
       saveError.textContent = interfaceText('Could not save the draft. Your edits are still open.');
       saveError.hidden = false;
@@ -7869,24 +7733,181 @@
         pagedInputPending = false;
         source.readOnly = pagedInputError;
         updateDirty();
+        if (selection.visual) redrawVisualAfterStoredEdit();
         updateTools();
         updateCursor();
       }
     }
   }
 
+  // Copy and Cut of a selection larger than the text box, which holds only part
+  // of it. A string can hold no more than this.
+  const maxClipboardChars = 128 * 1024 * 1024;
+  function copyStoredSelection(cut) {
+    const editor = pagedEditor;
+    const selection = pagedDocumentSelection;
+    const refuse = () => {
+      restrictionAnnouncement.textContent = interfaceText(
+        'This selection is too large to edit in the current bounded source window. Reduce the selection and try again.'
+      );
+    };
+    if (!editor || !selection || pagedInputPending || saving || selection.revision !== editor.revision
+        || selection.end - selection.start > maxClipboardChars) { refuse(); return; }
+    const text = (async () => {
+      const parts = [];
+      for await (const chunk of editor.store.iterateTextRanges({ start: selection.start, end: selection.end,
+        revision: selection.revision })) parts.push(chunk);
+      return parts.join('');
+    })();
+    // The write is asked for at once, while the key press still allows it.
+    const written = typeof window.ClipboardItem === 'function' && navigator.clipboard?.write
+      ? navigator.clipboard.write([new ClipboardItem({ 'text/plain': text.then((value) => new Blob([value], { type: 'text/plain' })) })])
+      : text.then((value) => navigator.clipboard.writeText(value));
+    void written.then(() => {
+      if (cut && editor === pagedEditor && pagedDocumentSelection === selection && editor.revision === selection.revision) {
+        if (selection.visual) void replaceVisualWholeSelection('');
+        else applyPagedDocumentReplacement(editor, selection, '');
+      }
+    }).catch((error) => { console.error('Could not copy the selection:', error); refuse(); });
+  }
+  for (const type of ['copy', 'cut']) {
+    source.addEventListener(type, (event) => {
+      if (!pagedDocumentSelection) return;
+      event.preventDefault();
+      copyStoredSelection(type === 'cut');
+    });
+    preview.addEventListener(type, (event) => {
+      if (!visualWholeSelected()) return;
+      event.preventDefault();
+      event.stopImmediatePropagation();
+      copyStoredSelection(type === 'cut');
+    }, true);
+  }
+  preview.addEventListener('mousedown', () => {
+    if (pagedDocumentSelection?.visual) { pagedDocumentSelection = null; updateTools(); }
+  });
+  preview.addEventListener('paste', (event) => {
+    if (!visualWholeSelected()) return;
+    event.preventDefault();
+    event.stopImmediatePropagation();
+    void replaceVisualWholeSelection(event.clipboardData.getData('text/plain').replace(/\r\n?/g, '\n'));
+  }, true);
+  preview.addEventListener('beforeinput', (event) => {
+    if (!visualWholeSelected() || visualCommandActive) return;
+    if (event.inputType.startsWith('history')) return;
+    event.preventDefault();
+    event.stopImmediatePropagation();
+    const format = { formatBold: 'bold', formatItalic: 'italic', formatUnderline: 'underline',
+      formatStrikeThrough: 'strike' }[event.inputType];
+    if (format) runCommand(format);
+    else if (event.inputType.startsWith('delete')) void replaceVisualWholeSelection('');
+    else if (event.inputType === 'insertParagraph' || event.inputType === 'insertLineBreak') {
+      void replaceVisualWholeSelection('\n');
+    } else if (event.data !== null) void replaceVisualWholeSelection(event.data);
+  }, true);
+  preview.addEventListener('keydown', (event) => {
+    const selectAll = (event.ctrlKey || event.metaKey) && !event.altKey && event.key.toLowerCase() === 'a';
+    if (selectAll && event.target === preview && pagedEditor && preview.isContentEditable
+        && !visualShowsWholeDocument() && supportsPagedDocumentSelection(pagedEditor)) {
+      event.preventDefault();
+      event.stopImmediatePropagation();
+      void selectWholeDocumentInVisual();
+    } else if (pagedDocumentSelection?.visual
+        && ['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown', 'Home', 'End', 'PageUp', 'PageDown', 'Escape'].includes(event.key)) {
+      pagedDocumentSelection = null;
+      updateTools();
+    }
+  }, true);
+
+  function insertStoredAlert() {
+    const choices = [['NOTE', 'Note'], ['TIP', 'Tip'], ['IMPORTANT', 'Important'],
+      ['WARNING', 'Warning'], ['CAUTION', 'Caution']];
+    showVisualEdit('Insert alert', [], (_data, type) => choices.some(([value]) => value === type)
+      ? { applyVisual: () => { void formatStoredRange('alert', { type }); } } : 'Invalid destination', [], choices);
+  }
+
+  function insertStoredLink() {
+    showVisualEdit('Link', [['url', 'Link URL', '']], (data) => {
+      const url = data.url.trim();
+      return isSupportedLinkDestination(url)
+        ? { applyVisual: () => { void formatStoredRange('link', { url }); } } : 'Invalid destination';
+    });
+  }
+
+  // Visual view shows one section of a larger document. Select All there takes
+  // the whole document all the same, and what follows works on the store.
+  function visualWholeSelected() {
+    return editingSurface === preview && pagedDocumentSelection?.visual ? pagedDocumentSelection : null;
+  }
+
+  function showVisualWholeSelection() {
+    const selection = window.getSelection(), range = document.createRange();
+    preview.focus();
+    range.selectNodeContents(preview);
+    selection.removeAllRanges();
+    selection.addRange(range);
+  }
+
+  async function selectWholeDocumentInVisual() {
+    syncVisualDraft();
+    await storePendingEdits();
+    if (!pagedEditor) return;
+    pagedDocumentSelection = { start: 0, end: pagedEditor.length, whole: true, visual: true,
+      direction: 'forward', revision: pagedEditor.revision };
+    pagedSelectionExpansionSequence += 1;
+    showVisualWholeSelection();
+    restrictionAnnouncement.textContent = interfaceText(
+      'The selection extends beyond the visible source. Typing replaces the entire selection.'
+    );
+    updateTools();
+  }
+
+  function redrawVisualAfterStoredEdit() {
+    if (editingSurface !== preview) return;
+    previewSource = null;
+    visualScope = null;
+    updatePreview();
+    if (pagedDocumentSelection?.visual) showVisualWholeSelection();
+    updateTools();
+  }
+
+  async function replaceVisualWholeSelection(insertion) {
+    const editor = pagedEditor, selection = visualWholeSelected();
+    if (!editor || !selection || pagedInputPending || saving || selection.revision !== editor.revision) return;
+    pagedDocumentSelection = null;
+    const result = await editor.replaceSourceRange(selection.start, selection.end, insertion);
+    if (editor !== pagedEditor) return;
+    source.value = result.window.text;
+    source.setSelectionRange(result.window.selectionStart, result.window.selectionEnd);
+    sourceRevision += 1;
+    updateDirty(true);
+    redrawVisualAfterStoredEdit();
+  }
+
+  // These go after the selection, so it collapses to its end.
+  async function insertAfterStoredSelection(command) {
+    const editor = pagedEditor;
+    const end = pagedDocumentSelection.end;
+    pagedDocumentSelection = null;
+    // They are typed into the source.
+    if (editingSurface === preview) selectView('source');
+    const state = await editor.open(end);
+    if (editor !== pagedEditor) return;
+    source.value = state.text;
+    source.setSelectionRange(end - editor.start, end - editor.start);
+    sourceRevision += 1;
+    runCommand(command);
+  }
+
   function runCommand(command) {
     if (pagedFormatController) return;
     if (pagedDocumentSelection) {
       if (command === 'undo' || command === 'redo') pagedDocumentSelection = null;
-      else if (['bold', 'italic', 'strike', 'code'].includes(command)) {
-        void formatPagedDocumentSelection(command);
-        return;
-      }
       else {
-        restrictionAnnouncement.textContent = interfaceText(
-          'This selection is too large to edit in the current bounded source window. Reduce the selection and try again.'
-        );
+        if (command === 'alert') insertStoredAlert();
+        else if (command === 'link') insertStoredLink();
+        else if (storedInlineCommands.has(command) || storedLineCommands.has(command)) void formatStoredRange(command);
+        else void insertAfterStoredSelection(command);
         return;
       }
     }
@@ -7895,7 +7916,14 @@
         void stepPagedHistory(command);
         return;
       }
-      if (sourceSelectionTouchesUnknownWindowEdge()) return;
+      // Lines that go on past the loaded text are read from the store.
+      if (sourceSelectionTouchesUnknownWindowEdge()) {
+        if (command === 'alert') insertStoredAlert();
+        else if (storedInlineCommands.has(command) || (storedLineCommands.has(command) && command !== 'link')) {
+          void formatStoredRange(command);
+        } else commands[command]?.();
+        return;
+      }
       source.focus();
       const safeInlineIntent = pagedSafeInlineCommands.has(command)
         && sourceSelectionMarkdownContext().safe;

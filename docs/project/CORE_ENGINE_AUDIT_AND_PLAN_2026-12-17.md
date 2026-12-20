@@ -258,7 +258,9 @@ Every document opens through the scan index, and the render-pass path is deleted
 Open:
 
 - The Windows app checks on `test-build-2026-12-19w`, plain and with footnotes, at 200 KB, 100 MB and 1 GB. The last footnoted 200 KB run, on build 19u, failed four checks. Two, video and list text, were faults of the checks; the two about printing a section while editing are not explained; the footnoted 1 GB run was invalid, because the screen was locked.
-- On selections wider than the loaded text, only Bold, Italic, Strikethrough and Code work. Code Block declines when a fence's closing end is not loaded, and can wrap a fence again when its opening end is not loaded and no fence line is in view. Both need an edit in two places.
+- Fixed 20 December: every formatting command, Copy and Cut now work on a selection wider than the loaded text, in Markdown view and, after Select All, in Visual view. The line-by-line rules are written once (streaming-inline-format.js) for both sizes. Copy and Cut stop at 128 M characters, the most one string holds. Divider, Table and Video go after such a selection, in Markdown view.
+- Fixed 20 December: Visual view wrote each wrapped line of an edited paragraph back as its own paragraph (the new build kept line wraps as line breaks; 2.8.16 showed them as spaces). Paragraphs with reference links are now editable in Visual view, which 2.8.16 did not allow.
+- Still different by size: Visual view shows one section of a large document at a time, and Find in the editor covers the source only there. A Visual view Select All on a large document selects the section on screen but acts on the whole document.
 - The host adds no Print to the right-click menu on macOS and Linux, and WebKit's own menu is not known to have one. Not tried in the app.
 
 ### Phase 7 progress (19 December 2026)

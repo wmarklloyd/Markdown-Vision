@@ -11,6 +11,8 @@ const assert = require('node:assert/strict');
 module.exports = async function checkEditorHandoffs(evaluate, log) {
   for (const paragraphs of [12_000, 280_000]) await checkDocument(evaluate, log, paragraphs);
   await checkToolbar(evaluate, log);
+  await require('./editor-format-parity-check.cjs')(evaluate, log);
+  await require('./editor-reference-link-check.cjs')(evaluate, log);
 };
 
 // The toolbar follows the selection in Visual view. With thousands of blocks

@@ -260,5 +260,343 @@
     return { start, end, length: result.length, chunks: () => formattedChunks(result) };
   }
 
-  return { plan };
+  // Formats that work line by line. Each rule is written once here and serves
+  // both a selection in the text box and one larger than it: analyse() sees
+  // every line of the range, then emit() returns what takes each line's place.
+  const blockPatterns = {
+    heading: /^(#{1,6})[ \t]+/,
+    list: /^([ \t]*)[-+*][ \t]+(?!\[[ xX]\][ \t])/,
+    ordered: /^([ \t]*)\d+[.)][ \t]+/,
+    task: /^([ \t]*)[-+*][ \t]+\[[ xX]\][ \t]+/,
+    quote: /^>[ \t]?/
+  };
+  const listPrefix = /^([ \t]*)(?:[-+*]|\d+[.)])[ \t]+(?:\[[ xX]\][ \t]+)?/;
+  const htmlMarks = {
+    superscript: ['<sup>', '</sup>'], subscript: ['<sub>', '</sub>'], underline: ['<ins>', '</ins>'],
+    highlight: ['<mark>', '</mark>'], spoiler: ['<span class="markdown-spoiler">', '</span>']
+  };
+
+  function headingProgram() {
+    const pattern = blockPatterns.heading;
+    let count = 0, first = null, uniform = true, nonblank = false, prefix = '';
+    return {
+      analyse(line) {
+        count += 1;
+        if (!line.trim()) return;
+        nonblank = true;
+        const level = line.match(pattern)?.[1].length || 0;
+        if (first === null) first = level;
+        else if (level !== first) uniform = false;
+      },
+      ready() {
+        const level = uniform ? ((nonblank ? first : 0) + 1) % 7 : 1;
+        prefix = level ? '#'.repeat(level) + ' ' : '';
+      },
+      emit: (line) => [line.trim() || count === 1 ? prefix + line.replace(pattern, '') : line],
+    };
+  }
+
+  function prefixProgram(command) {
+    const pattern = blockPatterns[command];
+    let count = 0, nonblank = false, all = true, remove = false, number = 0;
+    return {
+      analyse(line) {
+        count += 1;
+        if (!line.trim()) return;
+        nonblank = true;
+        if (!pattern.test(line)) all = false;
+      },
+      ready() { remove = nonblank && all; number = 0; },
+      emit(line) {
+        if (!line.trim() && count > 1) return [line];
+        if (remove) return [line.replace(pattern, command === 'quote' ? '' : '$1')];
+        if (pattern.test(line) && command !== 'ordered') return [line];
+        if (command === 'quote') return ['> ' + line];
+        let indentEnd = 0;
+        while (line.charCodeAt(indentEnd) === 32 || line.charCodeAt(indentEnd) === 9) indentEnd += 1;
+        const prefix = command === 'ordered' ? (++number) + '. ' : command === 'task' ? '- [ ] ' : '- ';
+        const existing = line.match(listPrefix);
+        return [line.slice(0, indentEnd) + prefix + line.slice(existing ? existing[0].length : indentEnd)];
+      },
+    };
+  }
+
+  function htmlProgram(command) {
+    const [open, close] = htmlMarks[command];
+    let count = 0, text = false, all = true, firstLine = '', lastLine = '', remove = false, whole = false, index = 0;
+    return {
+      analyse(line) {
+        if (!count) firstLine = line;
+        lastLine = line;
+        count += 1;
+        if (!line) return;
+        text = true;
+        if (!line.startsWith(open) || !line.endsWith(close)) all = false;
+      },
+      ready() {
+        remove = text && all;
+        whole = !remove && firstLine.startsWith(open) && lastLine.endsWith(close);
+        index = 0;
+      },
+      emit(line) {
+        const at = index++;
+        if (whole) {
+          let next = line;
+          if (at === 0) next = next.slice(open.length);
+          if (at === count - 1) next = next.slice(0, -close.length);
+          return [next];
+        }
+        if (!line) return [line];
+        if (remove) return [line.slice(open.length, -close.length)];
+        return [line.startsWith(open) && line.endsWith(close) ? line : open + line + close];
+      },
+    };
+  }
+
+  // `before` and `after`: the line breaks that keep the alert its own block.
+  function alertProgram({ type, before = '', after = '' }) {
+    let count = 0, nonblank = false, quoted = true, index = 0, written = false, strip = false;
+    const quote = /^ {0,3}>[ \t]?/;
+    return {
+      analyse(line) {
+        count += 1;
+        if (!line.trim()) return;
+        nonblank = true;
+        if (!quote.test(line)) quoted = false;
+      },
+      ready() { strip = nonblank && quoted; index = 0; written = false; },
+      emit(source) {
+        const at = index++;
+        const line = strip ? source.replace(quote, '') : source;
+        const out = at ? [] : [before + '> [!' + type + ']'];
+        if (at || !/^\[!(?:NOTE|TIP|IMPORTANT|WARNING|CAUTION)\][ \t]*$/.test(line)) {
+          out.push(line ? '> ' + line : '> ');
+          written = true;
+        }
+        if (at === count - 1) {
+          if (!written) out.push('> ');
+          out[out.length - 1] += after;
+        }
+        return out;
+      },
+    };
+  }
+
+  // A code fence: taken off when the range is code blocks and blank lines,
+  // otherwise put around the text between the blocks already there.
+  // `followed`: a line break follows the range. A blank line gets an empty fence
+  // only then.
+  function fenceProgram({ readFence, followed = true }) {
+    const fenceAt = (line, opening) => {
+      const marker = line.charCodeAt(0);
+      if (marker !== 96 && marker !== 126) return null;
+      let run = 1;
+      while (line.charCodeAt(run) === marker) run += 1;
+      return run < 3 ? null : readFence(line, opening);
+    };
+    const groups = [];
+    let count = 0, opening = '', hasFence = false, codeOnly = true, group = null, remove = false, blank = false;
+    let index = 0, current = 0;
+    const longestRun = (line) => {
+      let longest = 0;
+      for (const match of line.matchAll(/\x60+/g)) longest = Math.max(longest, match[0].length);
+      return longest;
+    };
+    return {
+      analyse(line) {
+        const at = count++;
+        const inside = Boolean(opening);
+        const fence = fenceAt(line, opening);
+        if (fence) { hasFence = true; opening = inside ? '' : fence[1]; }
+        const isBlank = !/\S/u.test(line);
+        if (inside || fence) { group = null; return; }
+        if (isBlank) return;
+        codeOnly = false;
+        if (!group) groups.push(group = { start: at, end: at, longest: 0, pending: 0 });
+        group.end = at;
+        group.longest = Math.max(group.longest, longestRun(line));
+      },
+      ready() {
+        remove = hasFence && codeOnly;
+        blank = followed && !hasFence && count === 1 && !groups.length;
+        opening = ''; index = 0; current = 0;
+      },
+      get removes() { return remove; },
+      emit(line) {
+        const at = index++;
+        if (remove) {
+          const fence = fenceAt(line, opening);
+          if (!fence) return [line];
+          opening = opening ? '' : fence[1];
+          return [];
+        }
+        if (blank) return ['\x60\x60\x60', line, '\x60\x60\x60'];
+        while (current < groups.length && groups[current].end < at) current += 1;
+        const active = groups[current];
+        if (!active || at < active.start) return [line];
+        const delimiter = '\x60'.repeat(Math.max(3, active.longest + 1));
+        const out = [line];
+        if (at === active.start) out.unshift(delimiter);
+        if (at === active.end) out.push(delimiter);
+        return out;
+      },
+    };
+  }
+
+  function lineProgram(command, options = {}) {
+    if (command === 'heading') return headingProgram();
+    if (command === 'codeblock') return fenceProgram(options);
+    if (command === 'alert') return alertProgram(options);
+    if (htmlMarks[command]) return htmlProgram(command);
+    if (blockPatterns[command]) return prefixProgram(command);
+    throw new RangeError('Invalid formatting command');
+  }
+
+  // For text held whole. A line at a time, and the result in pieces, so that no
+  // list of the lines is built.
+  function applyLines(program, text) {
+    const each = (callback) => {
+      for (let start = 0; ;) {
+        const newline = text.indexOf('\n', start);
+        callback(newline < 0 ? text.slice(start) : text.slice(start, newline));
+        if (newline < 0) return;
+        start = newline + 1;
+      }
+    };
+    each((line) => program.analyse(line));
+    program.ready?.();
+    const chunks = [];
+    let parts = [], held = 0, separator = '';
+    each((line) => {
+      for (const next of program.emit(line)) {
+        parts.push(separator, next);
+        held += next.length + 1;
+        separator = '\n';
+        if (held >= CHUNK || parts.length >= 4096) {
+          chunks.push(parts.join(''));
+          parts = [];
+          held = 0;
+        }
+      }
+    });
+    chunks.push(parts.join(''));
+    return chunks.join('');
+  }
+
+  // For a range of the store, a line at a time.
+  async function* storeLines(store, revision, start, end, signal) {
+    let parts = [], offset = start;
+    for await (const chunk of store.iterateTextRanges({ start, end, revision, chunkChars: CHUNK, signal })) {
+      let from = 0;
+      for (let newline = chunk.indexOf('\n'); newline >= 0; newline = chunk.indexOf('\n', from)) {
+        parts.push(chunk.slice(from, newline));
+        const line = parts.join('');
+        parts = [];
+        yield { line, start: offset };
+        offset += line.length + 1;
+        from = newline + 1;
+      }
+      if (from < chunk.length) parts.push(chunk.slice(from));
+    }
+    yield { line: parts.join(''), start: offset };
+  }
+
+  // Widens a range to the whole of any code block it touches.
+  async function fencedRange(store, revision, first, last, length, readFence, signal) {
+    let open = null, from = first, to = last;
+    for await (const { line, start } of storeLines(store, revision, 0, length, signal)) {
+      if (!open && start > to) break;
+      const marker = line.charCodeAt(0);
+      if ((marker !== 96 && marker !== 126) || !/^(\x60{3}|~{3})/.test(line)) continue;
+      const fence = readFence(line, open?.delimiter || '');
+      if (!fence) continue;
+      if (!open) open = { start, delimiter: fence[1] };
+      else {
+        const closeEnd = start + line.length;
+        if (closeEnd >= from) { from = Math.min(from, open.start); to = Math.max(to, closeEnd); }
+        open = null;
+      }
+    }
+    if (open && open.start <= to) { from = Math.min(from, open.start); to = length; }
+    return { first: from, last: to };
+  }
+
+  // [the selection](url), with the label's table pipes escaped as the text
+  // box's link command does.
+  async function planLink(store, { revision, start, end, url, signal }) {
+    const tail = '](' + url.replace(/\|/g, '%7C') + ')';
+    async function* label() {
+      let slashes = 0;
+      for await (const text of store.iterateTextRanges({ start, end, revision, chunkChars: CHUNK, signal })) {
+        if (text.includes(']')) throw new RangeError('A link label cannot hold a closing bracket');
+        let out = '';
+        for (const character of text) {
+          if (character === '|' && slashes % 2 === 0) out += '\\';
+          slashes = character === '\\' ? slashes + 1 : 0;
+          out += character;
+        }
+        yield out;
+      }
+    }
+    let size = 1 + tail.length;
+    for await (const text of label()) size += text.length;
+    async function* chunks() { yield '['; yield* label(); yield tail; }
+    return { start, end, length: size, chunks };
+  }
+
+  // Like plan(), for the formats above. `options` goes to lineProgram().
+  async function planLines(store, { revision, start: from, end: to, command, signal, ...options }) {
+    const length = store.lengthAtRevision(revision);
+    if (!Number.isSafeInteger(from) || !Number.isSafeInteger(to) || from < 0 || from > to || to > length) {
+      throw new RangeError('Invalid formatting selection');
+    }
+    if (command === 'link') return planLink(store, { revision, start: from, end: to, url: options.url, signal });
+    let first = from, last = to;
+    if (!htmlMarks[command]) {
+      if (to > from && await store.readTextRange(to - 1, to, { revision, maxChars: 1, signal }) === '\n') last = to - 1;
+      ({ first, last } = await lineBounds(store, revision, from, last, length, signal));
+      if (command === 'codeblock') {
+        ({ first, last } = await fencedRange(store, revision, first, last, length, options.readFence, signal));
+      }
+    }
+    if (command === 'alert') {
+      // A blank line keeps the alert its own block, as in the text box.
+      const before = await store.readTextRange(Math.max(0, first - CHUNK), first, { revision, maxChars: CHUNK, signal });
+      const after = await store.readTextRange(last, Math.min(length, last + CHUNK), { revision, maxChars: CHUNK, signal });
+      options.before = first && !/(^|\n)[ \t]*\n$/.test(before) ? '\n' : '';
+      options.after = last < length && !/^\n[ \t]*(\n|$)/.test(after) ? '\n' : '';
+    }
+    if (command === 'codeblock') options.followed = last < length;
+    const program = lineProgram(command, options);
+    for await (const { line } of storeLines(store, revision, first, last, signal)) program.analyse(line);
+    async function* emitted() {
+      program.ready?.();
+      let separator = '';
+      for await (const { line } of storeLines(store, revision, first, last, signal)) {
+        for (const next of program.emit(line)) {
+          yield separator + next;
+          separator = '\n';
+        }
+      }
+    }
+    let size = 0;
+    for await (const text of emitted()) size += text.length;
+    if (!Number.isSafeInteger(size)) throw new RangeError('Formatted text exceeds exact offsets');
+    async function* chunks() {
+      let parts = [], held = 0;
+      for await (const text of emitted()) {
+        for (let at = 0; at < text.length;) {
+          const end = Math.min(text.length, at + CHUNK - held);
+          parts.push(text.slice(at, end));
+          held += end - at;
+          at = end;
+          if (held >= CHUNK) { yield parts.join(''); parts = []; held = 0; }
+        }
+      }
+      if (parts.length) yield parts.join('');
+    }
+    return { start: first, end: last, length: size, chunks };
+  }
+
+  return { plan, planLines, lineProgram, applyLines, htmlMarks };
 });
