@@ -24,6 +24,7 @@ const files = [
   'markdown-page-reconstruction.js',
   'rendered-search.js',
   'word-count.js',
+  'table-columns.js',
   'open-document-store.js',
   'document-core.js',
   'streaming-inline-format.js',

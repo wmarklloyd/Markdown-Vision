@@ -21,7 +21,7 @@ const SUITES = [
   'test-experimental-durable-session', 'test-experimental-owner', 'test-file-insert-storage',
   'test-markdown-context-index', 'test-markdown-page-index', 'test-markdown-page-reconstruction',
   'test-markdown-page-stream', 'test-markdown-scan-index', 'test-open-document-store', 'test-paged-source-editor',
-  'test-safe-console', 'test-rendered-search', 'test-pdf-join', 'test-streaming-inline-format', 'test-word-count',
+  'test-safe-console', 'test-rendered-search', 'test-pdf-join', 'test-streaming-inline-format', 'test-word-count', 'test-table-columns',
   'test-edit-journal', 'check-markdown-semantic-oracle',
 ];
 const OTHER = ['test-document-file', 'test-gfm-rendering', 'check-web-asset-lists', 'check-native-error-localization',

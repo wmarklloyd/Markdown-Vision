@@ -1169,6 +1169,7 @@ function applyPreferences() {
   const themeAction = preferences.theme === 'light' ? 'Switch to dark mode' : 'Switch to light mode';
   elements.themeButton.setAttribute('aria-label', interfaceText(themeAction));
   syncPictureSourcesToTheme();
+  window.MarkdownVisionTableColumns?.refresh();
   window.markdownVisionEditorSearch?.remeasure();
 }
 
@@ -2558,13 +2559,14 @@ function openSearchPanel() {
   if (editorSearch()) runSearch({ preserve: true });
 }
 
-function containWideTables(container) {
+function containWideTables(container, fitting = {}) {
   for (const table of container.querySelectorAll('table')) {
     const scroll = document.createElement('div');
     scroll.className = 'markdown-table-scroll';
     table.before(scroll);
     scroll.append(table);
   }
+  if (fitting) window.MarkdownVisionTableColumns?.fit(container, fitting);
 }
 
 function addCodeCopyButtons(container) {
@@ -2951,9 +2953,13 @@ function readerPageSection(page) {
 // Marks the section of a page that is a piece of a longer block, so the pieces
 // look like one. block carries what the pieces of a code block share: its
 // first section, which holds the Copy button, learns where the code ends.
+const readerPartGroups = new WeakMap();
 function markReaderPart(section, page, block, readRange = null) {
   const { part } = page;
   if (!part || (part.first && part.done)) return;
+  // The pieces of a long table have the same columns.
+  if (part.first || !block.group) block.group = {};
+  readerPartGroups.set(section, block.group);
   section.classList.add('reader-part', ...(part.first ? ['reader-part-first'] : []), ...(part.done ? ['reader-part-last'] : []));
   if (part.kind !== 'code') return;
   section.classList.add('large-code-page', ...(part.first ? ['large-code-page-first'] : []), ...(part.done ? ['large-code-page-last'] : []));
@@ -3068,7 +3074,7 @@ function createReaderPageVirtualizer(store, revision, renderOptions, renderPages
     const page = document.createElement('div');
     appendMarkdownBatch(page, { html });
     if (part) prepareReaderPart(page, part, record.section, record.sourceStart);
-    containWideTables(page);
+    containWideTables(page, { group: readerPartGroups.get(record.section) });
     addCodeCopyButtons(page);
     syncPictureSourcesToTheme(page);
     page.querySelectorAll('img').forEach((image) => { image.loading = 'lazy'; });

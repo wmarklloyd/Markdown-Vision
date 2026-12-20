@@ -1,5 +1,6 @@
 (() => {
   const $ = (selector) => document.querySelector(selector);
+  window.MarkdownVisionTableColumns?.watch();
   const interfaceText = window.markdownVisionReader.interfaceText;
   const setInterfaceLanguage = window.markdownVisionReader.setInterfaceLanguage;
   const setLocalizedAccessibleLabel = window.markdownVisionReader.setLocalizedAccessibleLabel;
@@ -2299,11 +2300,12 @@
           && !block.node.querySelector('[data-visual-edit="table-cell-source"]')) sourceAction.remove();
       else sourceAction.textContent = interfaceText('Edit table source');
     }
-    window.markdownVisionReader.containWideTables(draft);
+    window.markdownVisionReader.containWideTables(draft, { surface: 'editorPreview' });
     window.markdownVisionReader.addCodeCopyButtons(draft);
     if (preview.contentEditable !== 'true') preview.contentEditable = 'true';
     if (preview.tabIndex !== 0) preview.tabIndex = 0;
     preview.replaceChildren(draft);
+    window.MarkdownVisionTableColumns?.refit('editorPreview');
     window.markdownVisionReader.syncPictureSourcesToTheme(preview);
     for (const block of visualBlocks.values()) block.html = block.node.outerHTML;
     lastVisualHtml = snapshotVisualHtml();

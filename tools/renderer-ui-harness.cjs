@@ -56,6 +56,7 @@ const copyFiles = [
   'markdown-page-reconstruction.js',
   'rendered-search.js',
   'word-count.js',
+  'table-columns.js',
   'reader-page-virtualizer.js',
   'paged-source-editor.js',
   'markdown-rendering.js',
