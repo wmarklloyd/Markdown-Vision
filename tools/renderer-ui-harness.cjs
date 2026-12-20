@@ -4124,6 +4124,48 @@ async function run() {
               || pages.some((section) => section.hasAttribute('data-reader-outside-window'))) {
             throw new Error('Dispose left Reader window state or listeners behind');
           }
+          // As many pages as 1 GB has, at the Reader's own sizes: the top and the
+          // bottom of the scroll bar are the first and the last page.
+          const longShell = document.createElement('div');
+          longShell.style.cssText = 'position:fixed;left:-10000px;top:0;width:640px;height:900px;overflow:auto';
+          const longRoot = document.createElement('article');
+          longRoot.className = 'markdown-body';
+          longShell.append(longRoot);
+          document.body.append(longShell);
+          const longPages = [];
+          for (let index = 0; index < 14000; index += 1) {
+            const section = document.createElement('section');
+            section.className = 'large-markdown-section';
+            section.dataset.sourceLength = '71500';
+            section.dataset.sourceStart = String(index * 71500);
+            section.dataset.sourceEnd = String((index + 1) * 71500);
+            section.style.height = '2000px';
+            section.textContent = 'Page ' + index;
+            longPages.push(section);
+          }
+          longRoot.append(...longPages);
+          const longVirtualizer = new ReaderPageVirtualizer(longRoot, {
+            scrollRoot: longShell, maxResidentPages: 20000, maxResidentEstimatedBytes: Number.MAX_SAFE_INTEGER,
+          });
+          try {
+            longPages.forEach((section) => longVirtualizer.register(section));
+            longVirtualizer.markComplete();
+            await waitFor(() => longVirtualizer.windowed && !longVirtualizer.windowTransitioning, 'the long Reader window');
+            const shownPages = () => { const view = longShell.getBoundingClientRect();
+              return longPages.slice(longVirtualizer.windowStart, longVirtualizer.windowEnd + 1).filter((section) => {
+                const box = section.getBoundingClientRect(); return box.height > 0 && box.bottom > view.top && box.top < view.bottom;
+              }).map((section) => longPages.indexOf(section)); };
+            for (const [edge, scrollTop, page] of [['top', () => 0, 0], ['bottom', () => longShell.scrollHeight, 13999]]) {
+              await longVirtualizer.mountPageRange(7000, 7000, { alignPage: 7000 });
+              await waitFor(() => !longVirtualizer.windowTransitioning, 'the middle of the long Reader');
+              const before = longVirtualizer.windowTransitionVersion;
+              longShell.scrollTop = scrollTop();
+              await waitFor(() => longVirtualizer.windowTransitionVersion > before && !longVirtualizer.windowTransitioning, 'the ' + edge + ' of the long Reader');
+              const shown = shownPages();
+              const atEdge = edge === 'top' ? longShell.scrollTop < 1 : longShell.scrollTop + longShell.clientHeight > longShell.scrollHeight - 2;
+              if (!shown.includes(page) || !atEdge) throw new Error('Scrolling to the ' + edge + ' shows ' + JSON.stringify({ shown, scrollTop: longShell.scrollTop, scrollHeight: longShell.scrollHeight }));
+            }
+          } finally { longVirtualizer.dispose(); longShell.remove(); }
           const scaleRoot = document.createElement('article');
           shell.append(scaleRoot);
           const scalePageCount = 30000;

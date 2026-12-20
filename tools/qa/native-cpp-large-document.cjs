@@ -456,7 +456,11 @@ async function runEditStep({ evaluate, command, sample, stopIfHidden, result, fi
       const otherChars = result.checks.fileReads.editStepTextChars - wordChars;
       Object.assign(result.checks.fileReads, { wordChars, otherChars });
       log('edit: read before Save', JSON.stringify(result.checks.fileReads));
-      if (otherChars > 32e6) result.failures.push(`the edits read ${Math.round(otherChars / 1e6)} million characters of the document`);
+      // The start edit takes away a heading. Headings in footnotes, which the
+      // --footnotes document has, are numbered after all others, so there the
+      // Reader scans the document once more: its pages, its references and its
+      // headings' IDs.
+      if (otherChars > 32e6 + (withFootnotes ? bytes * 3 : 0)) result.failures.push(`the edits read ${Math.round(otherChars / 1e6)} million characters of the document`);
       if (wordChars > bytes + 4e6) result.failures.push(`the word count read ${Math.round(wordChars / 1e6)} million characters`);
     }
   }
@@ -1212,6 +1216,13 @@ async function main() {
     if (result.checks.open && runs('print')) {
       await logWorkers('print');
       result.checks.print = [];
+      // While editing, with no heading between the document's start and the caret.
+      const beforeFirstHeading = () => evaluate(`(async () => { const reader = window.markdownVisionReader;
+        const caret = document.body.classList.contains('is-editing') ? reader.getEditingCaretOffset() : null;
+        if (!Number.isSafeInteger(caret) || caret > 5000) return false;
+        const store = reader.getDocument().documentStore, text = await store.readTextRange(0, Math.min(store.length, caret + 200));
+        const line = text.indexOf('\\n', caret);
+        return !/^ {0,3}#{1,6}[ \\t]/m.test(line < 0 ? text : text.slice(0, line)); })()`);
       const runPrint = async (scope) => {
         const enabled = await printEnabled();
         if (!enabled) { result.failures.push(`print ${scope}: the Print button stayed disabled`); return null; }
@@ -1308,8 +1319,13 @@ async function main() {
           const first = await evaluate(`document.querySelector('#printDocument')?.textContent.includes('MV-FIXTURE-FIRST')`);
           const last = await evaluate(`document.querySelector('#printDocument')?.textContent.includes('MV-FIXTURE-LAST')`);
           if (!first || !last) result.failures.push(`print document: the print document lacks the ${!first ? 'first' : 'last'} marker`);
-        } else if (scope === 'section' && dialog.section.heading && prepared.firstHeading !== dialog.section.heading) {
-          result.failures.push(`print section: starts at "${prepared.firstHeading}", not "${dialog.section.heading}"`);
+        } else if (scope === 'section' && dialog.section.heading) {
+          // The markers typed at the start take in the first heading's #, so no
+          // heading may come before the caret. The dialog then says so.
+          const wanted = await beforeFirstHeading() ? 'From the current position' : prepared.firstHeading;
+          if (!wanted || dialog.section.heading !== wanted) {
+            result.failures.push(`print section: starts at "${prepared.firstHeading}", and the dialog says "${dialog.section.heading}"`);
+          }
         }
         // Chromium's pagination of the prepared document.
         const paginateStarted = Date.now();
@@ -1446,7 +1462,9 @@ async function main() {
           log('print', JSON.stringify(check));
           result.checks.print.push(check);
           if (check.unavailable) result.failures.push('print: the current section is unavailable while editing');
-          else if (!/\S/.test(check.prepared?.firstHeading || '')) result.failures.push('print: the section printed while editing has no heading');
+          else if (!/\S/.test(check.prepared?.firstHeading || '') && !await beforeFirstHeading()) {
+            result.failures.push('print: the section printed while editing has no heading');
+          }
         }
       }
       await evaluate(`(() => { if (document.body.classList.contains('is-editing')) document.querySelector('#editorToggle').click(); return true; })()`);

@@ -244,6 +244,12 @@ Every document opens through the scan index, and the render-pass path is deleted
 
 - **Memory on macOS and Linux.** Counting the editor's Find matches in a worker was tried and taken out: the peaks of two runs differ by 300 to 375 MiB in steps that the change did not touch, so it showed no gain. Most of the excess is garbage that WebKit has not collected; forcing it with `JSC_forceRAMSize` slowed the Linux run from 535 s to 706 s.
 - **Two faults of timing, fixed.** Leaving the editor returns the Reader to the edited place once its pages load; scrolling away meanwhile was ignored, and Edit then opened at the old place. Select All while the last edit was still being stored kept the older revision, so formatting stayed off and a typed replacement was ignored. The UI suite's `editor-handoff-check.cjs` fails on the old code and passes now.
+- **Four causes behind the failures of the 1 GB and Windows runs (19 December, evening; not yet in a build or on CI).**
+  - The scroll bar's ends at 1 GB. Dragged to the top, the Reader showed the third page, and at the bottom it stopped two or three pages short: the spacer mapped from the middle of the view. This was "the caret at the start" at offset 98,404 on macOS and Linux. `MV_READER_WINDOW_ONLY` checks both ends with 14,000 pages.
+  - Visual view did not open on Windows after an edit, Markdown view and Undo, in a document longer than the editing window. Undo cut the window at another place and every section boundary was dropped. Boundaries now follow by what the document grew, and edits that take in all of them leave the blocks around the caret.
+  - The toolbar froze Visual view for seconds in documents of thousands of blocks, on every system and in 2.8.16 too: it asked `Range.intersectsNode` about every block for every button. It now walks only the selection, once. The table row "not added" was an edit waiting behind this.
+  - The print-while-editing failure was the check's: its typed markers turn the first heading into text.
+- **Known limit.** Where footnotes contain headings, an edit that adds or removes a heading scans the document once more in the background. The app check allows for it.
 
 Open:
 

@@ -1336,7 +1336,7 @@
       // Reader offsets and the editor textarea already use normalized LF source.
       // Reusing that exact snapshot avoids normalizing and comparing the entire
       // document just to enter Visual mode.
-      visualSectionIndex = { source: source.value, sections, revision: sourceRevision, pageBase };
+      visualSectionIndex = { source: source.value, sections, revision: sourceRevision, pageBase, length: pagedEditor?.length };
       return sections;
     }
     if (visualSectionIndex.revision === sourceRevision) return visualSectionIndex.sections;
@@ -1344,25 +1344,37 @@
     const after = source.value;
     if (before === after) {
       visualSectionIndex.revision = sourceRevision;
+      visualSectionIndex.length = pagedEditor?.length;
       return visualSectionIndex.sections;
     }
     let start = 0;
     while (start < before.length && start < after.length && before[start] === after[start]) start++;
-    let oldEnd = before.length;
-    let newEnd = after.length;
-    while (oldEnd > start && newEnd > start && before[oldEnd - 1] === after[newEnd - 1]) {
-      oldEnd--;
-      newEnd--;
+    // Undo and a new window cut the text at another place, so the two need not
+    // end alike. What follows the edits moved by what the document grew.
+    const unchangedAfterEdits = (shift) => {
+      let oldEnd = Math.min(before.length, after.length - shift);
+      const from = oldEnd;
+      while (oldEnd > start && oldEnd + shift > start && before[oldEnd - 1] === after[oldEnd + shift - 1]) oldEnd--;
+      return { oldEnd, newEnd: oldEnd + shift, length: from - oldEnd };
+    };
+    let tail = unchangedAfterEdits(after.length - before.length);
+    const grown = pagedEditor ? pagedEditor.length - visualSectionIndex.length : NaN;
+    if (Number.isSafeInteger(grown) && grown !== after.length - before.length) {
+      const moved = unchangedAfterEdits(grown);
+      if (moved.length > tail.length) tail = moved;
     }
+    const { oldEnd, newEnd } = tail;
     const delta = newEnd - oldEnd;
     const sections = visualSectionIndex.sections;
     const boundaries = sections.length ? [sections[0].start, ...sections.map(({ end }) => end)] : [];
     // Merge sections when a replacement crosses their boundary.
-    const mapped = boundaries.filter((offset, index) => index === 0 || offset === before.length
+    const sameEnd = delta === after.length - before.length;
+    const mapped = boundaries.filter((offset, index) => index === 0 || (sameEnd && offset === before.length)
       || offset <= start || offset >= oldEnd)
-      .map((offset, index) => index === 0 ? offset : offset === before.length ? after.length
-        : offset > start ? offset + delta : offset);
-    visualSectionIndex = { source: after, revision: sourceRevision, sections: mapped.slice(1)
+      .map((offset, index) => index === 0 ? offset : sameEnd && offset === before.length ? after.length
+        : offset > start ? offset + delta : offset)
+      .filter((offset) => offset <= after.length);
+    visualSectionIndex = { source: after, revision: sourceRevision, pageBase, length: pagedEditor?.length, sections: mapped.slice(1)
       .map((end, index) => ({ start: mapped[index], end })).filter(({ start, end }) => end > start) };
     return visualSectionIndex.sections;
   }
@@ -1418,6 +1430,8 @@
           sections[index].end += delta;
         }
       }
+      // The store takes this edit in later, so its length is the one to come.
+      if (Number.isSafeInteger(visualSectionIndex.length)) visualSectionIndex.length += delta;
       visualSectionIndex.source = nextSource;
       visualSectionIndex.revision = sourceRevision + 1;
     }
@@ -1550,6 +1564,15 @@
       : high > start && low < end);
     if (first < 0 && low === source.value.length && sections.length
         && sections.at(-1).end === source.value.length) first = sections.length - 1;
+    if (first < 0 && !window.markdownVisionReader.isLargeDocumentRendering()) {
+      // Edits took in the ends of the sections here: the blocks around the
+      // caret, read from the last place known to begin one.
+      const from = sections.findLast(({ end }) => end <= low)?.end ?? (pageBase === 0 ? 0 : null);
+      const next = sections.find(({ start }) => start >= high)?.start ?? source.value.length;
+      if (from !== null && next > from) {
+        return boundedVisualScope({ start: from, end: Math.min(next, from + visualSourceLimit * 8) }, low, high);
+      }
+    }
     if (first < 0) return { start: Math.max(0, low), end: Math.min(source.value.length, high) };
     let last = first;
     while (last + 1 < sections.length && high > sections[last].end) last += 1;
@@ -3006,7 +3029,7 @@
 
   function protectedEditTarget(target, range = currentVisualRange()) {
     return restrictionFor(target) || restrictionFor(range?.startContainer) || restrictionFor(range?.endContainer)
-      || (range && [...preview.querySelectorAll('.visual-protected-block')].find((node) => range.intersectsNode(node)));
+      || (range && selectedVisualBlocks(range).find((node) => node.matches('.visual-protected-block')));
   }
 
   function hideRestriction(restoreFocus = false) {
@@ -6998,7 +7021,7 @@
     visualDomDirty = true;
     let blocks = [];
     if (target?.startContainer && target?.endContainer) {
-      blocks = [...preview.children].filter((node) => target.intersectsNode(node));
+      blocks = selectedVisualBlocks(target);
       if (!blocks.length) target = target.startContainer;
     }
     if (!blocks.length) {
@@ -7013,25 +7036,68 @@
     }
   }
 
+  // The preview's blocks that a range touches. Range.intersectsNode counts a
+  // node's siblings, so asking it of every block took seconds in a document of
+  // a few thousand, each time the selection changed.
+  function selectedVisualBlocks(range, root = preview) {
+    const blockOf = (node) => {
+      while (node && node.parentNode !== root) node = node.parentNode;
+      return node;
+    };
+    const first = range.startContainer === root ? root.childNodes[range.startOffset] : blockOf(range.startContainer);
+    const last = range.endContainer === root ? root.childNodes[range.endOffset - 1] : blockOf(range.endContainer);
+    const blocks = [];
+    if (!first || !last || first.compareDocumentPosition(last) & Node.DOCUMENT_POSITION_PRECEDING) return blocks;
+    for (let node = first; node; node = node === last ? null : node.nextSibling) {
+      if (node.nodeType === Node.ELEMENT_NODE) blocks.push(node);
+    }
+    return blocks;
+  }
+
+  // What the toolbar's buttons all ask about the selection, kept while they are
+  // brought up to date: nothing in the preview changes meanwhile.
+  let toolbarSelection = null;
+
+  // The text in a range that lies in root, from its start to its end.
   function visualRuns(range, root = preview) {
-    const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+    const shared = toolbarSelection?.range === range && root === preview ? toolbarSelection : null;
+    if (shared?.runs) return shared.runs;
     const runs = [];
-    while (walker.nextNode()) {
-      const node = walker.currentNode;
-      if (!range.intersectsNode(node)) continue;
+    const after = (node) => {
+      while (node && node !== root && !node.nextSibling) node = node.parentNode;
+      return node && node !== root ? node.nextSibling : null;
+    };
+    const boundary = (container, offset) => container.nodeType === Node.TEXT_NODE ? container
+      : container.childNodes[offset] || (container.hasChildNodes() || container === root ? after(container.lastChild || container) : after(container));
+    const stop = range.endContainer.nodeType === Node.TEXT_NODE ? after(range.endContainer)
+      : boundary(range.endContainer, range.endOffset);
+    for (let node = boundary(range.startContainer, range.startOffset); node && node !== stop;
+      node = node.firstChild || after(node)) {
+      if (node.nodeType !== Node.TEXT_NODE) continue;
       const start = node === range.startContainer ? range.startOffset : 0;
       const end = node === range.endContainer ? range.endOffset : node.length;
       if (end > start) runs.push({ node, start, end });
     }
+    if (shared) shared.runs = runs;
     return runs;
   }
 
   function visualTargets(range) {
     if (!range) return [];
-    const blocks = [...preview.children].filter((node) => range.intersectsNode(node));
+    const shared = toolbarSelection?.range === range ? toolbarSelection : null;
+    if (shared) return shared.targets ||= findVisualTargets(range);
+    return findVisualTargets(range);
+  }
+
+  function findVisualTargets(range) {
+    const blocks = selectedVisualBlocks(range);
     if (range.collapsed) return blocks;
-    const runs = visualRuns(range);
-    return blocks.filter((node) => runs.some((run) => node.contains(run.node)) || !node.textContent);
+    const withText = new Set();
+    for (let { node } of visualRuns(range)) {
+      while (node.parentNode !== preview) node = node.parentNode;
+      withText.add(node);
+    }
+    return blocks.filter((node) => withText.has(node) || !node.textContent);
   }
 
   function visualFormatState(command, range) {
@@ -7670,6 +7736,11 @@
 
   function updateTools() {
     const range = editingSurface === preview ? visualRange() : null;
+    toolbarSelection = range && { range };
+    try { updateToolbar(range); } finally { toolbarSelection = null; }
+  }
+
+  function updateToolbar(range) {
     const inCode = document.activeElement.matches('.visual-code-editor');
     const inTable = tableCellAt(document.activeElement) || tableCellAt(range?.startContainer);
     const sourceWindowEdgeBlocked = editingSurface === source

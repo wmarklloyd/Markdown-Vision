@@ -552,7 +552,7 @@
     }
 
     async _applyWindow(centerPageIndex, requestedFirstPage = centerPageIndex,
-      requestedLastPage = centerPageIndex, { anchor = null, alignPage = null } = {}) {
+      requestedLastPage = centerPageIndex, { anchor = null, alignPage = null, edge = null } = {}) {
       const next = this._buildWindow(centerPageIndex, requestedFirstPage, requestedLastPage);
       if (!next) return;
       const transitionVersion = ++this.windowTransitionVersion;
@@ -600,7 +600,8 @@
       });
       if (this.disposed || transitionVersion !== this.windowTransitionVersion) return false;
       const shell = this.scrollRoot;
-      if (shell && alignPage !== null) {
+      if (shell && edge) shell.scrollTop = edge === 'start' ? 0 : shell.scrollHeight;
+      else if (shell && alignPage !== null) {
         const targetIndex = this._windowSectionIndex(alignPage);
         const target = targetIndex >= 0 ? this.windowSections[targetIndex] : null;
         if (target && target.pageIndex >= this.windowStart && target.pageIndex <= this.windowEnd) {
@@ -645,12 +646,14 @@
       // the window the window steps along with the reader; deeper in a spacer
       // (a scroll bar drag or a jump) the position maps proportionally to a
       // page, so the reader lands there in one move instead of mounting pages
-      // at every step on the way.
+      // at every step on the way. The view's own edge is what maps: measured
+      // from its middle, the top of 1 GB was the third page.
       const deep = Math.max(this.scrollRoot.clientHeight * 3, 2400);
       const middle = (viewport.top + viewport.bottom) / 2;
       const step = Math.floor(this.windowMaxSections / 3);
       let centerPage = null;
       let alignPage = null;
+      let edge = null;
       let visible = null;
       const firstTop = first.section.getBoundingClientRect().top;
       const lastBottom = last.section.getBoundingClientRect().bottom;
@@ -658,8 +661,9 @@
         const depth = firstTop - middle;
         let index = Math.max(0, this.windowStartSection - step);
         if (depth > deep && this.windowSpacerHeight > 0) {
-          const fraction = Math.min(1, Math.max(0, 1 - depth / this.windowSpacerHeight));
+          const fraction = Math.min(1, Math.max(0, 1 - (firstTop - viewport.top) / this.windowSpacerHeight));
           index = Math.min(this.windowStartSection - 1, Math.round(fraction * (this.windowStartSection - 1)));
+          if (this.scrollRoot.scrollTop < 1) { index = 0; edge = 'start'; }
           alignPage = this.windowSections[index].pageIndex;
         }
         centerPage = this.windowSections[index].pageIndex;
@@ -668,8 +672,12 @@
         const remaining = this.windowSections.length - this.windowEndSection;
         let index = Math.min(this.windowSections.length - 1, this.windowEndSection + step);
         if (depth > deep && this.windowSpacerHeight > 0) {
-          const fraction = Math.min(1, Math.max(0, depth / this.windowSpacerHeight));
+          const fraction = Math.min(1, Math.max(0, (viewport.bottom - lastBottom) / this.windowSpacerHeight));
           index = this.windowEndSection + Math.round(fraction * (remaining - 1));
+          if (this.scrollRoot.scrollTop + this.scrollRoot.clientHeight > this.scrollRoot.scrollHeight - 2) {
+            index = this.windowSections.length - 1;
+            edge = 'end';
+          }
           alignPage = this.windowSections[index].pageIndex;
         }
         centerPage = this.windowSections[index].pageIndex;
@@ -684,7 +692,7 @@
           const anchorPage = alignPage ?? visible?.pageIndex ?? centerPage;
           void this._applyWindow(centerPage, anchorPage, anchorPage, {
             anchor: visible,
-            alignPage: alignPage ?? (visible ? null : centerPage),
+            alignPage: alignPage ?? (visible ? null : centerPage), edge,
           });
         }
       };

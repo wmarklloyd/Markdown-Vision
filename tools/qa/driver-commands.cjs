@@ -79,7 +79,14 @@ async function runInPage(commands, line) {
   // Visual view.
   $('.editor-views [data-view="visual"]').click();
   const preview = $('#editorPreview');
-  if (!await until(() => preview.offsetParent && preview.querySelector('[data-visual-edit="table-options"]'))) return { wrong: [...wrong, 'Visual view did not open'] };
+  if (!await until(() => preview.offsetParent && preview.querySelector('[data-visual-edit="table-options"]'))) {
+    const state = { view: $('#editorPanes')?.dataset.view ?? document.querySelector('[data-view][aria-pressed="true"]')?.dataset.view,
+      shown: Boolean(preview.offsetParent), text: preview.textContent.slice(0, 200), children: preview.childElementCount,
+      tables: preview.querySelectorAll('table').length, offset: window.markdownVisionReader.getEditingCaretOffset(),
+      selection: [source.selectionStart, source.selectionEnd], window: source.value.length, disabled: $('.editor-views [data-view="visual"]').disabled,
+      busy: window.markdownVisionReader.isEditingDocumentBusy() };
+    return { wrong: [...wrong, `Visual view did not open at a table: ${JSON.stringify(state)}`] };
+  }
   const typeAtEnd = (node, text) => {
     (node.closest('[contenteditable="true"]') || node).focus();
     const range = document.createRange();
@@ -127,7 +134,12 @@ async function runInPage(commands, line) {
     if (!await until(async () => check(await head()), 5000)) {
       const text = await head();
       const at = Math.max(0, text.indexOf('- [ ] Parent'));
-      wrong.push(`Visual view: ${name} gave ${JSON.stringify(text.slice(at, at + 260))}`);
+      const dialog = $('#visualEditDialog');
+      const state = { dialog: dialog.open && dialog.textContent.replace(/\s+/g, ' ').trim().slice(0, 300),
+        operation: dialog.querySelector('[name="operation"]')?.value, busy: window.markdownVisionReader.isEditingDocumentBusy(),
+        rows: [...preview.querySelectorAll('table')].slice(0, 1).map((table) => table.rows.length),
+        source: source.value.slice(at, at + 160) };
+      wrong.push(`Visual view: ${name} gave ${JSON.stringify(text.slice(at, at + 260))} ${JSON.stringify(state)}`);
     }
     if (!await undoTo(original.length, original.text)) { wrong.push(`Undo after ${name} in Visual view did not restore the document`); break; }
   }
