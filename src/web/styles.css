@@ -629,6 +629,13 @@ kbd { background: var(--surface); border: 1px solid var(--faint); border-radius:
 .markdown-body th, .markdown-body td { padding: .6em; border: 1px solid var(--faint); text-align: start; }
 .markdown-body :is(th, td):has(code) { max-width: 20rem; }
 .markdown-body th code, .markdown-body td code { display: inline-block; max-width: min(100%, 20rem); overflow-wrap: anywhere; vertical-align: baseline; }
+/* Not on paper: its columns have their own widths. */
+@media print {
+  .markdown-body table[data-table-fit] { width: auto !important; table-layout: auto !important; }
+  .markdown-body table[data-table-fit] :is(th, td) { width: auto !important; }
+}
+.markdown-body.print-measure table[data-table-fit], .print-document table[data-table-fit] { width: 100% !important; table-layout: fixed !important; }
+:is(.markdown-body.print-measure, .print-document) table[data-table-fit] :is(th, td) { width: auto !important; }
 /* table-columns.js shares the width of these among their columns. */
 @media screen {
   .markdown-body table[data-table-fit] :is(th, td) { box-sizing: border-box; max-width: none; }

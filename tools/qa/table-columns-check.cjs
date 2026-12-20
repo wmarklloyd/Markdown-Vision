@@ -62,10 +62,33 @@ module.exports = async function checkTableColumns(evaluate, log) {
     }
 
     await open('columns-many', Array.from({ length: 600 }, (_, index) => '## Table ' + index + '\\n\\n' + head + rows(4)).join('\\n'));
+    // WebKit styles the whole page again when text is measured after a change
+    // to its rules, which once took 13 seconds in a small document.
+    const text = Object.getOwnPropertyDescriptor(CanvasRenderingContext2D.prototype, 'font');
+    const { insertRule } = CSSStyleSheet.prototype;
+    const styling = { rules: 0, measuredAfter: 0 };
+    let changed = false;
+    CSSStyleSheet.prototype.insertRule = function (...values) {
+      styling.rules += 1;
+      changed = true;
+      setTimeout(() => { changed = false; }, 0);
+      return insertRule.apply(this, values);
+    };
+    Object.defineProperty(CanvasRenderingContext2D.prototype, 'font', { ...text,
+      set(value) { if (changed) styling.measuredAfter += 1; text.set.call(this, value); } });
+    await open('columns-styling', Array.from({ length: 12 }, (_, index) => '## Table ' + index + '\\n\\n' + head + rows(4)).join('\\n'));
+    styling.reader = styling.rules;
+    await __act(toggle.click());
+    await wait('the editor', () => document.body.classList.contains('is-editing') && !toggle.disabled);
+    await __act(document.querySelector('.editor-views [data-view="visual"]').click());
+    await wait('the tables in Visual view', () => preview.querySelectorAll('table').length === 12);
+    Object.defineProperty(CanvasRenderingContext2D.prototype, 'font', text);
+    CSSStyleSheet.prototype.insertRule = insertRule;
+    await open('columns-many-again', Array.from({ length: 600 }, (_, index) => '## Table ' + index + '\\n\\n' + head + rows(4)).join('\\n'));
     const times = [];
     for (const width of [900, 1000, 1100]) times.push(Math.round(await resized(shell, width)));
     shell.style.width = '';
-    return { widths, visual, pieces, many: { tables: output.querySelectorAll('table').length, times } };
+    return { widths, visual, pieces, many: { tables: output.querySelectorAll('table').length, times }, styling };
   })()`);
   log(`Table columns: ${JSON.stringify(result)}`);
   let previous = null;
@@ -80,6 +103,9 @@ module.exports = async function checkTableColumns(evaluate, log) {
     `the pieces of a long table keep the same columns: ${JSON.stringify(result.pieces)}`);
   const unequal = Object.keys(result.pieces)[0].split(',').map(Number);
   assert.ok(Math.max(...unequal) > Math.min(...unequal) * 1.2, `a long table's columns follow its text: ${unequal}`);
+  assert.equal(result.styling.reader, 0, 'the Reader changes no rules for its tables');
+  assert.equal(result.styling.measuredAfter, 0, `all text is measured before rules change: ${JSON.stringify(result.styling)}`);
+  assert.ok(result.styling.rules >= 12, JSON.stringify(result.styling));
   // Most of this is the hidden window's wait for a frame. Fitting once froze
   // a page of 190 tables for over a minute.
   assert.ok(Math.max(...result.many.times) < 4000, `many tables follow the window: ${JSON.stringify(result.many)}`);

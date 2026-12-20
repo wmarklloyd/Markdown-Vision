@@ -110,6 +110,8 @@
   let sheet = null;
   let nextId = 1;
   const fitted = new Map();
+  // Read again when the settings change: each reading styles the page.
+  const surfaceFonts = new Map();
   const measured = new WeakMap();
   const groups = new WeakMap();
   let readerWidth = 0;
@@ -195,12 +197,19 @@
       rem: Number.parseFloat(getComputedStyle(document.documentElement).fontSize) || 16 };
   }
 
-  // A table's rules are found by class, so each costs the same however many
-  // tables the page holds, and are made once and then changed in place.
-  function setWidths(entry, id, pixels, fixed) {
+  // The Reader's tables carry their widths themselves. In Visual view, whose
+  // HTML is compared and stored, they are rules, found by class, so that each
+  // costs the same however many tables the page holds.
+  function setWidths(entry, id, table, pixels, fixed) {
+    if (entry.surface === 'markdownOutput') {
+      table.style.width = pixels ? `${(sum(pixels) + 1).toFixed(1)}px` : '';
+      table.style.tableLayout = pixels && fixed ? 'fixed' : '';
+      [...table.rows[0].cells].forEach((cell, index) => { cell.style.width = pixels ? `${pixels[index]}px` : ''; });
+      return;
+    }
     if (!entry.rules) {
       if (!pixels) return;
-      const at = `:is(#markdownOutput, #editorPreview) .table-fit-${id}`;
+      const at = `#editorPreview .table-fit-${id}`;
       const css = `@media screen { ${at} { ${fixed ? 'table-layout: fixed;' : ''} }`
         + pixels.map((_, index) => `${at}-${index} {}`).join('') + '}';
       entry.media = sheet.cssRules[sheet.insertRule(css, sheet.cssRules.length)];
@@ -210,11 +219,11 @@
     entry.rules.slice(1).forEach((rule, index) => { rule.style.width = pixels ? `${pixels[index]}px` : ''; });
   }
 
-  function apply(entry, id, available, fonts) {
-    // No style or size of the page is read here: after each change that would
-    // lay out all of it again.
-    const table = entry.table.deref();
-    if (!table || !(available > 0)) return;
+  // The widths a table should have, if they have changed. Nothing is changed
+  // here: WebKit styles the whole page again when text is measured after a
+  // change to its rules.
+  function plan(entry, table, available, fonts) {
+    if (!(available > 0)) return null;
     const size = fonts.size * TABLE_SIZE;
     const group = entry.group;
     let sizes = group ? group.sizes : measured.get(table);
@@ -225,13 +234,13 @@
       else measured.set(table, sizes);
     }
     const signature = `${Math.round(available)}|${size}|${key}`;
-    if (entry.signature === signature) return;
+    if (entry.signature === signature) return null;
     entry.signature = signature;
     const columns = sizes.code.length;
-    if (table.rows[0]?.cells.length !== columns) return;
+    if (table.rows[0]?.cells.length !== columns) return null;
     const frame = CELL_PADDING * size + 1;
     const widths = columnWidths(sizes, (available - 2 - columns * frame) / size, 20 * fonts.rem / size);
-    setWidths(entry, id, widths && widths.map((width) => Math.floor((width * size + frame) * 10) / 10), Boolean(group));
+    return { widths: widths && widths.map((width) => Math.floor((width * size + frame) * 10) / 10), fixed: Boolean(group) };
   }
 
   const READER_INDENT = 40;
@@ -269,7 +278,18 @@
   // same columns.
   function fit(container, { surface = 'markdownOutput', group = null } = {}) {
     if (!supported()) return;
-    const tables = [...container.querySelectorAll('.markdown-table-scroll > table')].filter(suits);
+    const found = [...container.querySelectorAll('.markdown-table-scroll > table')];
+    // A page put back from its HTML has the widths it had then.
+    for (const table of found) {
+      if (!table.dataset.tableFit) continue;
+      setWidths({ surface: 'markdownOutput' }, '', table, null, false);
+      for (const node of [table, ...table.rows[0].cells]) {
+        node.classList.remove(...[...node.classList].filter((name) => name.startsWith('table-fit-')));
+        if (!node.getAttribute('style')) node.removeAttribute('style');
+      }
+      delete table.dataset.tableFit;
+    }
+    const tables = found.filter(suits);
     if (!tables.length) return;
     prune();
     for (const table of tables) {
@@ -287,7 +307,8 @@
   function refit(surface, tables = null) {
     const element = sheet && surfaceOf(surface);
     if (!element) return;
-    const fonts = fontsOf(element);
+    const fonts = surfaceFonts.get(surface) || fontsOf(element);
+    surfaceFonts.set(surface, fonts);
     if (surface === 'markdownOutput' && !readerWidth) {
       const shell = element.closest('.reader-shell');
       const style = shell && getComputedStyle(shell);
@@ -296,6 +317,7 @@
     // All widths are read before anything is changed.
     const plans = [...(tables || element.querySelectorAll('[data-table-fit]'))].map((table) => ({ table,
       available: surface === 'markdownOutput' ? readerAvailable(table, fonts) : table.parentElement.clientWidth }));
+    const changes = [];
     for (const { table, available } of plans) {
       const id = table.dataset.tableFit;
       let entry = fitted.get(id);
@@ -305,11 +327,17 @@
           media: entry?.media || null, rules: entry?.rules || null, signature: '' };
         fitted.set(id, entry);
       }
-      apply(entry, id, available, fonts);
+      const change = plan(entry, table, available, fonts);
+      if (change) changes.push([entry, id, table, change.widths, change.fixed]);
     }
+    for (const change of changes) setWidths(...change);
   }
 
-  function refresh() { refit('markdownOutput'); refit('editorPreview'); }
+  function refresh() {
+    surfaceFonts.clear();
+    refit('markdownOutput');
+    refit('editorPreview');
+  }
 
   function watch() {
     if (typeof ResizeObserver !== 'function' || !supported()) return;
