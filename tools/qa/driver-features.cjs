@@ -119,6 +119,21 @@ module.exports = async function runFeaturesStep({ evaluate, command, sample, sto
       await waitFor(`the editor at ${query}`, `({ ready: document.querySelector('#markdownSource').value.includes(${JSON.stringify(query)}) })`);
     }
   }
+  // Find in Visual view counts what it shows, as the Reader does, and shows
+  // each match there.
+  check.visualFind = [];
+  if (!process.argv.includes('--no-editor-find') && await openEditor('visual')) {
+    for (const [query, expected] of [['Arboryx', sections], ['MV-FIXTURE-MIDDLE', 1]]) {
+      await evaluate(`(() => { if (!document.querySelector('#searchPanel').offsetParent) document.querySelector('#searchButton').click();
+        const input = document.querySelector('#searchInput'); input.value = ${JSON.stringify(query)};
+        input.dispatchEvent(new Event('input', { bubbles: true })); return true; })()`);
+      const found = await waitFor(`${expected} matches for ${query} in Visual view`, `(() => { const label = document.querySelector('#searchCount');
+        const total = Math.max(0, ...(label.textContent.replace(/[,.\\u00a0\\u202f](?=\\d{3})/g, '').match(/\\d+/g) || []).map(Number));
+        const shown = document.querySelector('#editorPreview').textContent.includes(${JSON.stringify(query)});
+        return { ready: label.getAttribute('aria-busy') !== 'true' && total === ${expected} && shown, text: label.textContent, shown }; })()`);
+      if (found) check.visualFind.push({ query, count: expected, ms: found.ms });
+    }
+  }
   await evaluate(`(() => { document.querySelector('#closeSearch').click(); return true; })()`);
 
   // A link added at the start, to the heading at the end.

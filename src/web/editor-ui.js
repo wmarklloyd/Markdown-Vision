@@ -1387,7 +1387,9 @@
   }
 
   function updateVisualSectionNavigation() {
-    sectionNavigation.hidden = !visualScope;
+    // Visual view scrolls through the whole document (slideVisualWindow).
+    sectionNavigation.hidden = true;
+    fitVisualPadding();
     if (sectionNavigation.hidden) return;
     const sections = largeVisualSections();
     const first = sections.findIndex(({ end }) => end > visualScope.start);
@@ -1539,6 +1541,181 @@
       // Leave the current preview and source window usable if the range cannot be read.
     }
   }
+
+  // A long document is shown a part at a time: the blocks around what is on
+  // screen. The space above and below the part stands for the rest, in
+  // proportion, so that the scrollbar is the whole document's; near either
+  // end of the part, or when the scrollbar is taken into that space, Visual
+  // view shows the part around what is then on screen, which stays in place.
+  const visualScrollLimit = 4_000_000;
+  let visualPadding = null;
+  let visualSliding = false;
+  let visualSlideFrame = 0;
+
+  function fitVisualPadding() {
+    const scope = visualScope;
+    if (!scope || !active || panes.dataset.view === 'source' || !preview.firstElementChild) {
+      visualPadding = null;
+      preview.style.removeProperty('--visual-before');
+      preview.style.removeProperty('--visual-after');
+      return;
+    }
+    const base = pagedEditor ? pagedEditor.start : 0;
+    const total = pagedEditor ? pagedEditor.length : source.value.length;
+    const store = pagedEditor?.store || null;
+    let ratio = visualPadding?.store === store ? visualPadding.ratio : null;
+    if (!ratio) {
+      // Measured once for a document, so that edits do not move the page.
+      const first = preview.firstElementChild.getBoundingClientRect();
+      const last = preview.lastElementChild.getBoundingClientRect();
+      const shown = Math.max(1, scope.end - scope.start);
+      ratio = Math.min(Math.max(0.05, (last.bottom - first.top) / shown), visualScrollLimit / Math.max(1, total));
+    }
+    const before = Math.round((base + scope.start) * ratio);
+    const after = Math.round(Math.max(0, total - base - scope.end) * ratio);
+    visualPadding = { store, ratio, before, after, top: 24 };
+    preview.style.setProperty('--visual-before', `${before}px`);
+    preview.style.setProperty('--visual-after', `${after}px`);
+  }
+
+  function visualBlockNodeAt(local, containing = false) {
+    for (const node of preview.children) {
+      const range = visualRanges.get(node.dataset.visualBlock);
+      if (!range) continue;
+      if (containing ? local < range.end || range.end === range.start && local === range.start : range.start >= local) return node;
+    }
+    return preview.lastElementChild;
+  }
+
+  // The blocks around a place, read from the start of its section or one
+  // before it, so that the part shown runs on across sections.
+  function visualScopeAround(local) {
+    const sections = largeVisualSections();
+    const half = Math.floor(visualSourceLimit / 2);
+    const from = sections.findLast(({ start }) => start <= Math.max(0, local - half));
+    const to = sections.find(({ end }) => end >= Math.min(source.value.length, local + half)) || sections.at(-1);
+    if (!from || !to || to.end <= from.start || to.end - from.start > visualSourceLimit * 8) {
+      const offset = (pagedEditor ? pagedEditor.start : 0) + local;
+      return largeVisualScope({ start: { sourceOffset: offset }, end: { sourceOffset: offset } });
+    }
+    return boundedVisualScope({ start: from.start, end: to.end }, local, local);
+  }
+
+  function scheduleVisualSlide() {
+    if (!visualPadding || visualSlideFrame) return;
+    visualSlideFrame = requestAnimationFrame(() => {
+      visualSlideFrame = 0;
+      void slideVisualWindow();
+    });
+  }
+  preview.addEventListener('scroll', scheduleVisualSlide, { passive: true });
+
+  async function slideVisualWindow(jump = null) {
+    const padding = visualPadding;
+    const scope = visualScope;
+    if (!padding || !scope || visualSliding || !active || panes.dataset.view === 'source' || !preview.isContentEditable
+        || visualDirtyBlocks.size || visualDomDirty || pagedInputPending || visualHostsJoined) return false;
+    const editor = pagedEditor;
+    const base = editor ? editor.start : 0;
+    const total = editor ? editor.length : source.value.length;
+    const box = preview.getBoundingClientRect();
+    const top = preview.scrollTop;
+    const height = preview.clientHeight;
+    const contentTop = padding.top + padding.before;
+    const contentBottom = preview.scrollHeight - padding.top - padding.after;
+    let target = jump;
+    let anchor = null;
+    if (target === null) {
+      if (top + height <= contentTop) target = Math.floor(Math.max(0, top - padding.top) / padding.ratio);
+      else if (top >= contentBottom) target = base + scope.end + Math.floor((top - contentBottom) / padding.ratio);
+      else {
+        // Far enough ahead that a quick scroll does not reach the space.
+        const ahead = Math.max(height * 3, 3000);
+        const moreBefore = (base > 0 || /\S/.test(source.value.slice(0, scope.start))) && !padding.stuckTop;
+        const moreAfter = (base + source.value.length < total || /\S/.test(source.value.slice(scope.end))) && !padding.stuckBottom;
+        const nearTop = moreBefore && top - contentTop < ahead;
+        const nearBottom = moreAfter && contentBottom - top - height < ahead;
+        if (!nearTop && !nearBottom) return false;
+        anchor = { nearTop };
+        for (const node of preview.children) {
+          const range = visualRanges.get(node.dataset.visualBlock);
+          const rect = node.getBoundingClientRect();
+          if (!range || rect.bottom <= box.top) continue;
+          anchor = { ...anchor, offset: base + range.start, screen: rect.top - box.top };
+          break;
+        }
+        if (anchor.offset === undefined) return false;
+        target = anchor.offset;
+      }
+    }
+    target = Math.max(0, Math.min(Math.max(0, total - 1), target));
+    const selection = window.getSelection();
+    const position = selection?.rangeCount && preview.contains(selection.anchorNode) ? visualSelectionPosition(selection) : null;
+    visualSliding = true;
+    try {
+      const margin = visualSourceLimit * 2;
+      if (editor && ((editor.start > 0 && target - editor.start < margin)
+          || (editor.end < total && editor.end - target < margin))) {
+        await editor.drain();
+        if (editor !== pagedEditor || !active) return false;
+        const state = await editor.open(target);
+        if (editor !== pagedEditor || !active) return false;
+        source.value = state.text;
+        source.setSelectionRange(state.selectionStart, state.selectionEnd);
+        sourceRevision += 1;
+        visualSectionIndex = null;
+      }
+      const pageBase = editor ? editor.start : 0;
+      const next = visualScopeAround(target - pageBase);
+      if (anchor && next.start === scope.start && next.end === scope.end && pageBase === base) {
+        // Nothing more can be shown on that side from here.
+        if (anchor.nearTop) padding.stuckTop = true;
+        else padding.stuckBottom = true;
+        return false;
+      }
+      visualScope = next;
+      previewSource = null;
+      updatePreview();
+      const shown = visualScope;
+      if (position && shown) {
+        const from = sourceOffsetForLargeReaderEndpoint(position.start) - pageBase;
+        const to = sourceOffsetForLargeReaderEndpoint(position.end) - pageBase;
+        if (from >= shown.start && to <= shown.end) {
+          const scroll = preview.scrollTop;
+          restoreReaderPosition(position);
+          preview.scrollTop = scroll;
+        }
+      }
+      const node = visualBlockNodeAt(target - pageBase, !anchor);
+      if (node) {
+        const offset = node.getBoundingClientRect().top - preview.getBoundingClientRect().top;
+        preview.scrollTop += offset - (anchor ? anchor.screen : 0);
+      }
+      refreshReaderSearchMatches();
+      return true;
+    } catch {
+      // The part shown stays usable when the text around cannot be read.
+      return false;
+    } finally {
+      visualSliding = false;
+    }
+  }
+
+  // Ctrl+Home and Ctrl+End go to the ends of the document, not of the part.
+  preview.addEventListener('keydown', (event) => {
+    if (!visualPadding || event.defaultPrevented || event.isComposing || event.altKey || event.shiftKey
+        || !(event.ctrlKey || event.metaKey) || !['Home', 'End'].includes(event.key)) return;
+    const total = pagedEditor ? pagedEditor.length : source.value.length;
+    event.preventDefault();
+    void slideVisualWindow(event.key === 'Home' ? 0 : total).then(() => {
+      const scope = visualScope;
+      const pageBase = pagedEditor ? pagedEditor.start : 0;
+      const offset = event.key === 'Home' ? pageBase + (scope ? scope.start : 0) : pageBase + (scope ? scope.end : source.value.length);
+      restoreReaderPosition({ start: { sourceOffset: offset }, end: { sourceOffset: offset } });
+      if (event.key === 'End') preview.scrollTop = preview.scrollHeight;
+      else preview.scrollTop = 0;
+    });
+  });
 
   previousSection.addEventListener('click', () => moveVisualSection(-1));
   nextSection.addEventListener('click', () => moveVisualSection(1));
@@ -2141,7 +2318,8 @@
     let scoped = !visualShowsWholeDocument();
     if (scoped && visualScope && previewSource !== null) followSourceEditInScope(previewSource, nextSource);
     let scope = scoped ? (visualScope || largeVisualScope(readerPosition)) : { start: 0, end: nextSource.length };
-    if (scoped && nextSource.length <= 1_000_000 && scope.end - scope.start > visualSourceLimit) {
+    if (scoped && nextSource.length <= 1_000_000 && scope.end - scope.start > visualSourceLimit
+        && !(pagedEditor && (pagedEditor.start > 0 || pagedEditor.end < pagedEditor.length))) {
       // A dense document may use the worker for reading while remaining eligible
       // for normal Visual editing when one indivisible block fills the section.
       scoped = false;
@@ -2161,7 +2339,7 @@
       return;
     }
     const renderSource = scoped ? nextSource.slice(scope.start, scope.end) : nextSource;
-    if (scoped && renderSource.length > visualSourceLimit) {
+    if (scoped && renderSource.length > visualSourceLimit * 8) {
       selectView('source', source);
       return;
     }
@@ -4172,6 +4350,116 @@
   // the whole document; otherwise it reads the Markdown from the store.
   function searchesStore() { return !visualShowsWholeDocument(); }
 
+  // Visual view of a long document finds what it shows: the Reader, brought
+  // up to these edits as for Print, counts the matches in its text, and each
+  // one is shown here in the block it is in.
+  let readerSearch = null;
+  function usesReaderSearch() {
+    return active && panes.dataset.view === 'visual' && Boolean(pagedEditor) && searchesStore();
+  }
+
+  function beginReaderSearch(query) {
+    window.markdownVisionEditorSearch.clear();
+    readerSearch = { query, order: null };
+    searchQuery = query;
+    searchView = 'visual';
+    searchDraft = source.value;
+  }
+
+  // The matches in the part shown, for their highlights; the selected one
+  // keeps its place in the document.
+  function readerSearchMatchesShown() {
+    const query = readerSearch.query;
+    const raw = occurrences(source.value, query).map((hit) => ({ source: hit, order: hit.start }));
+    return addVisualSearchMatches(query, raw).filter((match) => match.visual);
+  }
+
+  function refreshReaderSearchMatches() {
+    if (!readerSearch || panes.dataset.view !== 'visual') return;
+    const pageBase = pagedEditor ? pagedEditor.start : 0;
+    searchMatches = readerSearchMatchesShown();
+    searchDraft = source.value;
+    searchIndex = readerSearch.order === null ? -1
+      : searchMatches.findIndex((match) => pageBase + match.order === readerSearch.order);
+    searchFields = measureSearchFields();
+    paintSearchOverlay();
+  }
+
+  async function showReaderSearchMatch(index, center) {
+    const generation = ++pagedSearchNavigationGeneration;
+    const state = readerSearch;
+    const editor = pagedEditor;
+    const match = await window.markdownVisionReader.locateSearchMatch(index);
+    const isCurrent = () => generation === pagedSearchNavigationGeneration && state === readerSearch && editor === pagedEditor && active;
+    if (!isCurrent() || !match?.firstNode) return;
+    // The block of the Reader's page the match is in, and which of the
+    // block's matches it is. A block the Reader did not map (code) is
+    // reckoned with the unmapped blocks beside it, between mapped ones.
+    let block = match.firstNode.nodeType === Node.ELEMENT_NODE ? match.firstNode : match.firstNode.parentElement;
+    while (block && !block.parentElement?.classList.contains('large-markdown-section')) block = block.parentElement;
+    const page = block?.parentElement;
+    if (!block || !page) return;
+    const offsetsOf = (node) => {
+      const from = Number(node?.dataset?.mdStart);
+      const to = Number(node?.dataset?.mdEnd);
+      return Number.isSafeInteger(from) && Number.isSafeInteger(to) && to >= from ? [from, to] : null;
+    };
+    const group = [block];
+    let start;
+    let end;
+    if (offsetsOf(block)) [start, end] = offsetsOf(block);
+    else {
+      let previous = block.previousElementSibling;
+      while (previous && !offsetsOf(previous)) { group.unshift(previous); previous = previous.previousElementSibling; }
+      let following = block.nextElementSibling;
+      while (following && !offsetsOf(following)) { group.push(following); following = following.nextElementSibling; }
+      start = previous ? offsetsOf(previous)[1] : Number(page.dataset.sourceStart);
+      end = following ? offsetsOf(following)[0] : Number(page.dataset.sourceEnd);
+    }
+    if (!Number.isSafeInteger(start) || !Number.isSafeInteger(end) || end < start) return;
+    let ordinal = 0;
+    for (const node of group) {
+      const visible = visibleSearchText(node);
+      const positions = occurrences(visible.text, state.query);
+      if (node !== block) { ordinal += positions.length; continue; }
+      const segment = visible.segments.find((part) => part.node === match.firstNode);
+      const at = segment ? segment.start + match.start : 0;
+      ordinal += positions.filter((position) => position.start < at).length;
+      break;
+    }
+    if (start < editor.start || end > editor.end) {
+      await editor.drain();
+      if (!isCurrent()) return;
+      const windowState = await editor.open(start);
+      if (!isCurrent()) return;
+      source.value = windowState.text;
+      source.setSelectionRange(windowState.selectionStart, windowState.selectionEnd);
+      sourceRevision += 1;
+      visualSectionIndex = null;
+    }
+    const pageBase = editor.start;
+    visualScope = largeVisualScope({ start: { sourceOffset: start }, end: { sourceOffset: Math.max(start, end - 1) } });
+    previewSource = null;
+    updatePreview();
+    searchMatches = readerSearchMatchesShown();
+    searchDraft = source.value;
+    const inBlock = searchMatches.filter((item) => item.order >= start - pageBase && item.order < end - pageBase);
+    let chosen = inBlock[ordinal] || inBlock.at(-1);
+    if (!chosen && searchMatches.length) {
+      chosen = searchMatches.reduce((best, item) => Math.abs(item.order - (start - pageBase))
+        < Math.abs(best.order - (start - pageBase)) ? item : best);
+    }
+    searchIndex = chosen ? searchMatches.indexOf(chosen) : -1;
+    state.order = chosen ? pageBase + chosen.order : null;
+    searchFields = measureSearchFields();
+    if (chosen && center !== false) {
+      if (chosen.visual.field) centerFieldMatch(chosen.visual.field, chosen.visual);
+      else centerVisualMatch(chosen.visual.range);
+    }
+    paintSearchOverlay();
+    updateCursor();
+  }
+
   function findEditorSearch(query, preserve) {
     if (searchesStore()) return findPagedEditorSearch(query, preserve);
     clearTimeout(searchRefreshTimer);
@@ -4205,14 +4493,23 @@
 
   window.markdownVisionEditorSearch = {
     find: findEditorSearch,
-    show: showEditorSearch,
+    show(index, center) {
+      if (readerSearch) {
+        void showReaderSearchMatch(index, center).catch((error) => console.error('Could not show the search result:', error));
+        return;
+      }
+      showEditorSearch(index, center);
+    },
+    usesReaderSearch,
+    beginReaderSearch,
     remeasure: () => scheduleSearchPaint(true),
-    isStale: () => searchesStore()
+    isStale: () => readerSearch ? false : searchesStore()
       ? !pagedSearchIndex || pagedSearchIndex.store !== pagedEditor?.store
         || pagedSearchIndex.revision !== pagedEditor?.store.revision
         || pagedSearchIndex.query !== searchQuery
       : searchDraft !== source.value || searchView !== panes.dataset.view,
     scope(index) {
+      if (readerSearch) return '';
       if (searchesStore() && searchMatches.length === 1 && (panes.dataset.view === 'visual' || isSplit(panes.dataset.view))) {
         return searchMatches[0].visual ? '' : 'sourceOnly';
       }
@@ -4231,6 +4528,7 @@
       pagedSearchNavigationAbort = null;
       pagedSearchIndex = null;
       pagedSearchPending = null;
+      readerSearch = null;
       searchQuery = '';
       searchMatches = [];
       searchFields.clear();

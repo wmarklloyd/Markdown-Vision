@@ -2481,6 +2481,46 @@ function searchLargeReader(query, options, generation) {
   scan();
 }
 
+// Visual view of a long document finds what it shows, which is what the
+// Reader shows: the Reader is brought up to the edits, as for Print, and
+// searched; the editor shows each match (setActiveSearchMatch).
+let editorReaderSearchToken = 0;
+async function searchReaderForEditor(query, options) {
+  const token = ++editorReaderSearchToken;
+  const editing = editorSearch();
+  editing.beginReaderSearch(query);
+  editorSearchPending = false;
+  readerSearchPending = true;
+  readerSearchProgressPercent = 0;
+  searchMatchCount = 0;
+  activeSearchMatchIndex = -1;
+  elements.searchCount.setAttribute('aria-busy', 'true');
+  elements.previousSearchMatch.disabled = true;
+  elements.nextSearchMatch.disabled = true;
+  updateSearchCount();
+  const current = () => token === editorReaderSearchToken && editorSearch()?.usesReaderSearch?.()
+    && elements.searchInput.value.trim() === query;
+  let draft = printableDocument();
+  try {
+    draft = await refreshReaderForPrint(draft);
+  } catch (error) {
+    if (current()) console.error('Could not bring the Reader up to the edits:', error);
+  }
+  if (!current()) return;
+  if (!readerPrintVirtualizer(draft)) {
+    readerSearchPending = false;
+    elements.searchCount.removeAttribute('aria-busy');
+    elements.searchCount.textContent = interfaceText('Search could not be completed.');
+    return;
+  }
+  clearSearchHighlights();
+  // The search of pages marks itself busy; the search of a Reader that holds
+  // every page finishes at once.
+  elements.searchCount.removeAttribute('aria-busy');
+  editorSearch().beginReaderSearch(query);
+  searchLargeReader(query, { ...options, scroll: options.scroll !== false }, largeSearchGeneration);
+}
+
 // Find again once the Reader has rendered. While the editor is open, Find
 // belongs to the editor (Print refreshes the Reader behind it), and a search
 // from here would move the caret to the first match. The editor renews its
@@ -2503,6 +2543,10 @@ function runSearch(options = {}) {
     }
   }
   const editing = editorSearch();
+  if (editing?.usesReaderSearch?.() && query) {
+    void searchReaderForEditor(query, options);
+    return;
+  }
   if (editing) {
     const { count, index, pending } = editing.find(query, options.preserve === true);
     editorSearchPending = pending === true;
@@ -5387,6 +5431,11 @@ window.markdownVisionReader = {
   },
   isEditingDocumentBusy: () => false,
   render: (markdown) => parseMarkdown(markdown),
+  // The Reader's nodes of a match of its last search (searchReaderForEditor).
+  async locateSearchMatch(index) {
+    if (!largeSearchMatches) return null;
+    return largeSearchMatches.find(index, () => true);
+  },
   highlightCode,
   renderBlocks: (markdown, renderStarts) => parseMarkdown(markdown, { describeBlocks: true, renderStarts }),
   renderBlockFragments: (markdown, documentReferences) =>

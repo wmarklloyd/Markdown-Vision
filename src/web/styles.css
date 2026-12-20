@@ -238,6 +238,9 @@ body.is-editing :is(.search-panel, .settings, .about-panel) { top: 74px; max-hei
   padding-inline: max(var(--reading-gutter), calc((100% - var(--reader-width)) / 2));
 }
 .editor-preview-content[contenteditable="true"] { cursor: text; }
+/* Space for the parts of a long document not shown (editor-ui.js). */
+.editor-preview-content::before { content: ''; display: block; height: var(--visual-before, 0px); }
+.editor-preview-content::after { content: ''; display: block; height: var(--visual-after, 0px); }
 .editor-preview-content [data-editable-list-link] { cursor: text; border-radius: 2px; }
 .editor-preview-content [data-editable-list-link]:focus { outline: 1px solid var(--accent); outline-offset: 2px; }
 .editor-preview-content [data-direct-table-cell] { cursor: text; white-space: pre-wrap; }
