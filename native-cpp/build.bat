@@ -106,6 +106,7 @@ copy /y "%ROOT%\src\web\markdown-page-reconstruction.js" "%OUT%\web\markdown-pag
 copy /y "%ROOT%\src\web\rendered-search.js" "%OUT%\web\rendered-search.js" >nul
 copy /y "%ROOT%\src\web\word-count.js" "%OUT%\web\word-count.js" >nul
 copy /y "%ROOT%\src\web\table-columns.js" "%OUT%\web\table-columns.js" >nul
+copy /y "%ROOT%\src\web\visual-regions.js" "%OUT%\web\visual-regions.js" >nul
 if not exist "%OUT%\web\vendor" mkdir "%OUT%\web\vendor"
 copy /y "%ROOT%\src\web\vendor\*" "%OUT%\web\vendor\" >nul
 if errorlevel 1 exit /b %errorlevel%

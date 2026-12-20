@@ -14,6 +14,7 @@ module.exports = async function checkEditorHandoffs(evaluate, log) {
   await require('./editor-format-parity-check.cjs')(evaluate, log);
   await require('./editor-reference-link-check.cjs')(evaluate, log);
   await require('./table-columns-check.cjs')(evaluate, log);
+  await require('./visual-editing-check.cjs').checkVisualEditing({ webContents: { executeJavaScript: evaluate } }, log);
 };
 
 // The toolbar follows the selection in Visual view. With thousands of blocks

@@ -478,6 +478,14 @@
     return bodyOffset === body.length;
   }
 
+  // The editor of a block that runs to the end of the document does not show
+  // its last line break.
+  function editedCodeBlock(text, body) {
+    const code = closedCodeBlock(text);
+    const open = code && !code.closer && !code.indented && /\n$/.test(text) && !/\n$/.test(body);
+    return updateCodeBody(text, open ? body + '\n' : body);
+  }
+
   function updateCodeBody(text, body) {
     const code = closedCodeBlock(text);
     if (!code || (code.indented
@@ -1009,6 +1017,7 @@
     return block.dataset.codeTerminalNewline === 'true' ? text.replace(/\n$/, '') : text;
   }
 
+  const visualRegions = window.MarkdownVisionVisualRegions;
   const cellEmphasis = 'strong,b,em,i,s,del,strike,mark,ins,u,sub,sup,code';
   const tableInlineCommands = ['bold', 'italic', 'strike', 'highlight', 'underline', 'subscript', 'superscript', 'code'];
 
@@ -1174,6 +1183,7 @@
       .replace(/\uE000/g, lineBreak);
     const paragraphs = [];
     const used = new Set();
+    const fields = new Map(root === preview ? [...root.querySelectorAll('[data-mv-text]')].map((field) => [field.dataset.mvText, field]) : []);
     let loose = '';
     const flushLoose = () => {
       if (loose.trim()) paragraphs.push({ text: protectParagraph(loose.trim()) });
@@ -1190,29 +1200,15 @@
         }
         const codeEditor = ['code', 'indented-code'].includes(original?.kind) && node.querySelector('.visual-code-editor');
         const span = codeEditor && visualRanges.get(id);
-        let text = span ? updateCodeBody(source.value.slice(span.start, span.end), codeEditor.value)
+        let text = span ? editedCodeBlock(source.value.slice(span.start, span.end), codeEditor.value)
           : original && (original.locked || node.outerHTML === original.html) ? (original.rawSource ?? original.source) : block(node, original);
         const sourceEdits = [];
-        if (original?.editableLinkLabels) {
-          for (const label of [...original.editableLinkLabels].reverse()) {
-            const field = node.querySelector('[data-editable-list-link="' + label.index + '"]');
-            if (!field || field.textContent === label.text) continue;
-            let value;
-            if (label.codeSpan) {
-              const raw = label.tableText ? field.textContent.replace(/\|/g, '\\|') : field.textContent;
-              const longest = longestBacktickRun(raw);
-              const marker = '\x60'.repeat(Math.max(label.codeSpan.length, longest + 1));
-              const padded = /^\x60|\x60$/.test(raw) || (/^ .* $/.test(raw) && /[^ ]/.test(raw));
-              value = marker + (padded ? ' ' + raw + ' ' : raw) + marker;
-            } else if (label.htmlText) value = field.textContent.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
-            else value = field.textContent.replace(/([\\\x60*_[\]<>!&#~|])/g, '\\$1');
-            if (label.tableText && !label.codeSpan) {
-              value = value.replace(/^[ \t\u00a0]+|[ \t\u00a0]+$/g, (spaces) => '&#32;'.repeat(spaces.length));
-            }
-            if (label.quote || label.listPlain) {
-              value = value.replace(/^(\s*)([-+=])/,'$1\\$2').replace(/^(\s*\d+)([.)])(?=\s|$)/, '$1\\$2');
-            }
-            sourceEdits.push({ start: label.start, end: label.end, value });
+        for (const region of original?.regions || []) {
+          const field = fields.get(region.id);
+          if (!field || field.innerHTML === region.html) continue;
+          const content = visualRegions.serialize(field, region, renderVisualText);
+          if (content !== region.content) {
+            sourceEdits.push({ start: region.from, end: region.to, value: visualRegions.toSource(content, region) });
           }
         }
         if (original?.editableCells) {
@@ -1241,7 +1237,7 @@
             sourceEdits.push({ start: cell.start + from, end: cell.start + to, value: inserted });
           }
         }
-        for (const edit of sourceEdits.sort((left, right) => right.start - left.start)) {
+        for (const edit of sourceEdits.sort((left, right) => right.start - left.start || right.end - left.end)) {
           text = text.slice(0, edit.start) + edit.value + text.slice(edit.end);
         }
         paragraphs.push({ text, original, id });
@@ -1271,7 +1267,10 @@
     if (!originals.length) return markdown;
     // Only the whitespace after the last source block belongs to the document
     // tail. A replaced block can lose its ID while later blocks still exist.
-    const trailing = baseline.slice(originals.at(-1).end - start);
+    // The notes shown last may have no source there.
+    const end = originals.reduce((last, original) =>
+      preserveWhitespace || original.source.trim() ? Math.max(last, original.end) : last, start);
+    const trailing = baseline.slice(end - start);
     return markdown + trailing;
   }
 
@@ -2182,13 +2181,17 @@
     visualDirtyBlocks.clear();
     visualDomDirty = false;
     const normalizedOffsets = normalizedOffsetMap(renderSource);
-    const blocks = window.markdownVisionReader.renderBlockFragments(normalizedSource, documentReferences).map((block) => ({
+    const editable = window.markdownVisionReader.renderEditableBlocks(normalizedSource, documentReferences);
+    visualRegionList = editable.regions;
+    visualInlineNotes = editable.inlineNotes;
+    visualTextEnvironment = editable.env;
+    const blocks = editable.map((block) => ({
       ...block,
       renderStart: block.start,
       start: scope.start + normalizedOffsets[block.start],
       end: scope.start + normalizedOffsets[block.end]
     }));
-    const mappedBlocks = [];
+    shareVisualRegions(blocks);
     const referenceLabels = new Set(blocks.filter(({ kind }) => !['code', 'indented-code'].includes(kind)).flatMap(({ source }) =>
       [...source.matchAll(/^[ \t]*\[([^\]\n]+)\]:/gm)].map((match) => match[1].trim().toLowerCase())));
     for (const label of Object.keys(documentReferences || {})) referenceLabels.add(label.toLowerCase());
@@ -2217,6 +2220,10 @@
       const rendered = fragment.firstElementChild;
       const hasTasks = block.kind === 'list' && rendered?.querySelector('.markdown-task');
       const protectedBlock = Boolean(locked || hasTasks || block.kind === 'table');
+      if (!protectedBlock) {
+        clearVisualRegions(fragment);
+        block.regions = [];
+      }
       const node = protectedBlock ? document.createElement('div') : rendered;
       if (!node) continue;
       if (!protectedBlock) {
@@ -2247,59 +2254,20 @@
           return { line, html: item.innerHTML, prefix: info.prefix, trailing: info.body.match(/[ \t]*$/)[0] };
         });
       }
+      const restoreCells = block.kind === 'table' ? setCellRegionsAside(rendered) : null;
+      if (protectedBlock && !restoreCells) prepareVisualRegions(node);
       configureVisualBlock(record, rendered, { inlineMarkup, nestedList, referenceLabels });
-      if (block.kind === 'list' && protectedBlock && !inlineMarkup) configureListSegments(record, rendered);
-      if (block.kind === 'complex' && /^(UL|OL)$/.test(rendered?.tagName || '')) {
-        configureComplexListText(record, rendered);
-      }
-      if (block.kind === 'complex' && rendered?.tagName === 'BLOCKQUOTE') {
-        configureQuotedText(record, rendered);
-        configureQuotedTasks(record, rendered);
-      }
+      restoreCells?.();
       if (block.kind === 'complex' && /^H[12]$/.test(rendered?.tagName || '')) {
         configureSetextHeading(record, rendered);
       }
-      const markdownDiv = block.kind === 'html' && rendered?.tagName === 'DIV'
-        && /^ {0,3}<div(?:[ \t][^>]*)?>[ \t]*\n[ \t]*\n[\s\S]*\n[ \t]*\n<\/div>[ \t]*$/i.test(block.source)
-        && !/<\/?[a-z][\w:-]*(?=[ \t/>])/i.test(block.source.replace(/^.*?\n[ \t]*\n|\n[ \t]*\n<\/div>[ \t]*$/gis, ''));
-      const editableHtml = block.kind === 'html' && ['DETAILS', 'PRE'].includes(rendered?.tagName);
-      const tableCandidates = protectedBlock && (block.kind === 'table' || block.kind === 'complex') && rendered
-        ? mappedTableCandidates(record, rendered) : [];
-      const mappedText = rendered && (rendered.matches('p,h1,h2,h3,h4,h5,h6,blockquote')
-        || (block.kind === 'complex' && rendered.matches('ul,ol')));
-      if (protectedBlock && (mappedText || editableHtml || markdownDiv || tableCandidates.length)) {
-        const candidates = (tableCandidates.length ? tableCandidates : mappedInlineCandidates(record, rendered))
-          .filter((candidate) => !record.editableLinkLabels?.some((label) =>
-            label.start < candidate.end && candidate.start < label.end));
-        if (candidates.length) mappedBlocks.push({ block: record, rendered, candidates, renderStart: block.renderStart });
-        if (block.kind === 'html' && candidates.length
-            && (rendered?.tagName === 'PRE' || markdownDiv)) {
-          node.querySelector('.visual-block-actions [data-visual-edit="source"]')?.remove();
-        }
-      }
-      if ((['code', 'indented-code'].includes(block.kind) && rendered?.querySelector('.visual-code-editor'))
-          || (block.kind === 'complex' && /^H[12]$/.test(rendered?.tagName || '')
-            && rendered.querySelector('[data-editable-list-link]') && rendered.textContent === firstLine(block.source))) {
-        node.querySelector('.visual-block-actions [data-visual-edit="source"]')?.remove();
-        const actions = node.querySelector('.visual-block-actions');
-        if (actions && !actions.children.length) actions.remove();
-      }
+      if (protectedBlock) settleVisualBlock(record, rendered);
       visualBlocks.set(id, record);
       visualRanges.set(id, { start: block.start, end: block.end });
       previousLocked = protectedBlock;
     }
     if (previousLocked && visualBlocks.size) appendTypingLine(draft);
-    configureMappedInlineBlocks(mappedBlocks, normalizedSource);
-    for (const block of visualBlocks.values()) {
-      configureNestedTableOptions(block);
-      if (block.kind !== 'table') continue;
-      const sourceAction = block.node.querySelector('.visual-block-actions [data-visual-edit="source"]');
-      if (!sourceAction || !block.node.querySelector('[data-visual-edit="table-cell"]')) continue;
-      if (block.node.querySelector('[data-visual-edit="table-options"]')
-          && !block.node.querySelector('[data-table-structure="alignment"]')
-          && !block.node.querySelector('[data-visual-edit="table-cell-source"]')) sourceAction.remove();
-      else sourceAction.textContent = interfaceText('Edit table source');
-    }
+    for (const block of visualBlocks.values()) configureNestedTableOptions(block);
     window.markdownVisionReader.containWideTables(draft, { surface: 'editorPreview' });
     window.markdownVisionReader.addCodeCopyButtons(draft);
     if (preview.contentEditable !== 'true') preview.contentEditable = 'true';
@@ -2308,6 +2276,7 @@
     window.MarkdownVisionTableColumns?.refit('editorPreview');
     window.markdownVisionReader.syncPictureSourcesToTheme(preview);
     for (const block of visualBlocks.values()) block.html = block.node.outerHTML;
+    for (const field of preview.querySelectorAll('[data-mv-text]')) visualRegionList[field.dataset.mvText].html = field.innerHTML;
     lastVisualHtml = snapshotVisualHtml();
     visualBaseline = { html: lastVisualHtml, start: scope.start, markdown: renderSource };
     updateVisualSectionNavigation();
@@ -2327,6 +2296,7 @@
     setInterfaceLanguage(button);
     button.textContent = interfaceText(label);
     button.dataset.visualEdit = action;
+    button.contentEditable = 'false';
     if (index !== undefined) button.dataset.index = String(index);
     return button;
   }
@@ -2338,36 +2308,6 @@
       start = line.end + 1;
       return line;
     });
-  }
-
-  function nonOverlappingCandidates(candidates, getGroup = () => null) {
-    if (candidates.length < 2) return candidates;
-    const groups = new Map();
-    for (let index = 0; index < candidates.length; index += 1) {
-      const candidate = candidates[index];
-      const key = getGroup(candidate);
-      if (!groups.has(key)) groups.set(key, []);
-      groups.get(key).push({ candidate, index });
-    }
-    const accepted = new Set();
-    for (const entries of groups.values()) {
-      entries.sort((left, right) => left.candidate.start - right.candidate.start
-        || left.candidate.end - right.candidate.end || left.index - right.index);
-      let overlapGroup = [];
-      let overlapEnd = -1;
-      const acceptGroup = () => {
-        if (overlapGroup.length === 1) accepted.add(overlapGroup[0].index);
-        overlapGroup = [];
-        overlapEnd = -1;
-      };
-      for (const entry of entries) {
-        if (overlapGroup.length && entry.candidate.start >= overlapEnd) acceptGroup();
-        overlapGroup.push(entry);
-        overlapEnd = Math.max(overlapEnd, entry.candidate.end);
-      }
-      acceptGroup();
-    }
-    return candidates.filter((_candidate, index) => accepted.has(index));
   }
 
   function countLines(text, limit = Number.MAX_SAFE_INTEGER) {
@@ -2475,49 +2415,8 @@
         : 'Use Edit item or the checkboxes to change this list.';
       const lines = blockLines(block.source);
       const items = [...rendered.querySelectorAll('li')];
-      const linkLabels = [];
+      const region = (item) => item.querySelector(':scope > [data-mv-text], :scope > p > [data-mv-text]');
       for (const [index, item] of items.entries()) {
-        const line = lines[index];
-        const parsed = line && window.markdownVisionReader.readListItem(line.text);
-        const match = parsed?.body.match(/^\[((?:\\[\\\x60*_[\]<>!&#~]|[^\[\]\\*_\x60<>!&])+)\]\((#[\w-]+)\)([ \t]*)$/);
-        const link = item.querySelector(':scope > a');
-        const text = match?.[1].replace(/\\([\\\x60*_[\]<>!&#~])/g, '$1');
-        if (match && link && link.textContent === text && link.getAttribute('href') === match[2]) {
-          const start = line.start + parsed.bodyStart + 1;
-          linkLabels.push({ index, start, end: start + match[1].length, text, link });
-          continue;
-        }
-        if (!parsed) continue;
-        const rawText = parsed.body.trimEnd();
-        if (!/^(?:\\[\\\x60*_[\]<>!&#~+.)-]|[^\\\x60*_[\]<>!&#~])+$/.test(rawText)) continue;
-        const plain = rawText.replace(/\\([\\\x60*_[\]<>!&#~+.)-])/g, '$1');
-        const textNodes = [...item.childNodes].filter((node) => node.nodeType === Node.TEXT_NODE && node.data.trim());
-        if (!plain || textNodes.length !== 1 || textNodes[0].data.trim() !== plain) continue;
-        const node = textNodes[0];
-        const content = node.splitText(node.data.indexOf(plain));
-        content.splitText(plain.length);
-        const field = document.createElement('span');
-        field.textContent = plain;
-        content.replaceWith(field);
-        const start = line.start + parsed.bodyStart;
-        linkLabels.push({ index, start, end: start + rawText.length, text: plain, listPlain: true, link: field });
-      }
-      if (linkLabels.length) {
-        block.editableLinkLabels = linkLabels.map(({ link, ...label }) => label);
-        for (const label of linkLabels) {
-          label.link.contentEditable = 'plaintext-only';
-          label.link.dataset.editableListLink = String(label.index);
-          setLocalizedAccessibleLabel(label.link, 'Edit list item text');
-          label.link.setAttribute('role', 'textbox');
-          label.link.spellcheck = true;
-        }
-        reason = 'Edit item text directly. Edit the list structure in Markdown.';
-      }
-      for (const [index, item] of items.entries()) {
-        if (nestedList) {
-          item.dataset.visualRestriction = reason;
-          item.dataset.sourceListItem = String(index);
-        }
         const checkbox = item.querySelector(':scope > input[type="checkbox"]');
         const parsed = lines[index] && window.markdownVisionReader.readListItem(lines[index].text);
         if (checkbox && parsed?.task) {
@@ -2541,7 +2440,7 @@
           checkbox.dataset.visualEdit = 'task';
           checkbox.dataset.index = String(index);
         }
-        if (!linkLabels.some((label) => label.index === index)) {
+        if (!region(item)) {
           item.insertBefore(visualAction('Edit item', nestedList ? 'list-text' : 'list-item', index),
             item.querySelector(':scope > ul, :scope > ol'));
         }
@@ -2627,10 +2526,7 @@
       }
     } else if (block.kind === 'footnotes') {
       const notes = block.node.querySelectorAll('.footnotes-list > li');
-      for (const edit of block.footnoteEdits || []) {
-        notes[edit.index]?.append(visualAction('Edit note', 'footnote-text', edit.index));
-      }
-      if (block.footnoteEdits?.length) reason = 'Use Edit note to change supported footnote text.';
+      for (const note of visualInlineNotes) notes[note.index]?.append(visualAction('Edit note', 'footnote-text', note.index));
     } else if (block.kind === 'html') {
       reason = 'This layout uses HTML. Edit it in Markdown.';
     }
@@ -2641,427 +2537,865 @@
     block.node.append(actions);
   }
 
-  function configureListSegments(block, rendered) {
-    const lines = blockLines(block.source);
-    const labels = block.editableLinkLabels || [];
-    let nextIndex = Math.max(-1, ...labels.map((label) => label.index)) + 1;
-    for (const [itemIndex, item] of [...rendered.querySelectorAll('li')].entries()) {
-      const line = lines[itemIndex];
-      const parsed = line && window.markdownVisionReader.readListItem(line.text);
-      if (!parsed || item.querySelector(':scope > [data-editable-list-link]')) continue;
-      const candidates = [];
-      for (const child of item.childNodes) {
-        if (child.nodeType === Node.TEXT_NODE && child.data.trim()) {
-          const value = child.data.trim();
-          if (/[\\\x60*_[\]<>!&#~]/.test(value)) continue;
-          const at = line.text.indexOf(value, parsed.bodyStart);
-          if (at >= 0 && line.text.indexOf(value, at + 1) === -1)
-            candidates.push({ node: child, start: line.start + at, end: line.start + at + value.length, text: value, listPlain: true });
-        } else if (child.nodeType === Node.ELEMENT_NODE && child.matches('a,code') && child.childNodes.length === 1
-            && child.firstChild.nodeType === Node.TEXT_NODE) {
-          const value = child.textContent;
-          if (!value || value.includes('\n')) continue;
-          if (child.tagName === 'A' && !/[\\\x60*_[\]<>!&#~]/.test(value)) {
-            const needle = '[' + value + '](';
-            const at = line.text.indexOf(needle, parsed.bodyStart);
-            if (at >= 0 && line.text.indexOf(needle, at + 1) === -1)
-              candidates.push({ node: child.firstChild, start: line.start + at + 1, end: line.start + at + 1 + value.length, text: value });
-          } else if (child.tagName === 'CODE' && !value.includes('\x60')) {
-            let match = null;
-            for (const candidate of line.text.matchAll(/(\x60+)([^\x60\n]+)\1/g)) {
-              if (candidate[2] !== value) continue;
-              if (match) { match = null; break; }
-              match = candidate;
-            }
-            if (match) candidates.push({ node: child.firstChild, start: line.start + match.index,
-              end: line.start + match.index + match[0].length, text: value, codeSpan: match[1] });
-          }
-        }
+  // ---- Text that is edited in place (see visual-regions.js) ----
+
+  let visualRegionList = [];
+  let visualInlineNotes = [];
+  let visualTextEnvironment = null;
+  let nextVisualRegion = 0;
+  const renderVisualText = (markdown) => window.markdownVisionReader.renderVisualText(markdown, visualTextEnvironment);
+
+  // Gives each block the regions whose source it holds. A note's text is shown
+  // at the end of the document, but its source is where it was written.
+  function shareVisualRegions(blocks) {
+    const ordered = blocks.map((block) => {
+      block.regions = [];
+      return block;
+    }).sort((left, right) => left.renderStart - right.renderStart);
+    for (const region of visualRegionList) {
+      let low = 0;
+      let high = ordered.length - 1;
+      while (low < high) {
+        const middle = Math.ceil((low + high) / 2);
+        if (ordered[middle].renderStart <= region.start) low = middle;
+        else high = middle - 1;
       }
-      const nonoverlapping = candidates.filter((candidate, index) => !candidates.some((other, otherIndex) => otherIndex !== index
-        && other.start < candidate.end && candidate.start < other.end));
-      for (const { node, ...candidate } of nonoverlapping) {
-        const offset = node.data.indexOf(candidate.text);
-        const content = node.splitText(offset);
-        content.splitText(candidate.text.length);
-        const field = document.createElement('span');
-        field.textContent = candidate.text;
-        field.contentEditable = 'plaintext-only';
-        field.dataset.editableListLink = String(nextIndex);
-        setLocalizedAccessibleLabel(field, candidate.codeSpan ? 'Edit inline code' : 'Edit list item text');
-        field.setAttribute('role', 'textbox');
-        field.spellcheck = !candidate.codeSpan;
-        content.replaceWith(field);
-        labels.push({ ...candidate, index: nextIndex++ });
-      }
-      const remaining = [...item.childNodes].some((child) => child.nodeType === Node.TEXT_NODE ? child.data.trim()
-        : child.nodeType === Node.ELEMENT_NODE && !child.matches('ul,ol,button,input,[data-editable-list-link]')
-          && !child.querySelector('[data-editable-list-link]'));
-      if (!remaining && nonoverlapping.length) item.querySelector(':scope > button[data-visual-edit="list-text"]')?.remove();
+      const block = ordered[low];
+      region.from = region.start - block.renderStart;
+      region.to = region.end - block.renderStart;
+      if (region.from >= 0 && region.to <= block.source.length) block.regions.push(region);
+      else region.lost = true;
     }
-    if (labels.length) block.editableLinkLabels = labels.sort((left, right) => left.start - right.start);
-    const sourceAction = block.node.querySelector('.visual-block-actions [data-visual-edit="source"]');
-    if (sourceAction && labels.length) sourceAction.textContent = interfaceText('Edit list structure in Markdown');
   }
 
-  function configureComplexListText(block, rendered) {
-    const candidates = [];
-    const textCounts = new Map();
-    forEachBlockLine(block.source, (lineText, lineIndex, lineStart) => {
-      const item = window.markdownVisionReader.readListItem(lineText);
-      const quote = !item && lineText.match(/^[ \t]*(?:>[ \t]?)+/);
-      const offset = item ? item.bodyStart : quote ? quote[0].length : (lineText.match(/^[ \t]*/)?.[0].length || 0);
-      const text = lineText.slice(offset).trimEnd();
-      if (text.length < 8 || !text.trim() || /[\\\x60*_[\]<>!&#~]/.test(text)
-          || /^(?:[-+][ \t]|\d+[.)][ \t]|#{1,6}[ \t]|={3,}|-{3,})/.test(text)) return;
-      const candidate = { start: lineStart + offset, end: lineStart + offset + text.length, text, listPlain: true,
-        lineIndex, taskItem: Boolean(item?.task && lineStart + item.bodyStart === lineStart + offset) };
-      candidates.push(candidate);
-      textCounts.set(text, (textCounts.get(text) || 0) + 1);
-    });
-    const nodes = [];
-    const walker = document.createTreeWalker(rendered, NodeFilter.SHOW_TEXT);
-    while (walker.nextNode()) {
-      const node = walker.currentNode;
-      if (!node.parentElement.closest('li') || node.parentElement.closest('a,code,pre,table,em,strong,del')) continue;
-      nodes.push(node);
+  function clearVisualRegions(root) {
+    for (const field of root.querySelectorAll('[data-mv-text]')) {
+      if (field.matches('code')) field.removeAttribute('data-mv-text');
+      else field.replaceWith(...field.childNodes);
     }
-    const matches = [];
-    for (const candidate of candidates) {
-      if (textCounts.get(candidate.text) !== 1) continue;
-      let occurrence = null;
-      let ambiguous = false;
-      for (const node of nodes) {
-        let at = node.data.indexOf(candidate.text);
-        while (at !== -1) {
-          const before = node.data[at - 1] || '';
-          const after = node.data[at + candidate.text.length] || '';
-          if (!(/[\p{L}\p{N}]/u.test(before) && /[\p{L}\p{N}]/u.test(candidate.text[0]))
-              && !(/[\p{L}\p{N}]/u.test(after) && /[\p{L}\p{N}]/u.test(candidate.text.at(-1)))) {
-            if (occurrence) { ambiguous = true; break; }
-            occurrence = { node, at };
-          }
-          at = node.data.indexOf(candidate.text, at + 1);
-        }
-        if (ambiguous) break;
-      }
-      if (occurrence && !ambiguous) matches.push({ ...candidate, ...occurrence });
+    for (const node of root.querySelectorAll('[data-mv-src]')) {
+      node.removeAttribute('data-mv-src');
+      if (node.matches('.footnote-ref')) node.removeAttribute('contenteditable');
     }
-    matches.sort((left, right) => left.start - right.start);
-    const safe = nonOverlappingCandidates(matches, (match) => match.node);
-    if (!safe.length) return;
-    block.editableLinkLabels = safe.map(({ node, at, ...label }, index) => ({ ...label, index }));
-    const fields = new Array(safe.length);
-    const insertionOrder = safe.map((match, index) => ({ match, index })).sort((left, right) => right.match.at - left.match.at);
-    for (const { match, index } of insertionOrder) {
-      const content = match.node.splitText(match.at);
-      content.splitText(match.text.length);
-      const field = document.createElement('span');
-      field.textContent = match.text;
-      field.contentEditable = 'plaintext-only';
-      field.dataset.editableListLink = String(index);
-      setLocalizedAccessibleLabel(field, 'Edit list item text');
-      field.setAttribute('role', 'textbox');
-      field.spellcheck = true;
-      content.replaceWith(field);
-      fields[index] = field;
-    }
-    for (let index = 0; index < safe.length; index += 1) {
-      const match = safe[index];
-      if (!match.taskItem) continue;
-      const lineIndex = match.lineIndex;
-      const field = fields[index];
-      const listItem = field?.closest('li');
-      const checkbox = listItem?.querySelector(':scope > input[type="checkbox"], :scope > p > input[type="checkbox"]');
-      if (!checkbox) continue;
-      checkbox.disabled = false;
-      checkbox.setAttribute('aria-label', match.text);
-      checkbox.removeAttribute('aria-labelledby');
-      checkbox.lang = '';
-      checkbox.dataset.visualEdit = 'task';
-      checkbox.dataset.index = String(lineIndex);
-    }
-    block.node.dataset.visualRestriction = 'Edit the plain list text directly. Edit the list structure in Markdown.';
+    root.normalize();
   }
 
-  function mappedTableCandidates(block, rendered) {
-    const table = rendered.tagName === 'TABLE' ? rendered : null;
-    const rows = table && editableTable(block.source);
-    if (table && (!rows || table.rows.length !== rows.length - 1)) return [];
-    const candidates = [];
-    for (const cell of rendered.querySelectorAll('th,td')) {
-      if (cell.hasAttribute('data-direct-table-cell')) continue;
-      let scope = block.source;
-      let offset = 0;
-      if (table) {
-        const index = cell.parentElement.rowIndex;
-        const row = rows[index ? index + 1 : 0];
-        const range = row?.cells[cell.cellIndex];
-        if (!range) continue;
-        scope = row.text.slice(range.start, range.end);
-        offset = row.start + range.start;
-      }
-      for (const candidate of mappedInlineCandidates({ kind: 'table', source: scope }, cell)) {
-        candidate.start += offset;
-        candidate.end += offset;
-        if (candidate.traceAt !== undefined) candidate.traceAt += offset;
-        if (!block.editableLinkLabels?.some((label) => label.start < candidate.end && candidate.start < label.end)) {
-          candidates.push(candidate);
-        }
-      }
-    }
-    return nonOverlappingCandidates(candidates);
-  }
-
-  function mappedInlineCandidates(block, rendered) {
-    const candidates = [];
-    const rawPre = rendered.tagName === 'PRE';
-    const tableText = block.kind === 'table';
-    const walker = document.createTreeWalker(rendered, NodeFilter.SHOW_TEXT);
-    while (walker.nextNode()) {
-      const node = walker.currentNode;
-      const parent = node.parentElement;
-      if (!parent || parent.closest('script,style,button,[data-editable-list-link]')) continue;
-      if (parent.tagName === 'CODE' && !parent.closest('pre')) {
-        const text = node.data;
-        let span = null;
-        for (const candidate of block.source.matchAll(/(?<!\x60)(\x60+)(?!\x60)(.+?)(?<!\x60)\1(?!\x60)/g)) {
-          if ((tableText ? candidate[2].replace(/\\\|/g, '|') : candidate[2]) !== text) continue;
-          if (span) { span = null; break; }
-          span = candidate;
-        }
-        if (span && text.trim() === text && text) {
-          candidates.push({ node, offset: 0, start: span.index, end: span.index + span[0].length,
-            traceAt: span.index + span[1].length + span[2].length, traceWidth: text.length,
-            text, tableText, codeSpan: span[1], fieldLabel: tableText ? 'Edit code in table cell' : 'Edit text' });
-        }
+  // A region is editable if what is shown can be written back as it was.
+  function prepareVisualRegions(root) {
+    for (const field of root.querySelectorAll('[data-mv-text]')) {
+      const region = visualRegionList[field.dataset.mvText];
+      const outer = field.parentElement.closest('[data-mv-text]');
+      if (!region || region.lost || outer || visualRegions.serialize(field, region) !== region.content) {
+        if (region) region.lost = true;
+        if (field.matches('code')) field.removeAttribute('data-mv-text');
+        else field.replaceWith(...field.childNodes);
         continue;
       }
-      if (rawPre) {
-        if (parent !== rendered && !parent.matches('b,strong,i,em,code,span')) continue;
-      } else {
-        if (parent.closest(tableText ? 'code,pre,sup' : 'code,pre,table,sup')) continue;
-        if (block.kind === 'html' && !parent.closest('summary,p')) continue;
-        if (!parent.matches('p,a,strong,em,del,summary,h1,h2,h3,h4,h5,h6') && !(tableText && parent === rendered)
-            && !(block.kind === 'complex' && parent.matches('li') && /^(UL|OL)$/.test(rendered.tagName))) continue;
-      }
-      const anchor = parent.closest('a');
-      const fragments = rawPre ? /[^<>&\n]+/g : /[^\\\x60*_[\]<>!&#~\n]+/g;
-      for (const chunk of node.data.matchAll(fragments)) {
-        const text = chunk[0].trim();
-        if (text.length < (tableText ? 1 : 2)) continue;
-        const raw = tableText ? text.replace(/\|/g, '\\|') : text;
-        const at = block.source.indexOf(raw);
-        if (at < 0 || block.source.indexOf(raw, at + 1) !== -1) continue;
-        const end = at + raw.length;
-        const bracketed = block.source[at - 1] === '[' && block.source[end] === ']';
-        if (anchor && (node.data.trim() !== text || !bracketed)) continue;
-        if (anchor && tableText && !/^(?:\(|\[[^\]\n]+\])/.test(block.source.slice(end + 1))) continue;
-        if (!anchor && bracketed) continue;
-        if (block.source.lastIndexOf('<', at) > block.source.lastIndexOf('>', at)) continue;
-        const htmlText = rawPre || Boolean(parent.closest('summary'));
-        candidates.push({ node, offset: chunk.index + chunk[0].indexOf(text), start: at, end,
-          ...(tableText && text.startsWith('|') ? { traceAt: at + 2, traceWidth: 1 } : {}),
-          text, htmlText, tableText, listPlain: !htmlText && !tableText,
-          fieldLabel: tableText ? 'Edit table cell text' : rawPre ? 'Edit preformatted text' : htmlText ? 'Edit disclosure title' : 'Edit text' });
-      }
-    }
-    return nonOverlappingCandidates(candidates);
-  }
-
-  function configureMappedInlineBlocks(mappedBlocks, documentSource) {
-    if (!mappedBlocks.length) return;
-    // A unique spelling can still be inside a destination or a comment while the
-    // visible copy came from an entity. Check where an interior marker renders.
-    let marker = '\uE000';
-    while (documentSource.includes(marker)) marker += '\uE000';
-    let markedSource = '';
-    let previous = 0;
-    let inserted = 0;
-    for (const entry of mappedBlocks) {
-      const { block, rendered, candidates } = entry;
-      entry.markedStart = entry.renderStart + inserted;
-      candidates.sort((left, right) => left.start - right.start);
-      const offsets = new Map();
-      const walker = document.createTreeWalker(rendered, NodeFilter.SHOW_TEXT);
-      let textOffset = 0;
-      while (walker.nextNode()) {
-        offsets.set(walker.currentNode, textOffset);
-        textOffset += walker.currentNode.length;
-      }
-      entry.expectedOffsets = candidates.map((candidate, index) => {
-        const width = candidate.traceWidth ?? (candidate.text.codePointAt(0) > 0xffff ? 2 : 1);
-        const at = entry.renderStart + (candidate.traceAt ?? candidate.start + width);
-        const token = marker + index + '\uE001';
-        markedSource += documentSource.slice(previous, at) + token;
-        inserted += token.length;
-        previous = at;
-        return offsets.get(candidate.node) + candidate.offset + width;
-      });
-    }
-    markedSource += documentSource.slice(previous);
-    const starts = new Set(mappedBlocks.map((entry) => entry.markedStart));
-    const tracedBlocks = new Map(window.markdownVisionReader.renderBlocks(markedSource, starts)
-      .filter((block) => block.html !== undefined).map((block) => [block.start, block.html]));
-    const template = document.createElement('template');
-    const pattern = new RegExp(marker + '(\\d+)\uE001', 'g');
-    for (const { block, rendered, candidates, markedStart, expectedOffsets } of mappedBlocks) {
-      const tracedHtml = tracedBlocks.get(markedStart);
-      if (tracedHtml === undefined) continue;
-      template.innerHTML = tracedHtml;
-      const traced = template.content.firstElementChild?.textContent || '';
-      const confirmed = new Set();
-      let removed = 0;
-      const unmarked = traced.replace(pattern, (token, index, offset) => {
-        if (expectedOffsets[Number(index)] === offset - removed) confirmed.add(Number(index));
-        removed += token.length;
-        return '';
-      });
-      if (unmarked !== rendered.textContent) continue;
-      const safe = candidates.filter((_, index) => confirmed.has(index));
-      if (safe.length) attachMappedInlineFields(block, safe);
-    }
-  }
-
-  function attachMappedInlineFields(block, safe) {
-    const existing = block.editableLinkLabels || [];
-    const firstIndex = existing.reduce((next, label) => Math.max(next, label.index + 1), 0);
-    block.editableLinkLabels = existing.concat(safe.map(({ node, offset, ...label }, index) => ({ ...label, index: firstIndex + index })));
-    const descending = safe.map((candidate, index) => ({ candidate, index: firstIndex + index }))
-      .sort((left, right) => right.candidate.offset - left.candidate.offset);
-    for (const { candidate, index } of descending) {
-      const cell = candidate.tableText ? candidate.node.parentElement.closest('td,th') : null;
-      const content = candidate.node.splitText(candidate.offset);
-      content.splitText(candidate.text.length);
-      const field = document.createElement('span');
-      field.textContent = candidate.text;
-      field.contentEditable = 'plaintext-only';
-      field.dataset.editableListLink = String(index);
-      setLocalizedAccessibleLabel(field, candidate.fieldLabel);
+      field.dataset.editableListLink = region.id;
+      field.contentEditable = region.kind === 'code' ? 'plaintext-only' : 'true';
       field.setAttribute('role', 'textbox');
-      field.spellcheck = !candidate.codeSpan;
-      content.replaceWith(field);
-      if (cell?.dataset.visualEdit) {
+      field.spellcheck = region.kind !== 'code';
+      const label = region.kind === 'code' ? 'Code contents' : region.kind === 'cell' ? 'Edit table cell'
+        : region.kind === 'heading' ? 'Edit heading text' : region.item ? 'Edit list item text'
+          : region.quoted ? 'Edit quoted text' : 'Edit text';
+      setLocalizedAccessibleLabel(field, label);
+      if (region.kind === 'code' || region.kind === 'cell') field.setAttribute('aria-multiline', 'true');
+    }
+  }
+
+  // A table's cells are first offered as plain cells. The others are regions.
+  function setCellRegionsAside(table) {
+    const aside = [];
+    for (const cell of table.querySelectorAll('th,td')) {
+      if (!cell.querySelector('[data-mv-text]')) continue;
+      aside.push({ cell, content: cell.cloneNode(true) });
+      clearVisualRegions(cell);
+    }
+    return () => {
+      for (const { cell, content } of aside) {
+        if (cell.hasAttribute('data-direct-table-cell')) continue;
+        prepareVisualRegions(content);
+        if (!content.querySelector('[data-mv-text]')) continue;
+        cell.replaceChildren(...content.childNodes);
         cell.dataset.visualEdit = 'table-cell';
         delete cell.dataset.visualRestriction;
+        cell.removeAttribute('tabindex');
         cell.title = interfaceText('Type in the cell text. Press Alt+Enter for cell options.');
         setLocalizedAccessibleDescription(cell, 'Type in the cell text. Press Alt+Enter for cell options.');
       }
-    }
-    block.node.dataset.visualRestriction = 'Edit the text directly. Edit the surrounding structure in Markdown.';
-    const action = block.node.querySelector('.visual-block-actions [data-visual-edit="source"]');
-    if (action) {
-      action.textContent = interfaceText(block.kind === 'table' ? 'Edit table source' : 'Edit structure in Markdown');
-      action.title = interfaceText(block.node.dataset.visualRestriction);
-    }
+    };
   }
 
-  function configureQuotedText(block, rendered) {
-    const lines = blockLines(block.source);
-    const candidates = lines.flatMap((line) => {
-      const match = line.text.match(/^( {0,3}(?:>[ \t]?)+(?:#{1,6}[ \t]+|\d+[.)][ \t]+|[-+*][ \t]+)?)(.*?)([ \t]*)$/);
-      if (!match || !match[2]) return [];
-      return [{ start: line.start + match[1].length, end: line.start + match[1].length + match[2].length, text: match[2] }];
-    });
-    const labels = [];
-    for (const element of rendered.querySelectorAll('p,h1,h2,h3,h4,h5,h6,li')) {
-      if (element.childNodes.length !== 1 || element.firstChild.nodeType !== Node.TEXT_NODE) continue;
-      const text = element.textContent;
-      const matching = candidates.filter((candidate) => candidate.text === text);
-      if (matching.length !== 1) continue;
-      const index = labels.length;
-      const field = document.createElement('span');
-      field.textContent = text;
-      field.contentEditable = 'plaintext-only';
-      field.dataset.editableListLink = String(index);
-      setLocalizedAccessibleLabel(field, 'Edit quoted text');
-      field.setAttribute('role', 'textbox');
-      field.spellcheck = true;
-      element.replaceChildren(field);
-      labels.push({ ...matching[0], index, quote: true });
+  // A block whose text is all editable needs no way out to the Markdown.
+  function settleVisualBlock(block, rendered) {
+    for (const checkbox of block.node.querySelectorAll('li.markdown-task input[type="checkbox"]:not([data-visual-edit])')) {
+      const field = checkbox.parentElement.querySelector(':scope > [data-mv-text]');
+      if (!field) continue;
+      checkbox.disabled = false;
+      checkbox.dataset.visualEdit = 'region-task';
+      checkbox.dataset.index = field.dataset.mvText;
+      const text = field.textContent.trim();
+      if (!text) continue;
+      checkbox.setAttribute('aria-label', text);
+      checkbox.removeAttribute('aria-labelledby');
+      checkbox.lang = '';
     }
-    const title = rendered.querySelector(':scope > p > .markdown-alert-title');
-    if (title) {
-      const body = title.nextSibling;
-      const plainBody = body?.nodeType === Node.TEXT_NODE && !body.nextSibling ? body.data.trim() : '';
-      const matching = plainBody ? candidates.filter((candidate) => candidate.text === plainBody) : [];
-      const emptyLine = !plainBody && (!body || (body.nodeType === Node.TEXT_NODE && !body.data.trim()))
-        && lines.length === 2 && /^ {0,3}>[ \t]?$/.test(lines[1].text) ? lines[1] : null;
-      const target = matching.length === 1 ? matching[0] : emptyLine
-        ? { start: emptyLine.end, end: emptyLine.end, text: '' } : null;
-      if (target) {
-        const field = document.createElement('span');
-        field.textContent = target.text;
-        field.contentEditable = 'plaintext-only';
-        field.dataset.editableListLink = String(labels.length);
-        field.tabIndex = 0;
-        setLocalizedAccessibleLabel(field, 'Edit quoted text');
-        field.setAttribute('role', 'textbox');
-        field.spellcheck = true;
-        if (body) body.replaceWith(document.createTextNode(' '), field);
-        else title.after(document.createTextNode(' '), field);
-        labels.push({ ...target, index: labels.length, quote: true });
+    if (!rendered || block.node.hidden) return;
+    const actions = block.node.querySelector(':scope > .visual-block-actions');
+    const walker = document.createTreeWalker(rendered, NodeFilter.SHOW_TEXT);
+    let covered = true;
+    while (covered && walker.nextNode()) {
+      const node = walker.currentNode;
+      covered = !node.data.trim() || Boolean(node.parentElement.closest('[data-mv-text],[data-direct-table-cell],[data-visual-edit],'
+        + 'button,textarea,.code-field,.json-tools,.markdown-alert-title,.footnote-backref'))
+        || Boolean(node.parentElement.closest('li')?.querySelector(':scope > [data-visual-edit="footnote-text"]'));
+    }
+    const structure = block.kind === 'html' && (!rendered.querySelector('[data-mv-text]')
+      || [...rendered.querySelectorAll('img,video,audio,iframe,svg,object')].some((item) => !item.closest('[data-mv-text],button')));
+    if (structure || (block.kind === 'html' && !covered)) {
+      if (block.node.querySelector('[data-mv-text]')) {
+        block.node.dataset.visualRestriction = 'Edit the text directly. Edit the surrounding structure in Markdown.';
+      }
+      return;
+    }
+    if (!covered) return;
+    delete block.node.dataset.visualRestriction;
+    actions?.querySelector('[data-visual-edit="source"]')?.remove();
+    if (actions && !actions.children.length) actions.remove();
+    block.node.classList.add('visual-editable-block');
+  }
+
+  function visualRegionField(node) {
+    const element = node?.nodeType === Node.ELEMENT_NODE ? node : node?.parentElement;
+    const field = element?.closest('[data-mv-text]');
+    return field && preview.contains(field) ? field : null;
+  }
+
+  // The region that holds all of a range.
+  function regionOfRange(range) {
+    const field = range && visualRegionField(range.startContainer);
+    return field && field === visualRegionField(range.endContainer) ? field : null;
+  }
+
+  const regionOf = (field) => visualRegionList[field.dataset.mvText]
+    || [...visualBlocks.values()].flatMap((block) => block.regions).find((region) => region.id === field.dataset.mvText);
+
+  function visualRegionAt(position) {
+    const base = visualScope?.start ?? 0;
+    let best = null;
+    for (const field of preview.querySelectorAll('[data-mv-text]')) {
+      const region = regionOf(field);
+      if (base + region.end >= position && (!best || region.start < best.region.start)) best = { field, region };
+    }
+    return best?.field || null;
+  }
+
+  // Puts the caret where a place in the source is shown, and `offset`
+  // characters further on.
+  function placeSourceCaret(position, offset = 0, typed = '') {
+    const node = [...preview.children].find((block) => {
+      const span = visualRanges.get(block.dataset.visualBlock);
+      return span && span.start <= position && span.end >= position;
+    });
+    if (!node) return;
+    const base = visualScope?.start ?? 0;
+    const field = node.matches('.visual-protected-block') && [...node.querySelectorAll('[data-mv-text]')].find((entry) => {
+      const region = regionOf(entry);
+      return base + region.start === position || (!region.content && base + region.end === position);
+    });
+    if (field) { placeVisualCaret(field, Math.min(offset, field.textContent.length)); return; }
+    const before = window.markdownVisionReader.renderBlocks(source.value.slice(visualRanges.get(node.dataset.visualBlock).start, position));
+    const template = document.createElement('template');
+    let remaining = Math.min(compact(visibleText(node)).length, compact(before.map((block) => {
+      template.innerHTML = block.html;
+      return visibleText(template.content);
+    }).join('')).length);
+    const walker = document.createTreeWalker(node, NodeFilter.SHOW_TEXT);
+    while (walker.nextNode()) {
+      const current = walker.currentNode;
+      if (!visibleText(current)) continue;
+      const here = compact(current.data).length;
+      if (here < remaining || !here) { remaining -= here; continue; }
+      let at = 0;
+      for (; remaining > 0 && at < current.length; at += 1) if (compact(current.data[at])) remaining -= 1;
+      while (/\s$/.test(typed) && at < current.length && /\s/.test(current.data[at])) at += 1;
+      const holder = visualRegionField(current);
+      if (holder) placeVisualCaret(holder, Math.min(textOffset(holder, current, at) + offset, holder.textContent.length));
+      else {
+        preview.focus({ preventScroll: true });
+        const point = offset ? pointAtTextOffset(node, Math.min(textOffset(node, current, at) + offset, node.textContent.length), true) : [current, at];
+        window.getSelection().collapse(...point);
+      }
+      break;
+    }
+    updateTools();
+  }
+
+  // A point in a text, as an offset in the Markdown as it now is.
+  function regionSourceOffset(field, node, offset) {
+    const region = regionOf(field);
+    const record = [...visualBlocks].find(([, block]) => block.regions?.includes(region));
+    const start = record && visualRanges.get(record[0])?.start;
+    if (start === undefined) return null;
+    let at = start + region.from;
+    const shown = new Map([...preview.querySelectorAll('[data-mv-text]')].map((entry) => [entry.dataset.mvText, entry]));
+    for (const other of record[1].regions) {
+      if (other === region || other.from > region.from) continue;
+      const edited = shown.get(String(other.id));
+      if (!edited || edited.innerHTML === other.html) continue;
+      at += visualRegions.toSource(visualRegions.serialize(edited, other, renderVisualText), other).length - (other.to - other.from);
+    }
+    const within = visualRegions.sourceOffsetAt(field, region, (range, after) => range[after ? 'setStart' : 'setEnd'](node, offset));
+    return within < 0 ? null : at + within;
+  }
+
+  // The text that shows a place in the Markdown, and where in it.
+  function regionPointAt(position) {
+    const base = visualScope?.start ?? 0;
+    for (const { locked, start, end } of visualBlocks.values()) if (!locked && position >= start && position <= end) return null;
+    let nearest = null;
+    let distance = Infinity;
+    for (const field of preview.querySelectorAll('[data-mv-text]')) {
+      const region = regionOf(field);
+      if (region.pending) continue;
+      const away = Math.max(base + region.start - position, position - base - region.end, 0);
+      if (away < distance) { nearest = { field, region }; distance = away; }
+      if (!away) break;
+    }
+    return nearest && { field: nearest.field, offset: visualRegions.textOffsetAt(nearest.region, Math.max(position - base, nearest.region.start)) };
+  }
+
+  // Gives the keyboard to the text that holds the selection.
+  function focusVisualSelection() {
+    const selection = window.getSelection();
+    const range = currentVisualRange();
+    const field = range && (regionOfRange(range) || directEditableTableCell(range));
+    if (!field) { preview.focus({ preventScroll: true }); return; }
+    const points = [selection.anchorNode, selection.anchorOffset, selection.focusNode, selection.focusOffset];
+    field.focus({ preventScroll: true });
+    selection.setBaseAndExtent(...points);
+  }
+
+  function placeVisualCaret(field, offset = 0) {
+    field.focus({ preventScroll: true });
+    window.getSelection().collapse(...(field.textContent ? pointAtTextOffset(field, offset, true) : [field, 0]));
+    field.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+    updateTools();
+  }
+
+  // Shows the source as it now is, so that each region's place in it is known.
+  function freshVisualRegion(field) {
+    const selection = currentVisualRange();
+    const inside = selection && field.contains(selection.startContainer) && field.contains(selection.endContainer);
+    const start = inside ? textOffset(field, selection.startContainer, selection.startOffset) : 0;
+    const end = inside ? textOffset(field, selection.endContainer, selection.endOffset) : start;
+    if (!syncVisualDraft()) return null;
+    const top = preview.scrollTop;
+    previewSource = null;
+    updatePreview();
+    preview.scrollTop = top;
+    const fresh = preview.querySelector('[data-mv-text="' + field.dataset.mvText + '"]');
+    if (!fresh) return null;
+    fresh.focus({ preventScroll: true });
+    if (fresh.textContent) selectTextOffsets(fresh, start, end);
+    else window.getSelection().collapse(fresh, 0);
+    const region = regionOf(fresh);
+    const base = visualScope?.start ?? 0;
+    return { field: fresh, region, base, start: base + region.start, end: base + region.end, lineEnd: base + (region.lineEnd ?? region.end) };
+  }
+
+  // The content of a part of a region, with formatting closed where it is cut.
+  function regionPart(field, region, setRange) {
+    const range = document.createRange();
+    range.selectNodeContents(field);
+    setRange(range);
+    const part = field.cloneNode(false);
+    part.append(range.cloneContents());
+    return visualRegions.serialize(part, region, renderVisualText);
+  }
+
+  const withPrefix = (content, prefix) => content.split('\n')
+    .map((line, index) => index ? prefix + visualRegions.protectLine(line).trimStart() : visualRegions.protectLine(line)).join('\n');
+
+  // What a new item after this one begins with.
+  function nextItemPrefix(item) {
+    const before = visualRegions.continuation(item.prefix.slice(0, item.markerStart));
+    return before + item.prefix.slice(item.markerStart).replace(/^\d+/, (number) => String(Number(number) + 1))
+      + (item.task ? '[ ] ' : '');
+  }
+
+  const isEmptyField = (field) => !field.textContent.trim() && !field.querySelector('img,video,iframe,[data-mv-src]');
+
+  function leaveVisualBlock(field) {
+    const block = field.closest('[data-visual-block]');
+    let next = block.nextElementSibling;
+    if (!next?.matches('p') || next.textContent.trim() || next.querySelector('img,video,iframe')) {
+      next = document.createElement('p');
+      next.append(document.createElement('br'));
+      block.after(next);
+    }
+    preview.focus({ preventScroll: true });
+    window.getSelection().collapse(next, 0);
+    updateTools();
+  }
+
+  function removePendingRegion(field) {
+    (field.closest('[data-mv-pending]') || field).remove();
+  }
+
+  // Enter: a new item in a list, a new paragraph elsewhere.
+  function splitVisualRegion(field) {
+    if (regionOf(field).pending) {
+      const empty = isEmptyField(field);
+      if (empty) {
+        const from = field.closest('[data-visual-block]');
+        const stay = from.querySelector('[data-mv-text]');
+        removePendingRegion(field);
+        leaveVisualBlock(stay);
+        return;
       }
     }
-    if (labels.length) {
-      block.editableLinkLabels = labels;
-      block.node.dataset.visualRestriction = 'Edit the plain text directly. Edit the quote structure in Markdown.';
+    const range = currentVisualRange();
+    if (!range.collapsed) range.deleteContents();
+    markVisualDomDirty(field);
+    const at = freshVisualRegion(field);
+    if (!at) return;
+    const { region, base } = at;
+    const { item } = region;
+    const inItem = region.first && item?.prefix;
+    if (isEmptyField(at.field)) {
+      if (!inItem) { leaveVisualBlock(at.field); return; }
+      const lineStart = base + item.start;
+      const prefix = item.parent?.prefix ? nextItemPrefix(item.parent)
+        : visualRegions.continuation(item.prefix.slice(0, item.markerStart)).trimEnd();
+      applyVisualPatch(lineStart, at.lineEnd, prefix);
+      const next = item.parent?.prefix ? visualRegionAt(lineStart + prefix.length) : null;
+      if (next) placeVisualCaret(next);
+      else {
+        const before = [...preview.children].findLast((node) => visualRanges.get(node.dataset.visualBlock)?.end <= lineStart);
+        if (before) leaveVisualBlock(before);
+      }
+      return;
+    }
+    const caret = currentVisualRange();
+    const head = regionPart(at.field, region, (part) => part.setEnd(caret.startContainer, caret.startOffset));
+    const tail = regionPart(at.field, region, (part) => part.setStart(caret.startContainer, caret.startOffset)).trimStart();
+    const blank = region.next.trimEnd();
+    const separator = inItem ? (region.loose ? '\n' + blank : '') + '\n' + nextItemPrefix(item)
+      : '\n' + blank + '\n' + region.next;
+    if (!tail && !inItem) {
+      // Markdown has no empty paragraph: this one is written with its text.
+      const record = [...visualBlocks.values()].find((block) => block.regions.includes(region));
+      const pending = { kind: 'text', content: '', pieces: [], nodes: new Map(), item, quoted: region.quoted, prefix: region.next,
+        next: region.next, lead: separator, lines: [], pending: true, html: '', id: 'new-' + nextVisualRegion++,
+        start: region.lineEnd, end: region.lineEnd };
+      pending.from = pending.to = region.lineEnd - record.renderStart;
+      record.regions.push(pending);
+      const paragraph = document.createElement('p');
+      paragraph.dataset.mvPending = '';
+      const span = document.createElement('span');
+      span.dataset.mvText = span.dataset.editableListLink = pending.id;
+      span.contentEditable = 'true';
+      span.setAttribute('role', 'textbox');
+      setLocalizedAccessibleLabel(span, 'Edit text');
+      paragraph.append(span);
+      (at.field.closest('p,h1,h2,h3,h4,h5,h6') || at.field).after(paragraph);
+      placeVisualCaret(span);
+      return;
+    }
+    const before = withPrefix(head.trimEnd(), region.next);
+    applyVisualPatch(at.start, at.lineEnd, (before ? region.lead : '') + before + separator + withPrefix(tail, region.next));
+    placeSourceCaret(at.start + (before ? region.lead.length : 0) + before.length + separator.length);
+  }
+
+  // Makes an item, or a heading, plain text where it stands.
+  function plainVisualRegion(at) {
+    const { region, base } = at;
+    const { item } = region;
+    const content = withPrefix(region.content, region.next);
+    if (region.level) {
+      const prefix = region.prefix.replace(/#{1,6}[ \t]*$/, '');
+      applyVisualPatch(at.start - (region.prefix.length - prefix.length), at.lineEnd, content);
+      placeSourceCaret(at.start - (region.prefix.length - prefix.length));
+      return;
+    }
+    const outside = visualRegions.continuation(item.prefix.slice(0, item.markerStart));
+    const start = base + item.start;
+    const gap = item === item.list.items[0] ? '' : outside.trimEnd() + '\n';
+    const more = source.value[at.lineEnd] === '\n' && !hasBlankLineAfter(source.value, at.lineEnd) ? '\n' + outside.trimEnd() : '';
+    applyVisualPatch(start, at.lineEnd, gap + outside + content + more);
+    const position = start + gap.length + outside.length;
+    placeSourceCaret(position);
+  }
+
+  // Backspace at the start of a region, Delete at the end of one.
+  function joinVisualRegions(field, forward) {
+    const block = field.closest('[data-visual-block]');
+    const fields = [...block.querySelectorAll('[data-mv-text]')];
+    const textual = (entry) => entry && ['heading', 'text'].includes(regionOf(entry).kind);
+    const first = forward ? field : fields[fields.indexOf(field) - 1];
+    const second = forward ? fields[fields.indexOf(field) + 1] : field;
+    if (!textual(field)) return;
+    if (regionOf(field).pending && !forward) {
+      removePendingRegion(field);
+      if (first) placeVisualCaret(first, first.textContent.length);
+      return;
+    }
+    if (!forward && (regionOf(field).level || (!textual(first) && regionOf(field).item?.prefix && regionOf(field).first))) {
+      const at = freshVisualRegion(field);
+      if (at) plainVisualRegion(at);
+      return;
+    }
+    if (!forward && !first && regionOf(field).quoted) {
+      runRegionBlockCommand('quote', field);
+      return;
+    }
+    if (forward ? !second : !first) {
+      const neighbor = forward ? block.nextElementSibling : block.previousElementSibling;
+      if (neighbor) joinVisualBlocks(forward ? block : neighbor, forward ? neighbor : block);
+      return;
+    }
+    if (!textual(first) || !textual(second) || regionOf(second).pending) return;
+    const ids = [first.dataset.mvText, second.dataset.mvText];
+    const at = freshVisualRegion(first);
+    const next = at && preview.querySelector('[data-mv-text="' + ids[1] + '"]');
+    if (!next || ids[0] !== at.field.dataset.mvText) return;
+    const region = regionOf(next);
+    const { length } = at.field.textContent;
+    const joined = [at.region.content, region.content].filter(Boolean).join('');
+    const text = (at.region.content || !joined ? '' : at.region.lead) + withPrefix(joined, at.region.next);
+    applyVisualPatch(at.start, at.base + region.lineEnd, text);
+    placeSourceCaret(at.start, length);
+  }
+
+  // Joins the text at the end of a block to the text at the start of the next.
+  function joinVisualBlocks(first, second) {
+    const edge = (node, last) => {
+      if (!node.matches('.visual-protected-block')) return node.matches('p,h1,h2,h3,h4,h5,h6,blockquote,ul,ol') ? node : null;
+      const field = [...node.querySelectorAll('[data-mv-text],[data-direct-table-cell],.visual-code-editor')].at(last ? -1 : 0);
+      return field?.matches('[data-mv-text]') && ['heading', 'text'].includes(regionOf(field).kind) ? field : null;
+    };
+    const [from, to] = [edge(first, true), edge(second, false)];
+    // An empty paragraph beside something else just goes away.
+    const [gap, other] = isEmptyField(first) && !from?.matches('[data-mv-text]') ? [first, to] : isEmptyField(second) ? [second, from] : [];
+    if (gap && !other) return false;
+    if (!gap && (!from || !to)) return false;
+    const range = document.createRange();
+    const end = (node) => node.textContent ? pointAtTextOffset(node, node.textContent.length, true) : [node, 0];
+    if (gap === first) {
+      first.remove();
+      markVisualDomDirty(other);
+      syncVisualDraft();
+      if (other.matches('[data-mv-text]')) placeVisualCaret(other);
+      else window.getSelection().collapse(...pointAtTextOffset(other, 0));
+      updateTools();
+      return true;
+    }
+    range.setStart(...end(from));
+    range.setEnd(...(to?.textContent ? pointAtTextOffset(to, 0) : [second, 0]));
+    if (gap === second) {
+      second.remove();
+      markVisualDomDirty(from);
+      syncVisualDraft();
+      if (from.matches('[data-mv-text]')) placeVisualCaret(from, from.textContent.length);
+      else window.getSelection().collapse(range.startContainer, range.startOffset);
+      updateTools();
+      return true;
+    }
+    replaceVisualAcross(range);
+    return true;
+  }
+
+  // Tab and Shift+Tab in any list.
+  function indentVisualRegion(field, outdent) {
+    const { item } = regionOf(field);
+    if (!item?.prefix || (outdent ? !item.parent?.prefix : item.list.items.indexOf(item) < 1)) return false;
+    const at = freshVisualRegion(field);
+    if (!at) return false;
+    const current = at.region.item;
+    const { parent } = current;
+    const previous = current.list.items[current.list.items.indexOf(current) - 1];
+    const column = outdent ? parent.markerStart : current.markerStart;
+    const width = outdent ? current.markerStart - parent.markerStart : previous.prefix.length - previous.markerStart;
+    const start = at.base + current.start;
+    const end = at.base + current.end;
+    const lines = source.value.slice(start, end).split('\n').map((line, index) => {
+      const before = index ? line.slice(0, column) : visualRegions.continuation(line.slice(0, column));
+      let rest = line.slice(column);
+      if (outdent) rest = index ? rest.replace(new RegExp('^[ \\t]{0,' + width + '}'), '') : line.slice(current.markerStart);
+      else if (rest) rest = ' '.repeat(width) + (index ? rest : rest.replace(/^\d+/, '1'));
+      return before + rest;
+    });
+    const caret = currentVisualRange();
+    const offset = textOffset(at.field, caret.startContainer, caret.startOffset);
+    applyVisualPatch(start, end, lines.join('\n'));
+    const moved = preview.querySelector('[data-mv-text="' + at.region.id + '"]');
+    if (moved) placeVisualCaret(moved, offset);
+    return true;
+  }
+
+  const regionBlockCommands = new Set(['heading', 'list', 'ordered', 'task', 'quote', 'codeblock', 'divider', 'alert']);
+  const regionInlineCommands = new Set([...tableInlineCommands, 'spoiler', 'link', 'video']);
+
+  function regionAllows(command, field) {
+    const { kind } = regionOf(field);
+    if (kind === 'code') return false;
+    return regionInlineCommands.has(command) || (regionBlockCommands.has(command) && (kind === 'text' || kind === 'heading'));
+  }
+
+  function regionBlockState(command, field) {
+    const region = regionOf(field);
+    if (command === 'heading') return region.level > 0;
+    if (command === 'quote') return region.quoted > 0;
+    if (command === 'task') return Boolean(field.closest('li')?.matches('.markdown-task'));
+    if (command === 'list' || command === 'ordered') {
+      return Boolean(field.closest('ul,ol')?.matches(command === 'list' ? 'ul' : 'ol'));
+    }
+    return false;
+  }
+
+  function runRegionBlockCommand(command, field) {
+    const at = freshVisualRegion(field);
+    if (!at) return;
+    const { region, base } = at;
+    const { item } = region;
+    const { value } = source;
+    const caret = currentVisualRange();
+    const offset = textOffset(at.field, caret.startContainer, caret.startOffset);
+    const block = displayedBlock(at.field);
+    const patch = (start, end, text) => {
+      applyVisualPatch(start, end, text);
+      const base = visualScope?.start ?? 0;
+      const next = visualRegionList[region.id];
+      placeSourceCaret(next ? base + next.start : start, offset);
+    };
+    const plainPrefix = region.prefix.replace(/#{1,6}[ \t]*$/, '');
+    const lineStart = at.start - (region.setext ? 0 : region.prefix.length - plainPrefix.length);
+    if (command === 'heading') {
+      const level = nextHeadingLevel([region.level]);
+      patch(lineStart, at.lineEnd, (level ? '#'.repeat(level) + ' ' : '') + region.content.replace(/[ \t]*\n[ \t]*/g, ' '));
+    } else if (command === 'quote') {
+      patch(block.start, block.end, block.text.split('\n').map((line) => region.quoted ? line.replace(/^( {0,3})> ?/, '$1') : ('> ' + line).trimEnd()).join('\n'));
+    } else if (command === 'divider') {
+      applyVisualPatch(block.end, block.end, '\n\n---');
+    } else if (command === 'codeblock') {
+      const ticks = '\x60'.repeat(Math.max(3, longestBacktickRun(region.content) + 1));
+      patch(lineStart, at.lineEnd, ticks + '\n' + region.content.split('\n').map((line) => region.next + line).join('\n') + '\n' + region.next + ticks);
+    } else if (command === 'task' && item?.prefix) {
+      const start = base + item.start + item.prefix.length;
+      patch(start, start + (item.task || '').length, item.task ? '' : '[ ] ');
+    } else if (item?.prefix && command !== 'task') {
+      if (regionBlockState(command, at.field)) { plainVisualRegion(at); return; }
+      const list = item.list.items;
+      const start = base + list[0].start;
+      const end = base + list.at(-1).end;
+      let text = value.slice(start, end);
+      for (const [index, entry] of [...list.entries()].reverse()) {
+        const from = entry.start - list[0].start + entry.markerStart;
+        const marker = /^(?:[-+*]|\d+[.)])/.exec(text.slice(from))[0];
+        const replacement = command === 'ordered' ? (index + 1) + '.' : '-';
+        const change = replacement.length - marker.length;
+        // What an item holds is indented by the width of its marker.
+        const body = text.slice(from, from + entry.end - entry.start - entry.markerStart).split('\n').map((line, row) => {
+          if (!row) return replacement + line.slice(marker.length);
+          if (!line.trim()) return line;
+          return change < 0 ? line.slice(0, entry.markerStart) + line.slice(entry.markerStart).replace(new RegExp('^ {0,' + -change + '}'), '')
+            : line.slice(0, entry.markerStart) + ' '.repeat(change) + line.slice(entry.markerStart);
+        }).join('\n');
+        text = text.slice(0, from) + body + text.slice(from + entry.end - entry.start - entry.markerStart);
+      }
+      patch(start, end, text);
+    } else {
+      patch(lineStart, lineStart, { list: '- ', ordered: '1. ', task: '- [ ] ' }[command] || '');
     }
   }
 
-  function quotedTaskMarker(line) {
-    const match = line.match(/^[ \t]*(?:(?:>[ \t]?)[ \t]*)*(?:[-+*]|\d+[.)])[ \t]+\[([ xX])\]/);
-    return match ? { offset: match[0].length - 2, checked: match[1] !== ' ' } : null;
+  function editRegionImage(image) {
+    const link = image.closest('a');
+    const field = visualRegionField(image);
+    const reader = window.markdownVisionReader;
+    const url = reader.imageMarkdownUrl(image.getAttribute('src'));
+    const fields = [['label', 'Alt text', image.alt], [link ? 'imageUrl' : 'url', link ? 'Image URL' : 'URL', url]];
+    if (link) fields.push(['url', 'Link URL', link.getAttribute('href') || '']);
+    showVisualEdit(link ? 'Edit linked image' : 'Edit image', fields, (data, action) => {
+      if (action === 'replace-image') return { replaceImage: image };
+      const address = (link ? data.imageUrl : data.url).trim();
+      if (action !== removeLinkAction) {
+        if (data.label.includes(']')) return 'Enter text without a closing bracket.';
+        if (address !== url && !/^https?:\/\/[^\s()<>"\\]+$/.test(address)) return 'Enter an HTTP or HTTPS URL without spaces or parentheses.';
+        if (link && !isSupportedLinkDestination(data.url.trim())) return 'Invalid destination';
+      }
+      return { applyVisual: () => {
+        if (action === removeLinkAction) (link && !link.textContent.trim() ? link : image).remove();
+        else {
+          if (image.alt !== data.label || address !== url) image.dataset.mvChanged = '';
+          image.alt = data.label;
+          if (address !== url) image.setAttribute('src', reader.resolveImage(address));
+          if (link && link.getAttribute('href') !== data.url.trim()) {
+            link.setAttribute('href', data.url.trim());
+            link.dataset.mvLink = '';
+          }
+        }
+        markVisualDomDirty(field);
+        syncVisualDraft();
+        updateTools();
+      } };
+    }, [['replace-image', 'Insert picture'], [removeLinkAction, 'Remove image']]);
   }
 
-  function configureQuotedTasks(block, rendered) {
-    const lines = blockLines(block.source);
-    const checkboxes = [...rendered.querySelectorAll('li.markdown-task > input[type="checkbox"], li.markdown-task > p > input[type="checkbox"]')];
-    const indices = block.quotedTaskLines || [];
-    const markers = indices.map((index) => lines[index] && quotedTaskMarker(lines[index].text));
-    if (!indices.length || checkboxes.length !== indices.length
-        || markers.some((marker, index) => !marker || marker.checked !== checkboxes[index].checked)) return;
-    for (const [index, checkbox] of checkboxes.entries()) {
-      checkbox.disabled = false;
-      checkbox.dataset.visualEdit = 'quoted-task';
-      checkbox.dataset.index = String(indices[index]);
+  // ---- A selection that runs through several texts ----
+
+  const compact = (text) => text.replace(/[\s\u00a0\u200b]+/g, '');
+
+  // The source of a block before, or after, a point in it.
+  function blockPart(node, container, offset, after) {
+    const span = node.dataset.visualBlock !== undefined ? visualRanges.get(node.dataset.visualBlock) : null;
+    if (!span) return '';
+    const text = source.value.slice(span.start, span.end);
+    const range = document.createRange();
+    range.selectNodeContents(node);
+    if (after) range.setStart(container, offset);
+    else range.setEnd(container, offset);
+    const wanted = compact(visibleText(range.cloneContents())).length;
+    if (!wanted) return node.contains(container) && !node.querySelector('.visual-code-editor') ? '' : after ? '' : text;
+    const total = compact(visibleText(node)).length;
+    const opening = after && wanted >= total && visualRegionField(container);
+    if (wanted >= total && !opening) return text;
+    const count = after ? total - wanted : wanted;
+    const blocks = window.markdownVisionReader.renderEditableBlocks(text, visualTextEnvironment?.references || null);
+    const draft = document.createElement('div');
+    for (const block of blocks) draft.append(block.fragment);
+    const walker = document.createTreeWalker(draft, NodeFilter.SHOW_TEXT);
+    let seen = 0;
+    while (walker.nextNode()) {
+      const current = walker.currentNode;
+      if (!visibleText(current)) continue;
+      const here = compact(current.data).length;
+      const field = current.parentElement.closest('[data-mv-text]');
+      if (!field || seen + here < count || (after && seen + here === count && here !== 0 && count < total && field.contains(current)
+          && !compact(field.textContent.slice(textOffset(field, current, current.length))))) { seen += here; continue; }
+      let at = 0;
+      for (let left = count - seen; left > 0 && at < current.length; at += 1) if (compact(current.data[at])) left -= 1;
+      const region = blocks.regions[field.dataset.mvText];
+      if (!['heading', 'text'].includes(region.kind)) return null;
+      const part = regionPart(field, region, (selected) => after ? selected.setStart(current, at) : selected.setEnd(current, at));
+      return after ? withPrefix(part, region.next) + text.slice(region.end)
+        : text.slice(0, region.start) + withPrefix(part, region.next);
     }
+    return null;
+  }
+
+  function replaceVisualAcross(range, insertion = '') {
+    range = range.cloneRange();
+    separateVisualHosts();
+    if (!syncVisualDraft()) return;
+    const nodes = selectedVisualBlocks(range);
+    if (!nodes.length) return;
+    const head = blockPart(nodes[0], range.startContainer, range.startOffset, false);
+    const tail = blockPart(nodes.at(-1), range.endContainer, range.endOffset, true);
+    const spans = nodes.map((node) => visualRanges.get(node.dataset.visualBlock)).filter(Boolean);
+    if (head === null || tail === null || !spans.length) {
+      // Cells, code and HTML keep their structure and lose their text.
+      for (const field of preview.querySelectorAll('[data-mv-text],[data-direct-table-cell]')) {
+        if (!range.intersectsNode(field)) continue;
+        const part = document.createRange();
+        part.selectNodeContents(field);
+        if (field.contains(range.startContainer)) part.setStart(range.startContainer, range.startOffset);
+        if (field.contains(range.endContainer)) part.setEnd(range.endContainer, range.endOffset);
+        part.deleteContents();
+        if (insertion) { part.insertNode(document.createTextNode(insertion)); insertion = ''; }
+        markVisualDomDirty(field);
+      }
+      syncVisualDraft();
+      updateTools();
+      return;
+    }
+    const start = Math.min(...spans.map((span) => span.start));
+    const end = Math.max(...spans.map((span) => span.end));
+    const text = insertion.replace(/[\\<>\x60*_[\]~]/g, '\\$&');
+    const lead = head + (head ? text : visualRegions.protectLine(text));
+    applyVisualPatch(start, end, lead + tail);
+    placeSourceCaret(start + lead.length, 0, insertion);
+  }
+
+  // Each text is an editing host of its own, which the browser lets neither the
+  // caret nor a selection leave. While one has to, the hosts are one.
+  let visualHostsJoined = false;
+  function joinVisualHosts(blocks = preview.querySelectorAll(':scope > .visual-protected-block')) {
+    const selection = window.getSelection();
+    const points = selection.rangeCount ? [selection.anchorNode, selection.anchorOffset, selection.focusNode, selection.focusOffset] : null;
+    for (const block of blocks) {
+      if (!block?.matches('.visual-protected-block')) continue;
+      block.removeAttribute('contenteditable');
+      for (const field of block.querySelectorAll('[data-mv-text],[data-direct-table-cell]')) field.removeAttribute('contenteditable');
+    }
+    if (!visualHostsJoined) preview.focus({ preventScroll: true });
+    visualHostsJoined = true;
+    if (points && preview.contains(points[0]) && preview.contains(points[2])) selection.setBaseAndExtent(...points);
+  }
+
+  function separateVisualHosts() {
+    if (!visualHostsJoined) return;
+    visualHostsJoined = false;
+    const selection = window.getSelection();
+    const points = selection.rangeCount ? [selection.anchorNode, selection.anchorOffset, selection.focusNode, selection.focusOffset] : null;
+    for (const block of preview.querySelectorAll(':scope > .visual-protected-block:not([contenteditable])')) {
+      block.contentEditable = 'false';
+      for (const field of block.querySelectorAll('[data-mv-text],[data-direct-table-cell]')) {
+        field.contentEditable = field.matches('code') ? 'plaintext-only' : 'true';
+      }
+    }
+    if (!points || !selection.isCollapsed) return;
+    const field = visualRegionField(points[2]) || (tableCellAt(points[2])?.hasAttribute('data-direct-table-cell') && tableCellAt(points[2]));
+    if (!field || !preview.contains(field)) return;
+    field.focus({ preventScroll: true });
+    selection.setBaseAndExtent(...points);
+  }
+
+  // A caret that came to rest beside a text, or in something that is no text,
+  // goes into the nearest text in the direction it was moving.
+  function settleJoinedCaret(forward) {
+    const selection = window.getSelection();
+    if (!visualHostsJoined || !selection.isCollapsed) return;
+    const at = selection.focusNode;
+    const block = selectedVisualBlocks(selection.getRangeAt(0))[0];
+    if (block?.matches('.visual-protected-block') && !visualRegionField(at)
+        && !tableCellAt(at)?.hasAttribute('data-direct-table-cell')) {
+      const fields = [...preview.querySelectorAll('[data-mv-text],[data-direct-table-cell],.visual-code-editor')];
+      const point = selection.getRangeAt(0);
+      const beside = (field) => point.comparePoint(field, 0) > 0;
+      const next = forward ? fields.find(beside) : fields.findLast((field) => !beside(field));
+      separateVisualHosts();
+      if (next?.matches('.visual-code-editor')) {
+        next.focus();
+        next.setSelectionRange(...(forward ? [0, 0] : [next.value.length, next.value.length]));
+      } else if (next) {
+        next.focus({ preventScroll: true });
+        selection.collapse(...(next.textContent ? pointAtTextOffset(next, forward ? 0 : next.textContent.length, !forward) : [next, 0]));
+      }
+    } else separateVisualHosts();
+    updateTools();
+  }
+
+  function atTextEdge(field, key) {
+    const selection = window.getSelection();
+    const offset = textOffset(field, selection.focusNode, selection.focusOffset);
+    if (key === 'ArrowLeft') return offset === 0;
+    if (key === 'ArrowRight') return offset >= field.textContent.length;
+    if (!field.textContent) return true;
+    const point = document.createRange();
+    point.setStart(selection.focusNode, selection.focusOffset);
+    const rects = point.getClientRects();
+    const caret = rects.length ? rects[0] : point.getBoundingClientRect();
+    if (!caret.height) return true;
+    const whole = document.createRange();
+    whole.selectNodeContents(field);
+    const bounds = whole.getBoundingClientRect();
+    return key === 'ArrowUp' ? caret.top - bounds.top < caret.height * 0.75 : bounds.bottom - caret.bottom < caret.height * 0.75;
+  }
+
+  // The browser's own Home and End leave a text for the next one.
+  function moveToLineEdge(field, forward, extend) {
+    joinVisualHosts([field.closest('.visual-protected-block')]);
+    const selection = window.getSelection();
+    const anchor = [selection.anchorNode, selection.anchorOffset];
+    selection.modify('move', forward ? 'forward' : 'backward', 'lineboundary');
+    const offset = field.contains(selection.focusNode) ? textOffset(field, selection.focusNode, selection.focusOffset)
+      : forward ? field.textContent.length : 0;
+    separateVisualHosts();
+    field.focus({ preventScroll: true });
+    const point = field.textContent ? pointAtTextOffset(field, offset, forward) : [field, 0];
+    selection.setBaseAndExtent(...(extend ? anchor : point), ...point);
+    updateTools();
+  }
+
+  preview.addEventListener('keydown', (event) => {
+    const line = { Home: 'start', End: 'end', ...(event.metaKey ? { ArrowLeft: 'start', ArrowRight: 'end' } : {}) }[event.key];
+    const within = line && !visualHostsJoined && !event.isComposing && !event.ctrlKey && !event.altKey
+      && (event.metaKey || !/Mac/.test(navigator.platform)) && regionOfRange(currentVisualRange());
+    if (within) {
+      event.preventDefault();
+      moveToLineEdge(within, line === 'end', event.shiftKey);
+      return;
+    }
+    if (!/^Arrow/.test(event.key) || event.isComposing || event.altKey || !preview.isContentEditable) return;
+    if (visualHostsJoined) {
+      if (!event.shiftKey) setTimeout(() => settleJoinedCaret(/Right|Down/.test(event.key)), 0);
+      return;
+    }
+    const range = currentVisualRange();
+    const field = regionOfRange(range) || directEditableTableCell(range);
+    if (!field || (!event.shiftKey && !range.collapsed) || !atTextEdge(field, event.key)) return;
+    if (field.hasAttribute('data-direct-table-cell') && !event.shiftKey) return;
+    const block = field.closest('.visual-protected-block');
+    joinVisualHosts(event.shiftKey ? undefined : [block, block?.previousElementSibling, block?.nextElementSibling]);
+    if (!event.shiftKey) setTimeout(() => settleJoinedCaret(/Right|Down/.test(event.key)), 0);
+  }, true);
+
+  let visualDrag = null;
+  preview.addEventListener('mousedown', (event) => {
+    separateVisualHosts();
+    visualDrag = null;
+    if (event.button || event.shiftKey || event.target.closest('button,input,textarea')) return;
+    const start = document.caretRangeFromPoint?.(event.clientX, event.clientY);
+    if (start && preview.contains(start.startContainer)) visualDrag = { node: start.startContainer, offset: start.startOffset };
+  });
+  document.addEventListener('mousemove', (event) => {
+    if (!visualDrag || !(event.buttons & 1)) { visualDrag = null; return; }
+    const { node, offset } = visualDrag;
+    if (!preview.contains(node)) { visualDrag = null; return; }
+    const at = document.caretRangeFromPoint?.(event.clientX, event.clientY);
+    if (!at || !preview.contains(at.startContainer)) return;
+    const own = visualRegionField(node) || tableCellAt(node);
+    if (!visualHostsJoined && (own ? own.contains(at.startContainer) : !at.startContainer.parentElement?.closest('.visual-protected-block'))) return;
+    if (!visualHostsJoined) joinVisualHosts();
+    event.preventDefault();
+    window.getSelection().setBaseAndExtent(node, offset, at.startContainer, at.startOffset);
+    updateTools();
+  });
+  document.addEventListener('mouseup', () => { visualDrag = null; });
+
+  // Formats the part of each text that a selection covers.
+  function toggleMarkAcross(command, range) {
+    const enabled = visualFormatState(command, range);
+    const parts = [];
+    for (const node of selectedVisualBlocks(range)) {
+      const fields = node.matches('.visual-protected-block')
+        ? [...node.querySelectorAll('[data-mv-text]:not(code),[data-direct-table-cell]')].filter((field) => range.intersectsNode(field)) : [node];
+      for (const field of fields) {
+        const inside = (container) => field.contains(container);
+        const { length } = field.textContent;
+        const start = inside(range.startContainer) ? textOffset(field, range.startContainer, range.startOffset) : 0;
+        const end = inside(range.endContainer) ? textOffset(field, range.endContainer, range.endOffset) : length;
+        if (end > start) parts.push({ field, start, end });
+      }
+    }
+    separateVisualHosts();
+    for (const { field, start, end } of parts) {
+      const part = document.createRange();
+      part.setStart(...pointAtTextOffset(field, start));
+      part.setEnd(...pointAtTextOffset(field, end, true));
+      if (visualFormatState(command, part) === enabled) toggleVisualMark(command, part, field);
+      markVisualDomDirty(field);
+    }
+    syncVisualDraft();
+    const [first] = parts;
+    const last = parts.at(-1);
+    if (first) {
+      joinVisualHosts();
+      window.getSelection().setBaseAndExtent(...pointAtTextOffset(first.field, first.start), ...pointAtTextOffset(last.field, last.end, true));
+    }
+  }
+
+  // True if a range leaves the text that the browser can edit by itself.
+  function crossesVisualRegions(range) {
+    return Boolean(range && !range.collapsed && !regionOfRange(range) && !directEditableTableCell(range)
+      && selectedVisualBlocks(range).some((node) => node.matches('.visual-protected-block')));
   }
 
   function configureSetextHeading(block, rendered) {
     const lines = blockLines(block.source);
     if (lines.length !== 2 || !/^ {0,3}(?:=+|-+)[ \t]*$/.test(lines[1].text)) return;
-    const raw = lines[0].text;
-    const text = rendered.textContent;
-    const labels = [];
-    if (text && /^(?:\\[\\\x60*_[\]<>!&#~]|[^\\\x60*_[\]<>!&#~])+$/.test(raw)
-        && raw.replace(/\\([\\\x60*_[\]<>!&#~])/g, '$1') === text) {
-      labels.push({ node: rendered.firstChild, start: 0, end: raw.length, text });
-    } else {
-      const walker = document.createTreeWalker(rendered, NodeFilter.SHOW_TEXT);
-      while (walker.nextNode()) {
-        const node = walker.currentNode;
-        const value = node.data;
-        if (!value.trim() || node.parentElement.closest('code')) continue;
-        const start = raw.indexOf(value);
-        if (start < 0 || raw.indexOf(value, start + 1) !== -1) continue;
-        labels.push({ node, start, end: start + value.length, text: value });
-      }
-    }
-    labels.sort((left, right) => left.start - right.start);
-    if (!labels.length || labels.some((label, index) => index && labels[index - 1].end > label.start)) return;
-    block.editableLinkLabels = labels.map(({ node, ...label }, index) => {
-      const field = document.createElement('span');
-      field.textContent = label.text;
-      field.contentEditable = 'plaintext-only';
-      field.dataset.editableListLink = String(index);
-      setLocalizedAccessibleLabel(field, 'Edit heading text');
-      field.setAttribute('role', 'textbox');
-      field.spellcheck = true;
-      node.replaceWith(field);
-      return { ...label, index };
-    });
-    block.node.dataset.visualRestriction = 'Edit the heading text directly. Edit the heading style in Markdown.';
     const actions = block.node.querySelector('.visual-block-actions');
     if (actions) actions.prepend(visualAction('Heading style', 'heading-style'));
   }
@@ -3087,6 +3421,8 @@
   }
 
   function protectedEditTarget(target, range = currentVisualRange()) {
+    const field = regionOfRange(range);
+    if (field && (!target || target === preview || target === document.body || visualRegionField(target) === field)) return null;
     return restrictionFor(target) || restrictionFor(range?.startContainer) || restrictionFor(range?.endContainer)
       || (range && selectedVisualBlocks(range).find((node) => node.matches('.visual-protected-block')));
   }
@@ -3119,6 +3455,7 @@
   }
 
   function showRestriction(target, focusAction = false) {
+    if (!target.dataset.visualRestriction) return;
     if (restrictionAnchor !== target) {
       restrictionAnchor = target;
       const message = interfaceText(target.dataset.visualRestriction);
@@ -4490,53 +4827,20 @@
     }, choices);
   }
 
-  function uniqueFootnoteDefinitionOffset(markdown, label, expectedText) {
-    const isTrimWhitespace = /\s/u;
-    if (!label) return -1;
-    const marker = `[^${label}]:`;
-    let result = -1;
-    let searchFrom = 0;
-    while (searchFrom <= markdown.length) {
-      const markerStart = markdown.indexOf(marker, searchFrom);
-      if (markerStart < 0) break;
-      searchFrom = markerStart + marker.length;
-      const lineStart = markdown.lastIndexOf('\n', markerStart - 1) + 1;
-      const indentation = markerStart - lineStart;
-      if (indentation > 3) continue;
-      let onlyIndentation = true;
-      for (let index = lineStart; index < markerStart; index += 1) {
-        if (markdown.charCodeAt(index) !== 32) { onlyIndentation = false; break; }
-      }
-      if (!onlyIndentation) continue;
-      const textStartAfterMarker = markerStart + marker.length;
-      const newline = markdown.indexOf('\n', textStartAfterMarker);
-      const lineEnd = newline < 0 ? markdown.length : newline;
-      if (textStartAfterMarker > lineEnd) continue;
-      let textStart = textStartAfterMarker;
-      if (markdown.charCodeAt(textStart) !== 32 && markdown.charCodeAt(textStart) !== 9) continue;
-      while (markdown.charCodeAt(textStart) === 32 || markdown.charCodeAt(textStart) === 9) textStart += 1;
-      let textEnd = lineEnd;
-      while (textEnd > textStart && isTrimWhitespace.test(markdown[textEnd - 1])) textEnd -= 1;
-      if (textEnd - textStart !== expectedText.length) continue;
-      if (markdown.startsWith(expectedText, textStart)) {
-        if (result >= 0) return -1;
-        result = textStart;
-      }
-    }
-    return result;
-  }
-
-  function editVisualFootnote(span, index) {
-    const block = visualBlocks.get(span.node.dataset.visualBlock);
-    const note = block?.footnoteEdits?.find((entry) => entry.index === index);
+  // A note written in the text itself: ^[a note].
+  function editVisualFootnote(index) {
+    if (!syncVisualDraft()) return;
+    previewSource = null;
+    updatePreview();
+    const note = visualInlineNotes.find((entry) => entry.index === index);
     if (!note) return;
-    const start = uniqueFootnoteDefinitionOffset(source.value, note.label, note.text);
-    if (start < 0) return;
+    const start = (visualScope?.start ?? 0) + note.start;
     showVisualEdit('Edit footnote', [['text', 'Note text', note.text]], ({ text }) => {
       if (text === note.text) return null;
       if (!text.trim() || /[\r\n]/.test(text)) return 'Enter the note text on one line.';
-      const value = text.replace(/([\\\x60*_[\]<>!&#~|])/g, '\\$1');
-      return [start, start + note.text.length, value];
+      let depth = 0;
+      for (const char of text.replace(/\\./g, '')) if (depth >= 0) depth += char === '[' ? 1 : char === ']' ? -1 : 0;
+      return [start, start + note.text.length, depth ? text.replace(/\\?([[\]])/g, '\\$1') : text];
     });
   }
 
@@ -4874,15 +5178,15 @@
       case 'list-text': editVisualListItem(span, index, false); break;
       case 'list-structure': editVisualListStructure(span, index); break;
       case 'heading-style': editSetextHeadingStyle(span); break;
-      case 'footnote-text': editVisualFootnote(span, index); break;
+      case 'footnote-text': editVisualFootnote(index); break;
       case 'task': toggleVisualTask(span, index); break;
-      case 'quoted-task': {
-        const line = blockLines(span.text)[index];
-        const marker = line && quotedTaskMarker(line.text);
-        if (marker) {
-          const position = span.start + line.start + marker.offset;
-          applyVisualPatch(position, position + 1, marker.checked ? ' ' : 'x');
-        }
+      case 'region-task': {
+        const field = control.parentElement.querySelector(':scope > [data-mv-text]');
+        const at = field && freshVisualRegion(field);
+        const box = at ? at.region.prefix.lastIndexOf('[') : -1;
+        if (box < 0) break;
+        const position = at.start - at.region.prefix.length + box + 1;
+        applyVisualPatch(position, position + 1, source.value[position] === ' ' ? 'x' : ' ');
         break;
       }
       default:
@@ -4893,10 +5197,13 @@
   function syncVisualDraft() {
     if (!active || !preview.isContentEditable) return false;
     clearTimeout(previewTimer);
+    const joined = visualHostsJoined;
+    separateVisualHosts();
+    if (joined && !window.getSelection().isCollapsed) joinVisualHosts();
     const pagedSelection = pagedEditor
       ? visualSelectionPosition(window.getSelection()) : null;
     const intact = new Set([...preview.children]
-      .filter((node) => node.contentEditable === 'false')
+      .filter((node) => node.matches('.visual-protected-block'))
       .map((node) => node.dataset.visualBlock));
     const missing = [...visualBlocks].find(([id, block]) => block.locked && !intact.has(id));
     if (missing) {
@@ -5468,6 +5775,9 @@
     if (!block || (visualOnly && !block.dataset.visualBlock)) return null;
     const within = visibleTextOffset(block, node, offset);
     if (within === null) return null;
+    const field = visualOnly && visualRegionField(node);
+    const regionOffset = field && !regionOf(field).pending ? regionSourceOffset(field, node, offset) : null;
+    if (regionOffset !== null) return { blockIndex: Number(block.dataset.visualBlock), within, nodeText: '', nodeOffset: 0, sourceOffset: regionOffset };
     const blockIndex = visualOnly ? Number(block.dataset.visualBlock) : readerChildIndex(root, block);
     let nodeText = '';
     let nodeOffset = 0;
@@ -5702,6 +6012,28 @@
     const output = $('#markdownOutput');
     const startOffset = sourceOffsetForLargeReaderEndpoint(startPosition, output);
     const endOffset = sourceOffsetForLargeReaderEndpoint(endPosition, output);
+    const selectInSource = (selection) => {
+      if (!pagedEditor || !selection) return;
+      const pageBase = pagedEditor.start;
+      const localStart = Math.max(0, Math.min(source.value.length, startOffset - pageBase));
+      const localEnd = Math.max(localStart, Math.min(source.value.length, endOffset - pageBase));
+      source.setSelectionRange(localStart, localEnd, position.backward ? 'backward' : 'forward');
+      pagedProgrammaticVisualSelection = {
+        anchorNode: selection.anchorNode, anchorOffset: selection.anchorOffset,
+        focusNode: selection.focusNode, focusOffset: selection.focusOffset,
+      };
+    };
+    const pointBase = pagedEditor ? pagedEditor.start : 0;
+    const first = regionPointAt(startOffset - pointBase);
+    const last = first && (endOffset === startOffset ? first : regionPointAt(endOffset - pointBase));
+    if (first && last?.field === first.field) {
+      first.field.focus({ preventScroll: true });
+      if (first.field.textContent) selectTextOffsets(first.field, first.offset, last.offset, position.backward);
+      else window.getSelection().collapse(first.field, 0);
+      selectInSource(window.getSelection());
+      first.field.scrollIntoView({ block: 'center', inline: 'nearest' });
+      return;
+    }
     const start = largeVisualEndpointForSourceOffset(startOffset);
     const end = largeVisualEndpointForSourceOffset(endOffset, true);
     if (!start || !end) return;
@@ -5727,16 +6059,8 @@
     selection?.setBaseAndExtent(...(position.backward
       ? [endNode, mappedEndOffset, startNode, mappedStartOffset]
       : [startNode, mappedStartOffset, endNode, mappedEndOffset]));
-    if (pagedEditor && selection) {
-      const pageBase = pagedEditor.start;
-      const localStart = Math.max(0, Math.min(source.value.length, startOffset - pageBase));
-      const localEnd = Math.max(localStart, Math.min(source.value.length, endOffset - pageBase));
-      source.setSelectionRange(localStart, localEnd, position.backward ? 'backward' : 'forward');
-      pagedProgrammaticVisualSelection = {
-        anchorNode: selection.anchorNode, anchorOffset: selection.anchorOffset,
-        focusNode: selection.focusNode, focusOffset: selection.focusOffset,
-      };
-    }
+    focusVisualSelection();
+    selectInSource(selection);
     (startNode.nodeType === Node.ELEMENT_NODE ? startNode : startNode.parentElement)
       ?.scrollIntoView({ block: 'center', inline: 'nearest' });
   }
@@ -6691,6 +7015,7 @@
       return { applyVisual: () => commitVisual(() => {
         if (existing) {
           existing.setAttribute('href', destination);
+          if (visualRegionField(existing)) existing.dataset.mvLink = '';
           if (existing.textContent !== data.label) existing.textContent = data.label;
           focusLink(existing, true);
           return;
@@ -6706,6 +7031,7 @@
           link.append(contents);
         }
         range.insertNode(link);
+        if (visualRegionField(link)) link.dataset.mvLink = '';
         focusLink(link, true);
       }) };
     }, existing ? [[removeLinkAction, 'Remove link']] : []);
@@ -6772,6 +7098,7 @@
       const link = document.createElement('a');
       link.href = media.watch;
       link.textContent = interfaceText('Watch on YouTube');
+      link.dataset.mvLink = '';
       fragment.append(document.createElement('br'), link);
     }
     fragment.append(document.createElement('br'));
@@ -6955,6 +7282,8 @@
         && visualTypingMarks.offset === range.startOffset && visualTypingMarks.marks.has(command)) {
       return visualTypingMarks.marks.get(command);
     }
+    const field = regionOfRange(range);
+    if (field && regionBlockCommands.has(command)) return regionBlockState(command, field);
     if (command === 'task') return visualTaskState(range);
     const blockSelector = visualBlocksByCommand[command];
     if (blockSelector) {
@@ -6998,9 +7327,18 @@
     const point = (node, offset) => preview.contains(node) ? textOffset(preview, node, offset) : 0;
     const field = document.activeElement.closest('.visual-code-editor');
     const cell = tableCellAt(selection.anchorNode);
+    const text = regionOfRange(currentVisualRange());
     const value = source.value;
     return {
       html,
+      regions: visualRegionList,
+      inlineNotes: visualInlineNotes,
+      textEnvironment: visualTextEnvironment,
+      regionSelection: text ? {
+        id: text.dataset.mvText,
+        anchor: textOffset(text, selection.anchorNode, selection.anchorOffset),
+        focus: textOffset(text, selection.focusNode, selection.focusOffset)
+      } : null,
       markdown: visualScope ? value.slice(visualScope.start, visualScope.end) : value,
       scope: visualScope ? { ...visualScope } : null,
       scrollTop: preview.scrollTop,
@@ -7053,6 +7391,10 @@
       return node ? [[id, { ...block, html: rebaseSnapshotHtml(block.html, snapshot.imageBase), node }]] : [];
     }));
     visualRanges = snapshot.ranges;
+    visualRegionList = snapshot.regions;
+    visualInlineNotes = snapshot.inlineNotes;
+    visualTextEnvironment = snapshot.textEnvironment;
+    visualHostsJoined = false;
     visualCodeOrigins = new Map([...snapshot.origins].map(([id, origin]) => {
       const block = origin.block.cloneNode(true);
       rebaseSnapshotImages(block, snapshot.imageBase);
@@ -7070,6 +7412,14 @@
       field.setSelectionRange(caret.start, caret.end, caret.direction);
       field.scrollTop = caret.top;
       field.scrollLeft = caret.left;
+    } else if (snapshot.regionSelection) {
+      const { id, anchor, focus } = snapshot.regionSelection;
+      const text = preview.querySelector('[data-mv-text="' + id + '"]');
+      if (text) {
+        text.focus({ preventScroll: true });
+        if (text.textContent) selectTextOffsets(text, Math.min(anchor, focus), Math.max(anchor, focus), anchor > focus);
+        else window.getSelection().collapse(text, 0);
+      }
     } else if (snapshot.cellSelection) {
       const { block, index, anchor, focus } = snapshot.cellSelection;
       const cell = preview.querySelector(`[data-visual-block="${block}"] [data-direct-table-cell="${index}"]`);
@@ -7123,7 +7473,7 @@
     const caretContainer = range.startContainer.nodeType === Node.ELEMENT_NODE
       ? range.startContainer : range.startContainer.parentElement;
     const caretMark = range.collapsed && caretContainer.closest(selector);
-    const caretStart = caretMark ? textOffset(preview, caretMark, 0) : null;
+    const caretStart = caretMark ? textOffset(root, caretMark, 0) : null;
     const caretEnd = caretMark ? caretStart + caretMark.textContent.length : null;
     replaceVisualSelection(range, (draft, start, end) => {
       const selected = document.createRange();
@@ -7208,7 +7558,7 @@
     selection.setBaseAndExtent(text, 0, text, text.length);
     for (const [command, enabled] of marks) {
       const inserted = currentVisualRange();
-      if (visualFormatState(command, inserted) !== enabled) toggleVisualMark(command, inserted, preview, true);
+      if (visualFormatState(command, inserted) !== enabled) toggleVisualMark(command, inserted, regionOfRange(inserted) || preview, true);
     }
     selection.collapseToEnd();
     visualTypingMarks = { node: selection.anchorNode, offset: selection.anchorOffset, marks };
@@ -7584,7 +7934,8 @@
   }
 
   function updateTools() {
-    const range = editingSurface === preview ? visualRange() : null;
+    const selected = editingSurface === preview ? currentVisualRange() : null;
+    const range = editingSurface === preview ? crossesVisualRegions(selected) ? selected : visualRange() : null;
     toolbarSelection = range && { range };
     try { updateToolbar(range); } finally { toolbarSelection = null; }
   }
@@ -7592,6 +7943,8 @@
   function updateToolbar(range) {
     const inCode = document.activeElement.matches('.visual-code-editor');
     const inTable = tableCellAt(document.activeElement) || tableCellAt(range?.startContainer);
+    const field = regionOfRange(range);
+    const across = crossesVisualRegions(range);
     for (const button of tools.querySelectorAll('[data-command]')) {
       const { command } = button.dataset;
       const history = command === 'undo' || command === 'redo';
@@ -7599,7 +7952,9 @@
         && pagedDocumentSelection && pagedDocumentSelection.revision !== pagedEditor?.revision;
       const previewCommandBlocked = editingSurface === preview && !visualWholeSelected() && (!preview.isContentEditable
         || (!history && ((inCode && command !== 'codeblock')
-          || (inTable && (!tableFormatCell(range) || !tableInlineCommands.includes(command)
+          || (across && !tableInlineCommands.includes(command))
+          || (field && !regionAllows(command, field))
+          || (inTable && !field && !across && (!tableFormatCell(range) || !tableInlineCommands.includes(command)
             || (command !== 'code' && tableSelectionContainsCode(range, tableFormatCell(range)))))
           || !(command in visualCommands || command in visualMarks || command in visualBlocksByCommand
             || command === 'task' || command === 'video' || command === 'alert'))));
@@ -7652,7 +8007,7 @@
         editingSurface = preview;
         updatePreview();
         restoreReaderPosition(position);
-        preview.focus({ preventScroll: true });
+        if (!document.activeElement.matches('.visual-code-editor')) focusVisualSelection();
       }
       updateDirty();
       updateTools();
@@ -7961,6 +8316,30 @@
         return;
       }
     }
+    if (!history && crossesVisualRegions(selection)) {
+      if (!tableInlineCommands.includes(command)) return;
+      toggleMarkAcross(command, selection);
+      updateTools();
+      return;
+    }
+    const field = history ? null : regionOfRange(selection);
+    if (field) {
+      if (!regionAllows(command, field)) return;
+      if (command === 'link') visualLinkCommand(selection);
+      else if (command === 'alert') insertAlert();
+      else if (command === 'video') {
+        insertVideo(selection);
+        markVisualDomDirty(field);
+        syncVisualDraft();
+      } else if (regionBlockCommands.has(command)) runRegionBlockCommand(command, field);
+      else if (selection.collapsed) toggleVisualTypingMark(command, selection);
+      else {
+        toggleVisualMark(command, selection, field);
+        syncVisualDraft();
+      }
+      updateTools();
+      return;
+    }
     if (!history && (tableCellAt(document.activeElement) || tableCellAt(selection?.startContainer)
         || tableCellAt(selection?.endContainer))) {
       const cell = tableFormatCell(selection);
@@ -8089,6 +8468,12 @@
       return;
     }
     if (event.ctrlKey || event.metaKey || event.altKey || eventTarget.closest('button,input,select,textarea')) return;
+    const across = currentVisualRange();
+    if (crossesVisualRegions(across) && (event.key.length === 1 || ['Backspace', 'Delete', 'Enter'].includes(event.key))) {
+      event.preventDefault();
+      replaceVisualAcross(across, event.key.length === 1 ? event.key : '');
+      return;
+    }
     const activatingControl = ['Enter', ' '].includes(event.key) && eventTarget.matches('td[data-visual-edit],th[data-visual-edit],img[tabindex]');
     if (activatingControl || !(event.key.length === 1 || ['Backspace', 'Delete', 'Enter'].includes(event.key))) return;
     const target = protectedEditTarget(eventTarget);
@@ -8102,6 +8487,14 @@
       if (!active || editDialog.open || (!preview.contains(event.target) && event.target !== document.body)) return;
       if (event.target.matches('[data-editable-list-link],[data-direct-table-cell]')) return;
       if (event.target.matches('.visual-code-editor')) return;
+      const across = currentVisualRange();
+      if (crossesVisualRegions(across)) {
+        event.preventDefault();
+        event.stopPropagation();
+        if (eventType === 'cut') event.clipboardData.setData('text/plain', window.getSelection().toString());
+        replaceVisualAcross(across, eventType === 'paste' ? event.clipboardData.getData('text/plain').replace(/\s*[\r\n]+\s*/g, ' ') : '');
+        return;
+      }
       const target = protectedEditTarget(event.target);
       if (target) {
         event.preventDefault();
@@ -8642,16 +9035,42 @@
       return;
     }
     if (event.target.matches('[data-editable-list-link]')) {
-      if (event.inputType === 'insertParagraph' || event.inputType === 'insertLineBreak') {
+      const region = regionOf(event.target);
+      const range = currentVisualRange();
+      if (region.kind === 'code') return;
+      if (event.inputType.startsWith('format')) { event.preventDefault(); return; }
+      if (event.inputType === 'insertParagraph') {
         event.preventDefault();
+        if (region.kind === 'text' || region.kind === 'heading') splitVisualRegion(event.target);
+        else document.execCommand('insertLineBreak');
         return;
       }
-      const selection = window.getSelection();
-      if (event.inputType.startsWith('delete') && event.target.textContent.length <= Math.max(1, selection.toString().length)) {
-        event.preventDefault();
-        return;
+      if (event.inputType.startsWith('delete') && range?.collapsed && event.target.contains(range.startContainer)) {
+        const offset = textOffset(event.target, range.startContainer, range.startOffset);
+        const forward = event.inputType.endsWith('Forward');
+        if (forward ? offset >= event.target.textContent.length : offset === 0) {
+          event.preventDefault();
+          joinVisualRegions(event.target, forward);
+          return;
+        }
       }
+      hideRestriction();
+      insertWithVisualTypingMarks(event, range);
       return;
+    }
+    const caret = currentVisualRange();
+    if (event.inputType.startsWith('delete') && caret?.collapsed) {
+      const [block] = selectedVisualBlocks(caret);
+      const forward = event.inputType.endsWith('Forward');
+      const neighbor = forward ? block?.nextElementSibling : block?.previousElementSibling;
+      if (neighbor?.matches('.visual-protected-block') && !block.matches('.visual-protected-block')) {
+        const offset = textOffset(block, caret.startContainer, caret.startOffset);
+        if (forward ? offset >= block.textContent.length : offset === 0) {
+          event.preventDefault();
+          joinVisualBlocks(forward ? block : neighbor, forward ? neighbor : block);
+          return;
+        }
+      }
     }
     const boundary = event.getTargetRanges?.()[0];
     let range = currentVisualRange();
@@ -8704,7 +9123,8 @@
       return;
     }
     if (event.key === 'Tab' && !event.isComposing && !event.altKey && !event.ctrlKey && !event.metaKey
-        && indentVisualListItem(event.target, event.shiftKey)) {
+        && (indentVisualListItem(event.target, event.shiftKey)
+          || (event.target.matches('[data-mv-text]') && indentVisualRegion(event.target, event.shiftKey)))) {
       event.preventDefault();
       return;
     }
@@ -8741,10 +9161,6 @@
         return;
       }
       if (!(event.ctrlKey || event.metaKey) || !['z', 'y', 'b', 'i'].includes(event.key.toLowerCase())) return;
-    }
-    if (event.target.matches('[data-editable-list-link]') && event.key === 'Enter') {
-      event.preventDefault();
-      return;
     }
     if (event.target.matches('.visual-code-editor')
         && (!(event.ctrlKey || event.metaKey) || !['y', 'z'].includes(event.key.toLowerCase()))) return;
@@ -8787,7 +9203,7 @@
     event.preventDefault();
     const inputSequence = visualInputSequence;
     const text = event.clipboardData.getData('text/plain');
-    document.execCommand('insertText', false, event.target.matches('[data-editable-list-link]')
+    document.execCommand('insertText', false, event.target.matches('[data-editable-list-link]:not(code)')
       ? text.replace(/[\r\n]+/g, ' ') : text);
     // Some platform clipboard implementations mutate the contenteditable
     // without dispatching the matching input event. In that case, commit the
@@ -8848,6 +9264,14 @@
     if (event.target.closest('[data-editable-list-link]')) {
       if (event.target.closest('a,summary')) event.preventDefault();
       hideRestriction();
+      const link = event.target.closest('a:not(.footnote-ref a)');
+      const selection = currentVisualRange();
+      if (clickedImage) editRegionImage(clickedImage);
+      else if (link && (!selection || selection.collapsed)) {
+        const range = document.createRange();
+        range.selectNodeContents(link);
+        visualLinkCommand(range);
+      }
       return;
     }
     const control = event.target.closest('[data-visual-edit]');

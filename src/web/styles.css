@@ -244,6 +244,10 @@ body.is-editing :is(.search-panel, .settings, .about-panel) { top: 74px; max-hei
 .editor-preview-content [data-direct-table-cell]:focus { outline: 2px solid var(--accent); outline-offset: -2px; }
 .editor-preview-content [data-unfenced] { white-space: pre-wrap; overflow-wrap: anywhere; }
 .visual-protected-block { border: 1px dashed var(--faint); padding: 8px; margin: 0 0 1em; }
+.visual-protected-block.visual-editable-block:not(:has(> table, .visual-block-actions)) { border: 0; padding: 0; margin: 0; }
+.editor-preview-content :is(.visual-block-actions, [data-visual-edit]:is(button), .code-block-controls) { -webkit-user-select: none; user-select: none; }
+.editor-preview-content [data-editable-list-link]:empty { display: inline-block; min-width: 1em; min-height: 1em; vertical-align: text-bottom; }
+.editor-preview-content code[data-editable-list-link] { display: block; min-height: 1.4em; }
 .markdown-body pre.visual-code-frame { overflow: hidden; }
 .markdown-body pre.visual-json-frame { padding-block-end: 1.15em; }
 .preview-pane { position: relative; overflow: hidden; container-type: inline-size; }

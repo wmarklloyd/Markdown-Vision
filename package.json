@@ -44,6 +44,7 @@
       "src/web/rendered-search.js",
       "src/web/word-count.js",
       "src/web/table-columns.js",
+      "src/web/visual-regions.js",
       "src/web/markdown-context-index.js",
       "src/web/open-document-store.js",
       "src/web/document-core.js",

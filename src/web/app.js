@@ -1355,7 +1355,7 @@ const allowedHtmlTags = new Set([
 ]);
 const allowedHtmlAttributes = new Set([
   'align', 'alt', 'aria-label', 'class', 'colspan', 'dir', 'height', 'href', 'lang', 'media', 'rel', 'rowspan', 'src', 'srcset',
-  'checked', 'data-section-anchor', 'data-md-start', 'data-md-end', 'data-md-literal-start', 'data-code-info', 'data-code-detected', 'data-code-terminal-newline', 'disabled', 'id', 'open', 'start', 'style', 'target', 'title', 'type', 'width'
+  'checked', 'contenteditable', 'data-mv-src', 'data-mv-text', 'data-section-anchor', 'data-md-start', 'data-md-end', 'data-md-literal-start', 'data-code-info', 'data-code-detected', 'data-code-terminal-newline', 'disabled', 'id', 'open', 'start', 'style', 'target', 'title', 'type', 'width'
 ]);
 const allowedStyleProperties = new Set([
   'align-items', 'background', 'background-color', 'color', 'display', 'font-size', 'font-weight', 'height',
@@ -1622,36 +1622,82 @@ function readCodeFence(line, opening = '') {
   return delimiter[0] === '\x60' && info.includes('\x60') ? null : match;
 }
 
-const markdownParser = window.markdownit({ html: true, linkify: true, maxNesting: 100 })
-  .use(window.markdownitFootnote);
-window.markdownVisionRendering.configureGfmLinks(markdownParser);
+function createMarkdownParser() {
+  const parser = window.markdownit({ html: true, linkify: true, maxNesting: 100 }).use(window.markdownitFootnote);
+  window.markdownVisionRendering.configureGfmLinks(parser);
+  const { rules } = parser.renderer;
+  const renderFootnoteAnchor = rules.footnote_anchor;
+  rules.footnote_anchor = (...args) => renderFootnoteAnchor(...args).replace(
+    '<a ', `<a lang="${escapeHtml(counterLocale)}" aria-label="${escapeHtml(interfaceText('Back to footnote reference'))}" `,
+  );
+  rules.softbreak = () => '\n';
+  rules.fence = renderFence;
+  parser.core.ruler.before('inline', 'document_references', (state) => {
+    if (state.env.documentReferences) {
+      // A scoped view keeps the full document's first-definition precedence.
+      state.env.references = Object.assign(Object.create(null), state.env.references, state.env.documentReferences);
+    }
+  });
+  return parser;
+}
 
-const renderFootnoteAnchor = markdownParser.renderer.rules.footnote_anchor;
-markdownParser.renderer.rules.footnote_anchor = (...args) => renderFootnoteAnchor(...args).replace(
-  '<a ', `<a lang="${escapeHtml(counterLocale)}" aria-label="${escapeHtml(interfaceText('Back to footnote reference'))}" `,
-);
-markdownParser.renderer.rules.softbreak = () => '\n';
+const markdownParser = createMarkdownParser();
+
+// Visual view's parser also says where in the source each text came from.
+let visualMarkdownParser = null;
+function visualParser() {
+  if (visualMarkdownParser) return visualMarkdownParser;
+  const regions = window.MarkdownVisionVisualRegions;
+  const parser = createMarkdownParser();
+  regions.track(parser);
+  const { rules } = parser.renderer;
+  const source = (token) => ` ${regions.SOURCE}="${token.meta.source}"`;
+  const { footnote_ref: renderReference, fence, code_block: codeBlock } = rules;
+  rules.hardbreak = (tokens, index) => tokens[index].meta?.source === undefined ? '<br>' : `<br${source(tokens[index])}>`;
+  rules.footnote_ref = (...args) => {
+    const token = args[0][args[1]];
+    const html = renderReference(...args);
+    return token.meta.source === undefined ? html : html.replace('<sup', '<sup' + source(token) + ' contenteditable="false"');
+  };
+  const code = (render) => (...args) => {
+    const { meta } = args[0][args[1]];
+    return meta?.region === undefined ? render(...args) : render(...args).replace('<code', `<code ${regions.REGION}="${meta.region}"`);
+  };
+  rules.fence = code(fence);
+  rules.code_block = code(codeBlock);
+  visualMarkdownParser = parser;
+  return parser;
+}
+
+// Shows one text as the document would, given the environment it was read in.
+function renderVisualText(markdown, env) {
+  const parser = visualParser();
+  const refs = Object.fromEntries(Object.keys(env?.footnotes?.refs || {}).map((label) => [label, -1]));
+  const context = { references: env?.references, footnotes: { refs } };
+  const [token] = parser.parseInline(markdown, context);
+  // Only a link that the source spells out has a source of its own.
+  for (const child of token.children) {
+    if (child.type === 'link_open' && child.raw) child.attrSet(window.MarkdownVisionVisualRegions.SOURCE, '');
+  }
+  const template = document.createElement('template');
+  template.innerHTML = sanitizeHtml(parser.renderer.renderInline(token.children, parser.options, context));
+  return template.content;
+}
+
 function highlightCode(text, info = '') {
   return window.markdownVisionCode.highlight(text, info);
 }
 
-markdownParser.renderer.rules.fence = renderFence;
-
-markdownParser.core.ruler.before('inline', 'document_references', (state) => {
-  if (state.env.documentReferences) {
-    // A scoped view keeps the full document's first-definition precedence.
-    state.env.references = Object.assign(Object.create(null), state.env.references, state.env.documentReferences);
-  }
-});
-
-function parseMarkdown(markdown, { describeBlocks = false, renderStarts = null, asFragment = false, documentReferences = null } = {}) {
-  const isCurrentDocument = !documentReferences && markdown === currentDocument?.content;
+function parseMarkdown(markdown, { describeBlocks = false, renderStarts = null, asFragment = false, documentReferences = null,
+  editable = false } = {}) {
+  const parser = editable ? visualParser() : markdownParser;
+  const isCurrentDocument = !editable && !documentReferences && markdown === currentDocument?.content;
   let prepared = isCurrentDocument ? preparedDocumentMarkdown : null;
   if (!prepared) {
     const source = markdown.replace(/\r\n?/g, '\n');
     const lines = source.split('\n');
     const env = documentReferences ? { documentReferences } : {};
-    const tokens = markdownParser.parse(source, env);
+    const tokens = parser.parse(source, env);
     decorateMarkdown(tokens, lines, counterLocale, interfaceText('Task'), alertLabels());
     prepared = { source, lines, env, tokens };
     // The reader and Visual editor use the same token stream. Limit what
@@ -1661,7 +1707,7 @@ function parseMarkdown(markdown, { describeBlocks = false, renderStarts = null, 
     }
   }
   const { source, lines, env, tokens } = prepared;
-  const render = (group) => sanitizeHtml(markdownParser.renderer.render(group, markdownParser.options, env), asFragment);
+  const render = (group) => sanitizeHtml(parser.renderer.render(group, parser.options, env), asFragment);
   if (!describeBlocks) return render(tokens);
 
   let offset = 0;
@@ -1670,7 +1716,9 @@ function parseMarkdown(markdown, { describeBlocks = false, renderStarts = null, 
     offset += line.length + 1;
     return start;
   });
+  const marked = editable && tokens.length ? window.MarkdownVisionVisualRegions.mark(tokens, lines, offsets, { tableCellRanges }) : null;
   const blocks = [];
+  if (editable) Object.assign(blocks, { regions: marked?.regions || [], inlineNotes: marked?.inlineNotes || [], env });
   let nextLine = 0;
   const add = (startLine, endLine, kind, group) => {
     const start = offsets[startLine] ?? source.length;
@@ -1696,25 +1744,6 @@ function parseMarkdown(markdown, { describeBlocks = false, renderStarts = null, 
     }
     if (token.type === 'footnote_block_open') {
       add(nextLine, lines.length, 'footnotes', tokens.slice(first, last));
-      const edits = [];
-      let footnoteIndex = -1;
-      let label = null;
-      for (const entry of tokens.slice(first + 1, last)) {
-        if (entry.type === 'footnote_open') {
-          footnoteIndex += 1;
-          label = entry.meta?.label ?? null;
-        } else if (entry.type === 'inline' && label && entry.map && !edits.some((edit) => edit.index === footnoteIndex)) {
-          const lineIndex = entry.map[0];
-          const line = lines[lineIndex];
-          const prefix = line?.match(/^ {0,3}\[\^([^\]]+)\]:[ \t]+/);
-          const text = entry.content;
-          if (!prefix || prefix[1] !== label || !text || /[\n\\`*_[\]<>!&#~|]/.test(text)
-              || line.slice(prefix[0].length).trimEnd() !== text) continue;
-          const start = offsets[lineIndex] + prefix[0].length;
-          edits.push({ index: footnoteIndex, label, start, end: start + text.length, text });
-        }
-      }
-      blocks.at(-1).footnoteEdits = edits;
       return blocks;
     }
     if (token.map) {
@@ -1757,11 +1786,6 @@ function parseMarkdown(markdown, { describeBlocks = false, renderStarts = null, 
             !['paragraph_open', 'paragraph_close', 'inline'].includes(entry.type)))) kind = 'complex';
       add(start, end, kind, tokens.slice(first, last));
       if (kind === 'complex') {
-        if (token.type === 'blockquote_open') {
-          blocks.at(-1).quotedTaskLines = tokens.slice(first, last)
-            .filter((entry) => entry.type === 'list_item_open' && entry.map && /(?:^|\s)markdown-task(?:\s|$)/.test(entry.attrGet('class') || ''))
-            .map((entry) => entry.map[0] - start);
-        }
         blocks.at(-1).tableRanges = tokens.slice(first, last)
           .filter((entry) => entry.type === 'table_open' && entry.map)
           .map(({ map }) => ({
@@ -5367,6 +5391,9 @@ window.markdownVisionReader = {
   renderBlocks: (markdown, renderStarts) => parseMarkdown(markdown, { describeBlocks: true, renderStarts }),
   renderBlockFragments: (markdown, documentReferences) =>
     parseMarkdown(markdown, { describeBlocks: true, asFragment: true, documentReferences }),
+  renderEditableBlocks: (markdown, documentReferences) =>
+    parseMarkdown(markdown, { describeBlocks: true, asFragment: true, documentReferences, editable: true }),
+  renderVisualText,
   openSavedDocumentStore,
   updateCurrentDocumentMetadata,
   replaceCurrentDocumentStore,

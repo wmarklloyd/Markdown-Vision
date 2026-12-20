@@ -25,6 +25,7 @@ const files = [
   'rendered-search.js',
   'word-count.js',
   'table-columns.js',
+  'visual-regions.js',
   'open-document-store.js',
   'document-core.js',
   'streaming-inline-format.js',

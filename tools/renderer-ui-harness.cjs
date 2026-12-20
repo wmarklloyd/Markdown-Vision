@@ -57,6 +57,7 @@ const copyFiles = [
   'rendered-search.js',
   'word-count.js',
   'table-columns.js',
+  'visual-regions.js',
   'reader-page-virtualizer.js',
   'paged-source-editor.js',
   'markdown-rendering.js',
@@ -1207,7 +1208,9 @@ async function checkLocalizedInterface(window, indexFile) {
   assert.equal(tableFormats.italic, 'text |');
   assert.equal(tableFormats.removed, true);
   assert.equal(tableFormats.edited, 'te字xt |');
-  assert.equal(tableFormats.crossed, tableFormats.written, 'a selection across cells must not change the table');
+  assert.equal(tableFormats.crossed, tableFormats.written.replace('*te字xt \\|* here | untouched |',
+    '<em><strong>te字xt \\|</strong></em><strong> here</strong> | **un**touched |'),
+  'a selection across cells formats its part of each cell');
   assert.ok(tableFormats.combined.includes('\\|') && tableFormats.combined.endsWith(' here | untouched |'));
   const tableInlineStyles = await evaluate(window, `(async () => {
     const reader = window.markdownVisionReader, toggle = document.querySelector('#editorToggle');
@@ -1985,12 +1988,13 @@ async function checkLocalizedInterface(window, indexFile) {
     const accessible = document.getElementById(checkbox?.getAttribute('aria-labelledby'));
     const fallback = { label: checkbox?.getAttribute('aria-label'), language: accessible?.lang,
       text: accessible?.textContent, expected: reader.interfaceText('Task') };
-    const control = document.querySelector('#editorPreview [data-visual-edit="list-item"]');
-    if (!control) return { available: false };
-    await __act(control.click());
-    const dialog = document.querySelector('#visualEditDialog');
-    dialog.querySelector('[name="text"]').value = 'Finished';
-    dialog.querySelector('form').requestSubmit();
+    const field = document.querySelector('#editorPreview li [data-editable-list-link]');
+    if (!field) return { available: false };
+    field.focus();
+    window.getSelection().collapse(field, 0);
+    await __act(document.execCommand('insertText', false, 'Finished'));
+    await __act(document.querySelector('.editor-views [data-view="source"]').click());
+    await __act(document.querySelector('.editor-views [data-view="visual"]').click());
     const updated = document.querySelector('#editorPreview input[type="checkbox"]');
     return { available: true, value: document.querySelector('#markdownSource').value, fallback,
       updated: { label: updated?.getAttribute('aria-label'), language: updated?.getAttribute('lang'),
@@ -2800,6 +2804,7 @@ async function checkLocalizedInterface(window, indexFile) {
       assert.ok(link.target, `${locale}: footnote destination is missing`);
     }
     const footnoteEditor = await evaluate(window, `(async () => {
+      await __act(window.markdownVisionReader.showDocument('Text ^[A note].', 'inline-note.md'));
       await __act(document.querySelector('#editorToggle').click());
       const button = document.querySelector('#editorPreview [data-visual-edit="footnote-text"]');
       const label = button?.textContent;
@@ -2837,14 +2842,17 @@ async function checkLocalizedInterface(window, indexFile) {
     assert.equal(footnoteEditor.inputLanguage, '', `${locale}: document text inherited the interface language`);
     assert.equal(footnoteEditor.inputDirection, 'auto', `${locale}: document text direction is not automatic`);
     assert.equal(footnoteEditor.error, footnoteEditor.expectedError, `${locale}: footnote validation message`);
-    assert.match(footnoteEditor.savedSource, /\[\^1\]: Updated note/,
-      `${locale}: footnote edit locates and updates its unique definition`);
+    assert.equal(footnoteEditor.savedSource, 'Text ^[Updated note].',
+      `${locale}: footnote edit updates the note`);
     assert.ok(footnoteEditor.dialogContent <= footnoteEditor.dialogWidth + 1,
       `${locale}: translated validation message overflows the dialog`);
     const editorOperations = await evaluate(window, `(async () => { try {
       const reader = window.markdownVisionReader;
       const original = '- [ ] \\n- [ ] Second item\\n';
       await __act(reader.showDocument(original, 'operations.md'));
+      // A text whose source could not be found is edited in a dialog.
+      const regions = window.MarkdownVisionVisualRegions, { serialize } = regions;
+      regions.serialize = () => null;
       await __act(document.querySelector('#editorToggle').click());
       const listItem = document.querySelector('#editorPreview [data-visual-edit="list-item"]');
       const listOptions = document.querySelector('#editorPreview [data-visual-edit="list-structure"]');
@@ -2886,6 +2894,7 @@ async function checkLocalizedInterface(window, indexFile) {
       dialog.querySelector('form').requestSubmit();
       const unchanged = document.querySelector('#markdownSource').value;
       await __act(document.querySelector('#editorToggle').click());
+      regions.serialize = serialize;
       return { update, keep, updated, unchanged, original, layout, actionLabels,
         expectedUpdate: reader.interfaceText('Update text'), expectedKeep: reader.interfaceText('Keep unchanged') };
       } catch (error) { return { error: String(error.stack || error) }; }
@@ -8745,10 +8754,11 @@ async function run() {
       const preview = document.querySelector('#editorPreview');
       const fields = [...preview.querySelectorAll('[data-editable-list-link]')];
       const field = fields.find((item) => item.textContent.includes('Metafont-like Hermite'));
-      const code = fields.find((item) => item.textContent === 'stroke(nodes)');
-      if (code) { code.focus(); window.getSelection().collapse(code.firstChild, code.firstChild.length);
+      const code = field && [...field.querySelectorAll('code')].find((item) => item.textContent === 'stroke(nodes)');
+      const words = code?.nextSibling;
+      if (code) { field.focus(); window.getSelection().collapse(code.firstChild, code.firstChild.length);
         await __act(document.execCommand('insertText', false, 'X')); }
-      if (field) { field.focus(); window.getSelection().collapse(field.firstChild, field.firstChild.length);
+      if (words) { window.getSelection().collapse(words, words.data.indexOf('Hermite') + 7);
         await __act(document.execCommand('insertText', false, ' curves')); }
       const result = { fields: fields.map((item) => item.textContent), source: document.querySelector('#markdownSource').value };
       await __act(toggle.click()); return result;
@@ -8770,13 +8780,12 @@ async function run() {
       return __actEach('map', examples, async ([original, fragment, expected]) => {
         await __act(reader.showDocument(original, 'protected.md')); await __act(toggle.click());
         const preview = document.querySelector('#editorPreview');
-        let field = [...preview.querySelectorAll('[data-editable-list-link]')]
-          .find((node) => node.textContent.includes(fragment));
-        let text = field?.firstChild;
-        if (!field) {
+        let field = null, text = null;
+        {
           const walker = document.createTreeWalker(preview, NodeFilter.SHOW_TEXT);
           while (walker.nextNode()) if (walker.currentNode.data.includes(fragment)
-            && walker.currentNode.parentElement.isContentEditable) { text = walker.currentNode; field = text.parentElement; break; }
+            && walker.currentNode.parentElement.isContentEditable) { text = walker.currentNode;
+            field = text.parentElement.closest('[data-editable-list-link]') || preview; break; }
         }
         if (field && text) {
           field.focus(); window.getSelection().collapse(text, text.data.indexOf(fragment) + fragment.length);

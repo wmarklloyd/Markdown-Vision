@@ -18,6 +18,7 @@ $assets = @(
     @{ RelativePath = 'rendered-search.js'; SourcePath = Join-Path (Join-Path $rootPath 'src/web') 'rendered-search.js' },
     @{ RelativePath = 'word-count.js'; SourcePath = Join-Path (Join-Path $rootPath 'src/web') 'word-count.js' },
     @{ RelativePath = 'table-columns.js'; SourcePath = Join-Path (Join-Path $rootPath 'src/web') 'table-columns.js' },
+    @{ RelativePath = 'visual-regions.js'; SourcePath = Join-Path (Join-Path $rootPath 'src/web') 'visual-regions.js' },
     @{ RelativePath = 'open-document-store.js'; SourcePath = Join-Path (Join-Path $rootPath 'src/web') 'open-document-store.js' },
     @{ RelativePath = 'document-core.js'; SourcePath = Join-Path (Join-Path $rootPath 'src/web') 'document-core.js' },
     @{ RelativePath = 'streaming-inline-format.js'; SourcePath = Join-Path (Join-Path $rootPath 'src/web') 'streaming-inline-format.js' },
