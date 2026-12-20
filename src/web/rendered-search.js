@@ -35,21 +35,90 @@
 
   let searchSegmenterConstructor = null;
   let searchSegmenter = null;
-  // Non-overlapping matches, left to right, as offsets into the text.
+  // Where each folded character came from, reused: new arrays for every piece
+  // of a 1 GB document came to 7 GB, which WebKit let build up.
+  const MAX_KEPT_OFFSETS = 1 << 20;
+  let keptStarts = new Int32Array(0);
+  let keptEnds = new Int32Array(0);
+  function offsetArrays(length) {
+    if (length > MAX_KEPT_OFFSETS) return [new Int32Array(length), new Int32Array(length)];
+    if (keptStarts.length < length) {
+      const size = Math.min(MAX_KEPT_OFFSETS, Math.max(length, 4096, keptStarts.length * 2));
+      keptStarts = new Int32Array(size);
+      keptEnds = new Int32Array(size);
+    }
+    return [keptStarts, keptEnds];
+  }
+
+  // Turkish, Azeri and Lithuanian fold ASCII letters, or letters by what
+  // follows them, in their own way.
+  let plainFoldingLocale = null;
+  let plainFolding = false;
+  function foldsPlainly(locale) {
+    if (plainFoldingLocale !== (locale ?? '')) {
+      plainFoldingLocale = locale ?? '';
+      plainFolding = 'I'.toLocaleLowerCase(locale) === 'i' && 'I\u0300'.toLocaleLowerCase(locale).length === 2;
+    }
+    return plainFolding;
+  }
+
+  // Non-overlapping matches, left to right, as offsets into the text. Lines of
+  // ASCII are searched as they are; only the others are folded and mapped.
   function caseInsensitivePositions(text, query, locale) {
     if (!query) return [];
-    const lowerText = searchFold(text, locale);
     const lowerQuery = searchFold(query, locale);
-    const directOffsets = /^[\x00-\x7f]*$/.test(text) || (text === lowerText && !/\p{M}/u.test(text));
-    const starts = directOffsets ? null : new Int32Array(lowerText.length);
-    const ends = directOffsets ? null : new Int32Array(lowerText.length);
+    if (!foldsPlainly(locale) || lowerQuery.includes('\n')) {
+      return foldedPositions(text, query, lowerQuery, locale, /\p{M}/u.test(text));
+    }
+    const positions = [];
+    const pattern = /^[\x00-\x7f]*$/.test(lowerQuery)
+      ? new RegExp(lowerQuery.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'gi') : null;
+    const searchAscii = (from, to) => {
+      if (!pattern || to - from < lowerQuery.length) return;
+      const part = from === 0 && to === text.length ? text : text.slice(from, to);
+      pattern.lastIndex = 0;
+      while (pattern.test(part)) {
+        const end = from + pattern.lastIndex;
+        positions.push({ start: end - lowerQuery.length, end });
+      }
+    };
+    const other = /[^\x00-\x7f]/g;
+    let marks = null;
+    let searched = 0;
+    while (searched < text.length) {
+      other.lastIndex = searched;
+      if (!other.test(text)) break;
+      const at = other.lastIndex - 1;
+      const lineStart = at === 0 ? 0 : Math.max(searched, text.lastIndexOf('\n', at - 1) + 1);
+      const newline = text.indexOf('\n', at);
+      const lineEnd = newline < 0 ? text.length : newline + 1;
+      searchAscii(searched, lineStart);
+      const line = lineStart === 0 && lineEnd === text.length ? text : text.slice(lineStart, lineEnd);
+      marks ??= /\p{M}/u.test(text);
+      for (const match of foldedPositions(line, query, lowerQuery, locale, marks, true)) {
+        match.start += lineStart;
+        match.end += lineStart;
+        positions.push(match);
+      }
+      searched = lineEnd;
+    }
+    searchAscii(searched, text.length);
+    return positions;
+  }
+
+  // `marks`: the text this is from has combining marks.
+  function foldedPositions(text, query, lowerQuery, locale, marks, plain = false) {
+    const lowerText = searchFold(text, locale);
+    if (plain && !lowerText.includes(lowerQuery)) return [];
+    const directOffsets = /^[\x00-\x7f]*$/.test(text) || (text === lowerText && !marks);
+    const [starts, ends] = directOffsets ? [] : offsetArrays(lowerText.length);
     let mapped = 0;
     let offset = 0;
     if (!directOffsets) {
       // Keep combining marks with their base so canonical reordering does not
       // detach a highlight from the text the user sees.
       let segments = text;
-      if (/\p{M}/u.test(text)) {
+      if (marks) {
         if (typeof Intl.Segmenter === 'function') {
           if (searchSegmenterConstructor !== Intl.Segmenter) {
             searchSegmenterConstructor = Intl.Segmenter;

@@ -3314,6 +3314,9 @@ async function renderAfterStoreScan(renderOptions) {
   const isCurrent = () => largeMarkdownWorker === slot;
   stopLargeMarkdownRender();
   cancelMarkdownContextRebuild();
+  // What the editor leaves goes before the new Reader is built, not on top of
+  // it: with footnotes at 100 MB the two together passed 1.5 GiB.
+  void releaseUnusedMemory();
   markdownContextScanHold = hold;
   largeMarkdownWorker = slot;
   // Cancel stops the scan as it would stop a render: the store and any

@@ -207,6 +207,50 @@ async function workerSearchesPages() {
 
 htmlTextRules();
 mergerMatchesWholeScan();
+// The finder searches ASCII lines as they are and folds only the others. It must
+// find what folding the whole text, character by character, finds.
+function wholeTextPositions(text, query, locale) {
+  const fold = (part) => part.toLocaleLowerCase(locale).normalize('NFD').replace(/ς/g, 'σ').replace(/ß/g, 'ss');
+  const parts = /\p{M}/u.test(text)
+    ? [...new Intl.Segmenter(undefined, { granularity: 'grapheme' }).segment(text)].map((part) => part.segment) : [...text];
+  const map = [];
+  let folded = '';
+  let offset = 0;
+  for (const part of parts) {
+    for (const unit of fold(part).split('')) { folded += unit; map.push([offset, offset + part.length]); }
+    offset += part.length;
+  }
+  const wanted = fold(query);
+  const found = [];
+  let cursor = 0;
+  for (let at = folded.indexOf(wanted); at !== -1;) {
+    const start = map[at][0];
+    const end = map[at + wanted.length - 1][1];
+    if (start < cursor) { at = folded.indexOf(wanted, at + 1); continue; }
+    found.push({ start, end });
+    cursor = end;
+    at = folded.indexOf(wanted, at + wanted.length);
+  }
+  return found;
+}
+{
+  let state = 20261219;
+  const random = (limit) => { state ^= state << 13; state ^= state >>> 17; state ^= state << 5; return (state >>> 0) % limit; };
+  const letters = ['a', 'A', 'b', 's', 'S', 'ss', 'ß', 'é', 'É', 'e', 'e\u0301', 'i', 'I', 'k', 'σ', 'ς', '각', '日', '😀', '👩‍👧',
+    '\n', '\n', ' ', '.', '*', '(', '\\', '$'];
+  const some = (count) => Array.from({ length: count }, () => letters[random(letters.length)]).join('');
+  let matched = 0;
+  for (let round = 0; round < 40000; round += 1) {
+    const text = Array.from({ length: 1 + random(5) }, () => (random(2) ? some(random(14)) : 'Plain ASCII as. (k* '.repeat(random(3)))).join('\n');
+    const query = some(1 + random(3));
+    const locale = ['en', 'de', 'el', 'fr'][random(4)];
+    const expected = wholeTextPositions(text, query, locale);
+    if (expected.length) matched += 1;
+    assert.deepEqual(caseInsensitivePositions(text, query, locale), expected, JSON.stringify({ text, query, locale }));
+  }
+  assert.ok(matched > 5000, 'the random texts hold matches');
+}
+
 workerSearchesPages().then(() => console.log('Rendered search tests passed.'), (error) => {
   console.error(error);
   process.exitCode = 1;
