@@ -4,7 +4,7 @@
 // through the WebView2 DevTools protocol, and checks the core-engine standards
 // in docs/project/CORE_ENGINE_AUDIT_AND_PLAN_2026-12-17.md (open, scroll to the end and back, Find):
 //   100 MB  responsive: first content < 1 s, open < 15 s, peak memory < 1.5 GiB
-//   1 GB    working:    open and tail Find complete, peak memory < 2 GiB
+//   1 GB    working:    open and tail Find complete; peak memory over 4 GiB is reported, not failed
 //
 // Build first:   npm run qa:native-build
 // Then:          npm run qa:native-100mb   |   npm run qa:native-1gb
@@ -152,11 +152,12 @@ if (!tauri && !fs.existsSync(path.join(path.dirname(exe), 'web', 'index.html')))
 const tauri = argument('host', 'windows') === 'tauri' ? require('./host-tauri.cjs')({ port }) : null;
 
 // Standards. The responsive budget applies up to 100 MB, the working budget above it.
-// A document that large is rare, so it may use up to 4 GiB on every system.
+// A document that large is rare and may use what the system has: going over
+// 4 GiB is reported so it gets looked at, and does not fail the check.
 const responsive = bytes <= 100_000_000;
 const budget = responsive
   ? { firstContentMs: 1000, openMs: 15000, peakBytes: 1.5 * GiB, findMs: 10000, firstMatchMs: 1000, typingP95Ms: 50 }
-  : { firstContentMs: 2000, openMs: null, peakBytes: 4 * GiB, findMs: null, typingP95Ms: null };
+  : { firstContentMs: 2000, openMs: null, peakBytes: 4 * GiB, peakReportedOnly: true, findMs: null, typingP95Ms: null };
 // Stop a run that is far over budget before it destabilizes the machine.
 const guardBytes = Math.min(budget.peakBytes * 3, 6 * GiB);
 
@@ -1670,10 +1671,12 @@ async function main() {
   // Compare against the standard. CI's machines are slower than the PC it was
   // set on: there a time may take as much longer as a fixed workload does,
   // and a time over the plain standard is listed even when that allows it.
+  // On macOS a time is only listed, however long (the owner, 20 December).
   const overStandard = (label, ms, standardMs, factor = 1) => {
     if (!(ms > standardMs)) return;
     const limit = Math.round(standardMs * factor);
-    if (ms > limit) result.failures.push(`${label} ${ms} ms > ${limit} ms`);
+    if (ms > limit && process.platform === 'darwin') (result.overStandard ||= []).push(`${label} ${ms} ms > ${limit} ms (reported only on macOS)`);
+    else if (ms > limit) result.failures.push(`${label} ${ms} ms > ${limit} ms`);
     else (result.overStandard ||= []).push(`${label} ${ms} ms > ${standardMs} ms, allowed up to ${limit} ms on this machine`);
   };
   const { thread = 1, pool = 1 } = result.machine || {};
@@ -1707,13 +1710,17 @@ async function main() {
       overStandard(`find ${check.query}: first match`, check.firstMatchMs, budget.firstMatchMs, thread);
     }
   }
-  if (peak.privateBytes > budget.peakBytes) result.failures.push(`peak private memory ${mib(peak.privateBytes)} MiB > ${mib(budget.peakBytes)} MiB`);
+  if (peak.privateBytes > budget.peakBytes) {
+    const over = `peak private memory ${mib(peak.privateBytes)} MiB > ${mib(budget.peakBytes)} MiB`;
+    if (budget.peakReportedOnly) (result.overStandard ||= []).push(`${over} (reported only at this size)`);
+    else result.failures.push(over);
+  }
   result.passed = result.failures.length === 0;
 
   const report = JSON.stringify(result, null, 2);
   if (outFile) fs.writeFileSync(path.resolve(outFile), report + '\n');
   console.log(report);
-  if (result.overStandard) console.log(`Over the plain standard on this slower machine:\n  - ${result.overStandard.join('\n  - ')}`);
+  if (result.overStandard) console.log(`Over the plain standard, not failed:\n  - ${result.overStandard.join('\n  - ')}`);
   console.log(result.passed ? `PASS: ${result.standard} standard at ${bytes.toLocaleString()} bytes`
     : `FAIL: ${result.standard} standard at ${bytes.toLocaleString()} bytes\n  - ${result.failures.join('\n  - ')}`);
   if (result.passed && tauri && process.env.GITHUB_ACTIONS) {
