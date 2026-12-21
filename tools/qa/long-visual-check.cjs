@@ -44,11 +44,11 @@ async function checkLongVisual(window, log = console.log) {
       const numbers = seen.filter(Number.isFinite);
       return { from: numbers[0], to: numbers.at(-1), steady: numbers.every((value, index) => !index || (step > 0 ? value >= numbers[index - 1] : value <= numbers[index - 1])) };
     };
-    out.down = await run(700, 80);
+    out.down = await run(2000, 25);
     preview.scrollTop = preview.scrollHeight / 2;
     await until(() => firstShown() > 500, 5000);
     out.middle = firstShown();
-    out.up = await run(-700, 80);
+    out.up = await run(-2000, 25);
     preview.scrollTop = preview.scrollHeight;
     await until(() => preview.textContent.includes('paragraph ${parts - 1},'), 5000);
     out.end = [...preview.children].map((node) => numberOf(node.textContent)).filter(Number.isFinite).at(-1);
