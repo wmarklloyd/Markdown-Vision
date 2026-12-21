@@ -44,15 +44,33 @@ async function checkLongVisual(window, log = console.log) {
       const numbers = seen.filter(Number.isFinite);
       return { from: numbers[0], to: numbers.at(-1), steady: numbers.every((value, index) => !index || (step > 0 ? value >= numbers[index - 1] : value <= numbers[index - 1])) };
     };
-    out.down = await run(700, 130);
+    out.down = await run(700, 80);
     preview.scrollTop = preview.scrollHeight / 2;
     await until(() => firstShown() > 500, 5000);
     out.middle = firstShown();
-    out.up = await run(-700, 130);
+    out.up = await run(-700, 80);
     preview.scrollTop = preview.scrollHeight;
     await until(() => preview.textContent.includes('paragraph ${parts - 1},'), 5000);
     out.end = [...preview.children].map((node) => numberOf(node.textContent)).filter(Number.isFinite).at(-1);
 
+    return out;
+  })()`);
+  Object.assign(result, await window.webContents.executeJavaScript(`(async () => {
+    const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+    const until = async (test, ms = 60000) => { const end = Date.now() + ms; while (Date.now() < end) { if (test()) return true; await wait(40); } return false; };
+    const preview = document.querySelector('#editorPreview');
+    const numberOf = (text) => Number((/Part (\\d+)/.exec(text) || /paragraph (\\d+)/.exec(text)
+      || /item arboryx (\\d+)/.exec(text) || /= (\\d+)/.exec(text) || [])[1]);
+    const firstShown = () => {
+      const box = preview.getBoundingClientRect();
+      for (const node of preview.children) {
+        if (node.getBoundingClientRect().bottom <= box.top + 1) continue;
+        const number = numberOf(node.textContent);
+        if (Number.isFinite(number)) return number;
+      }
+      return NaN;
+    };
+    const out = {};
     const input = document.querySelector('#searchInput');
     const count = document.querySelector('#searchCount');
     const next = document.querySelector('#nextSearchMatch');
@@ -95,7 +113,7 @@ async function checkLongVisual(window, log = console.log) {
     await wait(800);
     out.edited = await search('arboryx');
     return out;
-  })()`);
+  })()`));
   log('Long Visual view: ' + JSON.stringify(result));
   assert.equal(result.bar, true, 'no section bar: the document scrolls');
   assert.ok(result.down.steady && result.down.to > result.down.from + 100, `scrolls down steadily: ${JSON.stringify(result.down)}`);
