@@ -7960,7 +7960,9 @@ async function run() {
 
     const printBefore = await calls('printMarkdown');
     await click('#printButton');
-    await waitFor(window, `window.__desktopFixture.calls.filter(([name]) => name === "printMarkdown").length === ${printBefore + 1}`, 'Print toolbar');
+    // The Print dialog plans its choices before the print starts, which can
+    // take longer than the default wait on a slow runner.
+    await waitFor(window, `window.__desktopFixture.calls.filter(([name]) => name === "printMarkdown").length === ${printBefore + 1}`, 'Print toolbar', 30000);
     await key('p', { ctrlKey: true });
     await waitFor(window, `window.__desktopFixture.calls.filter(([name]) => name === "printMarkdown").length === ${printBefore + 2}`, 'Ctrl+P');
 

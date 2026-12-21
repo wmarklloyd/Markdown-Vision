@@ -213,6 +213,20 @@ wait_for_unsaved_changes_prompt() {
   echo 'The in-window unsaved-changes confirmation did not change its screen region.' >&2
   return 1
 }
+# Waits until the screen stops changing, so the next key or click reaches a
+# finished dialog rather than one still being drawn.
+wait_for_stable_screen() {
+  previous=
+  attempt=0
+  while [ "$attempt" -lt 40 ]; do
+    current=$(import -window root png:- 2>/dev/null | md5sum)
+    if [ "$current" = "$previous" ]; then return 0; fi
+    previous=$current
+    attempt=$((attempt + 1))
+    sleep 0.5
+  done
+  echo '::warning::The screen kept changing for 20 seconds; continuing.'
+}
 stage='waiting for the app window'
 wait_for_app_window
 stage='waiting for the Markdown fixture to load'
@@ -223,11 +237,13 @@ xdotool windowfocus --sync "$app_window" key --clearmodifiers ctrl+p
 stage='confirming what to print'
 # The app first asks what to print. Once it has found the sections, its Print
 # button has the focus.
-sleep 8
+sleep 2
+wait_for_stable_screen
 import -window root "$evidence/linux-print-choice.png"
 xdotool windowfocus --sync "$app_window" key --clearmodifiers Return
 stage='waiting for the print dialog'
 print_dialog=$(wait_for_print_dialog)
+wait_for_stable_screen
 import -window root "$evidence/linux-print.png"
 stage='printing to PDF'
 xdotool mousemove --window "$print_dialog" 85 85 click 1
@@ -241,6 +257,7 @@ stage='editing a new document'
 xdotool windowfocus --sync "$app_window" key --clearmodifiers ctrl+n
 require_window '^Untitled\.md$'
 stage='pasting and copying UTF-8 text'
+xdotool windowfocus --sync "$window"
 printf '\303\251' | xclip -selection clipboard -i
 xdotool key --delay 120 ctrl+v ctrl+a ctrl+c
 wait_for_clipboard "$(printf '\303\251')" "$evidence/composition.txt"
