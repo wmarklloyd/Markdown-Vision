@@ -276,6 +276,8 @@
     highlight: ['<mark>', '</mark>'], spoiler: ['<span class="markdown-spoiler">', '</span>']
   };
 
+  const storedInline = new Set(Object.keys(patterns));
+
   function headingProgram() {
     const pattern = blockPatterns.heading;
     let count = 0, first = null, uniform = true, nonblank = false, prefix = '';
@@ -443,7 +445,345 @@
     };
   }
 
+  // A selection made in Visual view is of what is shown, not of the Markdown:
+  // code, HTML and rules stay as they are, and what marks a heading, a list
+  // item, a quote or a table cell stays outside the format.
+  const linePrefix = /^(?:(?: {0,3}>[ \t]?)+)?(?:[ \t]*(?:(?:[-+*]|\d+[.)])[ \t]+(?:\[[ xX]\][ \t]+)?|#{1,6}[ \t]+|\[\^[^\]\s]+\]:[ \t]*))?[ \t]*/;
+  const rowDelimiter = /^[ \t>]*\|?[ \t]*:?-+:?[ \t]*(?:\|[ \t]*:?-+:?[ \t]*)*\|?[ \t]*$/;
+  const htmlBlock = /^ {0,3}<(?:!--|\/?(?:address|article|aside|blockquote|body|center|details|dialog|dd|div|dl|dt|fieldset|figcaption|figure|footer|form|h[1-6]|header|hr|iframe|li|main|nav|ol|p|pre|script|section|style|summary|table|tbody|td|textarea|tfoot|th|thead|tr|ul|video)(?=[\s/>]|$))/i;
+
+  // Tells each line's part from the lines before it, and from the line after,
+  // which makes one a table's header or a heading: heads is 'table' or 'underline'.
+  function lineReader() {
+    let fence = null, html = null, math = false, table = false, listed = false, blank = true, titled = false, depth = 0, defined = '';
+    return (line, heads) => {
+      const skip = (kind) => { blank = false; return { kind }; };
+      const text = line.replace(/^(?: {0,3}>[ \t]?)+/, '').trim();
+      if (fence) {
+        if (text[0] === fence[0] && text.length >= fence.length && !text.replaceAll(fence[0], '')) fence = null;
+        return skip('code');
+      }
+      if (math) { if (text.endsWith('$$')) math = false; return skip('code'); }
+      if (html) { if (html === 'blank' ? !text : line.includes(html)) html = null; return skip(text ? 'html' : 'blank'); }
+      if (!text) { table = false; blank = true; defined = ''; return { kind: 'blank' }; }
+      if (!listed && blank && /^(?: {4}| {0,3}\t)/.test(line)) return { kind: 'code' };
+      const item = /^(?: {0,3}>[ \t]?)*[ \t]*(?:[-+*]|\d+[.)])[ \t]+/.test(line);
+      if (item) listed = true;
+      else if (blank && !/^[ \t]/.test(line)) listed = false;
+      const prefix = linePrefix.exec(line)[0];
+      const content = line.slice(prefix.length);
+      const mark = /^(\x60{3,}|~{3,})/.exec(content);
+      if (mark && !(mark[0][0] === '\x60' && content.slice(mark[0].length).includes('\x60'))) { fence = mark[0]; return skip('code'); }
+      if (/^\$\$/.test(content)) { math = !/^\$\$.*\$\$\s*$/.test(content); return skip('code'); }
+      if (htmlBlock.test(content)) {
+        const raw = /^ {0,3}<(?:!--|(pre|script|style|textarea))/i.exec(content);
+        const end = raw ? raw[1] ? '</' + raw[1].toLowerCase() + '>' : '-->' : 'blank';
+        if (end === 'blank' || !content.includes(end)) html = end;
+        return skip('html');
+      }
+      const label = /^\[(?!\^)((?:\\.|[^\]\\])+)\]:/.exec(content);
+      // A definition's address or title may be on the next line.
+      if (defined === 'address' || defined === 'title' && /^(?:"[^"]*"|'[^']*'|\([^()]*\))$/.test(text)) {
+        defined = defined === 'address' && !/\s/.test(text) ? 'title' : '';
+        return skip('rule');
+      }
+      defined = '';
+      if (label) {
+        const rest = content.slice(label[0].length).trim();
+        defined = !rest ? 'address' : /^(?:<[^<>]*>|\S+)$/.test(rest) ? 'title' : '';
+        return { ...skip('rule'), label: label[1] };
+      }
+      if (/>/.test(prefix) && /^\[!\w+\][ \t]*$/.test(content) || /^(?:=+|-+)$/.test(text) || /^(?:([-*_])[ \t]*)(?:\1[ \t]*){2,}$/.test(text)) return skip('rule');
+      if (heads === 'table') table = true;
+      if (table && rowDelimiter.test(line)) return skip('rule');
+      if (table && !content.includes('|')) table = false;
+      const heading = /#[ \t]+$/.test(prefix), closing = heading ? /[ \t]+#+[ \t]*$/.exec(content)?.[0] || '' : '';
+      const quoted = prefix.replace(/[^>]/g, '').length;
+      const follows = !blank && quoted === depth && !item && !heading && !titled && !/\]:/.test(prefix);
+      blank = false; titled = heading; depth = quoted;
+      return { kind: table ? 'row' : 'text', prefix, content: content.slice(0, content.length - closing.length), closing, item, heading, follows,
+        plain: !item && heads !== 'underline' && !/[>\]]/.test(prefix) };
+    };
+  }
+
+  // Splits inline Markdown into text and what marks it: emphasis runs, links
+  // around their labels, images, HTML tags, code spans, entities.
+  const destination = String.raw`\((?:\\.|"(?:\\.|[^"\\])*"|[^()\\"]|\((?:\\.|[^()\\]|\((?:\\.|[^()\\])*\))*\))*\)`;
+  const inlinePattern = new RegExp([
+    String.raw`(?<code>(\x60+)(?!\x60)[^]*?[^\x60]\2(?!\x60)|\x60+)`,
+    String.raw`(?<image>!\[(?:\\.|[^\]\\]){0,2000}\](?:${destination}|\[[^\]]*\]))`,
+    String.raw`(?<auto><(?:[a-z][a-z0-9+.-]+:[^<>\s]*|[^<>\s@]+@[^<>\s]+)>)`,
+    String.raw`(?<tag><\/?[a-z](?:"[^"]*"|'[^']*'|[^<>"'])*>|<!--[^]*?-->)`,
+    String.raw`(?<entity>&(?:#\d{1,7}|#x[\da-f]{1,6}|[a-z][a-z\d]{1,31});)`,
+    String.raw`(?<note>\[\^[^\]\s]+\])`,
+    String.raw`(?<open>\^?\[)`,
+    String.raw`(?<close>\](?:${destination}|\[[^\]]*\])?)`,
+    String.raw`(?<run>\*+|_+|~+)`,
+    String.raw`(?<lineBreak>(?:\\| {2,})\n)`,
+    String.raw`(?<text>(?:\\[^\n]|[^\\\x60!<&\[\]^*_~ ]|[^])[^\\\x60!<&\[\]^*_~ ]*)`,
+  ].join('|'), 'gi');
+  const textOnly = /^\s*\\?\s*$/;
+  const labelOf = (label) => label.trim().replace(/\s+/g, ' ').toLowerCase();
+
+  function inlineParts(content, labels) {
+    if (content.length > 64 * 1024) return [{ kind: 'text', value: content }];
+    const parts = [], opened = [];
+    for (const match of content.matchAll(inlinePattern)) {
+      const found = match.groups, value = match[0];
+      let kind = Object.keys(found).find((name) => found[name] !== undefined);
+      if (kind === 'code' && !/[^\x60]/.test(value)) kind = 'text';
+      if (kind === 'run' && value[0] === '~' && value.length !== 2) kind = 'text';
+      const part = { kind, value };
+      if (kind === 'open') { part.at = match.index + value.length; part.kind = 'text'; opened.push(part); }
+      if (kind === 'close') {
+        const open = opened.pop();
+        const label = open && content.slice(open.at, match.index);
+        const named = value[1] === '[' && value.length > 3 ? value.slice(2, -1) : label;
+        const link = open && (value[1] === '(' || open.value === '^[' || labels?.has(labelOf(named)));
+        if (link) {
+          open.kind = 'open';
+          // The label is also the link's name: it is written out once the
+          // label no longer reads as it did.
+          if (open.value !== '^[' && value[1] !== '(' && value.length <= 3) part.label = label;
+        }
+        else part.kind = 'text';
+      }
+      if (kind === 'run') {
+        const before = match.index ? content[match.index - 1] : ' ', after = content[match.index + value.length] ?? ' ';
+        const space = /\s/, mark = /[\p{P}\p{S}]/u;
+        const left = !space.test(after) && (!mark.test(after) || space.test(before) || mark.test(before));
+        const right = !space.test(before) && (!mark.test(before) || space.test(after) || mark.test(after));
+        const word = value[0] === '_';
+        Object.assign(part, { left: value.length, opens: left && (!word || !right || mark.test(before)),
+          closes: right && (!word || !left || mark.test(after)), taken: [], length: value.length });
+      }
+      parts.push(part);
+    }
+    return parts;
+  }
+
+  // Pairs the emphasis runs as Markdown does: each closing one with the
+  // nearest opening one of its character. Returns [{ from, to, width }], the
+  // parts' indexes; a run's marks taken from it are listed in it.
+  function emphasisPairs(parts) {
+    const pairs = [], openers = [];
+    parts.forEach((part, index) => {
+      if (part.kind !== 'run') return;
+      while (part.closes && part.left) {
+        let at = openers.length - 1;
+        while (at >= 0) {
+          const opener = parts[openers[at]];
+          if (opener.left && opener.value[0] === part.value[0]
+              && !((opener.closes || part.opens) && (opener.length + part.length) % 3 === 0
+                && (opener.length % 3 || part.length % 3))) break;
+          at -= 1;
+        }
+        if (at < 0) break;
+        const opener = parts[openers[at]];
+        const width = opener.left >= 2 && part.left >= 2 ? 2 : 1;
+        openers.length = at + 1;
+        opener.left -= width; part.left -= width;
+        const pair = { from: openers[at], to: index, width, char: part.value[0] };
+        opener.taken.push(pair); part.taken.push(pair);
+        pairs.push(pair);
+        if (!opener.left) openers.pop();
+      }
+      if (part.opens && part.left) openers.push(index);
+    });
+    return pairs;
+  }
+
+  function visualInline(command, labels) {
+    const html = htmlMarks[command];
+    const own = (pair) => command === 'strike' ? pair.char === '~' : pair.char !== '~' && pair.width === (command === 'bold' ? 2 : 1);
+    const words = (part) => ['text', 'code', 'auto'].includes(part.kind) && !textOnly.test(part.value);
+    // The marks of this format, and whether all text has it.
+    const read = (content) => {
+      const parts = inlineParts(content, labels), marks = new Set(), inside = new Array(parts.length + 1).fill(0);
+      const pairs = command === 'code' || html ? [] : emphasisPairs(parts).filter(own);
+      if (html) {
+        const name = /^<(\w+)/.exec(html[0])[1], open = [];
+        parts.forEach(({ kind, value }, index) => {
+          if (kind !== 'tag' || !new RegExp('^</?' + name + '\\b', 'i').test(value) || /\/>$/.test(value)) return;
+          if (value[1] !== '/') { open.push(index); return; }
+          const from = open.pop();
+          if (from !== undefined && parts[from].value === html[0]) { pairs.push({ from, to: index }); marks.add(from); marks.add(index); }
+        });
+      }
+      for (const { from, to } of pairs) { inside[from] += 1; inside[to] -= 1; }
+      let depth = 0, any = false, covered = true;
+      parts.forEach((part, index) => {
+        depth += inside[index];
+        if (!words(part)) return;
+        any = true;
+        if (command === 'code' ? part.kind !== 'code' : !depth) covered = false;
+      });
+      return { parts, marks, own: new Set(pairs), covered: any && covered, any };
+    };
+    const codeText = (value) => {
+      const inner = value.replace(/^\x60+|\x60+$/g, '');
+      return inner.length > 2 && inner[0] === ' ' && inner.at(-1) === ' ' && inner.trim() ? inner.slice(1, -1) : inner;
+    };
+    // Joins the parts as written gives them, with the names of links whose
+    // label has changed.
+    const assemble = (parts, written) => {
+      let out = '';
+      const starts = [];
+      parts.forEach((part, index) => {
+        if (part.kind === 'open') { out += written(part, index); starts.push(out.length); return; }
+        const text = written(part, index);
+        if (part.kind === 'close') {
+          const label = out.slice(starts.pop());
+          out += part.label !== undefined && labelOf(label) !== labelOf(part.label) ? '][' + part.label + ']' : text;
+        } else out += text;
+      });
+      return out;
+    };
+    const markChar = command === 'strike' ? '~' : '*';
+    const without = ({ parts, marks, own: pairs }, wrapped = false) => assemble(parts, (part, index) => {
+      if (command === 'code') return part.kind === 'code' ? codeText(part.value) : part.value;
+      if (html) return marks.has(index) ? '' : part.value;
+      if (part.kind !== 'run') return part.value;
+      const gone = part.taken.reduce((sum, pair) => sum + (pairs.has(pair) ? pair.width : 0), 0);
+      const kept = part.value.slice(gone);
+      // One that is only text would pair with the marks put around it.
+      return wrapped && kept && part.value[0] === markChar && part.left
+          && (part.opens || part.closes || index === 0 || index === parts.length - 1)
+        ? kept.slice(part.left) + ('\\' + markChar).repeat(part.left) : kept;
+    });
+    // The text without the spaces around it, or the backslash that breaks the
+    // line; after an even number of them it stands for itself.
+    const trimmed = (value) => {
+      const [, lead, text, trail] = /^(\s*)([^]*?)(\s*)$/.exec(value);
+      const slashes = /\\*$/.exec(text)[0].length;
+      return slashes % 2 ? { lead, text: text.slice(0, -1), trail: '\\' + trail } : { lead, text, trail };
+    };
+    // Text and code next to each other become one code span.
+    const asCode = (parts, row) => {
+      let run = [];
+      const merged = [];
+      const flush = () => {
+        if (!run.length) return;
+        let out = '';
+        const joined = run.map(({ kind, value }) => kind === 'code' ? { shown: codeText(value) }
+          : { shown: value.replace(/\\([!-\/:-@\[-\x60{-~])/g, (found, character) => row && character === '|' ? found : character), plain: true });
+        const shown = joined.map((piece) => piece.shown).join('');
+        const { lead, text, trail } = trimmed(shown);
+        const slash = trail[0] === '\\' && run.at(-1).kind === 'code';
+        const inner = slash ? text + '\\' : text, rest = slash ? trail.slice(1) : trail;
+        if (!inner.trim()) out += run.map(({ value }) => value).join('');
+        else if (run.length === 1 && run[0].kind === 'code') out += run[0].value;
+        else {
+          let ticks = '\x60';
+          while (new RegExp('(?:^|[^\x60])' + ticks + '(?:[^\x60]|$)').test(inner)) ticks += '\x60';
+          const space = inner[0] === '\x60' || inner.at(-1) === '\x60' ? ' ' : '';
+          out += lead + ticks + space + inner + space + ticks + rest;
+        }
+        run = [];
+        merged.push({ kind: 'code', value: out });
+      };
+      for (const part of parts) {
+        if (['text', 'code'].includes(part.kind) || part.kind === 'run' && !part.taken.length) run.push(part.kind === 'run' ? { kind: 'text', value: part.value } : part);
+        else { flush(); merged.push(part); }
+      }
+      flush();
+      return assemble(merged, (part) => part.value);
+    };
+    const apply = (content, remove, row = false) => {
+      const state = read(content);
+      if (remove) return without(state);
+      if (!state.any || state.covered) return content;
+      if (command === 'code') { emphasisPairs(state.parts); return asCode(state.parts, row); }
+      const { lead, text, trail } = trimmed(without(state, true));
+      const mark = html || [command === 'bold' ? '**' : command === 'italic' ? '*' : '~~'];
+      return lead + mark[0] + text + (mark[1] || mark[0]) + trail;
+    };
+    return { read, apply };
+  }
+
+  // A table's row is cut at every pipe not right after a backslash, in code too.
+  function rowCells(content) {
+    const cells = [];
+    let start = 0;
+    for (let index = 0; index <= content.length; index += 1) {
+      if (index === content.length || content[index] === '|' && content[index - 1] !== '\\') {
+        cells.push(content.slice(start, index));
+        start = index + 1;
+      }
+    }
+    return cells;
+  }
+
+  function visualProgram(command, options) {
+    const labels = new Set();
+    const inline = storedInline.has(command) || htmlMarks[command] ? visualInline(command, labels) : null;
+    const lines = inline ? null : lineProgram(command, { ...options, visual: false });
+    const heads = []; // the lines the one after makes a table's header or a heading
+    let reader = lineReader(), held = null, count = 0, all = true, any = false, remove = false, index = 0, nextHead = 0;
+    let paragraph = [], size = 0;
+    const headKind = (line, next) => next === null || !line.trim() ? ''
+      : line.includes('|') && next.includes('-') && next.includes('|') && rowDelimiter.test(next) ? 'table'
+        : /^ {0,3}(?:=+|-+)[ \t]*$/.test(next) ? 'underline' : '';
+    const eligible = (part) => part.kind === 'text' && (part.plain && (command === 'heading' || !part.heading)
+      || part.item && command !== 'heading' && !/>/.test(part.prefix));
+    // Marks reach across the lines of a paragraph. The lines of one so far, and
+    // whether the next goes on with it.
+    const continues = (part) => paragraph.length && part.kind === 'text' && part.follows && size < CHUNK;
+    const take = () => { const taken = paragraph; paragraph = []; size = 0; return taken; };
+    const hold = (part) => { paragraph.push(part); size += part.content.length; };
+    const textOf = (parts) => parts.map(({ content }) => content).join('\n');
+    const note = (content) => {
+      const state = inline.read(content);
+      if (state.any) { any = true; if (!state.covered) all = false; }
+    };
+    const formatted = (parts) => {
+      if (!parts.length) return [];
+      const text = inline.apply(textOf(parts), remove).split('\n');
+      return parts.map(({ prefix, closing }, at) => prefix + text[at] + closing);
+    };
+    const examine = (line, next) => {
+      const head = headKind(line, next);
+      if (head) heads.push(head === 'table' ? count : -1 - count);
+      count += 1;
+      const part = reader(line, head);
+      if (part.label) labels.add(labelOf(part.label));
+      if (!inline) { if (command === 'quote' ? part.kind !== 'blank' : eligible(part)) lines.analyse(line); return; }
+      if (!continues(part)) { const parts = take(); if (parts.length) note(textOf(parts)); }
+      if (part.kind === 'text') hold(part);
+      else if (part.kind === 'row') rowCells(part.content).forEach(note);
+    };
+    return {
+      analyse(line) { if (held !== null) examine(held, line); held = line; },
+      ready() {
+        if (held !== null) examine(held, null);
+        const parts = take();
+        if (parts.length && inline) note(textOf(parts));
+        held = null;
+        reader = lineReader(); index = 0; nextHead = 0;
+        remove = any && all;
+        lines?.ready?.();
+      },
+      emit(line) {
+        const at = index++;
+        const head = heads[nextHead] === at ? 'table' : heads[nextHead] === -1 - at ? 'underline' : '';
+        if (head) nextHead += 1;
+        const part = reader(line, head);
+        if (!inline) {
+          if (command === 'quote') return part.kind === 'code' && !line.trim() ? ['>'] : lines.emit(line);
+          return eligible(part) || part.kind === 'blank' ? lines.emit(line) : [line];
+        }
+        const out = continues(part) ? [] : formatted(take());
+        if (part.kind === 'text') hold(part);
+        else if (part.kind === 'row') out.push(part.prefix + rowCells(part.content).map((cell) => inline.apply(cell, remove, true)).join('|'));
+        else out.push(line);
+        return out;
+      },
+      finish: () => inline ? formatted(take()) : [],
+    };
+  }
+
   function lineProgram(command, options = {}) {
+    if (options.visual && command !== 'codeblock' && command !== 'alert') return visualProgram(command, options);
     if (command === 'heading') return headingProgram();
     if (command === 'codeblock') return fenceProgram(options);
     if (command === 'alert') return alertProgram(options);
@@ -479,6 +819,7 @@
         }
       }
     });
+    for (const next of program.finish?.() || []) { parts.push(separator, next); separator = '\n'; }
     chunks.push(parts.join(''));
     return chunks.join('');
   }
@@ -578,6 +919,7 @@
           separator = '\n';
         }
       }
+      for (const next of program.finish?.() || []) { yield separator + next; separator = '\n'; }
     }
     let size = 0;
     for await (const text of emitted()) size += text.length;

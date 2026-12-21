@@ -8451,10 +8451,10 @@
     try {
       release = await editor.store.retainRevision(selection.revision);
       const previousLength = editor.length;
-      const request = { ...options, revision: selection.revision, start: selection.start, end: selection.end,
+      const request = { ...options, visual: selection.visual === true, revision: selection.revision, start: selection.start, end: selection.end,
         command, signal: controller.signal, readFence: window.markdownVisionReader.readCodeFence };
       const formats = lineFormats();
-      const plan = storedInlineCommands.has(command) ? await formats.plan(editor.store, request)
+      const plan = storedInlineCommands.has(command) && !selection.visual ? await formats.plan(editor.store, request)
         : await formats.planLines(editor.store, request);
       controller.signal.throwIfAborted();
       if (editor !== pagedEditor || editor.revision !== selection.revision) return;

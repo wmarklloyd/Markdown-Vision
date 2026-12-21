@@ -113,3 +113,64 @@ function storeFor(value, chunkSize) {
   }
   console.log('Line formats read from a store match the same formats on whole text.');
 })().catch((error) => { console.error(error); process.exitCode = 1; });
+
+// Formats given to all of a document in Visual view change what is shown and
+// nothing else: the blocks and the text stay, and all of the text has the format.
+(async () => {
+  const fs = require('node:fs'), path = require('node:path');
+  const { planLines } = require('../../src/web/streaming-inline-format.js');
+  const vendor = path.join(__dirname, '../../src/web/vendor');
+  const parser = require(path.join(vendor, 'markdown-it.js'))({ html: true, linkify: false })
+    .use(require(path.join(vendor, 'markdown-it-footnote.js')));
+  const readFence = (line, opening = '') => {
+    const match = /^(`{3,}|~{3,})(.*)$/.exec(line);
+    return match && (!opening || match[1][0] === opening[0] && match[1].length >= opening.length && !match[2].trim()) ? match : null;
+  };
+  const shape = (markdown) => {
+    const blocks = [];
+    for (const token of parser.parse(markdown, {})) {
+      if (token.type !== 'inline') { blocks.push(token.type + (['fence', 'code_block', 'html_block'].includes(token.type) ? ':' + token.content : '')); continue; }
+      const text = token.children.map((child) => ['text', 'code_inline', 'text_special'].includes(child.type) ? child.content
+        : child.type === 'image' ? '![' + child.content + ']' : child.type === 'softbreak' || child.type === 'hardbreak' ? ' ' : '').join('');
+      const links = token.children.filter(({ type }) => type === 'link_open').map((child) => child.attrGet('href'));
+      blocks.push('inline:' + text.replace(/\s+/g, ' ').trim() + (links.length ? ' ' + links.join(' ') : ''));
+    }
+    return blocks;
+  };
+  const format = async (value, command, size = 64 * 1024) => {
+    const store = { lengthAtRevision: () => value.length, async readTextRange(start, end) { return value.slice(start, end); },
+      async *iterateTextRanges({ start, end }) {
+        for (let offset = start; offset < end; offset += size) yield value.slice(offset, Math.min(end, offset + size));
+      } };
+    const plan = await planLines(store, { revision: 1, start: 0, end: value.length, command, readFence, visual: true });
+    let text = '';
+    for await (const chunk of plan.chunks()) text += chunk;
+    assert.equal(text.length, plan.length);
+    return value.slice(0, plan.start) + text + value.slice(plan.end);
+  };
+  const sample = '## Part 0 ##\n\nPlain text with a [link](https://e.com/a_b*c) and **bold** words, `code` and snake_case.\nSecond line\\\n'
+    + 'third *it* line, 2 * 3\n\n- item 0\n  - [ ] nested\n1. one\n\n```js\nconst a = "**x**";\n\nconst b = 1;\n```\n\n    indented code\n\n'
+    + '> quoted ***both***\n> - in list\n\n| a | **b** |\n|---|---|\n| 1 `x` | 2 \\| 3 |\n\nTitle\n===\n\n---\n\n<div>\nraw\n</div>\n\n'
+    + '[ref]: https://x.y\n[^1]: note text\n\n![pic](a.png) end [^1] and [named][ref]\n';
+  const bold = await format(sample, 'bold');
+  assert.ok(bold.startsWith('## **Part 0** ##\n\n**Plain text with a [link](https://e.com/a_b*c) and bold words, `code` and snake_case.\nSecond line\\\nthird *it* line, 2 * 3**\n'), bold);
+  for (const kept of ['\n- **item 0**\n  - [ ] **nested**\n1. **one**\n', '\n```js\nconst a = "**x**";\n\nconst b = 1;\n```\n', '\n| **a** | **b** |\n|---|---|\n| **1 `x`** | **2 \\| 3** |\n',
+    '\n> **quoted *both***\n> - **in list**\n', '\n**Title**\n===\n\n---\n\n<div>\nraw\n</div>\n']) assert.ok(bold.includes(kept), kept + '\nin\n' + bold);
+  const fixtures = path.join(__dirname, '../../tests/fixtures');
+  const texts = [sample, ...fs.readdirSync(fixtures).filter((name) => name.endsWith('.md')).map((name) => fs.readFileSync(path.join(fixtures, name), 'utf8'))
+    .map((text) => text.replace(/\r\n?/g, '\n').slice(0, 200_000))];
+  let checked = 0;
+  for (const text of texts) {
+    const before = shape(text);
+    for (const command of ['bold', 'italic', 'strike', 'code', 'underline', 'highlight', 'spoiler', 'superscript', 'subscript']) {
+      const formatted = await format(text, command, 997);
+      const difference = shape(formatted).findIndex((block, index) => block !== before[index]);
+      if (difference >= 0) { const got = shape(formatted); assert.fail(`${command} changed block ${difference}: ${JSON.stringify(before[difference])} became ${JSON.stringify(got[difference])}`); }
+      assert.equal(shape(formatted).length, before.length, command);
+      checked += 1;
+    }
+    const plain = await format(await format(text, 'strike'), 'strike');
+    assert.deepEqual(shape(plain), before, 'a format given twice comes off');
+  }
+  console.log(`Visual formats keep the blocks and text of ${texts.length} documents (${checked} checks).`);
+})().catch((error) => { console.error(error); process.exitCode = 1; });

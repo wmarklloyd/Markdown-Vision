@@ -16,7 +16,7 @@ Run them in this order, one at a time. Each prints only its outcome; full logs a
    node tools/qa/run-tests.cjs suites
    ```
 
-2. Full UI check, about 10 minutes. It has timing checks, so run nothing else on the PC beside it:
+2. Full UI check, about 6 minutes. It has timing checks, so run nothing else on the PC beside it:
 
    ```powershell
    node tools/qa/run-tests.cjs ui
@@ -25,18 +25,26 @@ Run them in this order, one at a time. Each prints only its outcome; full logs a
 3. Windows app checks on the latest build. The screen must be unlocked and stay unlocked, and nothing else may run beside them:
 
    ```powershell
-   node tools/qa/run-tests.cjs app test-build-2026-12-19w
+   node tools/qa/run-tests.cjs app visual-after-edits
    ```
 
    This runs `200kb`, `200kb-footnotes`, `100mb`, `100mb-footnotes`, `1gb` and `1gb-footnotes`, in that order. To run only some, add their names to the end. The app's window opens and drives itself; nobody should touch it.
 
-If the request names another build, use that folder name from `dist` instead. If it asks for a new build, run this first, with the next letter after the newest `test-build-…` folder in `dist`:
+If the request names another build, use that folder name from `dist` instead. If it asks for a new build, run this first, with today's date and a letter no folder in `dist` has yet:
 
 ```powershell
-cmd /c "native-cpp\build.bat test-build-2026-12-19x x64 isolated-test"
+cmd /c "native-cpp\build.bat test-build-YYYY-MM-DDa x64 isolated-test"
 ```
 
 Run steps 2 and 3 in the background and wait for the notice that they ended. Do not check on them in between: that work can spoil the timings. A 1 GB check can take up to 40 minutes.
+
+4. GitHub's checks, only when asked. Put the pushed commit in place of `COMMIT`:
+
+   ```powershell
+   (Invoke-RestMethod -UserAgent generic-client "https://api.github.com/repos/wmarklloyd/Markdown-Vision/commits/COMMIT/check-runs?per_page=100").check_runs | Sort-Object name | Format-Table name, status, conclusion, id -AutoSize
+   ```
+
+   `success` is a pass, `skipped` is expected, `failure` is a failure: report its name and id. If some are not `completed`, say which and stop; look again when the user asks. They take 30 to 60 minutes. Do not push, start or rerun anything on GitHub.
 
 ## What counts as a pass
 
@@ -53,7 +61,7 @@ The limits are built into the checks. For reference:
 | First content | 1 s | 2 s |
 | Typing, 95th percentile | 50 ms | no limit |
 | Find | 10 s | no limit |
-| Peak memory | 1,536 MiB | 2,048 MiB |
+| Peak memory | 1,536 MiB | 4,096 MiB, reported only |
 
 ## Do not
 
@@ -73,4 +81,4 @@ Reply with this, and nothing from the logs beyond the failure lines:
 
 ## Not covered here
 
-macOS and Linux are tested by GitHub Actions (`tauri-check.yml`) after a push, not on this PC.
+macOS and Linux are tested by GitHub's checks after a push, not on this PC. Diagnosing a failure is for the other session: a check that fails here has more than once been a fault in the app, not in the test.

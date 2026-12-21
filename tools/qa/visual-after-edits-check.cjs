@@ -8,11 +8,9 @@ const PARTS = 2500;
 const part = (index) => `## Part ${index}\n\nPlain text in paragraph ${index}, with a [link](https://example.com/${index}) and **bold** words.\n\n`
   + `- item ${index}\n- item two\n\n\`\`\`js\nconst part = ${index};\n\nconst next = part + 1;\n\`\`\`\n\n`;
 
-const paragraphs = (index) => `Plain text in paragraph ${index}, with a [link](https://example.com/${index}), long enough to fill its line.\n\n`.repeat(2);
-
 module.exports = async function checkVisualAfterEdits(evaluate, log) {
   await checkEdits(evaluate, log, part, false);
-  await checkEdits(evaluate, log, paragraphs, true);
+  await checkEdits(evaluate, log, part, true);
 };
 
 async function checkEdits(evaluate, log, make, formatted) {
@@ -105,7 +103,12 @@ async function checkEdits(evaluate, log, make, formatted) {
   }
   await command('bold', true);
   await look('Bold on the whole document', plain.part);
-  assert.ok(steps.at(-1).length >= plain.length + PARTS * 8, `Bold took the whole document: ${JSON.stringify(steps)}`);
+  assert.ok(steps.at(-1).length >= plain.length + PARTS * 12, `Bold took the whole document: ${JSON.stringify(steps)}`);
+  // As in a short document, what makes the blocks stays outside the format.
+  const end = await evaluate(`(async () => { const store = window.markdownVisionReader.getDocument().documentStore;
+    return store.readTextRange(store.length - 260, store.length); })()`);
+  assert.ok(end.endsWith(`## **Part ${PARTS - 1}**\n\n**Plain text in paragraph ${PARTS - 1}, with a [link](https://example.com/${PARTS - 1}) and bold words.**\n\n`
+    + `- **item ${PARTS - 1}**\n- **item two**\n\n\`\`\`js\nconst part = ${PARTS - 1};\n\nconst next = part + 1;\n\`\`\`\n\n`), end);
   await scrollTo(0.7, 'right after Bold');
   await pause(1500); // The document is scanned again after an edit.
   await scrollTo(0.4, 'some time after Bold');
