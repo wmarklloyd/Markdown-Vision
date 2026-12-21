@@ -3183,7 +3183,15 @@ void InitializeWebView() {
     discardStagedImage: (name) => request('image.discard', '|' + name),
     installUpdate: (version, digest) => request('update.install', '|' + version + '|' + digest),
     updateArchitecture: () => request('update.architecture'),
-    printMarkdown: () => request('document.print'),
+    // Resolves when the print window has closed. ShowPrintUI returns while it
+    // is still opening, and the window reads the page again when the user
+    // changes the paper, say.
+    printMarkdown: () => new Promise((resolve, reject) => {
+      const closed = () => resolve(true);
+      addEventListener('afterprint', closed, { once: true });
+      const failed = (settle) => (value) => { removeEventListener('afterprint', closed); settle(value); };
+      request('document.print').then((opened) => { if (opened !== true) failed(resolve)(false); }, failed(reject));
+    }),
     // Whole document to a PDF file, a batch at a time (see PdfExport).
     releaseMemory: ({ replaced = false } = {}) => request('memory.release', replaced ? '|replaced' : ''),
     savePdfBegin: (name) => request('pdf.begin', '|' + String(name || '')),

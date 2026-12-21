@@ -92,7 +92,7 @@ NSIS reads the architecture-specific 2.8.92 build directories and includes the c
 ## Repository and integration status
 
 - Development happens on `fix/large-document-search`. The plan, phase status and working rules are in [the core engine audit and finish plan](CORE_ENGINE_AUDIT_AND_PLAN_2026-12-17.md). Earlier handoffs and reviews are in [history](history/README.md).
-- Electron (`src/electron/`) holds the experimental durable owner process, edit journal and isolated Print. These are not used by the shipping hosts. The plan moves the core engine into the shared web layer instead.
+- Electron (`src/electron/`) holds the experimental durable owner process and edit journal. These are not used by the shipping hosts. The plan moves the core engine into the shared web layer instead.
 - `native-cpp/MarkdownVision.cpp` is the earlier Win32 reader. The build compiles `WebViewHost.cpp` and `PreviewHandler.cpp`.
 - `native-windows/` (WPF) and `native-github/` are not part of any release.
 - Packaging lists in `native-cpp/build.bat`, `native-cpp/installer.nsi`, `native-cpp/embed-web-assets.ps1`, `tools/stage-tauri.cjs` and the Electron Builder files are checked against the scripts the renderer loads by `tools/check-web-asset-lists.cjs`.

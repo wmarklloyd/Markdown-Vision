@@ -1,23 +1,6 @@
 const { contextBridge, ipcRenderer } = require('electron');
 contextBridge.exposeInMainWorld('desktop', {
   languageOverride: process.env.MARKDOWN_VISION_LANGUAGE,
-  isIsolatedPrintWindow: process.argv.includes('--markdown-vision-isolated-print'),
-  printInIsolatedWindow: () => ipcRenderer.invoke('print:isolated:start'),
-  cancelIsolatedPrint: () => ipcRenderer.invoke('print:isolated:cancel'),
-  getIsolatedPrintSnapshot: () => ipcRenderer.invoke('print:isolated:snapshot'),
-  readIsolatedPrintRange: (token, start, end, revision) =>
-    ipcRenderer.invoke('print:isolated:read-range', token, start, end, revision),
-  readIsolatedPrintImageRange: (token, imagePath, start, end) =>
-    ipcRenderer.invoke('print:isolated:read-image-range', token, imagePath, start, end),
-  showIsolatedPrintWindow: () => ipcRenderer.invoke('print:isolated:show'),
-  finishIsolatedPrint: (status, message) => ipcRenderer.invoke('print:isolated:finish', status, message),
-  reportIsolatedPrintProgress: (progress) => ipcRenderer.send('print:isolated:progress', progress),
-  onIsolatedPrintProgress: (callback) => {
-    if (typeof callback !== 'function') return () => {};
-    const listener = (_event, progress) => callback(progress);
-    ipcRenderer.on('print:isolated:progress', listener);
-    return () => ipcRenderer.removeListener('print:isolated:progress', listener);
-  },
   getInitialDocument: () => ipcRenderer.invoke('document:initial'),
   getPreferences: () => ipcRenderer.invoke('preferences:get'),
   savePreferences: (preferences) => ipcRenderer.invoke('preferences:set', preferences),

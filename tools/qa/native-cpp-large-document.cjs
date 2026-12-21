@@ -867,10 +867,12 @@ async function main() {
   if (fs.existsSync(saveAsPath)) fs.rmSync(saveAsPath);
   const pdfPath = path.join(path.dirname(fixture), `saved-${path.basename(fixture, '.md')}.pdf`);
   for (const file of [...savedPdfFiles(pdfPath), ...pdfTemporaryFiles(pdfPath)]) fs.rmSync(file);
+  const printPath = path.join(path.dirname(fixture), `printed-${path.basename(fixture, '.md')}.pdf`);
+  fs.rmSync(printPath, { force: true });
   const host = spawn(exe, ['--markdown-vision-detached', fixture], { stdio: tauri?.stdio() ?? 'ignore',
     env: { ...process.env, ...tauri?.environment(), WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS: `--remote-debugging-port=${port}`,
       MARKDOWN_VISION_TEST_SAVE_AS_PATH: saveAsPath, MARKDOWN_VISION_TEST_OPEN_PATH: saveAsPath,
-      MARKDOWN_VISION_TEST_PDF_PATH: pdfPath, ...(pdfPartBytes ? { MARKDOWN_VISION_TEST_PDF_PART_BYTES: String(pdfPartBytes) } : {}),
+      MARKDOWN_VISION_TEST_PRINT_PATH: printPath, MARKDOWN_VISION_TEST_PDF_PATH: pdfPath, ...(pdfPartBytes ? { MARKDOWN_VISION_TEST_PDF_PART_BYTES: String(pdfPartBytes) } : {}),
       ...(collectMib !== null ? { MARKDOWN_VISION_TEST_COLLECT_MIB: collectMib } : {}) } });
   tauri?.launched(host);
   host.on('exit', (code) => { result.hostExit = { code, afterMs: Date.now() - started }; });
@@ -1200,10 +1202,12 @@ async function main() {
         file: runs('saveas') ? saveAsPath : fixture, sections: countInFile(original, 'Arboryx') });
     }
 
-    // Print. The dialog chooses what to print; the system dialog is replaced
-    // by a recorder that keeps the prepared print document in place while
-    // Chromium paginates it (Page.printToPDF does the work of the dialog's
-    // preview), then lets the app finish as if the dialog closed.
+    // Print. A document past the page limit asks what to print; a shorter one
+    // goes straight to the system, unless the test asks for that dialog. The
+    // system's window is replaced by a recorder that holds the print document
+    // while Chromium paginates it (Page.printToPDF does the work of the
+    // window's preview), then ends as if the window closed. realPrint uses
+    // the system's own.
     // Print is disabled while typing is stored and while the Reader takes in
     // edits: wait as a person would. Resolves to the wait (at least 1 ms).
     const printEnabled = async () => {
@@ -1228,7 +1232,9 @@ async function main() {
         const enabled = await printEnabled();
         if (!enabled) { result.failures.push(`print ${scope}: the Print button stayed disabled`); return null; }
         const opened = await evaluate(`(() => {
-          window.__mvPrint = { calls: [] };
+          window.__mvPrint = { calls: [], started: performance.now() };
+          window.__mvSystemPrint ||= window.desktop.printMarkdown;
+          window.__markdownVisionPrintDialog = ${scope !== 'document'};
           window.desktop.printMarkdown = () => {
             const target = document.querySelector('#printDocument');
             const text = target?.textContent || '';
@@ -1242,7 +1248,7 @@ async function main() {
           return true;
         })()`);
         if (opened?.unresponsive) { result.failures.push(`print ${scope}: renderer unresponsive`); return null; }
-        // The dialog's plan.
+        // The dialog's plan, or a document that prints at once.
         const planned = Date.now();
         let dialog = null;
         for (;;) {
@@ -1256,17 +1262,16 @@ async function main() {
             return { open: dialog.open, note: document.querySelector('#printDialogNote').textContent,
               busy: document.querySelector('#printButton').disabled,
               ready: [...dialog.querySelectorAll('input[name="printScope"]')].some((input) => !input.disabled),
-              document: { ...choice('document'), estimate: document.querySelector('#printDocumentEstimate').textContent },
+              called: window.__mvPrint.calls.length > 0,
               section: { ...choice('section'), heading: document.querySelector('#printSectionHeading').textContent,
                 estimate: document.querySelector('#printSectionEstimate').textContent },
               range: { ...choice('range'), options: document.querySelector('#printRangeEnd').options.length } };
           })()`, 60000);
           if (dialog?.unresponsive) { result.failures.push(`print ${scope}: renderer unresponsive (${dialog.unresponsive})`); return null; }
-          if (dialog.open && dialog.ready) break;
-          if (dialog.open && /could not/i.test(dialog.note)) { result.failures.push(`print ${scope}: ${dialog.note}`); return null; }
+          if (dialog.called || (dialog.open && dialog.ready)) break;
           if (!dialog.open && !dialog.busy && Date.now() - planned > 15000) {
-            const state = await evaluate(`(async () => ({ preparing: printPreparing, pending: printRequestPending,
-              saving: Boolean(window.markdownVisionReader.isSaving?.()), visualDialog: document.querySelector('#visualEditDialog').open,
+            const state = await evaluate(`(async () => ({ busy: printBusy,
+              status: document.querySelector('#printStatusLabel').textContent, saving: Boolean(window.markdownVisionReader.isSaving?.()), visualDialog: document.querySelector('#visualEditDialog').open,
               editsReady: await window.markdownVisionReader.waitForPendingEdits?.(),
               draft: (() => { const draft = printableDocument(); return draft && { store: Boolean(draft.documentStore),
                 revision: draft.storeRevision, chars: draft.content?.length ?? null }; })(),
@@ -1274,32 +1279,32 @@ async function main() {
               ran: await Promise.race([printCurrentDocument().then(() => 'returned', (error) => String(error?.stack || error)),
                 new Promise((resolve) => { setTimeout(() => resolve('running'), 3000); })]),
               openNow: document.querySelector('#printDialog').open, callsNow: window.__mvPrint.calls.length }))()`, 60000);
-            result.failures.push(`print ${scope}: the dialog did not open (${JSON.stringify(state)})`);
+            result.failures.push(`print ${scope}: nothing opened (${JSON.stringify(state)})`);
             return null;
           }
           if (Date.now() - planned > 120000) { result.failures.push(`print ${scope}: the dialog found no choices (${dialog.note})`); return null; }
         }
         const check = { scope, planMs: Date.now() - planned, dialog };
-        if (dialog[scope].disabled) {
+        if (scope !== 'document' && dialog.called) { result.failures.push(`print ${scope}: printed without asking what`); return null; }
+        if (scope === 'document' ? !dialog.called : dialog[scope].disabled) {
           check.unavailable = true;
           await evaluate(`(() => { document.querySelector('#printDialogCancel').click(); return true; })()`);
           await sleep(300);
           return check;
         }
-        const pick = await evaluate(`(() => {
+        const pick = scope === 'document' ? {} : await evaluate(`(() => {
           const dialog = document.querySelector('#printDialog');
           dialog.querySelector('input[value="${scope}"]').click();
           const select = document.querySelector('#printRangeEnd');
           if (${JSON.stringify(scope)} === 'range') { select.selectedIndex = select.options.length - 1; select.dispatchEvent(new Event('change')); }
-          const estimate = ${JSON.stringify(scope)} === 'document' ? '#printDocumentEstimate'
-            : ${JSON.stringify(scope)} === 'section' ? '#printSectionEstimate' : '#printRangeEstimate';
+          const estimate = ${JSON.stringify(scope)} === 'section' ? '#printSectionEstimate' : '#printRangeEstimate';
           const text = document.querySelector(estimate).textContent;
           const option = select.options[select.selectedIndex]?.textContent || '';
           window.__mvPrint.started = performance.now();
           document.querySelector('#printDialogPrint').click();
           return { estimate: Number(text.replace(/[^0-9]/g, '')) || null, option };
         })()`);
-        check.estimatedPages = pick.estimate;
+        check.estimatedPages = pick.estimate ?? null;
         if (pick.option) check.option = pick.option;
         const started = Date.now();
         let prepared = null;
@@ -1386,8 +1391,57 @@ async function main() {
         else if (!after.readerPages) result.failures.push(`print ${scope}: the Reader is empty afterwards`);
         return check;
       };
-      // Below the limit the whole document prints; above it the choice is
-      // unavailable and the longest range still prints.
+      // The whole document through the system itself. On Windows its print
+      // window opens: the pages it counts must be the document's, and stay in
+      // the app until it closes. On macOS and Linux the test build prints to a
+      // file in place of the window, through the same code.
+      const realPrint = async () => {
+        await printEnabled();
+        const printed = () => evaluate(`(() => ({ sections: document.querySelector('#printDocument').childElementCount,
+          busy: document.querySelector('#printButton').disabled, status: document.querySelector('#printStatusLabel').textContent }))()`, 60000);
+        await evaluate(`(() => { window.desktop.printMarkdown = window.__mvSystemPrint; window.__markdownVisionPrintDialog = false;
+          document.querySelector('#printButton').click(); return true; })()`);
+        const check = {};
+        const until = async (what, test, limit = 60000) => {
+          const from = Date.now();
+          while (Date.now() - from < limit) { const value = await test(); if (value) return value; await sleep(250); }
+          throw new Error(`${what} (${JSON.stringify(await printed())})`);
+        };
+        try {
+          const expected = result.checks.print.find((item) => item.scope === 'document')?.pages;
+          if (tauri) {
+            await until('printing did not end', async () => !(await printed()).busy);
+            const read = fs.existsSync(printPath) ? tauri.readPdf(printPath, tauri.readPdf(printPath, 1).pages) : { error: 'no file' };
+            Object.assign(check, read);
+            if (!(read.pages > 1) || read.letters.some((count) => !count)) throw new Error(`the printed file is blank or missing (${JSON.stringify(read)})`);
+          } else {
+            const target = await until('the print window did not open', async () =>
+              (await (await fetch(`http://127.0.0.1:${port}/json/list`)).json()).find((item) => item.url.startsWith('edge://print')));
+            const preview = new WebSocket(target.webSocketDebuggerUrl);
+            await new Promise((resolve, reject) => { preview.onopen = resolve; preview.onerror = reject; });
+            // The preview's elements are in shadow trees.
+            const inPreview = (expression) => new Promise((resolve) => {
+              preview.onmessage = ({ data }) => resolve(JSON.parse(data).result?.result?.value ?? null);
+              preview.send(JSON.stringify({ id: 1, method: 'Runtime.evaluate', params: { returnByValue: true, expression: `(() => {
+                const all = []; const walk = (root) => { for (const node of root.querySelectorAll('*')) { all.push(node); if (node.shadowRoot) walk(node.shadowRoot); } };
+                walk(document); return (${expression}); })()` } }));
+            });
+            check.sheets = await until('the preview counted no pages', () => inPreview(`Number(all.filter((node) => !node.children.length)
+              .map((node) => /^Total: ([\\d,]+) (?:sheet|page)/.exec(node.textContent.trim())?.[1]?.replace(/,/g, '')).find(Boolean)) || 0`));
+            check.open = await printed();
+            if (!check.open.sections || !check.open.busy) throw new Error('the app cleared the pages while the print window was open');
+            if (expected && (check.sheets < expected / 2 || check.sheets > expected * 2)) throw new Error(`the print window has ${check.sheets} pages of ${expected}`);
+            await inPreview("setTimeout(() => all.find((node) => /button/i.test(node.tagName) && node.textContent.trim() === 'Cancel').click(), 50)");
+            preview.close();
+          }
+          check.after = await until('the app did not take back the pages', async () => { const now = await printed(); return !now.busy && !now.sections && now; });
+          if (check.after.status) throw new Error(check.after.status);
+        } catch (error) { result.failures.push(`print through the system: ${error.message}`); }
+        fs.rmSync(printPath, { force: true });
+        return check;
+      };
+      // Below the limit the whole document prints at once; above it the app
+      // asks, and the longest range still prints.
       // The limit is 1,000 estimated pages: about 0.8 MB of the mixed fixture.
       // Read from the middle, where the fixture's sections are short
       // ("Fixture start" covers the whole document).
@@ -1407,8 +1461,13 @@ async function main() {
         log('print', JSON.stringify(check));
         result.checks.print.push(check);
         if (scope === 'document' && bytes <= 600_000 && check.unavailable) result.failures.push('print: the whole document is unavailable');
-        if (scope === 'document' && bytes >= 1_500_000 && !check.unavailable) result.failures.push('print: the whole document is offered above the page limit');
+        if (scope === 'document' && bytes >= 1_500_000 && !check.unavailable) result.failures.push('print: the whole document prints above the page limit');
         if (scope !== 'document' && check.unavailable) result.failures.push(`print: ${scope} is unavailable`);
+      }
+      if (bytes <= 600_000) {
+        const check = await realPrint();
+        log('print', JSON.stringify(check));
+        result.checks.realPrint = check;
       }
       // While editing, the caret chooses the current section.
       if (showWorkerHeaps) log('print: opening the editor');
@@ -1503,7 +1562,7 @@ async function main() {
         check.placeBefore = await settledPlace();
       }
       if (!(check.placeBefore?.scrollTop > 0)) result.failures.push('pdf: the Reader could not be scrolled to the middle first');
-      await evaluate(`(() => { document.querySelector('#printButton').click(); return true; })()`);
+      await evaluate(`(() => { window.__markdownVisionPrintDialog = true; document.querySelector('#printButton').click(); return true; })()`);
       const planned = Date.now();
       let dialog = null;
       while (Date.now() - planned < 120000) {

@@ -65,7 +65,6 @@ const installerTerminologyKeys = new Set([
 
 
 const previewInterfaceSources = [
-  'The isolated Print renderer stopped unexpectedly. Your document remains open.',
   'Markdown formatting', 'Undo', 'Redo', 'Bold (Ctrl+B)', 'Bold', 'Italic (Ctrl+I)', 'Italic',
   'Strikethrough', 'Cycle heading level (H1–H6, then normal text)', 'Cycle heading level',
   'Bulleted list', 'Task list', 'Numbered list', 'Quote', 'Inline code', 'Code block', 'Link', 'Insert table', 'Insert picture',
@@ -80,7 +79,7 @@ const previewInterfaceSources = [
   'Save your changes?', 'Save your current document before creating a new file.', 'Cancel', 'Discard changes',
   'Could not save the draft. Your edits are still open.', 'Copy code', 'Code copied', 'Could not copy code',
   'Code language', 'No language', 'Automatic',
-  'Could not open the print dialog.', '{name} (part {part} of {count})', 'Whole document as a PDF file', 'Save as PDF', 'Could not save the PDF file.', 'Longer than {count} pages. Choose a shorter part, or save the whole document as a PDF file.', 'Print', 'What to print', 'Whole document', 'Current section', 'From the current section through', 'Estimated pages: {count}', 'Finding sections…', 'Longer than {count} pages. Choose a shorter part.', 'From the current position', 'As much as fits in {count} pages', 'Back to footnote reference', 'Loading document…',
+  'Could not open the print dialog.', '{name} (part {part} of {count})', 'Whole document as a PDF file', 'Save as PDF', 'Could not save the PDF file.', 'Longer than {count} pages. Choose a shorter part, or save the whole document as a PDF file.', 'Print', 'What to print', 'Current section', 'From the current section through', 'Estimated pages: {count}', 'Longer than {count} pages. Choose a shorter part.', 'From the current position', 'As much as fits in {count} pages', 'Back to footnote reference', 'Loading document…',
   'Formatting is disabled because Markdown structure is uncertain in this source range.',
   'Loading stopped. This preview is incomplete.',
   'Search could not be completed.',
@@ -187,18 +186,6 @@ function syncPreview({ messages, locales, wordForms, searchForms }, checkOnly = 
   const adjustedNoticeTo = revised.indexOf(noticeEnd);
   revised = revised.slice(0, adjustedNoticeFrom) + noticeBlock
     + revised.slice(adjustedNoticeTo + noticeEnd.length);
-  const oomStart = '// BEGIN GENERATED ISOLATED PRINT OOM MESSAGE';
-  const oomEnd = '// END GENERATED ISOLATED PRINT OOM MESSAGE';
-  const oomFrom = revised.indexOf(oomStart);
-  const oomTo = revised.indexOf(oomEnd);
-  if (oomFrom < 0 || oomTo <= oomFrom) fail('Missing isolated Print OOM translation markers');
-  const oomRows = locales.map(locale => {
-    const text = messages.isolated_print_renderer_out_of_memory?.translations[locale];
-    if (!text) fail(`No isolated Print OOM translation for ${locale}`);
-    return `  ${JSON.stringify(locale)}: ${JSON.stringify(text)},`;
-  });
-  const oomBlock = [oomStart, 'const isolatedPrintOutOfMemoryMessages = {', ...oomRows, '};', oomEnd].join(newline);
-  revised = revised.slice(0, oomFrom) + oomBlock + revised.slice(oomTo + oomEnd.length);
   if (revised !== source) {
     if (checkOnly) fail('Application translations are stale. Run node tools/export-localization.cjs --sync-preview');
     fs.writeFileSync(rendererPath, revised, 'utf8');

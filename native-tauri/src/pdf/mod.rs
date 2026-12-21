@@ -70,6 +70,17 @@ pub async fn pdf_begin(export: State<'_, Export>, name: String, title: String,
     Ok(true)
 }
 
+/// Prints what the page prepared, with the system's print window. Returns when
+/// printing has finished or was cancelled.
+#[tauri::command]
+pub async fn print_document(window: tauri::WebviewWindow) -> Result<bool, String> {
+    // Tests print to a file in place of the window.
+    if let Some(given) = crate::document::test_path("MARKDOWN_VISION_TEST_PRINT_PATH") {
+        return print::to_file(&window, &given).await.map(|()| true);
+    }
+    print::with_window(&window).await
+}
+
 /// Prints the batch on the page and joins it to the output.
 #[tauri::command]
 pub async fn pdf_batch(window: tauri::WebviewWindow, export: State<'_, Export>, placeholders: Vec<String>, listed: Vec<String>) -> Result<Value, String> {

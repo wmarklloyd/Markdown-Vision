@@ -255,8 +255,6 @@
         <h2 id="printDialogTitle"></h2>
         <fieldset class="print-scope">
           <legend id="printScopeLegend"></legend>
-          <label class="print-choice"><input type="radio" name="printScope" value="document">
-            <span><span id="printDocumentLabel"></span> <span class="print-estimate" id="printDocumentEstimate"></span></span></label>
           <label class="print-choice"><input type="radio" name="printScope" value="section">
             <span><span id="printSectionLabel"></span> <span class="print-heading" id="printSectionHeading"></span>
               <span class="print-estimate" id="printSectionEstimate"></span></span></label>
@@ -266,10 +264,10 @@
           <label class="print-choice" id="printPdfChoice" hidden><input type="radio" name="printScope" value="pdf">
             <span><span id="printPdfLabel"></span> <span class="print-estimate" id="printPdfEstimate"></span></span></label>
         </fieldset>
-        <p class="print-note" id="printDialogNote" role="status"></p>
+        <p class="print-note" id="printDialogNote"></p>
         <div class="visual-edit-actions">
-          <button type="submit" value="cancel" id="printDialogCancel"></button>
-          <button type="submit" value="print" class="primary-button" id="printDialogPrint"></button>
+          <button type="button" id="printDialogCancel"></button>
+          <button type="submit" value="print" class="primary-button" id="printDialogPrint" autofocus></button>
         </div>
       </form>
     </dialog>

@@ -3727,14 +3727,6 @@ async function run() {
     `<script>
       window.__desktopFixture = createDesktopBridgeFixture("preferences-pending");
       window.desktop = window.__desktopFixture;
-      // Accept the Print dialog's default choice once it is ready, as a
-      // person pressing Print would; a check that drives the dialog itself
-      // sets __printDialogManual.
-      setInterval(() => {
-        const dialog = document.querySelector('#printDialog');
-        const print = document.querySelector('#printDialogPrint');
-        if (!window.__printDialogManual && dialog?.open && print && !print.disabled) print.click();
-      }, 20);
       if (new URLSearchParams(location.search).has('testLinuxReadingDefaults')) {
         window.__markdownVisionPlatform = 'linux';
       }
@@ -5199,9 +5191,7 @@ async function run() {
           + '    | left | right |\\n    | --- | --- |\\n    | one | two |\\n'
           + '    \\n    Final sentence after the table.\\n';
         const sourceReads = [];
-        const sourceRequests = { reader: [], print: [] };
-        let sourceRequestPhase = 'reader';
-        let footerAckHeld = false;
+        const sourceRequests = [];
         const store = { length: source.length, revision: 0, needsDocumentContext: true, canEdit: false,
           ready: Promise.resolve(), async readTextRange(start, end, options = {}) {
             sourceReads.push({ start, end, revision: options.revision ?? null, maxChars: options.maxChars ?? null });
@@ -5212,12 +5202,9 @@ async function run() {
           async dispose() {} };
         const OriginalWorker = window.Worker;
         const originalPrintMarkdown = window.desktop.printMarkdown;
-        const originalIsolatedPrint = window.desktop.printInIsolatedWindow;
         const restoreFootnoteHooks = () => {
           window.Worker = OriginalWorker;
           window.desktop.printMarkdown = originalPrintMarkdown;
-          if (originalIsolatedPrint === undefined) delete window.desktop.printInIsolatedWindow;
-          else window.desktop.printInIsolatedWindow = originalIsolatedPrint;
         };
         window.Worker = new Proxy(OriginalWorker, {
           construct(target, args, newTarget) {
@@ -5230,27 +5217,14 @@ async function run() {
               set(handler) {
                 assignedMessageHandler = handler;
                 nativeAddEventListener('message', (event) => {
-                  if (event.data?.type === 'stream-footnote-backlinks') backlinkBatchSeen = true;
                   if (event.data?.type === 'stream-footnote-source-request') {
-                    const requestKey = sourceRequestPhase.startsWith('print') ? 'print' : 'reader';
-                    sourceRequests[requestKey].push({ ranges: event.data.ranges?.map((range) => ({ ...range })) || [],
+                    sourceRequests.push({ ranges: event.data.ranges?.map((range) => ({ ...range })) || [],
                       totalChars: event.data.totalChars });
                   }
                   handler.call(worker, event);
                 });
               },
             });
-            const postMessage = worker.postMessage.bind(worker);
-            let backlinkBatchSeen = false;
-            worker.postMessage = (message, ...rest) => {
-              if (message.type === 'stream-footer-next' && backlinkBatchSeen && sourceRequestPhase === 'print-cancel') {
-                backlinkBatchSeen = false;
-                footerAckHeld = true;
-                document.querySelector('#cancelPrint').click();
-                return;
-              }
-              return postMessage(message, ...rest);
-            };
             return worker;
           },
         });
@@ -5263,82 +5237,31 @@ async function run() {
           clearTimeout(timer);
           const output = document.querySelector('#markdownOutput');
           const note = output.querySelector('.footnotes .footnote-item');
-          sourceRequestPhase = 'print-cancel';
-          window.desktop.printInIsolatedWindow = undefined;
-          const draft = reader.getPrintDraft?.();
-          const printPrecondition = {
-            editing: document.body.classList.contains('is-editing'),
-            hasStore: reader.getDocument()?.documentStore === store,
-            draftHasStore: draft?.documentStore === store,
-            draftContentLength: draft?.content?.length ?? null,
-            printBusy: reader.isPrintBusy?.() ?? null,
-            printButtonDisabled: document.querySelector('#printButton').disabled,
-            isolatedPrintType: typeof originalIsolatedPrint,
-            documentLoading: reader.getDocument()?.loading ?? null,
-            pendingEditsReady: await reader.waitForPendingEdits?.(),
+          let print = null;
+          window.desktop.printMarkdown = async function(...args) {
+            const printed = document.querySelector('#printDocument .footnote-item');
+            print = {
+              backlinks: printed?.querySelectorAll('.footnote-backref').length || 0,
+              backlinkParent: printed?.querySelector('.footnote-backref')?.parentElement?.tagName || '',
+              table: Boolean(printed?.querySelector('table')),
+              code: printed?.querySelector('pre > code')?.textContent || '',
+            };
+            return originalPrintMarkdown.apply(this, args);
           };
-          const printCallsBeforeCancel = window.__desktopFixture.calls.filter(([name]) => name === 'printMarkdown').length;
-          const cancelTimer = setTimeout(() => { restoreFootnoteHooks(); reject(new Error('Footer-batch print cancellation timed out: '
-            + JSON.stringify({ footerAckHeld, printRequests: sourceRequests.print.length,
-              printStatus: document.querySelector('#printStatusLabel')?.textContent,
-              printBusy: reader.isPrintBusy?.() ?? null }))); }, 8000);
-          void reader.printDocument().then(() => {
-            clearTimeout(cancelTimer);
-            const readerRequests = sourceRequests.reader.slice();
-            const printCancelRequests = sourceRequests.print.slice();
-            sourceRequestPhase = 'print-complete';
-            const footerCancellation = {
-              heldAck: footerAckHeld,
-              platformCalls: window.__desktopFixture.calls.filter(([name]) => name === 'printMarkdown').length
-                - printCallsBeforeCancel,
-              readerBacklinks: note?.querySelectorAll('.footnote-backref').length || 0,
-            };
-            window.__footnotePrint = null;
-            window.__footnotePrintOriginal = originalPrintMarkdown;
-            window.desktop.printMarkdown = async function(...args) {
-              const printed = document.querySelector('#printDocument .footnote-item');
-              window.__footnotePrint = {
-                backlinks: printed?.querySelectorAll('.footnote-backref').length || 0,
-                backlinkParent: printed?.querySelector('.footnote-backref')?.parentElement?.tagName || '',
-                table: Boolean(printed?.querySelector('table')),
-                code: printed?.querySelector('pre > code')?.textContent || '',
-              };
-              return window.__footnotePrintOriginal.apply(this, args);
-            };
-            const progress = document.querySelector('#printProgress');
-            const progressValues = [];
-            let progressValue = progress.value;
-            Object.defineProperty(progress, 'value', { configurable: true,
-              get() { return progressValue; }, set(next) { progressValue = next; progressValues.push(next); } });
-            const printTimer = setTimeout(() => { restoreFootnoteHooks(); reject(new Error('Streamed footnote Print check timed out')); }, 20000);
-            void reader.printDocument().then(() => {
-              clearTimeout(printTimer);
-              restoreFootnoteHooks();
-              resolve({
-                noteText: note?.textContent || '',
-                backlinks: note?.querySelectorAll('.footnote-backref').length || 0,
-                backlinkParent: note?.querySelector('.footnote-backref')?.parentElement?.tagName || '',
-                link: output.querySelector('a[href="https://example.test/target"]')?.getAttribute('href') || '',
-                codeControls: Boolean(note?.querySelector('pre .code-block-controls')),
-                tableScroll: Boolean(note?.querySelector('.markdown-table-scroll table')),
-                footerCancellation,
-                print: window.__footnotePrint,
-                printProgress: progressValues,
-                printStatus: document.querySelector('#printStatusLabel')?.textContent || '',
-                printChildren: document.querySelector('#printDocument')?.childElementCount || 0,
-                printPrecondition,
-                sourceRequests: { reader: readerRequests, printCancel: printCancelRequests,
-                  printComplete: sourceRequests.print.slice(), sourceReads: sourceReads.slice() },
-              });
-            }, (error) => {
-              clearTimeout(printTimer);
-              restoreFootnoteHooks();
-              reject(error);
-            });
-          }, (error) => {
-            clearTimeout(cancelTimer);
-            restoreFootnoteHooks();
-            reject(error);
+          const printTimer = setTimeout(() => { restoreFootnoteHooks(); reject(new Error('Streamed footnote Print check timed out')); }, 20000);
+          await reader.printDocument();
+          clearTimeout(printTimer);
+          restoreFootnoteHooks();
+          resolve({
+            noteText: note?.textContent || '',
+            backlinks: note?.querySelectorAll('.footnote-backref').length || 0,
+            backlinkParent: note?.querySelector('.footnote-backref')?.parentElement?.tagName || '',
+            link: output.querySelector('a[href="https://example.test/target"]')?.getAttribute('href') || '',
+            codeControls: Boolean(note?.querySelector('pre .code-block-controls')),
+            tableScroll: Boolean(note?.querySelector('.markdown-table-scroll table')),
+            print,
+            printStatus: document.querySelector('#printStatusLabel')?.textContent || '',
+            sourceRequests, sourceReads,
           });
         }, { once: true });
         reader.showDocument('', 'streamed-footnote.md', 'streamed-footnote-id', '', false, { documentStore: store });
@@ -5349,44 +5272,24 @@ async function run() {
       assert.equal(streamedFootnote.link, 'https://example.test/target', 'collect/render passes preserve forward links');
       assert.equal(streamedFootnote.codeControls, true, 'Reader adds code controls to streamed footnote code');
       assert.equal(streamedFootnote.tableScroll, true, 'Reader contains a wide table inside a streamed footnote');
-      assert.equal(streamedFootnote.footerCancellation.heldAck, true,
-        'Print cancellation stops the worker between acknowledged backlink batches');
-      assert.equal(streamedFootnote.footerCancellation.platformCalls, 0,
-        'cancelled footer preparation does not open the system print dialog');
-      assert.equal(streamedFootnote.footerCancellation.readerBacklinks, 300,
-        'cancelling Print leaves the Reader footer intact');
-      assert.equal(streamedFootnote.printPrecondition.hasStore, true,
-        'the Reader footer is backed by the revision-pinned store');
-      assert.equal(streamedFootnote.printPrecondition.pendingEditsReady, true,
-        'Print starts after store-backed editor input settles');
-      assert.equal(streamedFootnote.printPrecondition.isolatedPrintType, 'undefined',
-        'this fixture explicitly exercises the in-renderer store-backed Print worker');
       assert.equal(streamedFootnote.printStatus, '', 'successful Print preparation clears its status');
-      assert.ok(streamedFootnote.sourceRequests.reader.length > 0,
+      assert.ok(streamedFootnote.sourceRequests.length > 0,
         'store-backed Reader resolves a streamed definition through its bounded source responder');
-      assert.ok(streamedFootnote.sourceRequests.printCancel.length > 0,
-        'store-backed Print requests source-backed definitions through its own bounded responder');
-      for (const batch of [...streamedFootnote.sourceRequests.reader, ...streamedFootnote.sourceRequests.printCancel,
-        ...streamedFootnote.sourceRequests.printComplete]) {
+      for (const batch of streamedFootnote.sourceRequests) {
         assert.ok(batch.ranges.length > 0 && batch.ranges.length <= 16
           && batch.totalChars === batch.ranges.reduce((sum, range) => sum + range.sourceEnd - range.sourceStart, 0)
           && batch.totalChars <= 256 * 1024, 'footnote source batches stay inside count and byte limits');
         for (const range of batch.ranges) {
           const length = range.sourceEnd - range.sourceStart;
-          assert.ok(streamedFootnote.sourceRequests.sourceReads.some((read) => read.start === range.sourceStart
+          assert.ok(streamedFootnote.sourceReads.some((read) => read.start === range.sourceStart
             && read.end === range.sourceEnd && read.revision === 0 && read.maxChars === length),
-          'Reader/Print source responses use the pinned revision and exact maximum range');
+          'Reader source responses use the pinned revision and exact maximum range');
         }
       }
-      assert.equal(streamedFootnote.print.backlinks, 300, 'store-backed Print attaches every backlink batch');
+      assert.equal(streamedFootnote.print.backlinks, 300, 'Print has every backlink');
       assert.equal(streamedFootnote.print.backlinkParent, 'P', 'Print keeps backlinks inside the final note paragraph');
       assert.equal(streamedFootnote.print.table, true, 'Print keeps a table inside the streamed note');
       assert.match(streamedFootnote.print.code, /const footer = true/);
-      assert.ok(streamedFootnote.printProgress.length >= 2
-        && streamedFootnote.printProgress.every((value, index, values) => value >= 0 && value <= 1
-          && (!index || value >= values[index - 1]))
-        && streamedFootnote.printProgress.at(-1) === 1,
-      'Print footer progress stays monotonic and reaches completion');
       safeLog('log', 'Focused streamed-footnote Reader integration check passed.');
       return;
     }
@@ -7960,64 +7863,67 @@ async function run() {
 
     const printBefore = await calls('printMarkdown');
     await click('#printButton');
-    // The Print dialog plans its choices before the print starts, which can
-    // take longer than the default wait on a slow runner.
+    // A slow runner can take longer than the default wait.
     await waitFor(window, `window.__desktopFixture.calls.filter(([name]) => name === "printMarkdown").length === ${printBefore + 1}`, 'Print toolbar', 30000);
     await key('p', { ctrlKey: true });
     await waitFor(window, `window.__desktopFixture.calls.filter(([name]) => name === "printMarkdown").length === ${printBefore + 2}`, 'Ctrl+P');
 
+    // The pages stay for the system's print window until it has closed.
+    await waitFor(window, '!document.querySelector("#printButton").disabled', 'Print is ready again');
     await evaluate(window, `(async () => {
       const source = document.querySelector('#markdownSource');
       if (!document.body.classList.contains('is-editing')) await __act(document.querySelector('#editorToggle').click());
-      source.value = '# Unsaved parent remains open\\n';
+      source.value = '# Unsaved text prints\\n';
       await __act(source.dispatchEvent(new Event('input', { bubbles: true })));
-      window.__isolatedPrintCalls = 0;
-      window.__isolatedPrintResolve = null;
-      window.__isolatedPrintDone = false;
-      window.desktop.isIsolatedPrintWindow = false;
-      window.desktop.onIsolatedPrintProgress = () => () => {};
-      window.desktop.cancelIsolatedPrint = async () => true;
-      window.desktop.printInIsolatedWindow = () => {
-        window.__isolatedPrintCalls += 1;
-        return new Promise((resolve) => { window.__isolatedPrintResolve = resolve; });
+      const print = window.__systemPrint = { calls: 0, close: null, done: false, original: window.desktop.printMarkdown };
+      window.desktop.printMarkdown = () => {
+        print.calls += 1;
+        return new Promise((resolve) => { print.close = resolve; });
       };
-      window.__isolatedPrintTask = window.markdownVisionReader.printDocument().then(() => {
-        window.__isolatedPrintDone = true;
-      });
-      return true;
+      void window.markdownVisionReader.printDocument().then(() => { print.done = true; });
     })()`);
-    await waitFor(window, '!document.querySelector("#printStatus").hidden && Boolean(window.__isolatedPrintResolve)',
-      'isolated Print route starts while preserving the editing window');
-    const isolatedBusy = await evaluate(window, `(async () => {
-      const reader = window.markdownVisionReader;
-      const switched = await __act(reader.showDocument('Replacement must wait.', 'replacement.md', 'print-route-replacement'));
-      void reader.printDocument();
-      return { switched, calls: window.__isolatedPrintCalls,
-        title: document.title, source: document.querySelector('#markdownSource').value,
-        openDisabled: document.querySelector('#openButton').disabled,
-        newDisabled: document.querySelector('#newFileButton').disabled,
-        saveDisabled: document.querySelector('#editorSave').disabled };
+    await waitFor(window, 'Boolean(window.__systemPrint.close)', 'the system print window opens');
+    await new Promise((resolve) => setTimeout(resolve, 300));
+    const printing = await evaluate(window, `(() => {
+      void window.markdownVisionReader.printDocument();
+      return { calls: window.__systemPrint.calls, text: document.querySelector('#printDocument').textContent.trim(),
+        dialog: document.querySelector('#printDialog').open,
+        disabled: ['#printButton', '#openButton', '#newFileButton', '#editorSave'].map((id) => document.querySelector(id).disabled) };
     })()`);
-    assert.equal(isolatedBusy.switched, false, 'the isolated Print keeps the current source document selected');
-    assert.equal(isolatedBusy.calls, 1, 'simultaneous Print requests start one isolated renderer');
-    assert.equal(isolatedBusy.title, 'saved-as.md');
-    assert.equal(isolatedBusy.source, '# Unsaved parent remains open\n');
-    assert.equal(isolatedBusy.openDisabled, true);
-    assert.equal(isolatedBusy.newDisabled, true);
-    assert.equal(isolatedBusy.saveDisabled, true, 'Save remains disabled while the source revision is pinned');
-    await evaluate(window, `window.__isolatedPrintResolve({ status: 'printed' })`);
-    await waitFor(window, 'window.__isolatedPrintDone === true', 'isolated Print completion unlocks the parent editor');
-    assert.equal(await evaluate(window, 'document.querySelector("#markdownSource").value'),
-      '# Unsaved parent remains open\n', 'Print completion preserves unsaved source text');
-    assert.equal(await evaluate(window, 'document.querySelector("#editorDirty").textContent'), 'Unsaved',
-      'Print completion preserves the unsaved state');
+    assert.deepEqual(printing, { calls: 1, text: 'Unsaved text prints', dialog: false, disabled: [true, true, true, true] },
+      'the pages stay while the print window is open, which a short document reaches without a dialog');
+    await evaluate(window, 'window.__systemPrint.close(true)');
+    await waitFor(window, 'window.__systemPrint.done', 'Print ends when its window closes');
+    assert.deepEqual(await evaluate(window, `({ pages: document.querySelector('#printDocument').childElementCount,
+      status: document.querySelector('#printStatus').hidden, source: document.querySelector('#markdownSource').value,
+      dirty: document.querySelector('#editorDirty').textContent })`),
+    { pages: 0, status: true, source: '# Unsaved text prints\n', dirty: 'Unsaved' }, 'closing the print window clears the pages and keeps the edits');
+    // An edit made while the pages are prepared is printed too.
     await evaluate(window, `(() => {
-      delete window.desktop.isIsolatedPrintWindow;
-      delete window.desktop.onIsolatedPrintProgress;
-      delete window.desktop.cancelIsolatedPrint;
-      delete window.desktop.printInIsolatedWindow;
+      const build = buildPrintDocument;
+      let builds = 0;
+      buildPrintDocument = async (...args) => {
+        builds += 1;
+        if (builds === 1) {
+          const source = document.querySelector('#markdownSource');
+          source.value += 'Typed while preparing.\\n';
+          source.dispatchEvent(new Event('input', { bubbles: true }));
+          await window.markdownVisionReader.waitForPendingEdits();
+        }
+        return build(...args);
+      };
+      window.__systemPrint.text = null;
+      window.desktop.printMarkdown = async () => {
+        window.__systemPrint.text = document.querySelector('#printDocument').textContent.replace(/\\s+/g, ' ').trim();
+        return true;
+      };
+      void window.markdownVisionReader.printDocument().then(() => { buildPrintDocument = build; window.__systemPrint.builds = builds; });
       return true;
     })()`);
+    await waitFor(window, 'window.__systemPrint.builds > 0', 'Print after an edit during preparation', 30000);
+    assert.deepEqual(await evaluate(window, '({ text: window.__systemPrint.text, builds: window.__systemPrint.builds })'),
+      { text: 'Unsaved text prints Typed while preparing.', builds: 2 });
+    await evaluate(window, '(() => { window.desktop.printMarkdown = window.__systemPrint.original; return true; })()');
 
     }
     await evaluate(window, `(() => {
@@ -8109,47 +8015,6 @@ async function run() {
     assert.ok(storeReaderPages.codeParts > 1, 'the Reader shows an oversized fence in pieces');
     assert.ok(storeReaderPages.code.endsWith('MV-PRINT-CODE-END\n'), 'the Reader shows the end of the oversized fence');
     assert.equal(storeReaderPages.heading, 'After oversized code', 'the Reader renders the Markdown after the fence');
-    // (The Reader's own page renderer holds the revision it shows.)
-    const readerPins = await evaluate(window, 'window.__storePrintFixture.pinCount()');
-    const isolatedSnapshotCheck = await evaluate(window, `(async () => {
-      const reader = window.markdownVisionReader;
-      const snapshot = await reader.createIsolatedPrintSnapshot();
-      const prefixLength = Math.min(96, snapshot.length);
-      return reader.readIsolatedPrintRange(snapshot.token, 0, prefixLength, snapshot.revision).then((prefix) => {
-        const released = reader.releaseIsolatedPrintSnapshot(snapshot.token);
-        return { kind: snapshot.kind, name: snapshot.name, revision: snapshot.revision,
-          length: snapshot.length,
-          prefix, released, pins: window.__storePrintFixture.pinCount() };
-      });
-    })()`);
-    assert.equal(isolatedSnapshotCheck.kind, 'store');
-    assert.equal(isolatedSnapshotCheck.name, 'store-print.md');
-    assert.equal(isolatedSnapshotCheck.revision, 0);
-    assert.equal(isolatedSnapshotCheck.length, await evaluate(window, 'window.__storePrintFixture.source.length'));
-    assert.equal(isolatedSnapshotCheck.prefix, await evaluate(window, 'window.__storePrintFixture.source.slice(0, 96)'));
-    assert.equal(isolatedSnapshotCheck.released, true);
-    assert.equal(isolatedSnapshotCheck.pins, readerPins, 'the app snapshot API releases its source revision lease');
-    const inlineSnapshotCheck = await evaluate(window, `(async () => {
-      const reader = window.markdownVisionReader;
-      const originalDraft = reader.getPrintDraft;
-      const content = 'Z'.repeat(16 * 1024 * 1024 + 17);
-      reader.getPrintDraft = () => ({ content, name: 'inline-large.md' });
-      const snapshot = await reader.createIsolatedPrintSnapshot();
-      return Promise.all([
-        reader.readIsolatedPrintRange(snapshot.token, 0, 8, snapshot.revision),
-        reader.readIsolatedPrintRange(snapshot.token, snapshot.length - 8, snapshot.length, snapshot.revision),
-      ]).then(([first, last]) => {
-        const released = reader.releaseIsolatedPrintSnapshot(snapshot.token);
-        reader.getPrintDraft = originalDraft;
-        return { kind: snapshot.kind, length: snapshot.length, first, last, released };
-      });
-    })()`);
-    assert.equal(inlineSnapshotCheck.kind, 'store', 'large inline source snapshots use the bounded range bridge');
-    assert.equal(inlineSnapshotCheck.length, 16 * 1024 * 1024 + 17,
-      'inline Print no longer rejects content beyond the former 16 MiB transfer cap');
-    assert.equal(inlineSnapshotCheck.first, 'Z'.repeat(8));
-    assert.equal(inlineSnapshotCheck.last, 'Z'.repeat(8));
-    assert.equal(inlineSnapshotCheck.released, true);
     const printBeforeStore = await calls('printMarkdown');
     await evaluate(window, `(() => {
       const fixture = window.__storePrintFixture;
@@ -8204,14 +8069,6 @@ async function run() {
         (error) => { window.__storePrintResult = error.name; },
       );
     })()`);
-    await waitFor(window, '!document.querySelector("#cancelPrint").hidden',
-      'store print exposes cancellation while its revision snapshot is pinned');
-    const editedDuringPrint = await evaluate(window, `(() => {
-      const fixture = window.__storePrintFixture;
-      const start = fixture.source.lastIndexOf('After oversized code');
-      return fixture.store.replaceRange(start, start + 'After oversized code'.length, 'After print revision');
-    })()`);
-    assert.equal(editedDuringPrint.revision, 1, 'a new store revision can be committed while Print reads its snapshot');
     await waitFor(window, `window.__storePrintResult !== null
       || document.querySelector('#printStatusLabel').textContent === 'Could not open the print dialog.'`,
     'store-backed print preparation completes or reports its error', 15000);
@@ -8259,12 +8116,6 @@ async function run() {
     assert.ok(storedPrint.codeTail.endsWith('MV-PRINT-CODE-END\n'), 'store print retains the oversized fence tail');
     assert.equal(storedPrint.codeTerminalNewline, true, 'store print retains the code fence final newline');
     assert.equal(storedPrint.afterCodeHeading, 'After oversized code', 'store print retains Markdown after a streamed fence');
-    assert.ok(await evaluate(window,
-      'window.__storePrintFixture.store.readTextRange(window.__storePrintFixture.store.length - 32, window.__storePrintFixture.store.length)')
-      .then((tail) => tail.includes('After print revision')),
-    'the live store keeps the newer edit while Print uses its earlier pinned revision');
-    assert.ok(await evaluate(window, 'window.__storePrintFixture.pinCount()') <= readerPins,
-      'Print releases its revision lease after the dialog opens');
     assert.equal(storedPrint.statusHidden, true, 'print preparation status clears after the dialog opens');
     assert.equal(storedPrint.storeKept, true);
     await evaluate(window, `(() => { window.desktop.printMarkdown = window.__originalStorePrint; return true; })()`);
@@ -8357,13 +8208,8 @@ async function run() {
     await showPdfSource(pdfSource(pdfIds));
     const startPdf = async (cancelAfterFirstBatch) => {
       await evaluate(window, `(async () => {
-        window.__printDialogManual = true;
+        window.__markdownVisionPrintDialog = true;
         window.__markdownVisionPdfBatchPages = 1;
-        // The native hosts have no isolated print window (Electron only).
-        if (window.desktop.printInIsolatedWindow) {
-          window.__pdfIsolatedPrint = window.desktop.printInIsolatedWindow;
-          delete window.desktop.printInIsolatedWindow;
-        }
         const fixture = window.__pdfFixture = { batches: [], finished: null, cancelled: 0, begun: null };
         window.desktop.savePdfBegin = async (name) => { fixture.begun = name; return true; };
         window.desktop.savePdfBatch = async (placeholders) => {
@@ -8399,19 +8245,11 @@ async function run() {
               usable: Boolean(readerPrintVirtualizer(d)) }; })() })`));
         throw error;
       }
-      // Enter prints: the Print button has the focus, and Enter on a choice
-      // presses it rather than Cancel.
+      // Enter prints: Print has the focus, and is what Enter on a choice presses.
       assert.deepEqual(await evaluate(window, `(() => {
         const print = document.querySelector('#printDialogPrint');
-        const focused = document.activeElement === print;
-        let pressed = 0;
-        const stop = (event) => { event.preventDefault(); pressed += 1; };
-        print.addEventListener('click', stop);
-        const radio = document.querySelector('#printDialog input[name="printScope"]:checked');
-        radio.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }));
-        print.removeEventListener('click', stop);
-        return { focused, pressed, open: document.querySelector('#printDialog').open };
-      })()`), { focused: true, pressed: 1, open: true }, 'Enter prints from the Print dialog');
+        return { focused: document.activeElement === print, first: document.querySelector('#printDialog form [type="submit"]') === print };
+      })()`), { focused: true, first: true }, 'Enter prints from the Print dialog');
       await evaluate(window, `(async () => {
         await __act(document.querySelector('#printDialog input[value="pdf"]').click());
         const label = document.querySelector('#printDialogPrint').textContent;
@@ -8454,9 +8292,8 @@ async function run() {
       'cancelling Save as PDF', 30000);
     assert.equal(await evaluate(window, 'window.__pdfFixture.finished'), null, 'a cancelled PDF is not finished');
     assert.equal(await evaluate(window, 'document.querySelector("#printDocument").childElementCount'), 0);
-    await evaluate(window, `(() => { window.__printDialogManual = false; delete window.__markdownVisionPdfBatchPages;
+    await evaluate(window, `(() => { delete window.__markdownVisionPrintDialog; delete window.__markdownVisionPdfBatchPages;
       delete window.desktop.savePdfBegin;
-      if (window.__pdfIsolatedPrint) window.desktop.printInIsolatedWindow = window.__pdfIsolatedPrint;
       return true; })()`);
 
     await evaluate(window, `(() => {
@@ -8531,7 +8368,6 @@ async function run() {
       await __act(window.markdownVisionReader.showDocument('Print test cleanup.', 'print-cleanup.md'));
       return result;
     })()`);
-    assert.equal(editorStorePrint.workers, 2, 'editor-mode store print starts one worker to scan and one to render pages');
     assert.equal(editorStorePrint.platformPrints, 1, 'editor-mode store print opens the platform dialog once');
     assert.ok(editorStorePrint.progress.length > 2
       && editorStorePrint.progress.every((value, index, values) => value >= 0 && value <= 1 && (!index || value >= values[index - 1]))

@@ -340,6 +340,16 @@ Known differences from 2.8.16: a footnote backlink has no space before it, and V
   - Tauri has no recovery ticket yet, so it keeps no recoverable journal (Phase 6).
   - The 1 GB reopen (Open of a 1 GB file while a 1 GB document is open) peaks at 1.72, 1.82, 1.92, 2.03, 2.60 and 2.15 GiB across six runs; the high one is a transient renderer spike (2,375 MiB in the renderer) between samples, in the run with the fastest reopen. The old document stays whole until the new one shows, so Cancel can return to it. Releasing it when the read starts would bound this, at the cost of what Cancel restores.
 
+### Print rebuilt (21 December 2026)
+
+This replaces how Print worked after Part A below; the PDF export (Part B) keeps its design.
+
+- **Why.** On Windows the preview was blank: one empty sheet for a 52-page document. The app emptied the print document when `printMarkdown()` returned, and WebView2's `ShowPrintUI` returns while the preview is still opening. The macOS and Linux calls returned as early. The tests did not see it, because they replaced `printMarkdown()` with a recorder that held the pages.
+- **One page builder.** The whole document, a part and a PDF batch are all copies of the Reader's pages (`buildPrintDocument`, `readerPrintPage` and `appendPrintPage` in `app.js`). The separate whole-document renderer, which scanned the source again, the string renderer in `beforeprint`, and Electron's isolated print window are gone.
+- **One rule for the hosts.** `printMarkdown()` resolves when the system has finished printing or the user has cancelled, and until then the pages stay: the system reads them again when the user changes the paper, say. Windows waits for `afterprint`. macOS and Linux run a WebKit print operation and wait for its end (`native-tauri/src/pdf/print.rs`, shared with the PDF export). The app's Cancel button also ends the wait.
+- **What the user sees.** Print goes straight to the system's window, as in 2.8.16. The app asks what to print (the current section, a range, or the whole document as a PDF file) only when the document is longer than 1,000 pages. This supersedes the decision of 18 December to ask at every size.
+- **Checks on real output.** The Windows driver opens the real print window, compares its page count with the document's, checks that the pages stay until it closes, and cancels. On macOS and Linux the test build prints to a file through the same operation, and the driver reads its first and last page. The Linux package test prints through the real window and reads the document's first and last lines from the file.
+
 ### Phase 5 measurements (18 December 2026)
 
 - **How Print works on Windows.** Print renders the whole document into `#printDocument` in the window that holds the draft, then opens WebView2's print dialog, whose preview paginates all of it. The isolated print window exists only on Electron, which does not ship.

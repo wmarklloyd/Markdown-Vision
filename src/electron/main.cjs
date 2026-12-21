@@ -5,7 +5,6 @@ const { execFile, spawn } = require('node:child_process');
 const { promisify } = require('node:util');
 const { createDocumentSessions } = require('./document-file.cjs');
 const { attachRendererFailureHandling } = require('./renderer-failure.cjs');
-const { attachIsolatedPrintHandlers } = require('./isolated-print.cjs');
 const execFileAsync = promisify(execFile);
 
 const appTitle = 'Markdown Vision';
@@ -218,7 +217,6 @@ function createWindow(filePath = null) {
   }
   const owner = targetWindow.webContents.id;
   const closeDocumentSession = () => {
-    isolatedPrintSessions.cancelOwner(owner);
     void durableSessions?.cancelOpen(owner).catch(() => {});
     const recovery = durableSessions?.recovery(owner);
     if (recovery) void durableSessions.close(owner, recovery.id).catch(() => {});
@@ -232,7 +230,6 @@ function createWindow(filePath = null) {
     hasRecoverableSession: () => Boolean(durableSessions?.recovery(owner)),
     reopenWindow: recoverable => {
       if (recoverable) {
-        isolatedPrintSessions.cancelOwner(owner);
         void (async () => {
           let recovery = durableSessions.recovery(owner);
           if (!recovery) throw new Error('The document recovery session is unavailable');
@@ -263,17 +260,7 @@ function createWindow(filePath = null) {
   return targetWindow;
 }
 
-const isolatedPrintSessions = attachIsolatedPrintHandlers({
-  ipcMain,
-  BrowserWindow,
-  preloadPath: path.join(__dirname, 'preload.cjs'),
-  appHtml: path.join(__dirname, '..', 'web', 'index.html'),
-  canStart: (ownerId) => !pendingDocumentSwitches.has(ownerId),
-  ...(durableSessions ? { pinPrintSource: (...args) => durableSessions.pinPrintSource(...args) } : {}),
-});
-
 ipcMain.handle('document:initial', async (event) => {
-  if (isolatedPrintSessions.isChild(event.sender.id)) return null;
   const recovery = pendingRecoveredDocuments.get(event.sender.id);
   if (recovery) {
     pendingRecoveredDocuments.delete(event.sender.id);
@@ -289,8 +276,7 @@ ipcMain.handle('document:initial', async (event) => {
 });
 
 async function openDocumentForWindow(filePath, sender, { reservationAlreadyHeld = false } = {}) {
-  if (sender.isDestroyed() || isolatedPrintSessions.isOwnerBusy(sender.id)
-      || (pendingDocumentSwitches.has(sender.id) && !reservationAlreadyHeld)) return null;
+  if (sender.isDestroyed() || (pendingDocumentSwitches.has(sender.id) && !reservationAlreadyHeld)) return null;
   const ownsReservation = !reservationAlreadyHeld;
   if (ownsReservation) pendingDocumentSwitches.add(sender.id);
   try {
@@ -396,7 +382,7 @@ ipcMain.handle('document:cancel-save', (event, id) => documentSessions.cancelSav
 
 ipcMain.handle('document:open', async (event, labels) => {
   const ownerId = event.sender.id;
-  if (isolatedPrintSessions.isOwnerBusy(ownerId) || pendingDocumentSwitches.has(ownerId)) return null;
+  if (pendingDocumentSwitches.has(ownerId)) return null;
   pendingDocumentSwitches.add(ownerId);
   try {
     const targetWindow = BrowserWindow.fromWebContents(event.sender);

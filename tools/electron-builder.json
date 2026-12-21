@@ -39,7 +39,6 @@
     "src/electron/document-edit-journal.cjs",
     "src/electron/document-recovery-copy.cjs",
     "src/electron/renderer-failure.cjs",
-    "src/electron/isolated-print.cjs",
     "src/electron/preload.cjs",
     "package.json"
   ],

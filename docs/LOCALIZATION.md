@@ -523,16 +523,12 @@ Each JSON array contains the language name, the language label, the restart noti
 | `large_document_partial` | Loading stopped. This preview is incomplete. | `src/web/app.js` | Status shown when the user cancels loading after a partial preview is available. |
 | `search_could_not_be_completed` | Search could not be completed. | `src/web/app.js` | Status shown when an editor search fails or is unavailable for a very large document. |
 | `reader_memory_source_fallback` | Memory is limited. This section is shown as Markdown source. | `src/web/app.js` | Accessible notice when memory pressure requires a bounded, raw-Markdown Reader page fallback. |
-| `isolated_print_renderer_out_of_memory` | The isolated Print renderer ran out of memory. | `src/web/app.js:3888` | Status shown when Chromium reports that the isolated Print renderer ran out of memory. |
-| `isolated_print_renderer_stopped_unexpectedly` | The isolated Print renderer stopped unexpectedly. Your document remains open. | `src/web/app.js` | Status shown when the isolated Print renderer stops unexpectedly; the source document remains open. |
 | `renderer_stopped_unexpectedly_7ea192` | Markdown Vision restarted after the document view stopped unexpectedly. The original file remains on disk; unsaved edits could not be recovered. | `src/web/app.js` | Recovery notice after a native renderer process exits. Clarify that the disk file remains and unsaved renderer state was lost. |
 | `print_5b221e` | Print | `src/web/app.js` | Title and button of the Print dialog. |
 | `what_to_print_64751d` | What to print | `src/web/app.js` | Heading above the Print dialog's choices of what to print. |
-| `whole_document_0e5154` | Whole document | `src/web/app.js` | Print dialog choice: print the entire document. |
 | `current_section_0cf15e` | Current section | `src/web/app.js` | Print dialog choice: print the section (heading and its content) at the reading position. The heading's text follows. |
 | `from_the_current_section_through_457371` | From the current section through | `src/web/app.js` | Print dialog choice; a list of later headings follows, and the chosen heading's section is the last one printed. |
 | `estimated_pages_count_e647f2` | Estimated pages: {count} | `src/web/app.js` | Estimated number of printed pages for a Print dialog choice. Keep the {count} placeholder. |
-| `finding_sections_ddf067` | Finding sections… | `src/web/app.js` | Status while the Print dialog looks for the document's sections. |
 | `longer_than_count_pages_choose_a_shorter_part_b6525c` | Longer than {count} pages. Choose a shorter part. | `src/web/app.js` | Why a Print dialog choice is unavailable: it would print more than the limit. Keep the {count} placeholder. |
 | `from_the_current_position_b9c814` | From the current position | `src/web/app.js` | Shown in place of a heading when no heading precedes the reading position: printing starts there. |
 | `as_much_as_fits_in_count_pages_c5b56d` | As much as fits in {count} pages | `src/web/app.js` | Last entry in the Print dialog's list of headings: print from the current section up to the page limit. Keep the {count} placeholder. |
@@ -555,8 +551,6 @@ Arabic
 
 | Key | Translation |
 | --- | --- |
-| `isolated_print_renderer_out_of_memory` | نفدت ذاكرة العارض المعزول للطباعة. |
-| `isolated_print_renderer_stopped_unexpectedly` | توقّف عارض الطباعة المعزول على نحو غير متوقع. لا يزال المستند مفتوحًا. |
 | `reader_memory_source_fallback` | الذاكرة محدودة. يُعرض هذا القسم كمصدر Markdown. |
 | `large_document_partial` | توقف التحميل. هذه المعاينة غير مكتملة. |
 | `search_could_not_be_completed` | تعذر إكمال البحث. |
@@ -928,11 +922,9 @@ Arabic
 | `the_unsaved_changes_could_not_be_recovered_because_the_cdca42` | تعذّر استرداد التغييرات غير المحفوظة لأنه تعذّر فتح الملف. |
 | `print_5b221e` | طباعة |
 | `what_to_print_64751d` | ما الذي تريد طباعته |
-| `whole_document_0e5154` | المستند بأكمله |
 | `current_section_0cf15e` | القسم الحالي |
 | `from_the_current_section_through_457371` | من القسم الحالي حتى |
 | `estimated_pages_count_e647f2` | عدد الصفحات المقدّر: {count} |
-| `finding_sections_ddf067` | جارٍ البحث عن الأقسام… |
 | `longer_than_count_pages_choose_a_shorter_part_b6525c` | أطول من {count} صفحة. اختر جزءًا أقصر. |
 | `from_the_current_position_b9c814` | من الموضع الحالي |
 | `as_much_as_fits_in_count_pages_c5b56d` | ما يتسع في {count} صفحة |
@@ -948,8 +940,6 @@ Chinese (Simplified)
 
 | Key | Translation |
 | --- | --- |
-| `isolated_print_renderer_out_of_memory` | 隔离打印渲染进程的内存已耗尽。 |
-| `isolated_print_renderer_stopped_unexpectedly` | 隔离打印渲染器意外停止。文档仍处于打开状态。 |
 | `reader_memory_source_fallback` | 内存有限。此部分将以 Markdown 源码显示。 |
 | `large_document_partial` | 加载已停止。此预览不完整。 |
 | `search_could_not_be_completed` | 无法完成搜索。 |
@@ -1321,11 +1311,9 @@ Chinese (Simplified)
 | `the_unsaved_changes_could_not_be_recovered_because_the_cdca42` | 无法恢复未保存的更改，因为无法打开该文件。 |
 | `print_5b221e` | 打印 |
 | `what_to_print_64751d` | 打印内容 |
-| `whole_document_0e5154` | 整个文档 |
 | `current_section_0cf15e` | 当前章节 |
 | `from_the_current_section_through_457371` | 从当前章节到 |
 | `estimated_pages_count_e647f2` | 预计页数：{count} |
-| `finding_sections_ddf067` | 正在查找章节… |
 | `longer_than_count_pages_choose_a_shorter_part_b6525c` | 超过 {count} 页。请选择较短的部分。 |
 | `from_the_current_position_b9c814` | 从当前位置开始 |
 | `as_much_as_fits_in_count_pages_c5b56d` | {count} 页内能容纳的内容 |
@@ -1341,8 +1329,6 @@ Chinese (Traditional)
 
 | Key | Translation |
 | --- | --- |
-| `isolated_print_renderer_out_of_memory` | 隔離列印算繪程序的記憶體已耗盡。 |
-| `isolated_print_renderer_stopped_unexpectedly` | 隔離列印算繪程序意外停止。文件仍保持開啟。 |
 | `reader_memory_source_fallback` | 記憶體有限。此區段將以 Markdown 原始碼顯示。 |
 | `large_document_partial` | 載入已停止。此預覽尚未完成。 |
 | `search_could_not_be_completed` | 無法完成搜尋。 |
@@ -1714,11 +1700,9 @@ Chinese (Traditional)
 | `the_unsaved_changes_could_not_be_recovered_because_the_cdca42` | 無法復原未儲存的變更，因為無法開啟該檔案。 |
 | `print_5b221e` | 列印 |
 | `what_to_print_64751d` | 列印內容 |
-| `whole_document_0e5154` | 整份文件 |
 | `current_section_0cf15e` | 目前章節 |
 | `from_the_current_section_through_457371` | 從目前章節到 |
 | `estimated_pages_count_e647f2` | 預估頁數：{count} |
-| `finding_sections_ddf067` | 正在尋找章節… |
 | `longer_than_count_pages_choose_a_shorter_part_b6525c` | 超過 {count} 頁。請選擇較短的部分。 |
 | `from_the_current_position_b9c814` | 從目前位置開始 |
 | `as_much_as_fits_in_count_pages_c5b56d` | {count} 頁內可容納的內容 |
@@ -1734,8 +1718,6 @@ Czech
 
 | Key | Translation |
 | --- | --- |
-| `isolated_print_renderer_out_of_memory` | V samostatném vykreslovacím procesu tisku došla paměť. |
-| `isolated_print_renderer_stopped_unexpectedly` | Samostatný vykreslovač tisku se neočekávaně zastavil. Dokument zůstává otevřený. |
 | `reader_memory_source_fallback` | Paměť je omezená. Tato část se zobrazuje jako zdroj Markdownu. |
 | `large_document_partial` | Načítání se zastavilo. Tento náhled není úplný. |
 | `search_could_not_be_completed` | Hledání se nepodařilo dokončit. |
@@ -2107,11 +2089,9 @@ Czech
 | `the_unsaved_changes_could_not_be_recovered_because_the_cdca42` | Neuložené změny se nepodařilo obnovit, protože soubor nelze otevřít. |
 | `print_5b221e` | Tisk |
 | `what_to_print_64751d` | Co vytisknout |
-| `whole_document_0e5154` | Celý dokument |
 | `current_section_0cf15e` | Aktuální oddíl |
 | `from_the_current_section_through_457371` | Od aktuálního oddílu po |
 | `estimated_pages_count_e647f2` | Odhadovaný počet stran: {count} |
-| `finding_sections_ddf067` | Hledání oddílů… |
 | `longer_than_count_pages_choose_a_shorter_part_b6525c` | Delší než {count} stran. Vyberte kratší část. |
 | `from_the_current_position_b9c814` | Od aktuální pozice |
 | `as_much_as_fits_in_count_pages_c5b56d` | Tolik, kolik se vejde na {count} stran |
@@ -2127,8 +2107,6 @@ Dutch
 
 | Key | Translation |
 | --- | --- |
-| `isolated_print_renderer_out_of_memory` | Het geheugen van het geïsoleerde Print-rendererproces is op. |
-| `isolated_print_renderer_stopped_unexpectedly` | De geïsoleerde Print-renderer is onverwacht gestopt. Je document blijft open. |
 | `reader_memory_source_fallback` | Er is weinig geheugen beschikbaar. Deze sectie wordt als Markdown-bron weergegeven. |
 | `large_document_partial` | Het laden is gestopt. Dit voorbeeld is onvolledig. |
 | `search_could_not_be_completed` | Zoeken kon niet worden voltooid. |
@@ -2500,11 +2478,9 @@ Dutch
 | `the_unsaved_changes_could_not_be_recovered_because_the_cdca42` | De niet-opgeslagen wijzigingen konden niet worden hersteld omdat het bestand niet kon worden geopend. |
 | `print_5b221e` | Afdrukken |
 | `what_to_print_64751d` | Wat afdrukken |
-| `whole_document_0e5154` | Het hele document |
 | `current_section_0cf15e` | Huidige sectie |
 | `from_the_current_section_through_457371` | Van de huidige sectie tot en met |
 | `estimated_pages_count_e647f2` | Geschat aantal pagina’s: {count} |
-| `finding_sections_ddf067` | Secties zoeken… |
 | `longer_than_count_pages_choose_a_shorter_part_b6525c` | Langer dan {count} pagina’s. Kies een korter deel. |
 | `from_the_current_position_b9c814` | Vanaf de huidige positie |
 | `as_much_as_fits_in_count_pages_c5b56d` | Zoveel als past op {count} pagina’s |
@@ -2520,8 +2496,6 @@ French
 
 | Key | Translation |
 | --- | --- |
-| `isolated_print_renderer_out_of_memory` | Le processus de rendu d’impression isolé a manqué de mémoire. |
-| `isolated_print_renderer_stopped_unexpectedly` | Le moteur de rendu d’impression isolé s’est arrêté de façon inattendue. Votre document reste ouvert. |
 | `reader_memory_source_fallback` | La mémoire est limitée. Cette section s’affiche en source Markdown. |
 | `large_document_partial` | Le chargement est arrêté. Cet aperçu est incomplet. |
 | `search_could_not_be_completed` | La recherche n'a pas pu aboutir. |
@@ -2893,11 +2867,9 @@ French
 | `the_unsaved_changes_could_not_be_recovered_because_the_cdca42` | Les modifications non enregistrées n’ont pas pu être récupérées, car le fichier n’a pas pu être ouvert. |
 | `print_5b221e` | Imprimer |
 | `what_to_print_64751d` | Que faut-il imprimer |
-| `whole_document_0e5154` | Tout le document |
 | `current_section_0cf15e` | Section actuelle |
 | `from_the_current_section_through_457371` | De la section actuelle jusqu’à |
 | `estimated_pages_count_e647f2` | Nombre de pages estimé : {count} |
-| `finding_sections_ddf067` | Recherche des sections… |
 | `longer_than_count_pages_choose_a_shorter_part_b6525c` | Plus de {count} pages. Choisissez une partie plus courte. |
 | `from_the_current_position_b9c814` | À partir de la position actuelle |
 | `as_much_as_fits_in_count_pages_c5b56d` | Autant que possible sur {count} pages |
@@ -2913,8 +2885,6 @@ German
 
 | Key | Translation |
 | --- | --- |
-| `isolated_print_renderer_out_of_memory` | Dem isolierten Druck-Renderer ist der Arbeitsspeicher ausgegangen. |
-| `isolated_print_renderer_stopped_unexpectedly` | Der isolierte Druck-Renderer wurde unerwartet beendet. Ihr Dokument bleibt geöffnet. |
 | `reader_memory_source_fallback` | Der Arbeitsspeicher ist knapp. Dieser Abschnitt wird als Markdown-Quelltext angezeigt. |
 | `large_document_partial` | Das Laden wurde angehalten. Diese Vorschau ist unvollständig. |
 | `search_could_not_be_completed` | Die Suche konnte nicht abgeschlossen werden. |
@@ -3286,11 +3256,9 @@ German
 | `the_unsaved_changes_could_not_be_recovered_because_the_cdca42` | Die nicht gespeicherten Änderungen konnten nicht wiederhergestellt werden, weil die Datei nicht geöffnet werden konnte. |
 | `print_5b221e` | Drucken |
 | `what_to_print_64751d` | Was drucken |
-| `whole_document_0e5154` | Gesamtes Dokument |
 | `current_section_0cf15e` | Aktueller Abschnitt |
 | `from_the_current_section_through_457371` | Vom aktuellen Abschnitt bis einschließlich |
 | `estimated_pages_count_e647f2` | Geschätzte Seitenzahl: {count} |
-| `finding_sections_ddf067` | Abschnitte werden gesucht… |
 | `longer_than_count_pages_choose_a_shorter_part_b6525c` | Länger als {count} Seiten. Wählen Sie einen kürzeren Teil. |
 | `from_the_current_position_b9c814` | Ab der aktuellen Position |
 | `as_much_as_fits_in_count_pages_c5b56d` | So viel, wie auf {count} Seiten passt |
@@ -3306,8 +3274,6 @@ Hindi
 
 | Key | Translation |
 | --- | --- |
-| `isolated_print_renderer_out_of_memory` | अलग प्रिंट रेंडरर की मेमोरी समाप्त हो गई। |
-| `isolated_print_renderer_stopped_unexpectedly` | अलग प्रिंट रेंडरर अप्रत्याशित रूप से बंद हो गया। आपका दस्तावेज़ खुला है। |
 | `reader_memory_source_fallback` | मेमोरी सीमित है। यह अनुभाग Markdown स्रोत के रूप में दिखाया गया है। |
 | `large_document_partial` | लोडिंग रुक गई है। यह पूर्वावलोकन अधूरा है। |
 | `search_could_not_be_completed` | खोज पूरी नहीं की जा सकी। |
@@ -3679,11 +3645,9 @@ Hindi
 | `the_unsaved_changes_could_not_be_recovered_because_the_cdca42` | सहेजे न गए परिवर्तन पुनर्प्राप्त नहीं किए जा सके, क्योंकि फ़ाइल खोली नहीं जा सकी। |
 | `print_5b221e` | प्रिंट करें |
 | `what_to_print_64751d` | क्या प्रिंट करना है |
-| `whole_document_0e5154` | पूरा दस्तावेज़ |
 | `current_section_0cf15e` | वर्तमान अनुभाग |
 | `from_the_current_section_through_457371` | वर्तमान अनुभाग से इस तक |
 | `estimated_pages_count_e647f2` | अनुमानित पृष्ठ: {count} |
-| `finding_sections_ddf067` | अनुभाग खोजे जा रहे हैं… |
 | `longer_than_count_pages_choose_a_shorter_part_b6525c` | {count} पृष्ठों से लंबा। छोटा भाग चुनें। |
 | `from_the_current_position_b9c814` | वर्तमान स्थान से |
 | `as_much_as_fits_in_count_pages_c5b56d` | {count} पृष्ठों में जितना आ सके |
@@ -3699,8 +3663,6 @@ Indonesian
 
 | Key | Translation |
 | --- | --- |
-| `isolated_print_renderer_out_of_memory` | Memori perender Cetak terisolasi telah habis. |
-| `isolated_print_renderer_stopped_unexpectedly` | Perender Print terisolasi berhenti secara tak terduga. Dokumen Anda tetap terbuka. |
 | `reader_memory_source_fallback` | Memori terbatas. Bagian ini ditampilkan sebagai sumber Markdown. |
 | `large_document_partial` | Pemuatan dihentikan. Pratinjau ini belum lengkap. |
 | `search_could_not_be_completed` | Pencarian tidak dapat diselesaikan. |
@@ -4072,11 +4034,9 @@ Indonesian
 | `the_unsaved_changes_could_not_be_recovered_because_the_cdca42` | Perubahan yang belum disimpan tidak dapat dipulihkan karena file tidak dapat dibuka. |
 | `print_5b221e` | Cetak |
 | `what_to_print_64751d` | Yang akan dicetak |
-| `whole_document_0e5154` | Seluruh dokumen |
 | `current_section_0cf15e` | Bagian saat ini |
 | `from_the_current_section_through_457371` | Dari bagian saat ini sampai |
 | `estimated_pages_count_e647f2` | Perkiraan jumlah halaman: {count} |
-| `finding_sections_ddf067` | Mencari bagian… |
 | `longer_than_count_pages_choose_a_shorter_part_b6525c` | Lebih dari {count} halaman. Pilih bagian yang lebih pendek. |
 | `from_the_current_position_b9c814` | Dari posisi saat ini |
 | `as_much_as_fits_in_count_pages_c5b56d` | Sebanyak yang muat dalam {count} halaman |
@@ -4092,8 +4052,6 @@ Italian
 
 | Key | Translation |
 | --- | --- |
-| `isolated_print_renderer_out_of_memory` | La memoria del processo di rendering di stampa isolato è esaurita. |
-| `isolated_print_renderer_stopped_unexpectedly` | Il renderer di stampa isolato si è arrestato in modo imprevisto. Il documento resta aperto. |
 | `reader_memory_source_fallback` | La memoria è limitata. Questa sezione viene mostrata come sorgente Markdown. |
 | `large_document_partial` | Caricamento interrotto. Questa anteprima è incompleta. |
 | `search_could_not_be_completed` | Impossibile completare la ricerca. |
@@ -4465,11 +4423,9 @@ Italian
 | `the_unsaved_changes_could_not_be_recovered_because_the_cdca42` | Non è stato possibile recuperare le modifiche non salvate perché non è stato possibile aprire il file. |
 | `print_5b221e` | Stampa |
 | `what_to_print_64751d` | Cosa stampare |
-| `whole_document_0e5154` | Intero documento |
 | `current_section_0cf15e` | Sezione corrente |
 | `from_the_current_section_through_457371` | Dalla sezione corrente fino a |
 | `estimated_pages_count_e647f2` | Pagine stimate: {count} |
-| `finding_sections_ddf067` | Ricerca delle sezioni… |
 | `longer_than_count_pages_choose_a_shorter_part_b6525c` | Più di {count} pagine. Scegli una parte più breve. |
 | `from_the_current_position_b9c814` | Dalla posizione corrente |
 | `as_much_as_fits_in_count_pages_c5b56d` | Quanto entra in {count} pagine |
@@ -4485,8 +4441,6 @@ Japanese
 
 | Key | Translation |
 | --- | --- |
-| `isolated_print_renderer_out_of_memory` | 分離された印刷レンダラーのメモリが不足しました。 |
-| `isolated_print_renderer_stopped_unexpectedly` | 分離された印刷レンダラーが予期せず停止しました。ドキュメントは開いたままです。 |
 | `reader_memory_source_fallback` | メモリが不足しています。このセクションは Markdown ソースとして表示されます。 |
 | `large_document_partial` | 読み込みを停止しました。このプレビューは未完了です。 |
 | `search_could_not_be_completed` | 検索を完了できませんでした。 |
@@ -4858,11 +4812,9 @@ Japanese
 | `the_unsaved_changes_could_not_be_recovered_because_the_cdca42` | ファイルを開けなかったため、未保存の変更を復元できませんでした。 |
 | `print_5b221e` | 印刷 |
 | `what_to_print_64751d` | 印刷する範囲 |
-| `whole_document_0e5154` | 文書全体 |
 | `current_section_0cf15e` | 現在のセクション |
 | `from_the_current_section_through_457371` | 現在のセクションから選択した見出しまで |
 | `estimated_pages_count_e647f2` | 推定ページ数: {count} |
-| `finding_sections_ddf067` | セクションを検索しています… |
 | `longer_than_count_pages_choose_a_shorter_part_b6525c` | {count} ページを超えています。短い範囲を選んでください。 |
 | `from_the_current_position_b9c814` | 現在の位置から |
 | `as_much_as_fits_in_count_pages_c5b56d` | {count} ページに収まる分 |
@@ -4878,8 +4830,6 @@ Korean
 
 | Key | Translation |
 | --- | --- |
-| `isolated_print_renderer_out_of_memory` | 격리된 인쇄 렌더러의 메모리가 부족합니다. |
-| `isolated_print_renderer_stopped_unexpectedly` | 격리된 인쇄 렌더러가 예기치 않게 중지되었습니다. 문서는 계속 열려 있습니다. |
 | `reader_memory_source_fallback` | 메모리가 부족합니다. 이 섹션은 Markdown 원본으로 표시됩니다. |
 | `large_document_partial` | 로드를 중지했습니다. 이 미리보기는 불완전합니다. |
 | `search_could_not_be_completed` | 검색을 완료하지 못했습니다. |
@@ -5251,11 +5201,9 @@ Korean
 | `the_unsaved_changes_could_not_be_recovered_because_the_cdca42` | 파일을 열 수 없어 저장하지 않은 변경 사항을 복구할 수 없습니다. |
 | `print_5b221e` | 인쇄 |
 | `what_to_print_64751d` | 인쇄할 범위 |
-| `whole_document_0e5154` | 문서 전체 |
 | `current_section_0cf15e` | 현재 섹션 |
 | `from_the_current_section_through_457371` | 현재 섹션부터 다음까지 |
 | `estimated_pages_count_e647f2` | 예상 페이지 수: {count} |
-| `finding_sections_ddf067` | 섹션을 찾는 중… |
 | `longer_than_count_pages_choose_a_shorter_part_b6525c` | {count}페이지를 넘습니다. 더 짧은 부분을 선택하세요. |
 | `from_the_current_position_b9c814` | 현재 위치부터 |
 | `as_much_as_fits_in_count_pages_c5b56d` | {count}페이지에 들어가는 만큼 |
@@ -5271,8 +5219,6 @@ Polish
 
 | Key | Translation |
 | --- | --- |
-| `isolated_print_renderer_out_of_memory` | W odizolowanym procesie renderowania wydruku zabrakło pamięci. |
-| `isolated_print_renderer_stopped_unexpectedly` | Odizolowany renderer drukowania nieoczekiwanie się zatrzymał. Dokument pozostaje otwarty. |
 | `reader_memory_source_fallback` | Pamięć jest ograniczona. Ta sekcja jest wyświetlana jako źródło Markdown. |
 | `large_document_partial` | Wczytywanie zostało zatrzymane. Ten podgląd jest niekompletny. |
 | `search_could_not_be_completed` | Nie udało się ukończyć wyszukiwania. |
@@ -5644,11 +5590,9 @@ Polish
 | `the_unsaved_changes_could_not_be_recovered_because_the_cdca42` | Nie można było odzyskać niezapisanych zmian, ponieważ nie udało się otworzyć pliku. |
 | `print_5b221e` | Drukuj |
 | `what_to_print_64751d` | Co wydrukować |
-| `whole_document_0e5154` | Cały dokument |
 | `current_section_0cf15e` | Bieżąca sekcja |
 | `from_the_current_section_through_457371` | Od bieżącej sekcji do |
 | `estimated_pages_count_e647f2` | Szacowana liczba stron: {count} |
-| `finding_sections_ddf067` | Wyszukiwanie sekcji… |
 | `longer_than_count_pages_choose_a_shorter_part_b6525c` | Ponad {count} stron. Wybierz krótszą część. |
 | `from_the_current_position_b9c814` | Od bieżącej pozycji |
 | `as_much_as_fits_in_count_pages_c5b56d` | Tyle, ile zmieści się na {count} stronach |
@@ -5664,8 +5608,6 @@ Portuguese (Brazil)
 
 | Key | Translation |
 | --- | --- |
-| `isolated_print_renderer_out_of_memory` | A memória do renderizador de impressão isolado acabou. |
-| `isolated_print_renderer_stopped_unexpectedly` | O renderizador de impressão isolado parou inesperadamente. Seu documento continua aberto. |
 | `reader_memory_source_fallback` | A memória está limitada. Esta seção é exibida como código-fonte Markdown. |
 | `large_document_partial` | O carregamento foi interrompido. Esta prévia está incompleta. |
 | `search_could_not_be_completed` | Não foi possível concluir a pesquisa. |
@@ -6037,11 +5979,9 @@ Portuguese (Brazil)
 | `the_unsaved_changes_could_not_be_recovered_because_the_cdca42` | Não foi possível recuperar as alterações não salvas porque o arquivo não pôde ser aberto. |
 | `print_5b221e` | Imprimir |
 | `what_to_print_64751d` | O que imprimir |
-| `whole_document_0e5154` | Documento inteiro |
 | `current_section_0cf15e` | Seção atual |
 | `from_the_current_section_through_457371` | Da seção atual até |
 | `estimated_pages_count_e647f2` | Páginas estimadas: {count} |
-| `finding_sections_ddf067` | Procurando seções… |
 | `longer_than_count_pages_choose_a_shorter_part_b6525c` | Mais de {count} páginas. Escolha uma parte menor. |
 | `from_the_current_position_b9c814` | A partir da posição atual |
 | `as_much_as_fits_in_count_pages_c5b56d` | O que couber em {count} páginas |
@@ -6057,8 +5997,6 @@ Russian
 
 | Key | Translation |
 | --- | --- |
-| `isolated_print_renderer_out_of_memory` | В изолированном процессе подготовки печати закончилась память. |
-| `isolated_print_renderer_stopped_unexpectedly` | Изолированный процесс подготовки печати неожиданно остановился. Документ остаётся открытым. |
 | `reader_memory_source_fallback` | Память ограничена. Этот раздел отображается как исходный текст Markdown. |
 | `large_document_partial` | Загрузка остановлена. Этот предварительный просмотр неполный. |
 | `search_could_not_be_completed` | Не удалось завершить поиск. |
@@ -6430,11 +6368,9 @@ Russian
 | `the_unsaved_changes_could_not_be_recovered_because_the_cdca42` | Не удалось восстановить несохранённые изменения, так как файл не удалось открыть. |
 | `print_5b221e` | Печать |
 | `what_to_print_64751d` | Что печатать |
-| `whole_document_0e5154` | Весь документ |
 | `current_section_0cf15e` | Текущий раздел |
 | `from_the_current_section_through_457371` | От текущего раздела до |
 | `estimated_pages_count_e647f2` | Примерное число страниц: {count} |
-| `finding_sections_ddf067` | Поиск разделов… |
 | `longer_than_count_pages_choose_a_shorter_part_b6525c` | Больше {count} страниц. Выберите часть покороче. |
 | `from_the_current_position_b9c814` | С текущего места |
 | `as_much_as_fits_in_count_pages_c5b56d` | Сколько поместится на {count} страницах |
@@ -6450,8 +6386,6 @@ Spanish
 
 | Key | Translation |
 | --- | --- |
-| `isolated_print_renderer_out_of_memory` | El proceso aislado de impresión se quedó sin memoria. |
-| `isolated_print_renderer_stopped_unexpectedly` | El renderizador de impresión aislado se detuvo inesperadamente. El documento sigue abierto. |
 | `reader_memory_source_fallback` | La memoria es limitada. Esta sección se muestra como código fuente Markdown. |
 | `large_document_partial` | La carga se detuvo. Esta vista previa está incompleta. |
 | `search_could_not_be_completed` | No se pudo completar la búsqueda. |
@@ -6823,11 +6757,9 @@ Spanish
 | `the_unsaved_changes_could_not_be_recovered_because_the_cdca42` | No se pudieron recuperar los cambios sin guardar porque no se pudo abrir el archivo. |
 | `print_5b221e` | Imprimir |
 | `what_to_print_64751d` | Qué imprimir |
-| `whole_document_0e5154` | Todo el documento |
 | `current_section_0cf15e` | Sección actual |
 | `from_the_current_section_through_457371` | Desde la sección actual hasta |
 | `estimated_pages_count_e647f2` | Páginas estimadas: {count} |
-| `finding_sections_ddf067` | Buscando secciones… |
 | `longer_than_count_pages_choose_a_shorter_part_b6525c` | Más de {count} páginas. Elija una parte más corta. |
 | `from_the_current_position_b9c814` | Desde la posición actual |
 | `as_much_as_fits_in_count_pages_c5b56d` | Lo que quepa en {count} páginas |
@@ -6843,8 +6775,6 @@ Swedish
 
 | Key | Translation |
 | --- | --- |
-| `isolated_print_renderer_out_of_memory` | Den isolerade utskriftsrenderaren fick slut på minne. |
-| `isolated_print_renderer_stopped_unexpectedly` | Den isolerade utskriftsrenderaren stoppades oväntat. Dokumentet är fortfarande öppet. |
 | `reader_memory_source_fallback` | Minnet är begränsat. Det här avsnittet visas som Markdown-källa. |
 | `large_document_partial` | Inläsningen har stoppats. Förhandsvisningen är ofullständig. |
 | `search_could_not_be_completed` | Sökningen kunde inte slutföras. |
@@ -7216,11 +7146,9 @@ Swedish
 | `the_unsaved_changes_could_not_be_recovered_because_the_cdca42` | Ändringarna som inte sparats kunde inte återställas eftersom filen inte kunde öppnas. |
 | `print_5b221e` | Skriv ut |
 | `what_to_print_64751d` | Vad som ska skrivas ut |
-| `whole_document_0e5154` | Hela dokumentet |
 | `current_section_0cf15e` | Aktuellt avsnitt |
 | `from_the_current_section_through_457371` | Från det aktuella avsnittet till och med |
 | `estimated_pages_count_e647f2` | Uppskattat antal sidor: {count} |
-| `finding_sections_ddf067` | Söker efter avsnitt… |
 | `longer_than_count_pages_choose_a_shorter_part_b6525c` | Längre än {count} sidor. Välj en kortare del. |
 | `from_the_current_position_b9c814` | Från den aktuella positionen |
 | `as_much_as_fits_in_count_pages_c5b56d` | Så mycket som får plats på {count} sidor |
@@ -7236,8 +7164,6 @@ Thai
 
 | Key | Translation |
 | --- | --- |
-| `isolated_print_renderer_out_of_memory` | หน่วยความจำของตัวแสดงผลการพิมพ์แบบแยกหมดแล้ว |
-| `isolated_print_renderer_stopped_unexpectedly` | ตัวแสดงผลการพิมพ์แบบแยกหยุดทำงานโดยไม่คาดคิด เอกสารของคุณยังคงเปิดอยู่ |
 | `reader_memory_source_fallback` | หน่วยความจำมีจำกัด ส่วนนี้จะแสดงเป็นซอร์ส Markdown |
 | `large_document_partial` | หยุดโหลดแล้ว ตัวอย่างนี้ยังไม่สมบูรณ์ |
 | `search_could_not_be_completed` | ไม่สามารถค้นหาให้เสร็จสิ้นได้ |
@@ -7609,11 +7535,9 @@ Thai
 | `the_unsaved_changes_could_not_be_recovered_because_the_cdca42` | ไม่สามารถกู้คืนการเปลี่ยนแปลงที่ยังไม่ได้บันทึกได้ เนื่องจากไม่สามารถเปิดไฟล์ได้ |
 | `print_5b221e` | พิมพ์ |
 | `what_to_print_64751d` | สิ่งที่จะพิมพ์ |
-| `whole_document_0e5154` | ทั้งเอกสาร |
 | `current_section_0cf15e` | ส่วนปัจจุบัน |
 | `from_the_current_section_through_457371` | ตั้งแต่ส่วนปัจจุบันจนถึง |
 | `estimated_pages_count_e647f2` | จำนวนหน้าโดยประมาณ: {count} |
-| `finding_sections_ddf067` | กำลังค้นหาส่วน… |
 | `longer_than_count_pages_choose_a_shorter_part_b6525c` | ยาวเกิน {count} หน้า โปรดเลือกส่วนที่สั้นกว่า |
 | `from_the_current_position_b9c814` | ตั้งแต่ตำแหน่งปัจจุบัน |
 | `as_much_as_fits_in_count_pages_c5b56d` | เท่าที่พอดีกับ {count} หน้า |
@@ -7629,8 +7553,6 @@ Turkish
 
 | Key | Translation |
 | --- | --- |
-| `isolated_print_renderer_out_of_memory` | Yalıtılmış yazdırma işleyicisinin belleği tükendi. |
-| `isolated_print_renderer_stopped_unexpectedly` | Yalıtılmış yazdırma işleyicisi beklenmedik şekilde durdu. Belgeniz açık kalıyor. |
 | `reader_memory_source_fallback` | Bellek sınırlı. Bu bölüm Markdown kaynağı olarak gösteriliyor. |
 | `large_document_partial` | Yükleme durduruldu. Bu önizleme eksik. |
 | `search_could_not_be_completed` | Arama tamamlanamadı. |
@@ -8002,11 +7924,9 @@ Turkish
 | `the_unsaved_changes_could_not_be_recovered_because_the_cdca42` | Dosya açılamadığı için kaydedilmemiş değişiklikler kurtarılamadı. |
 | `print_5b221e` | Yazdır |
 | `what_to_print_64751d` | Ne yazdırılacak |
-| `whole_document_0e5154` | Belgenin tamamı |
 | `current_section_0cf15e` | Geçerli bölüm |
 | `from_the_current_section_through_457371` | Geçerli bölümden şuna kadar |
 | `estimated_pages_count_e647f2` | Tahmini sayfa sayısı: {count} |
-| `finding_sections_ddf067` | Bölümler aranıyor… |
 | `longer_than_count_pages_choose_a_shorter_part_b6525c` | {count} sayfadan uzun. Daha kısa bir bölüm seçin. |
 | `from_the_current_position_b9c814` | Geçerli konumdan itibaren |
 | `as_much_as_fits_in_count_pages_c5b56d` | {count} sayfaya sığan kadar |
@@ -8022,8 +7942,6 @@ Ukrainian
 
 | Key | Translation |
 | --- | --- |
-| `isolated_print_renderer_out_of_memory` | В ізольованому процесі підготовки друку закінчилася пам’ять. |
-| `isolated_print_renderer_stopped_unexpectedly` | Ізольований процес підготовки друку несподівано зупинився. Документ залишається відкритим. |
 | `reader_memory_source_fallback` | Пам’ять обмежена. Цей розділ показано як вихідний текст Markdown. |
 | `large_document_partial` | Завантаження зупинено. Цей попередній перегляд неповний. |
 | `search_could_not_be_completed` | Не вдалося завершити пошук. |
@@ -8395,11 +8313,9 @@ Ukrainian
 | `the_unsaved_changes_could_not_be_recovered_because_the_cdca42` | Не вдалося відновити незбережені зміни, бо файл не вдалося відкрити. |
 | `print_5b221e` | Друк |
 | `what_to_print_64751d` | Що друкувати |
-| `whole_document_0e5154` | Увесь документ |
 | `current_section_0cf15e` | Поточний розділ |
 | `from_the_current_section_through_457371` | Від поточного розділу до |
 | `estimated_pages_count_e647f2` | Орієнтовна кількість сторінок: {count} |
-| `finding_sections_ddf067` | Пошук розділів… |
 | `longer_than_count_pages_choose_a_shorter_part_b6525c` | Понад {count} сторінок. Виберіть коротшу частину. |
 | `from_the_current_position_b9c814` | Від поточного місця |
 | `as_much_as_fits_in_count_pages_c5b56d` | Скільки вміститься на {count} сторінках |
@@ -8415,8 +8331,6 @@ Vietnamese
 
 | Key | Translation |
 | --- | --- |
-| `isolated_print_renderer_out_of_memory` | Bộ kết xuất bản in riêng biệt đã hết bộ nhớ. |
-| `isolated_print_renderer_stopped_unexpectedly` | Trình kết xuất Bản in cô lập đã dừng đột ngột. Tài liệu của bạn vẫn đang mở. |
 | `reader_memory_source_fallback` | Bộ nhớ có hạn. Phần này được hiển thị dưới dạng mã nguồn Markdown. |
 | `large_document_partial` | Đã dừng tải. Bản xem trước này chưa đầy đủ. |
 | `search_could_not_be_completed` | Không thể hoàn tất tìm kiếm. |
@@ -8788,11 +8702,9 @@ Vietnamese
 | `the_unsaved_changes_could_not_be_recovered_because_the_cdca42` | Không thể khôi phục các thay đổi chưa lưu vì không thể mở tệp. |
 | `print_5b221e` | In |
 | `what_to_print_64751d` | Nội dung cần in |
-| `whole_document_0e5154` | Toàn bộ tài liệu |
 | `current_section_0cf15e` | Phần hiện tại |
 | `from_the_current_section_through_457371` | Từ phần hiện tại đến hết |
 | `estimated_pages_count_e647f2` | Số trang ước tính: {count} |
-| `finding_sections_ddf067` | Đang tìm các phần… |
 | `longer_than_count_pages_choose_a_shorter_part_b6525c` | Dài hơn {count} trang. Hãy chọn một phần ngắn hơn. |
 | `from_the_current_position_b9c814` | Từ vị trí hiện tại |
 | `as_much_as_fits_in_count_pages_c5b56d` | Nhiều nhất có thể trong {count} trang |

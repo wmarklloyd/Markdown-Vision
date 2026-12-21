@@ -28,16 +28,8 @@ async function main() {
   try {
     ({ id } = await registry.open(1, 'open-document'));
     const lease = await registry.retain(1, id, 0);
-    await assert.rejects(registry.pinPrintSource(2, id, 'open-document', 0, 9), /unavailable/);
-    await assert.rejects(registry.pinPrintSource(1, id, 'other-document', 0, 9), /changed/);
-    await assert.rejects(registry.pinPrintSource(1, id, 'open-document', 0, 8), /length changed/);
-    const print = await registry.pinPrintSource(1, id, 'open-document', 0, 9);
     const edited = await registry.edit(1, id, 0, 0, 'draft ', 0);
     assert.equal(edited.revision, 1);
-    assert.equal(await print.read(0, 9), 'original\n', 'a print range still uses its pinned revision after an edit');
-    await print.release();
-    await print.release();
-    assert.throws(() => print.read(0, 9), /released/);
     const oldPin = await registry.request(1, id, 'pin', { revision: 1 });
     assert.equal(latestOwner.terminate(), true);
     assert.deepEqual(await ownerFailed, { owner: 1, sessionId: id });

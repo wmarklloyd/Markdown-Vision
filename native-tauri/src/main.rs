@@ -115,7 +115,7 @@ fn main() {
                 None => tauri::http::Response::builder().status(404).body(Vec::new()).unwrap(),
             }
         })
-        .invoke_handler(tauri::generate_handler![platform_info, list_system_fonts, update_menu_labels, associations::is_markdown_default, associations::associate_markdown, updater::install_linux_update, updater::restart_after_update, document::initial_document, document::acknowledge_renderer_recovery, document::open_document, document::read_document_range, document::close_document_read_session, document::set_document_encoding, document::begin_document_save, document::begin_document_save_as, document::write_document_save_chunk, document::commit_document_save, document::cancel_document_save, document::open_recovery_document, document::copy_document_save_range, document::stage_image, document::clear_staged_images, document::discard_staged_image, document::has_pending_document, document::pending_document, preferences::get_preferences, preferences::save_preferences, pdf::pdf_begin, pdf::pdf_batch, pdf::pdf_finish, pdf::pdf_cancel, confirm_discard, show_open_error, print_document, close_window, quit_application, #[cfg(feature = "qa")] qa::qa_reply])
+        .invoke_handler(tauri::generate_handler![platform_info, list_system_fonts, update_menu_labels, associations::is_markdown_default, associations::associate_markdown, updater::install_linux_update, updater::restart_after_update, document::initial_document, document::acknowledge_renderer_recovery, document::open_document, document::read_document_range, document::close_document_read_session, document::set_document_encoding, document::begin_document_save, document::begin_document_save_as, document::write_document_save_chunk, document::commit_document_save, document::cancel_document_save, document::open_recovery_document, document::copy_document_save_range, document::stage_image, document::clear_staged_images, document::discard_staged_image, document::has_pending_document, document::pending_document, preferences::get_preferences, preferences::save_preferences, pdf::pdf_begin, pdf::pdf_batch, pdf::pdf_finish, pdf::pdf_cancel, confirm_discard, show_open_error, pdf::print_document, close_window, quit_application, #[cfg(feature = "qa")] qa::qa_reply])
         .build(tauri::generate_context!())
         .expect("failed to build Markdown Vision")
         .run(|_app, _event| {
@@ -515,15 +515,6 @@ fn confirm_discard(window: tauri::WebviewWindow, action: &str, labels: serde_jso
     let _ = window;
     let result = dialog.show();
     Ok(result == rfd::MessageDialogResult::Custom(discard))
-}
-
-#[tauri::command]
-fn print_document(window: tauri::WebviewWindow) -> Result<bool, String> {
-    #[cfg(target_os = "macos")]
-    let result = window.print();
-    #[cfg(not(target_os = "macos"))]
-    let result = window.eval("window.print()");
-    result.map(|_| true).map_err(|error| error.to_string())
 }
 
 #[tauri::command]

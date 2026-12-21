@@ -234,13 +234,6 @@ require_window 'Markdown-total-torture-test.md'
 app_window=$window
 stage='opening the print dialog'
 xdotool windowfocus --sync "$app_window" key --clearmodifiers ctrl+p
-stage='confirming what to print'
-# The app first asks what to print. Once it has found the sections, its Print
-# button has the focus.
-sleep 2
-wait_for_stable_screen
-import -window root "$evidence/linux-print-choice.png"
-xdotool windowfocus --sync "$app_window" key --clearmodifiers Return
 stage='waiting for the print dialog'
 print_dialog=$(wait_for_print_dialog)
 wait_for_stable_screen
@@ -251,8 +244,14 @@ import -window root "$evidence/linux-print-to-file.png"
 xdotool windowfocus --sync "$print_dialog" key --clearmodifiers alt+p
 pdf="$test_dir/output.pdf"
 wait_for_file "$pdf"
+# The app is ready again once the system has finished with the pages.
+wait_for_stable_screen
 file "$pdf" | grep -q 'PDF document'
 cp "$pdf" "$evidence/linux-print.pdf"
+stage='reading the printed PDF'
+pdftotext "$pdf" "$evidence/linux-print.txt"
+grep -q 'Total Markdown Torture Test' "$evidence/linux-print.txt"
+grep -q 'The shorter fence above is literal' "$evidence/linux-print.txt"
 stage='editing a new document'
 xdotool windowfocus --sync "$app_window" key --clearmodifiers ctrl+n
 require_window '^Untitled\.md$'

@@ -148,8 +148,7 @@ app.on('browser-window-created', (_event, window) => {
   }
   window.webContents.once('did-finish-load', async () => {
     try {
-      if ((directPrintFixture || containerFixture) && await window.webContents.executeJavaScript(`(() => {
-        if (!window.desktop?.isIsolatedPrintWindow) return false;
+      if (directPrintFixture || containerFixture) await window.webContents.executeJavaScript(`(() => {
         window.print = () => {
           if (${containerFixture}) {
             const root = document.querySelector('#printDocument');
@@ -167,7 +166,7 @@ app.on('browser-window-created', (_event, window) => {
           }));
         };
         return true;
-      })()`)) return;
+      })()`);
       const result = await window.webContents.executeJavaScript(`(async () => {
         let renderFailure;
         document.addEventListener('markdownvision:largedocumentrenderfailed', event => {
@@ -672,13 +671,6 @@ app.on('browser-window-created', (_event, window) => {
           const definition = window.markdownVisionReader.getMarkdownSourceDependency(definitionOffset, definitionOffset + 1,
             store, store.revision);
           if (definition.kind !== 'reference-definition') throw new Error('The translated definition range lost its edit protection');
-          const print = await window.markdownVisionReader.createIsolatedPrintSnapshot();
-          try {
-            const context = JSON.parse(print.semanticContextJson);
-            if (print.revision !== store.revision || !Object.values(context.references).some(ref => ref.href === '#changed')) {
-              throw new Error('The print snapshot did not receive the updated reference context');
-            }
-          } finally { window.markdownVisionReader.releaseIsolatedPrintSnapshot(print.token); }
           document.querySelector('#editorToggle').click();
           await wait(() => document.querySelector('#markdownOutput a[href="#changed"]'));
           const changedHeading = document.querySelector('#markdownOutput h1');
@@ -725,16 +717,8 @@ app.on('browser-window-created', (_event, window) => {
         document.querySelector('#editorSave').click();
         await wait(() => document.querySelector('#editorSave').disabled && !field.readOnly);
         if (window.markdownVisionReader.getDocument()?.documentStore !== store) throw new Error('Save replaced the owner store');
-        const printSnapshot = await window.markdownVisionReader.createIsolatedPrintSnapshot();
-        try {
-          if (printSnapshot.kind !== 'store' || printSnapshot.revision !== store.revision) throw new Error('Print did not pin the owner revision');
-          const printPrefix = await window.markdownVisionReader.readIsolatedPrintRange(
-            printSnapshot.token, 0, 8, printSnapshot.revision);
-          if (printPrefix !== 'Updated ') throw new Error('Print did not read the saved owner revision');
-        } finally { window.markdownVisionReader.releaseIsolatedPrintSnapshot(printSnapshot.token); }
         if (${directPrintFixture}) {
           const reader = window.markdownVisionReader;
-          reader.readIsolatedPrintRange = () => { throw new Error('Print relayed source through the editor renderer'); };
           await reader.printDocument();
           if (!document.querySelector('#printStatus').hidden) throw new Error('Owner-backed print preparation failed');
         }
@@ -763,7 +747,7 @@ app.on('browser-window-created', (_event, window) => {
         assert.ok(printedDocument?.text?.includes('Updated # Owner fixture'));
         assert.ok(printedDocument?.text?.includes('Footer from the pinned revision.'));
         assert.equal(printedDocument?.href, 'https://first.example/');
-        console.log('The isolated Print renderer prepared the saved revision directly from the document owner.');
+        console.log('Print prepared the saved revision.');
       }
       if (readOnlyFixture) {
         assert.equal(result, 'read-only-ok');
@@ -815,7 +799,7 @@ app.on('browser-window-created', (_event, window) => {
       if (containerFixture) {
         assert.equal(result, 'containers-ok');
         assert.deepEqual(printedDocument, { items: 1024, rows: 1024, quotes: 1024, headers: 1, tail: 'Tail' });
-        console.log('Reader and isolated Print preserved oversized containers and the following heading.');
+        console.log('Reader and Print preserved oversized containers and the following heading.');
         pass();
         return;
       }

@@ -22,10 +22,6 @@ const source = fs.readFileSync(path.join(root, 'src/web/app.js'), 'utf8');
 const block = /\/\/ BEGIN GENERATED LOCALE PREVIEW\s*([\s\S]*?)\/\/ END GENERATED LOCALE PREVIEW/.exec(source)?.[1];
 assert.ok(block, 'Missing generated application translations');
 const messages = vm.runInNewContext(`${block}\npreviewMessages`);
-const isolatedPrintOutOfMemorySource = 'The isolated Print renderer ran out of memory.';
-const isolatedPrintOutOfMemoryBlock = /\/\/ BEGIN GENERATED ISOLATED PRINT OOM MESSAGE\s*([\s\S]*?)\/\/ END GENERATED ISOLATED PRINT OOM MESSAGE/.exec(source)?.[1];
-assert.ok(isolatedPrintOutOfMemoryBlock, 'Missing generated isolated Print OOM translations');
-const isolatedPrintOutOfMemoryMessages = vm.runInNewContext(`${isolatedPrintOutOfMemoryBlock}\nisolatedPrintOutOfMemoryMessages`);
 const pagedSelectionSource = 'This selection is too large to edit in the current bounded source window. Reduce the selection and try again.';
 const pagedSelectionBlock = /\/\/ BEGIN GENERATED PAGED SELECTION NOTICE\s*([\s\S]*?)\/\/ END GENERATED PAGED SELECTION NOTICE/.exec(source)?.[1];
 assert.ok(pagedSelectionBlock, 'Missing paged selection translations');
@@ -61,16 +57,12 @@ function conditionalInterfaceLiterals(text) {
 const catalog = fs.readFileSync(path.join(root, 'docs/LOCALIZATION.md'), 'utf8');
 const locales = [...catalog.matchAll(/^## Locale ([\w-]+)\s*$/gm)].map(match => match[1]);
 assert.deepEqual(Object.keys(messages).sort(), [...locales].sort(), 'Application translations and catalog differ');
-assert.deepEqual(Object.keys(isolatedPrintOutOfMemoryMessages).sort(), [...locales].sort(),
-  'Isolated Print OOM translations and catalog differ');
 assert.deepEqual(Object.keys(pagedSelectionMessages).sort(), [...locales].sort(), 'Paged selection translations and catalog differ');
 assert.deepEqual(Object.keys(pagedSelectionReplaceMessages).sort(), [...locales].sort(), 'Selection replacement translations and catalog differ');
 const englishSourceSection = /^## English source and locations\s*\r?\n([\s\S]*?)(?=^## )/m.exec(catalog)?.[1];
 assert.ok(englishSourceSection, 'Missing English source table');
 const catalogSources = new Set([...englishSourceSection.matchAll(/^\| `[^`]+` \| (.*?) \| /gm)]
   .map(match => match[1].replace(/\\\|/g, '|')));
-assert.ok(catalogSources.has(isolatedPrintOutOfMemorySource),
-  'Isolated Print OOM text is missing from the source localization catalog');
 const html = fs.readFileSync(path.join(root, 'src/web/index.html'), 'utf8');
 const arboryxLicensePath = path.join(root, 'src/web/fonts/arboryx/OFL.txt');
 assert.ok(fs.existsSync(arboryxLicensePath), 'The Arboryx license must remain beside its bundled fonts');
@@ -170,8 +162,7 @@ for (const file of ['src/web/app.js', 'src/web/editor-ui.js']) {
   for (const [locale, translation] of Object.entries(messages)) {
     for (const literal of literals) {
       assert.ok(translation.ui?.[literal] || (literal === pagedSelectionSource && pagedSelectionMessages[locale])
-          || (literal === pagedSelectionReplaceSource && pagedSelectionReplaceMessages[locale])
-          || (literal === isolatedPrintOutOfMemorySource && isolatedPrintOutOfMemoryMessages[locale]),
+          || (literal === pagedSelectionReplaceSource && pagedSelectionReplaceMessages[locale]),
         `${locale}: ${file} text is not translated: ${literal}`);
     }
   }

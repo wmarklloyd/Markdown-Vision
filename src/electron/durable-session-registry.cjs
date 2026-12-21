@@ -190,28 +190,6 @@ function createDurableSessionRegistry({ directory, getDocumentPath, onOwnerFailu
           || end - start > 256 * 1024) throw new RangeError('Invalid document read range');
       return get(owner, id).request('read', { start, end, revision });
     },
-    async pinPrintSource(owner, id, documentId, revision, expectedLength) {
-      const session = get(owner, id);
-      if (sessions.get(id).documentId !== documentId) throw new Error('The Print source document changed.');
-      const { leaseId, length } = await session.request('pin', { revision });
-      let released = false;
-      const release = async () => {
-        if (released) return;
-        released = true;
-        await session.request('unpin', { leaseId });
-      };
-      if (length !== expectedLength) {
-        await release();
-        throw new Error('The Print source length changed.');
-      }
-      return {
-        read(start, end) {
-          if (released) throw new Error('The Print source lease was released.');
-          return session.request('read', { start, end, revision });
-        },
-        release,
-      };
-    },
     edit(owner, id, start, end, text, revision) {
       if (typeof text !== 'string' || text.length > 256 * 1024) throw new RangeError('Invalid document edit');
       return get(owner, id).request('edit', { start, end, text, revision });
