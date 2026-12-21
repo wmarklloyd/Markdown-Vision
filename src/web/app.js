@@ -1841,7 +1841,8 @@ function resetSearchPosition() {
 
 function readerSearchIsIncomplete() {
   return currentDocument?.loading === true || currentDocument?.partial === true
-    || Boolean(largeMarkdownWorker);
+    // Behind the editor, the Reader's render waits until it is shown again.
+    || Boolean(largeMarkdownWorker && !largeMarkdownPaused);
 }
 
 function updateSearchCount() {
@@ -2752,6 +2753,8 @@ function setDocumentOpenPhase(phase) {
 function updateDocumentSearchAvailability() {
   const hasReadableContent = Boolean((!largeMarkdownWorker && !currentDocument?.loading)
     || currentDocument?.preview === true || currentDocument?.previewContent !== undefined
+    // The editor searches the document itself, not the Reader's pages.
+    || (largeMarkdownPaused && currentDocument?.documentStore)
     || elements.markdownOutput.childNodes.length > 0);
   elements.searchInput.disabled = !hasReadableContent;
   elements.searchButton.disabled = !hasReadableContent;
@@ -4877,6 +4880,7 @@ window.markdownVisionReader = {
     // The editor has its own Find.
     if (paused) readerPageVirtualizer?.releaseIdleSearchWorkers?.();
     largeMarkdownPaused = paused;
+    updateDocumentSearchAvailability();
     updateDocumentOpenStatus();
     if (!paused && resumeLargeMarkdownBatch) {
       const resume = resumeLargeMarkdownBatch;

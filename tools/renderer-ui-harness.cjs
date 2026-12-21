@@ -159,6 +159,7 @@ async function waitFor(window, expression, label, timeoutMs = 3000) {
 
 async function checkLargeMultilineTableCell(window) {
   harnessStage = 'GFM large multiline table cell';
+  await collectGarbage(window);
   const snapshot = async () => {
     try {
       const rendererPid = window.webContents.getOSProcessId();
@@ -352,8 +353,59 @@ async function checkLargeMultilineTableCell(window) {
   return result;
 }
 
+// Earlier checks can leave gigabytes of garbage, and collecting it takes over
+// a second. A check that times the page starts without it.
+async function collectGarbage(window) {
+  const inspector = window.webContents.debugger;
+  inspector.attach();
+  try { await inspector.sendCommand('HeapProfiler.collectGarbage'); } finally { inspector.detach(); }
+}
+
+// New (Ctrl+N) in the Reader opens the editor on the new document, ready to
+// type in, in the view used last.
+async function checkNewFromReader(window) {
+  for (const view of ['visual', 'source']) {
+    await evaluate(window, `(async () => {
+      await __act(window.markdownVisionReader.showDocument('# Old document', 'old.md'));
+      await __act(document.querySelector('#editorToggle').click());
+      await __act(document.querySelector('.editor-views [data-view="${view}"]').click());
+      await __act(document.querySelector('#editorToggle').click());
+      document.body.focus();
+      await __act(document.body.dispatchEvent(new KeyboardEvent('keydown',
+        { key: 'n', code: 'KeyN', ctrlKey: true, bubbles: true, cancelable: true })));
+    })()`);
+    await waitFor(window, 'document.body.classList.contains("is-editing")', `New from the Reader opens the editor in ${view}`);
+    const opened = await evaluate(window, `(async () => {
+      const focused = document.activeElement.id;
+      await __act(document.execCommand('insertText', false, 'é'));
+      const source = document.querySelector('#markdownSource').value;
+      // Find takes the keys that follow it, which would otherwise replace text.
+      await __act(document.dispatchEvent(new KeyboardEvent('keydown', { key: 'f', ctrlKey: true, bubbles: true, cancelable: true })));
+      const findFocused = document.activeElement.id;
+      const search = document.querySelector('#searchInput'), count = document.querySelector('#searchCount');
+      search.value = 'é';
+      await __act(search.dispatchEvent(new Event('input', { bubbles: true })));
+      for (let i = 0; i < 100 && !/^1\\D+1$/.test(count.textContent); i += 1) await new Promise((resolve) => setTimeout(resolve, 20));
+      const found = count.textContent;
+      await __act(document.querySelector('#closeSearch').click());
+      return { focused, name: window.markdownVisionReader.getDocument().name, source, findFocused, found,
+        readerHidden: document.querySelector('#readerShell').hidden };
+    })()`);
+    assert.deepEqual(opened,
+      { focused: view === 'visual' ? 'editorPreview' : 'markdownSource', name: 'Untitled.md', source: 'é',
+        findFocused: 'searchInput', found: '1 of 1', readerHidden: true },
+      `New from the Reader is ready to type in (${view})`);
+    await evaluate(window, `(async () => {
+      await __act(window.markdownVisionReader.showDocument('Next', 'next.md'));
+      await __act(document.querySelector('.editor-views [data-view="visual"]').click());
+      await __act(document.querySelector('#editorToggle').click());
+    })()`);
+  }
+}
+
 async function checkSourceListIndentIsScoped(window) {
   harnessStage = 'GFM source-list indentation';
+  await collectGarbage(window);
   const snapshot = async () => {
     try {
       const rendererPid = window.webContents.getOSProcessId();
@@ -464,6 +516,7 @@ async function checkSourceListIndentIsScoped(window) {
 }
 
 async function checkLargeSourceQuoteToggle(window) {
+  await collectGarbage(window);
   const stageMetrics = Object.create(null);
   const snapshot = async () => {
     try {
@@ -2649,7 +2702,7 @@ async function checkLocalizedInterface(window, indexFile) {
     await window.loadFile(indexFile, { query: { previewLocale: locale } });
     if (localeScreenshotDirectory) {
       window.setContentSize(480, 700);
-      await waitFor(window, 'innerWidth === 480', `${locale}: screenshot viewport`);
+      await waitFor(window, 'Math.abs(innerWidth - 480) <= 1', `${locale}: screenshot viewport`);
       await evaluate(window, `(__act(document.querySelector('#settingsButton').click()))`);
       await waitFor(window, '!document.querySelector("#settingsPanel").hidden', `${locale}: screenshot settings`);
       const screenshot = await window.capturePage();
@@ -2667,7 +2720,7 @@ async function checkLocalizedInterface(window, indexFile) {
       fs.writeFileSync(path.join(localeScreenshotDirectory, `${locale}-search.png`), searchScreenshot.toPNG());
       await evaluate(window, `(__act(document.querySelector('#closeSearch').click()))`);
       window.setContentSize(1000, 750);
-      await waitFor(window, 'innerWidth === 1000', `${locale}: editor screenshot viewport`);
+      await waitFor(window, 'Math.abs(innerWidth - 1000) <= 1', `${locale}: editor screenshot viewport`);
       await evaluate(window, `(__act(document.querySelector('#editorToggle').click()))`);
       await waitFor(window, '!document.querySelector("#editorWorkspace").hidden', `${locale}: screenshot editor`);
       await wait(180);
@@ -2717,7 +2770,7 @@ async function checkLocalizedInterface(window, indexFile) {
       await evaluate(window, `document.querySelector('#visualEditDialog').close(); (__act(document.querySelector('#editorToggle').click()))`);
       await waitFor(window, 'document.querySelector("#editorWorkspace").hidden', `${locale}: close visual-dialog editor`);
       window.setContentSize(320, 500);
-      await waitFor(window, 'innerWidth === 320', `${locale}: restore narrow viewport`);
+      await waitFor(window, 'Math.abs(innerWidth - 320) <= 1', `${locale}: restore narrow viewport`);
     }
     if (locale === 'tr') {
       const turkishSearch = await evaluate(window, `(async () => {
@@ -3781,7 +3834,12 @@ async function run() {
     show: false,
     width: 1000,
     height: 750,
-    webPreferences: { contextIsolation: false, nodeIntegration: false, sandbox: true, partition: `font-test-${process.pid}` },
+    // Drawn off screen, the page gets 60 frames a second, as in the app. A
+    // hidden window goes down to one a second, or none, whatever its
+    // throttling setting: scrolling then outruns the text, and a check that
+    // waits for a frame can wait for good.
+    webPreferences: { contextIsolation: false, nodeIntegration: false, sandbox: true, partition: `font-test-${process.pid}`,
+      offscreen: true },
   });
   window.webContents.on('console-message', (event) => {
     // Electron reports the level as a name; older releases used 0-3. The
@@ -4906,6 +4964,10 @@ async function run() {
       assert.equal(result.branchRedoPrevented, true);
       assert.equal(result.branchClearsBothRedos, true,
         `A new Source edit after cross-surface undo must discard redo on both surfaces: ${JSON.stringify(result)}`);
+      return;
+    }
+    if (process.env.MV_NEW_DOCUMENT_ONLY === '1') {
+      await checkNewFromReader(window);
       return;
     }
     if (process.env.MV_LOCALE_ONLY === '1') {
@@ -7147,12 +7209,12 @@ async function run() {
     await evaluate(window, "(__act(window.markdownVisionReader.showDocument('A responsive reading column.', 'layout.md')))");
     assert.equal(await evaluate(window, "document.querySelector('#autoFontSize').checked && document.querySelector('#autoReadingWidth').checked"), true);
     window.setContentSize(420, 400);
-    await waitFor(window, 'innerWidth === 420', 'compact reading window');
+    await waitFor(window, 'Math.abs(innerWidth - 420) <= 1', 'compact reading window');
     const compact = await measureReadingLayout();
     assert.equal(compact.horizontalOverflow, false);
     assert.ok(compact.width < compact.viewport && compact.width > compact.viewport * .85, 'compact reader uses the available width');
     window.setContentSize(1280, 750);
-    await waitFor(window, 'innerWidth === 1280', 'wide reading window');
+    await waitFor(window, 'Math.abs(innerWidth - 1280) <= 1', 'wide reading window');
     const wide = await measureReadingLayout();
     assert.ok(wide.size > compact.size && wide.limit > compact.limit, 'automatic settings scale with window width');
     assert.ok(wide.width < wide.viewport * .8, 'wide window keeps a readable column');
@@ -7185,7 +7247,7 @@ async function run() {
       await evaluate(window, `(__act(window.markdownVisionReader.showDocument('A responsive reading column.', 'layout.md')))`);
     }
     window.setContentSize(1000, 750);
-    await waitFor(window, 'innerWidth === 1000', 'normal reading window');
+    await waitFor(window, 'Math.abs(innerWidth - 1000) <= 1', 'normal reading window');
     const defaultToolbar = await evaluate(window, `(() => {
       const toolbar = document.querySelector('.toolbar');
       const controls = [...toolbar.querySelectorAll(':scope > button:not([hidden]), :scope > .about-menu > summary')]
@@ -7265,7 +7327,7 @@ async function run() {
       `the Visual toggle remains inside the top bar: ${JSON.stringify(editorHeader)}`);
     assert.equal(editorHeader.workspaceTop, editorHeader.topbarBottom, 'the editor workspace starts below the expanded header');
     window.setContentSize(464, 750);
-    await waitFor(window, 'innerWidth === 464', 'compact editing window');
+    await waitFor(window, 'Math.abs(innerWidth - 464) <= 1', 'compact editing window');
     const compactFormattingRows = await evaluate(window, `Array.from(document.querySelectorAll('.editor-tool-row'), row => {
       const bounds = row.getBoundingClientRect();
       const buttons = Array.from(row.querySelectorAll('button'), button => button.getBoundingClientRect());
@@ -7276,7 +7338,7 @@ async function run() {
     assert.ok(compactFormattingRows.every(row => row.contentWidth <= row.width + 1 && row.buttonsInside),
       `all formatting buttons fit in the compact editing window: ${JSON.stringify(compactFormattingRows)}`);
     window.setContentSize(1000, 750);
-    await waitFor(window, 'innerWidth === 1000', 'normal editing window');
+    await waitFor(window, 'Math.abs(innerWidth - 1000) <= 1', 'normal editing window');
     assert.equal(await evaluate(window, 'window.getSelection().focusNode?.parentElement?.textContent'), 'Repeat line.', 'edit opens in the selected repeated paragraph');
     assert.equal(await evaluate(window, 'window.getSelection().focusOffset'), 6, 'edit retains the character position');
     assert.equal(await evaluate(window, 'Array.from(document.querySelectorAll("#editorPreview [data-visual-block]")).indexOf(window.getSelection().focusNode.parentElement)'), 2, 'second repeated paragraph remains selected');
@@ -7305,7 +7367,7 @@ async function run() {
     assert.equal(await evaluate(window, 'document.querySelector("#monoFontInput").value'), 'Consolas');
     await waitFor(window, 'window.__desktopFixture.calls.some(([name, value]) => name === "savePreferences" && value.theme === "light" && value.size === "20" && value.width === "800")', 'persisting merged preferences');
     window.setContentSize(420, 400);
-    await waitFor(window, 'innerWidth === 420', 'compact window with manual settings');
+    await waitFor(window, 'Math.abs(innerWidth - 420) <= 1', 'compact window with manual settings');
     const manual = await measureReadingLayout();
     assert.equal(manual.size, 20);
     assert.equal(manual.limit, 800);
@@ -7317,7 +7379,7 @@ async function run() {
     assert.equal(reset.limit, compact.limit, 'switching back to automatic restores responsive width');
     await waitFor(window, 'window.__desktopFixture.calls.some(([name, value]) => name === "savePreferences" && value.size === "auto" && value.width === "auto")', 'persisting automatic settings');
     window.setContentSize(1000, 750);
-    await waitFor(window, 'innerWidth === 1000', 'restored reading window');
+    await waitFor(window, 'Math.abs(innerWidth - 1000) <= 1', 'restored reading window');
     await evaluate(window, `(() => {
       const open = window.desktop.openMarkdownFile;
       const bytes = new TextEncoder().encode('Start 😀 and finish');
@@ -8457,7 +8519,7 @@ async function run() {
     assert.ok(freshLinux.autoSize && freshLinux.autoWidth, 'fresh Linux profiles start with both automatic options');
     assert.ok(freshLinux.size >= 15 && freshLinux.size <= 17, `automatic Linux body text uses the current default: ${freshLinux.size}px`);
     window.setContentSize(420, 400);
-    await waitFor(window, 'innerWidth === 420', 'compact Linux reader');
+    await waitFor(window, 'Math.abs(innerWidth - 420) <= 1', 'compact Linux reader');
     const compactLinux = await readingPreferences();
     assert.ok(compactLinux.size >= 15 && compactLinux.size < freshLinux.size, 'Linux text scales on compact windows');
     await evaluate(window, "window.__desktopFixture.resolvePreferences({ size: '18', width: '720', theme: 'light' })");
@@ -8521,6 +8583,7 @@ async function run() {
     assert.equal(selectionCases.formatted, 'bold text', 'formatted Visual selection maps to Markdown');
     assert.equal(selectionCases.multiline, selectionCases.markdown, 'multiline Visual selection maps to Markdown');
     assert.equal(selectionCases.switched, selectionCases.markdown, 'switching to Markdown keeps the selection');
+    await checkNewFromReader(window);
     safeLog('log', 'Checking localized interfaces.');
     await checkLocalizedInterface(window, indexFile);
     safeLog('log', 'Localized interface checks passed.');

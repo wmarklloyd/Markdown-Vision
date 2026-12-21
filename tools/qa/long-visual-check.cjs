@@ -68,6 +68,23 @@ async function checkLongVisual(window, log = console.log) {
     return firstShown();
   });
   result.up = await timed('scroll up', () => run(-2000, 25));
+  // Past the text the editor holds, with a store that is slow to read: the
+  // view does not go back to where it was when the read began.
+  result.slow = await timed('scroll past the loaded text', async () => {
+    await evaluate(`void (() => {
+      const editor = window.MarkdownVisionPagedSourceEditor.PagedSourceEditor.prototype, open = editor.open;
+      window.__slowReads = 0;
+      window.__restoreOpen = () => { editor.open = open; };
+      editor.open = async function (...args) {
+        window.__slowReads += 1;
+        await new Promise((resolve) => setTimeout(resolve, 200));
+        return open.apply(this, args);
+      };
+    })()`);
+    const scrolled = await run(-3000, 45);
+    scrolled.reads = await evaluate('window.__restoreOpen(), window.__slowReads');
+    return scrolled;
+  });
   result.end = await timed('scrollbar end', async () => {
     await evaluate(`void (document.querySelector('#editorPreview').scrollTop = document.querySelector('#editorPreview').scrollHeight)`);
     await until(() => evaluate(`document.querySelector('#editorPreview').textContent.includes('paragraph ${parts - 1},')`));
@@ -135,6 +152,8 @@ async function checkLongVisual(window, log = console.log) {
   assert.ok(result.down.steady && result.down.to > result.down.from + 100, `scrolls down steadily: ${JSON.stringify(result.down)}`);
   assert.ok(Math.abs(result.middle - parts / 2) < parts / 10, `the scrollbar's middle is the document's: ${result.middle}`);
   assert.ok(result.up.steady && result.up.to < result.up.from - 100, `scrolls up steadily: ${JSON.stringify(result.up)}`);
+  assert.ok(result.slow.reads > 0 && result.slow.steady && result.slow.to < result.slow.from - 300,
+    `scrolls steadily past the loaded text: ${JSON.stringify(result.slow)}`);
   assert.equal(result.end, parts - 1, 'the scrollbar reaches the end of the document');
   assert.equal(result.found, '1 10 000', 'Find counts what Visual view shows: not the link addresses, and the split word');
   const blocks = result.steps.map((step) => step && step.shown && step.block);

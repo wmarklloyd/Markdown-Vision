@@ -1673,6 +1673,8 @@
         else padding.stuckBottom = true;
         return false;
       }
+      // Scrolling went on while the text was read.
+      const moved = preview.scrollTop - top;
       visualScope = next;
       previewSource = null;
       updatePreview();
@@ -1689,7 +1691,7 @@
       const node = visualBlockNodeAt(target - pageBase, !anchor);
       if (node) {
         const offset = node.getBoundingClientRect().top - preview.getBoundingClientRect().top;
-        preview.scrollTop += offset - (anchor ? anchor.screen : 0);
+        preview.scrollTop += offset - (anchor ? anchor.screen : 0) + moved;
       }
       refreshReaderSearchMatches();
       return true;
@@ -8865,7 +8867,11 @@
     const partialDocument = window.markdownVisionReader.isPartialDocument?.() === true;
     if (window.markdownVisionReader.isOpeningDocument() && !partialDocument) return;
     if (partialDocument) window.markdownVisionReader.cancelCurrentDocumentOpen?.();
+    // As when editing starts with nothing open, that opens the Visual view.
+    if (!window.markdownVisionReader.getDocument()) openingNewDocument = true;
     window.markdownVisionReader.showDocument('', interfaceText('Untitled.md'));
+    // From the Reader, the editor opens on the new document.
+    if (!active) { setActive(true); return; }
     reader.hidden = true;
     selectView(panes.dataset.view);
   }
@@ -8912,7 +8918,6 @@
     if (key === 'n' && !event.shiftKey) {
       event.preventDefault();
       if (event.repeat) return;
-      if (!active) setActive(true);
       newFileButton.click();
       return;
     }
