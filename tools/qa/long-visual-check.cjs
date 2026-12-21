@@ -55,27 +55,16 @@ async function checkLongVisual(window, log = console.log) {
 
     return out;
   })()`);
-  Object.assign(result, await window.webContents.executeJavaScript(`(async () => {
+  // Find runs in three evaluations, each well inside the harness's limit on a
+  // slow computer: the search, the navigation and an edit.
+  const findHelpers = `
     const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
-    const until = async (test, ms = 60000) => { const end = Date.now() + ms; while (Date.now() < end) { if (test()) return true; await wait(40); } return false; };
+    const until = async (test, ms = 30000) => { const end = Date.now() + ms; while (Date.now() < end) { if (test()) return true; await wait(40); } return false; };
     const preview = document.querySelector('#editorPreview');
-    const numberOf = (text) => Number((/Part (\\d+)/.exec(text) || /paragraph (\\d+)/.exec(text)
-      || /item arboryx (\\d+)/.exec(text) || /= (\\d+)/.exec(text) || [])[1]);
-    const firstShown = () => {
-      const box = preview.getBoundingClientRect();
-      for (const node of preview.children) {
-        if (node.getBoundingClientRect().bottom <= box.top + 1) continue;
-        const number = numberOf(node.textContent);
-        if (Number.isFinite(number)) return number;
-      }
-      return NaN;
-    };
-    const out = {};
     const input = document.querySelector('#searchInput');
     const count = document.querySelector('#searchCount');
     const next = document.querySelector('#nextSearchMatch');
-    document.querySelector('#searchButton').click();
-    // The text under the selected match's highlight, and its block's number.
+    // The text under the selected match's highlight, and its block.
     const selected = () => {
       const mark = document.querySelector('#editorSearchOverlay .is-active');
       if (!mark) return null;
@@ -94,12 +83,22 @@ async function checkLongVisual(window, log = console.log) {
       await wait(400);
       return count.textContent.replace(/\\D+/g, ' ').trim();
     };
+  `;
+  const findScript = (body) => window.webContents.executeJavaScript(`(async () => {${findHelpers}\n${body}\n})()`);
+  const found = await findScript(`
+    document.querySelector('#searchButton').click();
+    const out = {};
     out.found = await search('arboryx');
     out.steps = [selected()];
     for (let index = 0; index < 4; index += 1) { next.click(); await wait(600); out.steps.push(selected()); }
+    return out;`);
+  const far = await findScript(`
+    const out = {};
     out.hidden = await search('example.com');
     out.far = await search('paragraph 2400,');
     out.farSelected = selected();
+    return out;`);
+  const edited = await findScript(`
     // An edit is found once the Reader has it.
     preview.scrollTop = 0;
     await wait(500);
@@ -111,9 +110,8 @@ async function checkLongVisual(window, log = console.log) {
     window.getSelection().collapse(walker.nextNode(), 0);
     document.execCommand('insertText', false, 'arboryx ');
     await wait(800);
-    out.edited = await search('arboryx');
-    return out;
-  })()`));
+    return { edited: await search('arboryx') };`);
+  Object.assign(result, found, far, edited);
   log('Long Visual view: ' + JSON.stringify(result));
   assert.equal(result.bar, true, 'no section bar: the document scrolls');
   assert.ok(result.down.steady && result.down.to > result.down.from + 100, `scrolls down steadily: ${JSON.stringify(result.down)}`);
