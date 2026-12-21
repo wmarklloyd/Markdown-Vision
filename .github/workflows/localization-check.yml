@@ -35,7 +35,7 @@ permissions:
 jobs:
   localized-renderer:
     runs-on: windows-latest
-    timeout-minutes: 20
+    timeout-minutes: 50
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -85,13 +85,16 @@ jobs:
           if (-not $rendererText.Contains('"zh-hans"') -or -not $rendererText.Contains('"pt-br"')) {
             throw 'Published Windows host is missing generated locale data.'
           }
+      # About 5 minutes on a desktop computer; these runners are slower.
       - name: Exercise localized interface
-        timeout-minutes: 5
+        timeout-minutes: 25
         run: node tools/run-renderer-ui-harness.cjs
       - name: Recover journaled edits after a crash (real IndexedDB)
+        if: ${{ !cancelled() }}
         timeout-minutes: 5
         run: node tools/qa/test-edit-journal.cjs
       - name: Audit the reader and Visual editor against the GFM examples
+        if: ${{ !cancelled() }}
         shell: pwsh
         run: |
           $spec = Join-Path $env:RUNNER_TEMP 'gfm-spec.txt'
