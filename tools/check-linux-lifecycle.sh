@@ -220,6 +220,12 @@ require_window 'Markdown-total-torture-test.md'
 app_window=$window
 stage='opening the print dialog'
 xdotool windowfocus --sync "$app_window" key --clearmodifiers ctrl+p
+stage='confirming what to print'
+# The app first asks what to print. Once it has found the sections, its Print
+# button has the focus.
+sleep 8
+import -window root "$evidence/linux-print-choice.png"
+xdotool windowfocus --sync "$app_window" key --clearmodifiers Return
 stage='waiting for the print dialog'
 print_dialog=$(wait_for_print_dialog)
 import -window root "$evidence/linux-print.png"

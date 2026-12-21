@@ -4935,6 +4935,7 @@ function choosePrintPart(virtualizer, store) {
   note.textContent = interfaceText('Finding sections…');
   const controller = new AbortController();
   let plan = null;
+  let offeredPrint = false;
   const update = () => {
     const choice = radios.find((input) => input.checked)?.value;
     select.disabled = choice !== 'range' || !plan?.through.length;
@@ -4942,8 +4943,21 @@ function choosePrintPart(virtualizer, store) {
     $('#printRangeEstimate').textContent = option ? estimate(option.pages) : '';
     printButton.disabled = !choice || (choice === 'range' && !option);
     printButton.textContent = interfaceText(choice === 'pdf' ? 'Save as PDF' : 'Print');
+    // Once a choice is ready, Enter prints it. Until then the dialog's focus is
+    // on Cancel, the only control that works.
+    if (!offeredPrint && !printButton.disabled && dialog.open) {
+      offeredPrint = true;
+      printButton.focus();
+    }
   };
   radios.forEach((input) => { input.onchange = update; });
+  // Enter on a choice prints it too; the form would otherwise take its first
+  // button, Cancel.
+  dialog.onkeydown = (event) => {
+    if (event.key !== 'Enter' || !radios.includes(event.target)) return;
+    event.preventDefault();
+    if (!printButton.disabled) printButton.click();
+  };
   select.onchange = update;
   void planPrintParts(virtualizer, store, controller.signal).then((result) => {
     if (controller.signal.aborted) return;

@@ -8397,6 +8397,19 @@ async function run() {
               usable: Boolean(readerPrintVirtualizer(d)) }; })() })`));
         throw error;
       }
+      // Enter prints: the Print button has the focus, and Enter on a choice
+      // presses it rather than Cancel.
+      assert.deepEqual(await evaluate(window, `(() => {
+        const print = document.querySelector('#printDialogPrint');
+        const focused = document.activeElement === print;
+        let pressed = 0;
+        const stop = (event) => { event.preventDefault(); pressed += 1; };
+        print.addEventListener('click', stop);
+        const radio = document.querySelector('#printDialog input[name="printScope"]:checked');
+        radio.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }));
+        print.removeEventListener('click', stop);
+        return { focused, pressed, open: document.querySelector('#printDialog').open };
+      })()`), { focused: true, pressed: 1, open: true }, 'Enter prints from the Print dialog');
       await evaluate(window, `(async () => {
         await __act(document.querySelector('#printDialog input[value="pdf"]').click());
         const label = document.querySelector('#printDialogPrint').textContent;
