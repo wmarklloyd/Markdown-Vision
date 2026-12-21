@@ -22,39 +22,57 @@ async function checkLongVisual(window, log = console.log) {
     return until(() => preview.isContentEditable && preview.childElementCount > 10);
   })()`);
   assert.equal(opened, true, 'the long document opens in Visual view');
-  const result = await window.webContents.executeJavaScript(`(async () => {
-    const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
-    const until = async (test, ms = 60000) => { const end = Date.now() + ms; while (Date.now() < end) { if (test()) return true; await wait(40); } return false; };
+  // Each scroll step is an evaluation of its own, and the waits are here, not
+  // in the hidden page, whose timers may be slowed. Each part logs its time.
+  const evaluate = (code) => window.webContents.executeJavaScript(code);
+  const pause = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+  const timed = async (label, work) => {
+    const started = Date.now();
+    log(`Long Visual view, ${label}: started`);
+    const value = await work();
+    log(`Long Visual view, ${label}: ${Date.now() - started} ms`);
+    return value;
+  };
+  // The part number of the first block on screen.
+  const firstShown = () => evaluate(`(() => {
     const preview = document.querySelector('#editorPreview');
-    const numberOf = (text) => Number((/Part (\\d+)/.exec(text) || /paragraph (\\d+)/.exec(text)
-      || /item arboryx (\\d+)/.exec(text) || /= (\\d+)/.exec(text) || [])[1]);
-    const firstShown = () => {
-      const box = preview.getBoundingClientRect();
-      for (const node of preview.children) {
-        if (node.getBoundingClientRect().bottom <= box.top + 1) continue;
-        const number = numberOf(node.textContent);
-        if (Number.isFinite(number)) return number;
-      }
-      return NaN;
-    };
-    const out = { bar: document.querySelector('#visualSectionNavigation').hidden };
-    const run = async (step, count) => {
-      const seen = [];
-      for (let index = 0; index < count; index += 1) { preview.scrollTop += step; await wait(50); seen.push(firstShown()); }
-      const numbers = seen.filter(Number.isFinite);
-      return { from: numbers[0], to: numbers.at(-1), steady: numbers.every((value, index) => !index || (step > 0 ? value >= numbers[index - 1] : value <= numbers[index - 1])) };
-    };
-    out.down = await run(2000, 25);
-    preview.scrollTop = preview.scrollHeight / 2;
-    await until(() => firstShown() > 500, 5000);
-    out.middle = firstShown();
-    out.up = await run(-2000, 25);
-    preview.scrollTop = preview.scrollHeight;
-    await until(() => preview.textContent.includes('paragraph ${parts - 1},'), 5000);
-    out.end = [...preview.children].map((node) => numberOf(node.textContent)).filter(Number.isFinite).at(-1);
-
-    return out;
+    const box = preview.getBoundingClientRect();
+    for (const node of preview.children) {
+      if (node.getBoundingClientRect().bottom <= box.top + 1) continue;
+      const text = node.textContent;
+      const found = /Part (\\d+)/.exec(text) || /paragraph (\\d+)/.exec(text) || /item arboryx (\\d+)/.exec(text) || /= (\\d+)/.exec(text);
+      if (found) return Number(found[1]);
+    }
+    return null;
   })()`);
+  const until = async (test, ms = 5000) => {
+    const end = Date.now() + ms;
+    while (Date.now() < end) { if (await test()) return true; await pause(40); }
+    return false;
+  };
+  const run = async (step, count) => {
+    const seen = [];
+    for (let index = 0; index < count; index += 1) {
+      await evaluate(`void (document.querySelector('#editorPreview').scrollTop += ${step})`);
+      await pause(50);
+      seen.push(await firstShown());
+    }
+    const numbers = seen.filter(Number.isFinite);
+    return { from: numbers[0], to: numbers.at(-1), steady: numbers.every((value, index) => !index || (step > 0 ? value >= numbers[index - 1] : value <= numbers[index - 1])) };
+  };
+  const result = { bar: await evaluate(`document.querySelector('#visualSectionNavigation').hidden`) };
+  result.down = await timed('scroll down', () => run(2000, 25));
+  result.middle = await timed('scrollbar middle', async () => {
+    await evaluate(`void (document.querySelector('#editorPreview').scrollTop = document.querySelector('#editorPreview').scrollHeight / 2)`);
+    await until(async () => await firstShown() > 500);
+    return firstShown();
+  });
+  result.up = await timed('scroll up', () => run(-2000, 25));
+  result.end = await timed('scrollbar end', async () => {
+    await evaluate(`void (document.querySelector('#editorPreview').scrollTop = document.querySelector('#editorPreview').scrollHeight)`);
+    await until(() => evaluate(`document.querySelector('#editorPreview').textContent.includes('paragraph ${parts - 1},')`));
+    return evaluate(`[...document.querySelector('#editorPreview').children].map((node) => /(?:Part|paragraph|arboryx =?) (\\d+)/.exec(node.textContent)?.[1]).filter(Boolean).map(Number).at(-1)`);
+  });
   // Find runs in three evaluations, each well inside the harness's limit on a
   // slow computer: the search, the navigation and an edit.
   const findHelpers = `
@@ -85,20 +103,20 @@ async function checkLongVisual(window, log = console.log) {
     };
   `;
   const findScript = (body) => window.webContents.executeJavaScript(`(async () => {${findHelpers}\n${body}\n})()`);
-  const found = await findScript(`
+  const found = await timed('Find', () => findScript(`
     document.querySelector('#searchButton').click();
     const out = {};
     out.found = await search('arboryx');
     out.steps = [selected()];
     for (let index = 0; index < 4; index += 1) { next.click(); await wait(600); out.steps.push(selected()); }
-    return out;`);
-  const far = await findScript(`
+    return out;`));
+  const far = await timed('Find far', () => findScript(`
     const out = {};
     out.hidden = await search('example.com');
     out.far = await search('paragraph 2400,');
     out.farSelected = selected();
-    return out;`);
-  const edited = await findScript(`
+    return out;`));
+  const edited = await timed('Find after an edit', () => findScript(`
     // An edit is found once the Reader has it.
     preview.scrollTop = 0;
     await wait(500);
@@ -110,7 +128,7 @@ async function checkLongVisual(window, log = console.log) {
     window.getSelection().collapse(walker.nextNode(), 0);
     document.execCommand('insertText', false, 'arboryx ');
     await wait(800);
-    return { edited: await search('arboryx') };`);
+    return { edited: await search('arboryx') };`));
   Object.assign(result, found, far, edited);
   log('Long Visual view: ' + JSON.stringify(result));
   assert.equal(result.bar, true, 'no section bar: the document scrolls');
