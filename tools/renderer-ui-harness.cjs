@@ -7927,6 +7927,10 @@ async function run() {
     await key('s', { ctrlKey: true, shiftKey: true });
     await waitFor(window, `window.__desktopFixture.calls.filter(([name]) => name === "save").length === ${beforeSaveAsShortcut + 1} && window.__desktopFixture.calls.at(-1)[3] === true`, 'Ctrl+Shift+S');
 
+    // Print is ignored while a save is under way, and Save As can still be
+    // finishing on a slow runner.
+    await waitFor(window, '!window.markdownVisionReader.isSaving?.() && !document.querySelector("#printButton").disabled',
+      'Save As finishes before Print', 30000);
     const printBefore = await calls('printMarkdown');
     await click('#printButton');
     // A slow runner can take longer than the default wait.
@@ -9597,6 +9601,9 @@ async function run() {
       && !document.querySelector('#markdownSource').readOnly`, 'paged selection memory-cap announcement');
     await evaluate(window, `(() => {
       const prototype = window.MarkdownVisionPagedSourceEditor.PagedSourceEditor.prototype;
+      // The browser's own select event for that selection can come later on a
+      // slow runner: with nothing selected, it extends nothing.
+      document.querySelector('#markdownSource').setSelectionRange(0, 0);
       prototype.openSelection = window.__pagedSelectionExpansionOriginal;
       delete window.__pagedSelectionExpansionOriginal;
       document.querySelector('#visualRestrictionAnnouncement').textContent = '';

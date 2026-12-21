@@ -126,7 +126,11 @@ module.exports = async function checkFormatParity(evaluate, log) {
     preview.dispatchEvent(new InputEvent('beforeinput', { inputType: 'insertText', data: 'x', bubbles: true, cancelable: true }));
     outcomes['visual typing'] = await wait('typing', () => store.length === 1, 20000).then(() => 'ok', () => 'left ' + store.length);
     await __act(document.querySelector('[data-command="undo"]').click());
-    await wait('undo of typing', () => store.length === text.length);
+    await wait('undo of typing', () => store.length === text.length).catch((error) => {
+      throw new Error(error.message + ' ' + JSON.stringify({ outcomes, length: store.length, of: text.length,
+        undo: document.querySelector('[data-command="undo"]').disabled, view: document.querySelector('#editorPanes').dataset.view,
+        readOnly: source.readOnly, saveError: document.querySelector('#editorSaveError')?.hidden === false }));
+    });
     return { length: text.length, shown, outcomes };
   })()`);
   log(`Formatting a ${result.length}-character selection (${result.shown} in the text box): ${JSON.stringify(result.outcomes)}`);
