@@ -226,6 +226,20 @@
       return true;
     }
 
+    // The edits from the scanned text to the store's present one, oldest
+    // first. Null when one of them is no longer known.
+    editsSinceScan() {
+      const edits = [];
+      let cursor = this.logicalRevisionByExternal.get(this.store.revision);
+      while (cursor !== this.baseRevision) {
+        const edit = this.editsByRevision.get(cursor);
+        if (!edit) return null;
+        edits.push(edit);
+        cursor = edit.previousRevision;
+      }
+      return edits.reverse();
+    }
+
     rebind(previousStore, nextStore) {
       if (this.invalid || this.store !== previousStore || !nextStore
           || !Number.isSafeInteger(nextStore.revision)) return false;

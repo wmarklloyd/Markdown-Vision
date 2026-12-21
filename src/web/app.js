@@ -4935,6 +4935,36 @@ window.markdownVisionReader = {
     }
     return readerMarkdownContextIndex.query(start, end, revision);
   },
+  // Where blocks begin within a part of the store as it is now: the page
+  // starts of the last scan, or of the Reader's pages, carried through the
+  // edits since. Null when neither can be followed to this revision.
+  blockStartsBetween(store, start, end) {
+    const scanned = readerMarkdownContextIndex;
+    const known = [];
+    if (scanned?.store === store && !scanned.invalid && scanned.complete && scanned.pageStarts) {
+      known.push({ steps: scanned.editsSinceScan(), starts: () => scanned.pageStarts });
+    }
+    if (renderedReaderStore?.store === store) {
+      known.push({ steps: window.MarkdownVisionScanIndex?.editsBetween(storeEditLogs.get(store),
+        renderedReaderStore.revision, store.revision),
+        starts: () => Array.from(elements.markdownOutput.querySelectorAll(':scope > .large-markdown-section'),
+          (node) => Number(node.dataset.sourceStart)) });
+    }
+    for (const { steps, starts } of known) {
+      if (!steps) continue;
+      const found = [];
+      for (let offset of starts()) {
+        for (const step of steps) {
+          if (offset <= step.start) continue;
+          if (offset < step.start + step.removedLength) { offset = NaN; break; }
+          offset += step.insertedLength - step.removedLength;
+        }
+        if (offset >= start && offset < end) found.push(offset);
+      }
+      return found;
+    }
+    return null;
+  },
   getMarkdownSourceDependency(start, end, store, revision) {
     const job = markdownContextRebuild;
     if (job?.mode === 'render' && job.store === store && job.revision === revision && !job.index.invalid) {

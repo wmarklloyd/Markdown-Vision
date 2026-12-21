@@ -185,6 +185,7 @@
   let pagedSearchPending = null;
   let pagedSearchAbort = null;
   let pagedSearchNavigationAbort = null;
+  let pagedSearchNavigations = 0; // Find is on its way to a match
   let counterpartTimer = null;
   let counterpartVisualRange = null;
   let readerPosition = null;
@@ -1335,7 +1336,11 @@
   function largeVisualSections() {
     const pageBase = pagedEditor ? pagedEditor.start : 0;
     if (!visualSectionIndex || visualSectionIndex.pageBase !== pageBase) {
-      const sections = [...$('#markdownOutput').querySelectorAll(':scope > .large-markdown-section')]
+      const starts = pagedEditor && window.markdownVisionReader.blockStartsBetween(
+        pagedEditor.store, pageBase, pageBase + source.value.length);
+      // The Reader's own sections serve while it is still drawing the document.
+      const sections = pagedEditor && (starts || !window.markdownVisionReader.isLargeDocumentRendering())
+        ? visualSectionsFrom((starts || []).map((start) => start - pageBase)) : [...$('#markdownOutput').querySelectorAll(':scope > .large-markdown-section')]
         .map((node) => ({ start: Number(node.dataset.sourceStart), end: Number(node.dataset.sourceEnd) }))
         .filter(({ start, end }) => end > start)
         .filter(({ start, end }) => start >= pageBase && end <= pageBase + source.value.length)
@@ -1381,9 +1386,62 @@
       .map((offset, index) => index === 0 ? offset : sameEnd && offset === before.length ? after.length
         : offset > start ? offset + delta : offset)
       .filter((offset) => offset <= after.length);
-    visualSectionIndex = { source: after, revision: sourceRevision, pageBase, length: pagedEditor?.length, sections: mapped.slice(1)
-      .map((end, index) => ({ start: mapped[index], end })).filter(({ start, end }) => end > start) };
+    visualSectionIndex = { source: after, revision: sourceRevision, pageBase, length: pagedEditor?.length,
+      sections: splitLongSections(mapped.slice(1)
+        .map((end, index) => ({ start: mapped[index], end })).filter(({ start, end }) => end > start)) };
     return visualSectionIndex.sections;
+  }
+
+  // The sections of the text here, from the places known to begin a block.
+  // One that begins before the text or ends after it is left out, unless that
+  // leaves much of the text without any: an edit of the whole document takes
+  // every known place with it until the document is scanned again.
+  function visualSectionsFrom(starts) {
+    const text = source.value;
+    // A place an edit on its way into the store has moved no longer begins a line.
+    const places = starts.filter((start) => start === 0 || text[start - 1] === '\n');
+    const reachesEnd = !pagedEditor || pagedEditor.end >= pagedEditor.length;
+    if (!pagedEditor?.start && places[0] !== 0) places.unshift(0);
+    else if ((places[0] ?? text.length) > longSectionChars) places.unshift(firstBlockAfter(0));
+    if (reachesEnd || text.length - places.at(-1) > longSectionChars) places.push(text.length);
+    const sections = [];
+    for (let index = 1; index < places.length; index += 1) {
+      if (places[index] > places[index - 1]) sections.push({ start: places[index - 1], end: places[index] });
+    }
+    return splitLongSections(sections);
+  }
+
+  // The start of the first block after the blank line that follows a place.
+  function firstBlockAfter(offset) {
+    const blank = /\n[ \t]*\n\s*/g;
+    blank.lastIndex = offset;
+    const found = blank.exec(source.value);
+    // Its indentation belongs to the block.
+    return found ? source.value.lastIndexOf('\n', blank.lastIndex - 1) + 1 : source.value.length;
+  }
+
+  // Cuts the sections too long to show at blank lines outside code blocks.
+  function splitLongSections(sections) {
+    if (sections.every(({ start, end }) => end - start <= longSectionChars)) return sections;
+    return sections.flatMap((section) => {
+      if (section.end - section.start <= longSectionChars) return [section];
+      const text = source.value, parts = [];
+      let start = section.start, fence = null, blank = false;
+      for (let line = section.start; line < section.end;) {
+        const next = text.indexOf('\n', line) + 1 || section.end;
+        const mark = /^ {0,3}(`{3,}|~{3,})(.*)/.exec(text.slice(line, Math.min(next, line + 200)));
+        if (blank && !fence && line - start >= visualSourceLimit && /\S/.test(text[line])) {
+          parts.push({ start, end: line });
+          start = line;
+        }
+        if (mark && fence && mark[1][0] === fence[0] && mark[1].length >= fence.length && !mark[2].trim()) fence = null;
+        else if (mark && !fence) fence = mark[1];
+        blank = next - line < 200 && !text.slice(line, next).trim();
+        line = next;
+      }
+      parts.push({ start, end: section.end });
+      return parts;
+    });
   }
 
   function updateVisualSectionNavigation() {
@@ -1551,6 +1609,10 @@
   let visualPadding = null;
   let visualSliding = false;
   let visualSlideFrame = 0;
+  let visualSlideAfterStore = false;
+  let visualComposing = false;
+  preview.addEventListener('compositionstart', () => { visualComposing = true; });
+  preview.addEventListener('compositionend', () => { visualComposing = false; });
 
   function fitVisualPadding() {
     const scope = visualScope;
@@ -1601,6 +1663,15 @@
     return boundedVisualScope({ start: from.start, end: to.end }, local, local);
   }
 
+  function visualCaretOnScreen(box) {
+    let node = window.getSelection()?.anchorNode;
+    if (!node || !preview.contains(node)) return false;
+    while (node.parentNode !== preview && node !== preview) node = node.parentNode;
+    if (node === preview) return true;
+    const rect = node.getBoundingClientRect?.();
+    return !rect || rect.bottom > box.top && rect.top < box.bottom;
+  }
+
   function scheduleVisualSlide() {
     if (!visualPadding || visualSlideFrame) return;
     visualSlideFrame = requestAnimationFrame(() => {
@@ -1614,7 +1685,15 @@
     const padding = visualPadding;
     const scope = visualScope;
     if (!padding || !scope || visualSliding || !active || panes.dataset.view === 'source' || !preview.isContentEditable
-        || visualDirtyBlocks.size || visualDomDirty || pagedInputPending || visualHostsJoined) return false;
+        || visualComposing || visualHostsJoined) return false;
+    // What was typed is in the source already; the store takes it in first.
+    if (pagedInputPending) {
+      if (!visualSlideAfterStore) {
+        visualSlideAfterStore = true;
+        void storePendingEdits().then(() => { visualSlideAfterStore = false; scheduleVisualSlide(); });
+      }
+      return false;
+    }
     const editor = pagedEditor;
     const base = editor ? editor.start : 0;
     const total = editor ? editor.length : source.value.length;
@@ -1636,6 +1715,9 @@
         const nearTop = moreBefore && top - contentTop < ahead;
         const nearBottom = moreAfter && contentBottom - top - height < ahead;
         if (!nearTop && !nearBottom) return false;
+        // Not while a changed block is being typed in on screen: it would lose
+        // what Markdown does not keep, such as an empty line at the caret.
+        if (visualDomDirty && top >= contentTop && top + height <= contentBottom && visualCaretOnScreen(box)) return false;
         anchor = { nearTop };
         for (const node of preview.children) {
           const range = visualRanges.get(node.dataset.visualBlock);
@@ -1709,7 +1791,7 @@
         || !(event.ctrlKey || event.metaKey) || !['Home', 'End'].includes(event.key)) return;
     const total = pagedEditor ? pagedEditor.length : source.value.length;
     event.preventDefault();
-    void slideVisualWindow(event.key === 'Home' ? 0 : total).then(() => {
+    void storePendingEdits().then(() => slideVisualWindow(event.key === 'Home' ? 0 : total)).then(() => {
       const scope = visualScope;
       const pageBase = pagedEditor ? pagedEditor.start : 0;
       const offset = event.key === 'Home' ? pageBase + (scope ? scope.start : 0) : pageBase + (scope ? scope.end : source.value.length);
@@ -1753,10 +1835,11 @@
     if (first < 0 && !window.markdownVisionReader.isLargeDocumentRendering()) {
       // Edits took in the ends of the sections here: the blocks around the
       // caret, read from the last place known to begin one.
-      const from = sections.findLast(({ end }) => end <= low)?.end ?? (pageBase === 0 ? 0 : null);
-      const next = sections.find(({ start }) => start >= high)?.start ?? source.value.length;
-      if (from !== null && next > from) {
-        return boundedVisualScope({ start: from, end: Math.min(next, from + visualSourceLimit * 8) }, low, high);
+      const from = sections.findLast(({ end }) => end <= low)?.end ?? (pageBase === 0 ? 0 : firstBlockAfter(0));
+      const next = sections.find(({ start }) => start >= Math.max(high, from + 1))?.start ?? source.value.length;
+      if (next > from) {
+        return boundedVisualScope({ start: from, end: Math.min(next, from + visualSourceLimit * 8) },
+          Math.max(low, from), Math.max(high, from));
       }
     }
     if (first < 0) return { start: Math.max(0, low), end: Math.min(source.value.length, high) };
@@ -3693,6 +3776,8 @@
   }
 
   const visualSourceLimit = 32 * 1024;
+  // A scan's sections hold about 64 Ki characters.
+  const longSectionChars = 128 * 1024;
 
   function formattedSearchPositions(text, query) {
     let plain = '';
@@ -4151,12 +4236,16 @@
 
   function showEditorSearch(index, center) {
     if (searchesStore()) {
+      // The match becomes the selection: the one before it is not extended
+      // any more, which would take the window from Find.
+      pagedSelectionExpansionSequence += 1;
+      pagedSearchNavigations += 1;
       void showPagedEditorSearch(index, center).catch((error) => {
         if (String(error?.message || error).includes('superseded')) return;
         document.dispatchEvent(new CustomEvent('markdownvision:editorsearchfailed', {
           detail: { error: String(error?.message || error) }
         }));
-      });
+      }).finally(() => { pagedSearchNavigations -= 1; });
       return;
     }
     searchIndex = index;
@@ -6610,7 +6699,7 @@
     const editor = pagedEditor;
     // Select All already covers the document past the window.
     if (!active || !editor || pagedInputPending || pagedInputError || pagedDocumentSelection
-        || pagedSelectionExpanding || source.selectionStart === source.selectionEnd) return;
+        || pagedSelectionExpanding || pagedSearchNavigations || source.selectionStart === source.selectionEnd) return;
     const direction = source.selectionDirection === 'backward' ? 'backward' : 'forward';
     const anchorLocal = direction === 'backward' ? source.selectionEnd : source.selectionStart;
     const focusLocal = direction === 'backward' ? source.selectionStart : source.selectionEnd;
@@ -8305,6 +8394,7 @@
         positionInEditor(null);
         const position = readerPosition;
         editingSurface = preview;
+        visualScope = visualShowsWholeDocument() ? null : visualScopeAround(state.selectionStart);
         updatePreview();
         restoreReaderPosition(position);
         if (!document.activeElement.matches('.visual-code-editor')) focusVisualSelection();
@@ -8335,6 +8425,14 @@
       revision: pagedEditor.revision };
   }
 
+  // The document offset of the first block on screen in Visual view.
+  function visualPlaceOnScreen() {
+    const top = preview.getBoundingClientRect().top;
+    const node = [...preview.children].find((block) => visualRanges.has(block.dataset.visualBlock)
+      && block.getBoundingClientRect().bottom > top);
+    return (pagedEditor ? pagedEditor.start : 0) + (node ? visualRanges.get(node.dataset.visualBlock).start : 0);
+  }
+
   async function formatStoredRange(command, options = {}) {
     await storePendingEdits();
     const editor = pagedEditor;
@@ -8349,8 +8447,10 @@
     updateDirty();
     updateTools();
     let release;
+    let place = selection.visual ? visualPlaceOnScreen() : 0;
     try {
       release = await editor.store.retainRevision(selection.revision);
+      const previousLength = editor.length;
       const request = { ...options, revision: selection.revision, start: selection.start, end: selection.end,
         command, signal: controller.signal, readFence: window.markdownVisionReader.readCodeFence };
       const formats = lineFormats();
@@ -8364,7 +8464,14 @@
       const end = plan.start + plan.length;
       const anchor = selection.direction === 'backward' ? end : plan.start;
       const focus = selection.direction === 'backward' ? plan.start : end;
-      source.value = result.window.text;
+      let state = result.window;
+      if (selection.visual) {
+        // The part that was on screen is about as far into the new text.
+        place = Math.floor(place * editor.length / Math.max(1, previousLength));
+        state = await editor.open(place);
+        if (editor !== pagedEditor) return;
+      }
+      source.value = state.text;
       const shown = plan.start >= editor.start && end <= editor.end;
       pagedDocumentSelection = shown ? null
         : { start: plan.start, end, direction: selection.direction, revision: result.revision };
@@ -8390,7 +8497,7 @@
         pagedInputPending = false;
         source.readOnly = pagedInputError;
         updateDirty();
-        if (selection.visual) redrawVisualAfterStoredEdit();
+        if (selection.visual) redrawVisualAfterStoredEdit(place);
         updateTools();
         updateCursor();
       }
@@ -8519,11 +8626,18 @@
     updateTools();
   }
 
-  function redrawVisualAfterStoredEdit() {
+  // Shows the part of the document around a place in it.
+  function redrawVisualAfterStoredEdit(place) {
     if (editingSurface !== preview) return;
     previewSource = null;
-    visualScope = null;
+    visualSectionIndex = null;
+    const local = Math.max(0, Math.min(source.value.length, place - (pagedEditor ? pagedEditor.start : 0)));
+    visualScope = visualShowsWholeDocument() ? null : visualScopeAround(local);
     updatePreview();
+    if (visualScope) {
+      const node = visualBlockNodeAt(local, true);
+      if (node) preview.scrollTop += node.getBoundingClientRect().top - preview.getBoundingClientRect().top;
+    }
     if (pagedDocumentSelection?.visual) showVisualWholeSelection();
     updateTools();
   }
@@ -8538,7 +8652,7 @@
     source.setSelectionRange(result.window.selectionStart, result.window.selectionEnd);
     sourceRevision += 1;
     updateDirty(true);
-    redrawVisualAfterStoredEdit();
+    redrawVisualAfterStoredEdit(result.window.start + result.window.selectionEnd);
   }
 
   // These go after the selection, so it collapses to its end.

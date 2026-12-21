@@ -3889,7 +3889,10 @@ async function run() {
         safeLog('log', `Long blocks${withFootnotes ? ' and unusual footnotes' : ''} match their source at ${bytes} bytes: ${JSON.stringify(result.checks.blocks)}`);
       }
     };
-    const checkEditorHandoffs = () => require('./qa/editor-handoff-check.cjs')((code) => evaluate(window, code), (text) => safeLog('log', text));
+    const checkEditorHandoffs = () => {
+      harnessStage = 'editor handoffs';
+      return require('./qa/editor-handoff-check.cjs')((code) => evaluate(window, code), (text) => safeLog('log', text));
+    };
     if (process.env.MV_EDITOR_HANDOFF_ONLY === '1') {
       await checkEditorHandoffs();
       return;
@@ -9612,6 +9615,15 @@ async function run() {
             await new Promise((resolve) => { state.release = resolve; });
           }
         }
+      };
+      // The browser reports a selection with the next frame, which can come
+      // once Find is on its way to its first match.
+      const editor = window.MarkdownVisionPagedSourceEditor.PagedSourceEditor.prototype, open = editor.open;
+      editor.open = function (...args) {
+        editor.open = open;
+        const opened = open.apply(this, args);
+        document.querySelector('#markdownSource').dispatchEvent(new Event('select', { bubbles: true }));
+        return opened;
       };
       const input = document.querySelector('#searchInput');
       input.value = 'a'.repeat(100);

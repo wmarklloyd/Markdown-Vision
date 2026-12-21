@@ -9,6 +9,10 @@ const commands = ['bold', 'italic', 'strike', 'code', 'underline', 'subscript', 
 module.exports = async function checkFormatParity(evaluate, log) {
   const result = await evaluate(`(async () => {
     const reader = window.markdownVisionReader, source = document.querySelector('#markdownSource');
+    // The text box holds 64 Ki characters here, as in WebKit, not 256: with all
+    // of them selected, the browser itself takes about a second a frame.
+    const paged = window.MarkdownVisionPagedSourceEditor, usualWindow = paged.DEFAULT_WINDOW_CHARS;
+    paged.DEFAULT_WINDOW_CHARS = 64 * 1024;
     const toggle = document.querySelector('#editorToggle'), dialog = () => document.querySelector('dialog[open]');
     const wait = async (label, check, ms = 60000) => {
       const started = performance.now();
@@ -92,6 +96,9 @@ module.exports = async function checkFormatParity(evaluate, log) {
     await __act(document.querySelector('[data-command="undo"]').click());
     await wait('undo of cut', () => store.length === text.length);
     // Visual view shows one section; Select All there takes the whole document.
+    // It has the usual window, in WebKit too.
+    const shown = source.value.length;
+    paged.DEFAULT_WINDOW_CHARS = usualWindow;
     await __act(document.querySelector('.editor-views [data-view="visual"]').click());
     const preview = document.querySelector('#editorPreview');
     await wait('Visual view', () => preview.offsetParent && preview.querySelector('p'));
@@ -120,8 +127,9 @@ module.exports = async function checkFormatParity(evaluate, log) {
     outcomes['visual typing'] = await wait('typing', () => store.length === 1, 20000).then(() => 'ok', () => 'left ' + store.length);
     await __act(document.querySelector('[data-command="undo"]').click());
     await wait('undo of typing', () => store.length === text.length);
-    return { length: text.length, shown: source.value.length, outcomes };
+    return { length: text.length, shown, outcomes };
   })()`);
   log(`Formatting a ${result.length}-character selection (${result.shown} in the text box): ${JSON.stringify(result.outcomes)}`);
+  assert.ok(result.shown < result.length, 'the selection is longer than the text box');
   assert.deepEqual(Object.entries(result.outcomes).filter(([, value]) => value !== 'ok'), []);
 };
