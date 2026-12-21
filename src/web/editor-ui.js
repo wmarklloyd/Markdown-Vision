@@ -8628,9 +8628,30 @@
       await editor.drain();
       const focus = source.selectionDirection === 'backward' ? source.selectionStart : source.selectionEnd;
       const offset = editor.toDocumentOffset(focus);
-      const state = await editor[command](offset);
+      let place = preserveVisual ? visualPlaceOnScreen() : 0;
+      const previousLength = editor.length;
+      let state = await editor[command](offset);
       if (editor !== pagedEditor) return;
       if (!state) return;
+      const { change } = state;
+      place = Math.floor(place * editor.length / Math.max(1, previousLength));
+      // A change larger than Visual view shows, such as a format of the whole
+      // document, is undone where it was being read, and stays selected.
+      if (preserveVisual && change && change.end - change.start > visualSourceLimit && change.start <= place && place <= change.end) {
+        state = await editor.open(place);
+        if (editor !== pagedEditor) return;
+        pagedInputSequence += 1;
+        pagedInputPending = false;
+        source.value = state.text;
+        pagedDocumentSelection = { ...change, visual: true, direction: 'forward', revision: editor.revision };
+        editor.setSelection(change.start, change.end, 'forward');
+        source.setSelectionRange(Math.max(0, change.start - editor.start),
+          Math.max(0, Math.min(source.value.length, change.end - editor.start)), 'forward');
+        redrawVisualAfterStoredEdit(place);
+        updateDirty();
+        updateCursor();
+        return;
+      }
       pagedInputSequence += 1;
       pagedInputPending = false;
       source.value = state.text;

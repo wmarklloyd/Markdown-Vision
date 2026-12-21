@@ -112,8 +112,10 @@ async function checkEdits(evaluate, log, make, formatted) {
   await scrollTo(0.7, 'right after Bold');
   await pause(1500); // The document is scanned again after an edit.
   await scrollTo(0.4, 'some time after Bold');
+  const before = steps.at(-1).part;
   await command('undo', false);
-  await look('Undo');
+  // It stays where it was read.
+  await look('Undo', before);
   assert.equal(steps.at(-1).length, plain.length, `Undo took Bold back: ${JSON.stringify(steps)}`);
   await scrollTo(0.6, 'right after Undo');
   // What goes in after everything goes in here too, not in Markdown view.

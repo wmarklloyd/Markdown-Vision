@@ -693,6 +693,20 @@
     // Where the caret goes after a step through the history: to the end of
     // what the step put back, or the start if that is more than the editor
     // holds. fallback is used when the entry does not say what it changed.
+    // The text that an undo or a redo puts back, where it now stands.
+    _historyChange(entry, undoing) {
+      const range = entry.replacedRange;
+      if (!Number.isSafeInteger(range?.start)) return null;
+      const length = undoing ? range.end - range.start : range.insertedLength;
+      return Number.isSafeInteger(length) ? { start: range.start, end: range.start + length } : null;
+    }
+
+    async _openAfterHistory(entry, undoing, offset) {
+      const change = this._historyChange(entry, undoing);
+      const state = await this._open(this._historyCaret(entry, undoing, offset));
+      return change ? { ...state, change } : state;
+    }
+
     _historyCaret(entry, undoing, fallback) {
       const range = entry.replacedRange;
       const patch = undoing ? entry.patches?.[0] : entry.patches?.at(-1);
@@ -759,7 +773,7 @@
             insertedLength: undoing ? range.end - range.start : range.insertedLength,
             structural: true, global: true, timestamp: Date.now() });
         } catch {}
-        return this._open(this._historyCaret({ replacedRange: range }, undoing, offset));
+        return this._openAfterHistory({ replacedRange: range }, undoing, offset);
       }
       if (!Array.isArray(entry.patches) || !entry.patches.length) {
         throw new Error('The saved editor history is missing its reversible edits');
@@ -821,7 +835,7 @@
       to.push({ revision: null, cost: entry.cost, patches: entry.patches, portable: true,
         group: entry.group, caret: entry.caret, timestamp: entry.timestamp });
       this._releaseHistoryEntry(entry);
-      return this._open(this._historyCaret(entry, undoing, offset));
+      return this._openAfterHistory(entry, undoing, offset);
     }
 
     _historyStep(from, to, offset) {
@@ -846,6 +860,7 @@
             leaseAcquired = true;
             await this.store.checkoutRevision(entry.revision);
             const caret = this._historyCaret(entry, from === this.undoStack, offset);
+            const change = this._historyChange(entry, from === this.undoStack);
             to.push({ revision: currentRevision, cost: entry.cost, patches: entry.patches,
               replacedRange: entry.replacedRange, portable: false,
               releaseLease: releaseCurrent, group: entry.group, caret: entry.caret, timestamp: entry.timestamp });
@@ -855,7 +870,8 @@
             this._releaseHistoryEntry(entry);
             this.revision = entry.revision;
             try { this.onCheckout?.(entry.revision); } catch {}
-            return await this._open(caret);
+            const state = await this._open(caret);
+            return change ? { ...state, change } : state;
           } catch (error) {
             releaseCurrent?.();
             if (moved) throw error;
