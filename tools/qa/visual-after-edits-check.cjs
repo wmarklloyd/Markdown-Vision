@@ -116,5 +116,11 @@ async function checkEdits(evaluate, log, make, formatted) {
   await look('Undo');
   assert.equal(steps.at(-1).length, plain.length, `Undo took Bold back: ${JSON.stringify(steps)}`);
   await scrollTo(0.6, 'right after Undo');
+  // What goes in after everything goes in here too, not in Markdown view.
+  await command('divider', true);
+  await look('a divider after everything', PARTS - 1);
+  const last = await evaluate(`(async () => { const store = window.markdownVisionReader.getDocument().documentStore;
+    return store.readTextRange(store.length - 20, store.length); })()`);
+  assert.ok(last.endsWith('\`\`\`\n\n\n\n---\n'), JSON.stringify(last));
   log(`Visual view after Bold: ${JSON.stringify(steps.map(({ label, part: shown }) => `${label}: part ${shown}`))}`);
 }

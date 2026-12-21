@@ -729,6 +729,16 @@
     // Marks reach across the lines of a paragraph. The lines of one so far, and
     // whether the next goes on with it.
     const continues = (part) => paragraph.length && part.kind === 'text' && part.follows && size < CHUNK;
+    // A plain paragraph's next line, which the format on its first covers.
+    // `apart`: the same after a line that the format leaves as it is.
+    let wrapping = false, apart = false;
+    const goesOn = (part) => wrapping && part.kind === 'text' && part.follows && part.plain && (command !== 'heading' || size < CHUNK);
+    const applies = (part) => eligible(part) && !(apart && part.follows);
+    const pass = (part, applied) => {
+      const text = part.kind === 'text';
+      apart = text && !applied;
+      wrapping = text && applied;
+    };
     const take = () => { const taken = paragraph; paragraph = []; size = 0; return taken; };
     const hold = (part) => { paragraph.push(part); size += part.content.length; };
     const textOf = (parts) => parts.map(({ content }) => content).join('\n');
@@ -747,7 +757,11 @@
       count += 1;
       const part = reader(line, head);
       if (part.label) labels.add(labelOf(part.label));
-      if (!inline) { if (command === 'quote' ? part.kind !== 'blank' : eligible(part)) lines.analyse(line); return; }
+      if (!inline) {
+        if (command === 'quote' ? part.kind !== 'blank' : applies(part) && !goesOn(part)) lines.analyse(line);
+        pass(part, applies(part) || goesOn(part));
+        return;
+      }
       if (!continues(part)) { const parts = take(); if (parts.length) note(textOf(parts)); }
       if (part.kind === 'text') hold(part);
       else if (part.kind === 'row') rowCells(part.content).forEach(note);
@@ -758,7 +772,7 @@
         if (held !== null) examine(held, null);
         const parts = take();
         if (parts.length && inline) note(textOf(parts));
-        held = null;
+        held = null; wrapping = false; apart = false;
         reader = lineReader(); index = 0; nextHead = 0;
         remove = any && all;
         lines?.ready?.();
@@ -770,7 +784,17 @@
         const part = reader(line, head);
         if (!inline) {
           if (command === 'quote') return part.kind === 'code' && !line.trim() ? ['>'] : lines.emit(line);
-          return eligible(part) || part.kind === 'blank' ? lines.emit(line) : [line];
+          const more = goesOn(part);
+          const applied = applies(part);
+          pass(part, applied || more);
+          if (command !== 'heading') return !more && (applied || part.kind === 'blank') ? lines.emit(line) : [line];
+          // A heading is one line: the lines of a wrapped paragraph become one.
+          if (more) { hold({ content: line.trim() }); return []; }
+          const out = take().map(({ content }) => content);
+          const before = out.length ? [out.join(' ')] : [];
+          if (!applied) return [...before, ...(part.kind === 'blank' ? lines.emit(line) : [line])];
+          hold({ content: lines.emit(line)[0].trimEnd() });
+          return before;
         }
         const out = continues(part) ? [] : formatted(take());
         if (part.kind === 'text') hold(part);
@@ -778,7 +802,10 @@
         else out.push(line);
         return out;
       },
-      finish: () => inline ? formatted(take()) : [],
+      finish() {
+        const parts = take();
+        return inline ? formatted(parts) : parts.length ? [parts.map(({ content }) => content).join(' ')] : [];
+      },
     };
   }
 

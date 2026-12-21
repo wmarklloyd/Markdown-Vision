@@ -80,7 +80,7 @@ async function typeEverywhere(window, name, markdown) {
 }
 
 // '|' is the caret, '[[' and ']]' a selection, in the text as it is shown.
-async function act(window, { markdown, find, at, to, keys = [], command, type }) {
+async function act(window, { markdown, find, at, to, keys = [], command, answer, choose, paste, type }) {
   assert.equal(await openVisual(window, markdown), true, `opens: ${markdown}`);
   await window.webContents.executeJavaScript(`(() => {
     const preview = document.querySelector('#editorPreview');
@@ -117,9 +117,19 @@ async function act(window, { markdown, find, at, to, keys = [], command, type })
     }
   })()`);
   if (command) {
-    await window.webContents.executeJavaScript(`document.querySelector('[data-command="${command}"]').disabled
+    await window.webContents.executeJavaScript(`${answer === undefined ? '' : `window.prompt = () => ${JSON.stringify(answer)};`} document.querySelector('[data-command="${command}"]').disabled
       ? Promise.reject(new Error('${command} is not available')) : document.querySelector('[data-command="${command}"]').click()`);
   }
+  if (choose) await window.webContents.executeJavaScript(`(() => {
+    const form = document.querySelector('dialog[open] form');
+    form.querySelector('select').value = '${choose}';
+    form.requestSubmit();
+  })()`);
+  if (paste !== undefined) await window.webContents.executeJavaScript(`(() => {
+    const clipboardData = new DataTransfer();
+    clipboardData.setData('text/plain', ${JSON.stringify(paste)});
+    document.activeElement.dispatchEvent(new ClipboardEvent('paste', { clipboardData, bubbles: true, cancelable: true }));
+  })()`);
   // As a key press reaches the page: the key first, then what it types.
   for (const key of [...keys, ...(type ? [...type] : [])]) {
     if (key === 'Undo') {
@@ -138,9 +148,9 @@ async function act(window, { markdown, find, at, to, keys = [], command, type })
       if (!target.dispatchEvent(new KeyboardEvent('keydown', { key, shiftKey, bubbles: true, cancelable: true }))) return;
       const active = document.activeElement;
       const command = { Enter: shiftKey ? 'insertLineBreak' : 'insertParagraph', Backspace: 'delete', Delete: 'forwardDelete' }[key];
-      const inputType = { Enter: 'insertParagraph', Backspace: 'deleteContentBackward', Delete: 'deleteContentForward' }[key];
-      const field = active.closest('[data-mv-text],#editorPreview');
-      if (field && inputType && !shiftKey) {
+      const inputType = { Enter: shiftKey ? 'insertLineBreak' : 'insertParagraph', Backspace: 'deleteContentBackward', Delete: 'deleteContentForward' }[key];
+      const field = active.closest('[data-mv-text],[data-direct-table-cell],#editorPreview');
+      if (field && inputType) {
         if (!field.dispatchEvent(new InputEvent('beforeinput', { inputType, bubbles: true, cancelable: true }))) return;
       }
       if (command) document.execCommand(command);
@@ -209,6 +219,46 @@ const cases = [
   ['a task', { markdown: '> - a\n> - b', find: 'a', command: 'task' }, '> - [ ] a\n> - b'],
   ['no longer a quote', { markdown: '> one <kbd>K</kbd>\n>\n> - x', find: 'one', command: 'quote' }, 'one <kbd>K</kbd>\n\n- x'],
 
+  ['typing beside a line break of two spaces', { markdown: 'one  \nthree four\n\nx', find: 'three', type: 'X' }, 'one  \nthreeX four\n\nx'],
+  ['typing beside a line break of a backslash', { markdown: 'one\\\nthree four\n\nx', find: 'one', type: 'X' }, 'oneX\\\nthree four\n\nx'],
+  ['Enter after a text with line breaks', { markdown: 'one  \ntwo', find: 'two', keys: ['Enter'], type: 'x' }, 'one  \ntwo\n\nx'],
+  ['Shift+Enter in a paragraph', { markdown: 'one two\n\nx', find: 'one', keys: ['Shift+Enter'] }, 'one  \ntwo\n\nx'],
+  ['Shift+Enter, then more', { markdown: 'one two\n\nx', find: 'two', keys: ['Shift+Enter'], type: 'more' }, 'one two  \nmore\n\nx'],
+  ['Shift+Enter in an item', { markdown: '- one\n- two three\n- four', find: 'two', keys: ['Shift+Enter'] }, '- one\n- two  \n  three\n- four'],
+  ['Shift+Enter in a numbered item', { markdown: '1. one two', find: 'one', keys: ['Shift+Enter'] }, '1. one  \n   two'],
+  ['Shift+Enter in a heading', { markdown: '# one two', find: 'one', keys: ['Shift+Enter'] }, '# one<br> two'],
+  ['Shift+Enter in a plain quote', { markdown: '> one two', find: 'one', keys: ['Shift+Enter'] }, '> one  \n> two'],
+  ['Undo of Shift+Enter', { markdown: '- one two\n- x', find: 'one', keys: ['Shift+Enter', 'Undo'] }, '- one two\n- x'],
+  ['a heading in an item', { markdown: '- one\n- two', find: 'one', command: 'heading' }, '- # one\n- two'],
+  ['a heading in a plain quote', { markdown: '> one', find: 'one', at: 'start', to: 'one', command: 'heading' }, '> # one'],
+  ['code in an item', { markdown: '- one\n- two', find: 'two', command: 'codeblock' }, '- one\n- ```\n  two\n  ```'],
+  ['a divider after a list', { markdown: '- one\n- two\n\nx', find: 'one', at: 'start', to: 'one', command: 'divider' }, '- one\n- two\n\n---\n\nx'],
+  ['a divider with the caret in a list', { markdown: '- one\n- two\nx', find: 'two', command: 'divider' }, '- one\n- two\nx\n\n---'],
+  ['a divider after a quote', { markdown: '> one\n\nx', find: 'one', at: 'start', to: 'one', command: 'divider' }, '> one\n\n---\n\nx'],
+  ['a divider keeps the selected text', { markdown: '# one two\nx y', find: 'one', at: 'start', to: 'one', command: 'divider' }, '# one two\n\n---\n\nx y'],
+  ['a divider in a paragraph', { markdown: 'one two', find: 'one', command: 'divider' }, 'one\n\n---\n\ntwo'],
+  ['a divider after a table', { markdown: '| a | b |\n| - | - |\n| c | d |\n\nx', find: 'c', command: 'divider' }, '| a | b |\n| - | - |\n| c | d |\n\n---\n\nx'],
+  ['a table after a list', { markdown: '- one\n\nx', find: 'one', command: 'table', answer: '2', type: 'N' },
+    '- one\n\n| N | Header 2 |\n| --- | --- |\n| Cell | Cell |\n\nx'],
+  ['a table after a paragraph', { markdown: 'one', find: 'one', command: 'table', answer: '2' }, 'one\n\n| Header 1 | Header 2 |\n| --- | --- |\n| Cell | Cell |'],
+  ['a spoiler in a cell', { markdown: '| a b | c |\n| - | - |', find: 'a', at: 'start', to: 'a', command: 'spoiler' }, '| <span class="markdown-spoiler">a</span> b | c |\n| - | - |'],
+  ['Delete empties a cell', { markdown: '| a | b |\n| - | - |\n| one | two |', find: 'one', at: 'start', to: 'one', keys: ['Delete'] }, '| a | b |\n| - | - |\n|  | two |'],
+  ['Delete empties an item', { markdown: '- one\n- two', find: 'one', at: 'start', to: 'one', keys: ['Delete'] }, '- \n- two'],
+
+  ['a list over a table', { markdown: 'one\nmore\n\n| a |\n| - |\n| b |\n\ntwo\n\nx', find: 'one', at: 'start', to: 'two', command: 'list' }, '- one\nmore\n\n| a |\n| - |\n| b |\n\n- two\n\nx'],
+  ['a heading over a nested list', { markdown: 'one\nmore\n\n- a\n  - b\n\ntwo', find: 'one', at: 'start', to: 'two', command: 'heading' }, '# one more\n\n- a\n  - b\n\n# two'],
+  ['numbers for some nested items', { markdown: '- a\n  - b\n- c\n- d', find: 'b', at: 'start', to: 'c', command: 'ordered' }, '- a\n  1. b\n2. c\n- d'],
+  ['a quote over a table', { markdown: 'one\n\n| a |\n| - |\n| b |', find: 'one', at: 'start', to: 'b', command: 'quote' }, '> one\n\n> | a |\n> | - |\n> | b |'],
+  ['a divider after a table and text', { markdown: 'one\n\n| a |\n| - |\n| b |\n\nx', find: 'one', at: 'start', to: 'b', command: 'divider' }, 'one\n\n| a |\n| - |\n| b |\n\n---\n\nx'],
+  ['a list in a quote', { markdown: '- [ ] t\n\n> one\n\nx', find: 'one', at: 'start', to: 'one', command: 'list' }, '- [ ] t\n\n> - one\n\nx'],
+  ['a task in a quote', { markdown: '> one', find: 'one', command: 'task' }, '> - [ ] one'],
+  ['a plain quote no longer', { markdown: '> one\n\nx', find: 'one', command: 'quote' }, 'one\n\nx'],
+  ['an alert over a table', { markdown: 'one\n\n| a |\n| - |\n| b |\n\nx', find: 'one', at: 'start', to: 'b', command: 'alert', choose: 'TIP' }, '> [!TIP]\n> one\n> \n> | a |\n> | - |\n> | b |\n\nx'],
+  ['lines pasted in a list', { markdown: '- one two\n- x', find: 'one', paste: 'A\nB *b*\n\nC' }, '- oneA\n- B \\*b\\*\n- C two\n- x'],
+  ['lines pasted in a numbered list', { markdown: '1. one\n   - s', find: 'one', paste: 'A\nB\nC' }, '1. oneA\n2. B\n3. C\n   - s'],
+  ['lines pasted in a quote', { markdown: '> one\n\nx', find: 'one', at: 'start', to: 'one', paste: 'A\n\nB' }, '> A\n>\n> B\n\nx'],
+  ['lines pasted over blocks', { markdown: 'one two\n\n- a\n  - b\n\nthree four', find: 'two', at: 'start', to: 'three', paste: 'A\nB' }, 'one A\n\nB four'],
+
   ['typing over two items', { markdown: '- one\n  - two\n- three four', find: 'ne', at: 'start', to: 'three', type: 'X' }, '- oX four'],
   ['bold over two items', { markdown: '- one\n  - two\n- three four', find: 'one', at: 'start', to: 'three', command: 'bold' },
     '- **one**\n  - **two**\n- **three** four'],
@@ -221,6 +271,10 @@ const cases = [
 
 async function checkVisualEditing(window, log = console.log) {
   const problems = [];
+  // Paragraphs with line breaks stand together like others.
+  await openVisual(window, 'one  \ntwo\n\nthree  \nfour\n\nfive');
+  const shown = await window.webContents.executeJavaScript(`[...document.querySelector('#editorPreview').children].map((node) => node.textContent.trim())`);
+  if (shown.length !== 3) problems.push({ name: 'paragraphs with line breaks', actual: shown });
   for (const [name, action, expected] of cases) {
     const actual = await act(window, action).catch((error) => 'ERROR ' + error.message);
     if (actual !== expected) problems.push({ name, expected, actual });
