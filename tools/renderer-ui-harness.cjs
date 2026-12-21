@@ -7898,7 +7898,8 @@ async function run() {
     await editSource('# Unsaved draft\n');
     await click('#editorSaveAs');
     await waitFor(window, 'window.__desktopFixture.calls.some(([name, id, text, saveAs]) => name === "save" && saveAs === true && text.includes("Unsaved draft"))', 'Save As toolbar');
-    await checkTitle('saved-as.md', 'Save As updates the document name');
+    // The file is written before the app has taken its new name.
+    await waitFor(window, 'document.title === "saved-as.md"', 'Save As updates the document name');
 
     await editSource('# Canceled draft\n');
     await evaluate(window, 'window.__desktopFixture.setScenario("save-cancel")');
