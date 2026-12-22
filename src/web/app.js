@@ -2250,6 +2250,8 @@ async function searchRenderedReader(query, options, generation) {
         stats.domMs += performance.now() - domStarted;
       } else if (typeof result.text === 'string') {
         stats.text += 1;
+        // Pages whose source cannot give a match are not rendered.
+        if (result.skipped) stats.skipped = (stats.skipped || 0) + 1;
         merger.addText(pageIndex, result);
       } else {
         stats.counted += 1;

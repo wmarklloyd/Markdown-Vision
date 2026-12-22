@@ -5,6 +5,7 @@
 // in where every match is.
 const assert = require('node:assert/strict');
 const path = require('node:path');
+const vm = require('node:vm');
 const { caseInsensitivePositions, htmlSearchText, RenderedFindMerger, countPageMatches, pageMatchAt, matchReach } =
   require(path.join(__dirname, '../../src/web/rendered-search.js'));
 
@@ -198,7 +199,7 @@ async function workerSearchesPages() {
   messages.length = 0;
   context.onmessage({ data: { type: 'search-page', id: 7, documentId: 'doc', revision: 0, sourceStart: 0,
     source: '# Heading\n', headings: [{ line: 5, id: 'nowhere', level: 1 }], footnotes: [], references: {},
-    options: { locale: 'en' }, query: 'x', locale: 'en', from: 0 } });
+    options: { locale: 'en' }, query: 'Heading', locale: 'en', from: 0 } });
   assert.equal(messages.at(-1).type, 'error');
   assert.equal(messages.at(-1).id, 7, 'a search-page error carries the request id');
   assert.ok(searched > 50 && leftToDom > 0 && unassigned < searched / 4,
@@ -251,6 +252,115 @@ function wholeTextPositions(text, query, locale) {
   assert.ok(matched > 5000, 'the random texts hold matches');
 }
 
+// Find leaves out an ordinary page whose source cannot give a match. On pages
+// of Markdown written to break that (markup inside words, links, escapes,
+// entities, generated text, marks after punctuation), every page whose
+// rendered text holds a match must be kept.
+function pageFilterKeepsEveryMatch() {
+  const { scanDocument } = require('./markdown-worker.cjs');
+  const { referencesIn } = require(path.join(__dirname, '../../src/web/markdown-page-reconstruction.js'));
+  const { pageMayMatch } = require(path.join(__dirname, '../../src/web/rendered-search.js'));
+  let state = Number(process.env.PAGE_FILTER_SEED || 20261221);
+  const random = (limit) => { state ^= state << 13; state ^= state >>> 17; state ^= state << 5; return (state >>> 0) % limit; };
+  const choose = (items) => items[random(items.length)];
+  const words = ['Arbo', 'ryx', 'foo', 'Bar', 'café', 'cafe\u0301', 'Straße', 'STRASSE', 'ΣΑΣ', 'σας', 'MV', 'x', '1', 'a', 'b', 'İi',
+    'K', 'end.', 'é'];
+  const inline = [
+    (a, b) => `${a}${b}`, (a, b) => `${a} ${b}`, (a, b) => `${a}**${b}**`, (a, b) => `${a}*${b}*`, (a, b) => `${a}_${b}_`,
+    (a, b) => `_${a}_${b}`, (a, b) => `${a}~~${b}~~`, (a, b) => `${a}~${b}~`, (a, b) => `${a}\`${b}\``,
+    (a, b) => `${a}\` ${b} \``, (a, b) => `${a}\`${b}\n${a}\``, (a, b) => `[${a}](http://x.y/${b})${b}`,
+    (a, b) => `[${a}](<u v> "t ${b}")${b}`, (a, b) => `[${a}][r]${b}`, (a, b) => `[${a}][]${b}`, (a, b) => `[${a}]${b}`,
+    (a, b) => `[r]${a}`, (a, b) => `${a}![${b}](i.png)${b}`, (a, b) => `${a}\\*${b}`, (a, b) => `${a}\\_${b}`, (a, b) => `${a}\\${b}`,
+    (a, b) => `${a}&amp;${b}`, (a, b) => `${a}&#65;${b}`, (a, b) => `${a}&eacute;${b}`, (a, b) => `${a}&nope;${b}`,
+    (a, b) => `${a}[^n]${b}`, (a, b) => `${a}^[note ${b}]${b}`, (a, b) => `<${a}@x.yz>`, (a, b) => `<http://x.y/${a}>${b}`,
+    (a, b) => `${a}<b>${b}</b>`, (a, b) => `http://x.y/${a}%C3%A9${b}`, (a, b) => `www.xn--caf-dma.com/${a}`,
+    (a, b) => `${a}@x.yz${b}`, (a, b) => `www.${a}.com${b}`, (a, b) => `${a}\u0301${b}`, (a, b) => `*\u0301${a}*${b}`,
+    (a, b) => `${a}***${b}***`, (a, b) => `**${a}**${b}`, (a, b) => `${a}**${b}`, (a, b) => `${a}|${b}`, (a, b) => `${a}\\|${b}`,
+    (a, b) => `${a}  \n${b}`, (a, b) => `${a}\\\n${b}`, (a, b) => `${a}\u0000${b}`, (a, b) => `${a}\t${b}`,
+    (a, b) => `${a}*_${b}_*`, (a, b) => `${a}_**${b}**_${a}`, (a, b) => `${a}^${b}`, (a, b) => `${a}!${b}`, (a, b) => `${a}[${b}`,
+    (a, b) => `${a}]${b}`, (a, b) => `${a}\`\`${b}\`${a}\`\`${b}`, (a, b) => `[${a} [${b}]](u)${b}`, (a, b) => `${a}[](u)${b}`,
+    (a, b) => `${a}![](i)${b}`, (a, b) => `${a} \`${b}\``, (a, b) => `\`${a} \`${b}`, (a, b) => `${a}\`  ${b}  \`${a}`,
+    (a, b) => `${a}[${b}](u 'q ${a}')${b}`, (a, b) => `${a}[${b}\n${a}](u)${b}`,
+  ];
+  // Half the documents have nothing that makes a whole page searched.
+  const generates = /<|&|%[0-9A-Fa-f]{2}|xn--|\[\^|\^\[|\[!/i;
+  let plain = false;
+  const piece = () => {
+    for (;;) {
+      const made = choose(inline)(choose(words), choose(words));
+      if (!plain || !generates.test(made)) return made;
+    }
+  };
+  const phrase = () => Array.from({ length: 1 + random(4) }, piece).join(choose(['', ' ', ' ']));
+  const block = () => {
+    for (;;) {
+      const made = choose([
+    () => phrase(), () => `# ${phrase()}`, () => `${phrase()}\n===`, () => `- [ ] ${phrase()}\n- [x] ${phrase()}`, () => `1. ${phrase()}`,
+    () => `> ${phrase()}\n${phrase()}`, () => `> [!NOTE]\n> ${phrase()}`, () => `| ${phrase().replace(/\n/g, ' ')} | b |\n| - | - |\n| ${phrase().replace(/\n/g, ' ')} | c |`,
+    () => `~~~\n${phrase()}\n~~~`, () => `    ${phrase().replace(/\n/g, ' ')}`, () => `[^n]: ${phrase()}`, () => '[r]: http://x.y',
+    () => `<div>${phrase()}</div>`, () => `* ${phrase()}\n\n  ${phrase()}`, () => `---`,
+      ])();
+      if (!plain || !generates.test(made)) return made;
+    }
+  };
+  let kept = 0;
+  let left = 0;
+  let checked = 0;
+  for (let round = 0; round < 400; round += 1) {
+    plain = round % 2 === 0;
+    const source = Array.from({ length: 4 + random(8) }, block).join('\n\n') + '\n';
+    const { worker, done, pages } = scanDocument(source, { chunkChars: 1 << 16 });
+    const { resolveFootnoteAssignments, settleParts } = vm.runInContext('self.MarkdownVisionScanIndex', worker.context);
+    settleParts(pages);
+    worker.post({ type: 'page-context-start', id: 1, documentId: 'doc', revision: 0 });
+    for (const page of pages) {
+      if (page.part) continue;
+      const text = source.slice(page.sourceStart, page.sourceEnd);
+      const request = { type: 'search-page', id: 2, documentId: 'doc', revision: 0, sourceStart: page.sourceStart, source: text,
+        headings: page.headingAssignments || [], footnotes: resolveFootnoteAssignments(page.footnoteAssignments || [], done.footnoteIds),
+        references: referencesIn(text, done.references), part: null, options: { locale: 'en' }, locale: 'en', from: 0 };
+      worker.messages.length = 0;
+      worker.post({ ...request, query: 'x', returnText: true });
+      const result = worker.messages.at(-1);
+      assert.equal(result.type, 'page-searched', `${JSON.stringify(text)}: ${result.message || ''}`);
+      const rendered = result.needsDom ? null : result.fullText ?? result.text;
+      const queries = [];
+      for (const line of (rendered ?? text).split('\n')) {
+        for (let sample = 0; sample < 6 && line.trim(); sample += 1) {
+          const start = random(line.length);
+          queries.push(line.slice(start, start + 1 + random(12)).trim());
+        }
+      }
+      for (let sample = 0; sample < 6; sample += 1) queries.push(choose(words) + choose(['', choose(words)]));
+      for (const query of queries) {
+        if (!query) continue;
+        for (const locale of ['en', 'de', 'el', 'tr']) {
+          const may = pageMayMatch(text, query, locale);
+          if (rendered === null) {
+            assert.ok(may, `a page left to the DOM is searched: ${JSON.stringify({ text, query })}`);
+            continue;
+          }
+          checked += 1;
+          if (caseInsensitivePositions(rendered, query, locale).length) {
+            assert.ok(may, `a page with a match is searched: ${JSON.stringify({ text, rendered, query, locale })}`);
+          } else if (may) kept += 1;
+          else left += 1;
+        }
+      }
+      // The worker leaves such a page out the same way.
+      const absent = queries.find((query) => query && !pageMayMatch(text, query, 'en'));
+      if (absent) {
+        worker.messages.length = 0;
+        worker.post({ ...request, query: absent });
+        assert.deepEqual([worker.messages.at(-1).skipped, worker.messages.at(-1).text], [true, '']);
+      }
+    }
+  }
+  // Pages without a match are left out, though markup this dense keeps most.
+  assert.ok(checked > 50000 && left > 1000, `of ${checked} pages, without a match: ${left} left out, ${kept} searched`);
+}
+
+pageFilterKeepsEveryMatch();
 workerSearchesPages().then(() => console.log('Rendered search tests passed.'), (error) => {
   console.error(error);
   process.exitCode = 1;

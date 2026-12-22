@@ -303,6 +303,15 @@ function searchPage(data) {
   }
   const began = performance.now();
   checkPageRequest(data);
+  // An ordinary page whose source cannot give a match is not rendered. Its
+  // text would sit between "\n"s, which no query spans.
+  if (!data.part && !data.returnText
+      && !self.MarkdownVisionRenderedSearch.pageMayMatch(data.source, query, locale)) {
+    self.postMessage({ type: 'page-searched', id: data.id, documentId: data.documentId, revision: data.revision,
+      sourceStart: data.sourceStart, sourceEnd: data.sourceStart + data.source.length, text: '', leading: true,
+      trailing: true, skipped: true, timing: { render: 0, text: 0, count: performance.now() - began } });
+    return;
+  }
   const rendered = buildReconstructedHtml({ ...data, options: { ...(data.options || {}), plainCodeFences: true } },
     { inspect: true });
   const renderDone = performance.now();
@@ -412,7 +421,8 @@ function buildReconstructedHtml(data, { inspect = false } = {}) {
         || !applyFootnoteAssignments(pageTokens, data.footnotes)) {
       throw new Error('Markdown page assignments do not match the source');
     }
-    annotateSourcePositions(pageTokens, data.source, offsets, data.sourceStart);
+    // Find (inspect) reads only the text: source positions are attributes.
+    if (!inspect) annotateSourcePositions(pageTokens, data.source, offsets, data.sourceStart);
     const html = parser.renderer.render(pageTokens, parser.options, pageEnv);
     return inspect ? { html, rawHtml } : html;
   } finally {

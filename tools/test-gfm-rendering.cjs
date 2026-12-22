@@ -3,6 +3,11 @@ const assert = require('node:assert/strict');
 require('../src/web/markdown-rendering.js');
 const rendering = globalThis.markdownVisionRendering;
 const parser = require('../src/web/vendor/markdown-it.js')({ html: true, linkify: true });
+// The vendored bundle keeps the plain field assignments that
+// tools/patch-vendor-markdown-it.cjs writes.
+assert.equal(require('./patch-vendor-markdown-it.cjs').rewriteFieldHelpers(
+  require('node:fs').readFileSync(require.resolve('../src/web/vendor/markdown-it.js'), 'utf8')).count, 0,
+'run node tools/patch-vendor-markdown-it.cjs after replacing the markdown-it bundle');
 rendering.configureGfmLinks(parser);
 function render(source) {
   const tokens = parser.parse(source, {});

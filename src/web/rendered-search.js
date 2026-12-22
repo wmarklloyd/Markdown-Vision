@@ -495,6 +495,105 @@
     return { length: text.length, from, count, firstStart, lastEnd, head: text.slice(0, reach), tail: text.slice(tailStart), tailStart };
   }
 
+  // Whether an ordinary page's rendered text can contain query, decided from
+  // its Markdown source without rendering it. False only when it cannot:
+  // the page is then left out of Find. (Such a page begins and ends at a
+  // block, so its text sits between "\n"s, which a query never spans.)
+  //
+  // Rendered text is the source's own characters, in order, except where
+  // the renderer removes markup (emphasis and strikethrough delimiters,
+  // backticks, link and image brackets and destinations, escapes), decodes
+  // text (entities, %-escapes and punycode in links), writes text of its own
+  // (footnote numbers, alert titles), or takes HTML from the document. A
+  // page with any of the latter is searched. Otherwise a match is either in
+  // the folded source as it stands, or it starts as a piece of the query
+  // that ends just before removed markup and goes on just after it. Both are
+  // looked for, the second by where each kind of markup can end.
+  const PAGE_GENERATES_TEXT = /<[^\s<>]|&(?:#[0-9]{1,7}|#[xX][0-9a-fA-F]{1,6}|[A-Za-z][A-Za-z0-9]{0,31});|%[0-9A-Fa-f]{2}|xn--|\[\^|\^\[|\[!/i;
+  const MARK_AFTER_PUNCTUATION = /[!-/:-@[-`{-~]\p{M}/u;
+  // Characters that may begin markup the renderer removes.
+  const REMOVABLE = new Set(['*', '_', '~', '`', '[', ']', '!', '\\', '^']);
+  let pageFilterKey = null;
+  let pageFilter = null;
+
+  function pageFilterFor(query, locale) {
+    const key = `${locale}\u0000${query}`;
+    if (pageFilterKey === key) return pageFilter;
+    pageFilterKey = key;
+    const folded = searchFold(query, locale);
+    // Folding that depends on neighbors, marks at the query's ends, and
+    // replaced NULs are not decided from the source.
+    if (!folded || !foldsPlainly(locale) || /^\p{M}|\p{M}$|[\n\r\ufffd]/u.test(folded)) return pageFilter = null;
+    // Knuth-Morris-Pratt: border[k] is the longest proper prefix of the
+    // query's first k characters that also ends them.
+    const border = new Int32Array(folded.length + 1);
+    border[0] = -1;
+    for (let k = 1, b = 0; k < folded.length; k += 1) {
+      while (b > 0 && folded[k] !== folded[b]) b = border[b];
+      if (folded[k] === folded[b]) b += 1;
+      border[k + 1] = b;
+    }
+    // After markup that follows k matched characters, the characters a
+    // match can go on with: the next one after k or after any of its borders.
+    const next = new Array(folded.length);
+    for (let k = 1; k < folded.length; k += 1) {
+      next[k] = new Set([folded[k]]);
+      for (let b = border[k]; b > 0; b = border[b]) next[k].add(folded[b]);
+    }
+    return pageFilter = { folded, border, next, spaces: /\s/.test(folded) };
+  }
+
+  function pageMayMatch(source, query, locale) {
+    const filter = pageFilterFor(query, locale);
+    if (!filter || PAGE_GENERATES_TEXT.test(source)) return true;
+    const text = searchFold(source, locale);
+    // A code span's line ends become spaces.
+    if ((filter.spaces && text.includes('`')) || MARK_AFTER_PUNCTUATION.test(text)) return true;
+    const { folded, border, next } = filter;
+    const goesOn = (matched, at) => at < text.length
+      && (next[matched].has(text[at]) || REMOVABLE.has(text[at]) || text[at] === '&' || text[at] === '<');
+    // Whether a match that has its first matched characters just before
+    // the markup at index can go on after it.
+    const resumes = (matched, index) => {
+      const character = text[index];
+      let after = index + 1;
+      if (character === '*' || character === '_' || character === '~') {
+        // Some of a run of delimiters can stay as text.
+        while (after < text.length && (text[after] === '*' || text[after] === '_' || text[after] === '~')) {
+          if (next[matched].has(text[after])) return true;
+          after += 1;
+        }
+        return goesOn(matched, after);
+      }
+      if (character === '`') {
+        while (after < text.length && text[after] === '`') after += 1;
+        // One space inside each end of a code span is removed.
+        return goesOn(matched, after) || (text[after] === ' ' && goesOn(matched, after + 1));
+      }
+      // A destination or label follows: where it ends is not looked for.
+      if (character === ']') return text[after] === '(' || text[after] === '[' || goesOn(matched, after);
+      if (character === '!') return text[after] === '[';
+      return character !== '^' && goesOn(matched, after);
+    };
+    let matched = 0;
+    // The characters matched before the previous one, which was a space.
+    let beforeSpace = 0;
+    for (let index = 0; index < text.length; index += 1) {
+      const character = text[index];
+      if (REMOVABLE.has(character)) {
+        if (matched > 0 && resumes(matched, index)) return true;
+        // The space before a code span's closing backticks is removed too.
+        if (character === '`' && beforeSpace > 0 && resumes(beforeSpace, index)) return true;
+      }
+      beforeSpace = character === ' ' ? matched : 0;
+      // The character as itself.
+      while (matched > 0 && character !== folded[matched]) matched = border[matched];
+      if (character === folded[matched]) matched += 1;
+      if (matched === folded.length) return true;
+    }
+    return false;
+  }
+
   // The match at ordinal within a page's text, counted from offset from, as
   // countPageMatches counted it.
   function pageMatchAt(text, query, locale, from, ordinal) {
@@ -509,6 +608,6 @@
     return null;
   }
 
-  return { searchFold, caseInsensitivePositions, matchReach, htmlSearchText, RenderedFindMerger, countPageMatches,
+  return { searchFold, caseInsensitivePositions, matchReach, htmlSearchText, RenderedFindMerger, countPageMatches, pageMayMatch,
     pageMatchAt, SEARCH_BLOCK_TAGS, SEARCH_EXCLUDED_TAGS };
 });
