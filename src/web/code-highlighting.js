@@ -124,5 +124,16 @@
     try { return root.hljs.highlight(text, { language, ignoreIllegals: true }).value; }
     catch { return null; }
   }
-  root.markdownVisionCode = { languages, normalize, detect, resolve, highlight };
+  // Finding the character under the pointer in one line of highlighted code
+  // takes time that grows with the square of the line's tokens (about 1 ms at
+  // 2,000 characters, 76 ms at 16,000, minutes at 750,000), and selecting with
+  // the mouse does it on every move. Highlighted code with a longer line wraps.
+  const LONG_HIGHLIGHTED_LINE = 2000;
+  function wrapsHighlighted(text) {
+    return new RegExp('[^\\r\\n]{' + (LONG_HIGHLIGHTED_LINE + 1) + '}').test(text);
+  }
+  function highlightedCodeClass(text) {
+    return wrapsHighlighted(text) ? 'syntax-code syntax-code-wrap' : 'syntax-code';
+  }
+  root.markdownVisionCode = { languages, normalize, detect, resolve, highlight, wrapsHighlighted, highlightedCodeClass };
 })(typeof self === 'undefined' ? globalThis : self);

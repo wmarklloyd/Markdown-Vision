@@ -196,6 +196,10 @@
   let readerBlockIndexes = new WeakMap();
   let readerMetricsRoot = null;
   let cachedReaderMetrics = null;
+  // A Reader block's visible length, which a selection change needs for both
+  // ends, kept with the block's whole text length: a page whose content is
+  // replaced in place is measured again.
+  let readerBlockLengths = new WeakMap();
   let largeReaderSectionIndexRoot = null;
   let largeReaderSectionIndexChildCount = 0;
   let largeReaderSectionIndex = [];
@@ -5937,8 +5941,24 @@
     return [...node.childNodes].map(visibleText).join('');
   }
 
+  const hiddenTextSelector = 'button, input, select, textarea, [hidden], [aria-hidden="true"], .visual-block-actions, .code-block-controls';
+
   function visibleTextNode(node) {
-    return !node.parentElement?.closest('button, input, select, textarea, [hidden], [aria-hidden="true"], .visual-block-actions, .code-block-controls');
+    return !node.parentElement?.closest(hiddenTextSelector);
+  }
+
+  // Walks the visible text nodes under root. A hidden part is passed over
+  // whole, so no text node needs its own ancestor check: that check made each
+  // selection change in a code block of 200,000 highlighted tokens take half
+  // a second.
+  function visibleTextWalker(root) {
+    const start = root.nodeType === Node.ELEMENT_NODE ? root : root.parentElement;
+    const hidden = Boolean(start?.closest(hiddenTextSelector));
+    return document.createTreeWalker(root, NodeFilter.SHOW_ELEMENT | NodeFilter.SHOW_TEXT, {
+      acceptNode: (node) => hidden ? NodeFilter.FILTER_REJECT
+        : node.nodeType === Node.TEXT_NODE ? NodeFilter.FILTER_ACCEPT
+          : node.matches(hiddenTextSelector) ? NodeFilter.FILTER_REJECT : NodeFilter.FILTER_SKIP
+    });
   }
 
   function readerChildIndex(root, block) {
@@ -5969,9 +5989,7 @@
   }
 
   function visibleTextLength(root) {
-    const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT, {
-      acceptNode: (node) => visibleTextNode(node) ? NodeFilter.FILTER_ACCEPT : NodeFilter.FILTER_REJECT
-    });
+    const walker = visibleTextWalker(root);
     let length = 0;
     while (walker.nextNode()) length += walker.currentNode.length;
     return length;
@@ -6028,9 +6046,7 @@
   }
 
   function mappedTextNodes(root, start, end, markdown = source.value.slice(start, end)) {
-    const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT, {
-      acceptNode: (node) => visibleTextNode(node) ? NodeFilter.FILTER_ACCEPT : NodeFilter.FILTER_REJECT
-    });
+    const walker = visibleTextWalker(root);
     const nodes = [];
     let sourceCursor = 0;
     let visibleCursor = 0;
@@ -6176,9 +6192,7 @@
 
   function visibleOccurrenceOffset(root, needle, expected) {
     if (!needle) return -1;
-    const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT, {
-      acceptNode: (node) => visibleTextNode(node) ? NodeFilter.FILTER_ACCEPT : NodeFilter.FILTER_REJECT
-    });
+    const walker = visibleTextWalker(root);
     let base = 0;
     let best = -1;
     let distance = Infinity;
@@ -6326,15 +6340,23 @@
     readerBlockIndexes = new WeakMap();
     readerMetricsRoot = null;
     cachedReaderMetrics = null;
+    readerBlockLengths = new WeakMap();
+  }
+
+  function readerBlockLength(block) {
+    const textLength = block.textContent.length;
+    const cached = readerBlockLengths.get(block);
+    if (cached?.textLength === textLength) return cached.length;
+    const length = visibleTextLength(block);
+    readerBlockLengths.set(block, { textLength, length });
+    return length;
   }
 
   function visibleTextOffset(root, container, offset) {
     if (container !== root && !root.contains(container)) return null;
     if (container.nodeType === Node.TEXT_NODE) {
       if (!visibleTextNode(container)) return null;
-      const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT, {
-        acceptNode: (node) => visibleTextNode(node) ? NodeFilter.FILTER_ACCEPT : NodeFilter.FILTER_REJECT
-      });
+      const walker = visibleTextWalker(root);
       let total = 0;
       while (walker.nextNode()) {
         const node = walker.currentNode;
@@ -6352,11 +6374,7 @@
   }
 
   function visiblePointAtTextOffset(root, offset, preferEnd = false) {
-    const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT, {
-      acceptNode(node) {
-        return visibleTextNode(node) ? NodeFilter.FILTER_ACCEPT : NodeFilter.FILTER_REJECT;
-      }
-    });
+    const walker = visibleTextWalker(root);
     let last = null;
     while (walker.nextNode()) {
       last = walker.currentNode;
@@ -6412,7 +6430,7 @@
       const sourceEnd = Number(block.dataset.sourceEnd);
       if (Number.isFinite(sourceStart) && Number.isFinite(sourceEnd) && sourceEnd >= sourceStart) {
         const sourceSpan = Math.max(1, sourceEnd - sourceStart);
-        const visibleLength = Math.max(1, visibleTextLength(block));
+        const visibleLength = Math.max(1, readerBlockLength(block));
         const guess = sourceStart + Math.round(within / visibleLength * sourceSpan);
         const radius = Math.min(64_000, Math.max(256, sourceSpan));
         const exact = nearestOccurrence(source.value, nodeText, guess - nodeOffset, radius);

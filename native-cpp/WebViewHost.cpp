@@ -102,6 +102,10 @@ enum class LineEnding { lf, crlf, cr, mixed };
 struct DocumentFileSnapshot {
     BY_HANDLE_FILE_INFORMATION identity{};
     FILE_BASIC_INFO basic{};
+    // A redirected drive (\\tsclient, some network file systems) may report a
+    // different file index on every open of an unchanged file, so the index
+    // only counts on local files.
+    bool remote = false;
 };
 
 struct OpenDocument {
@@ -387,13 +391,22 @@ uint64_t FileSnapshotSize(const DocumentFileSnapshot& snapshot) {
 }
 
 bool SameFileSnapshot(const DocumentFileSnapshot& left, const DocumentFileSnapshot& right) {
+    const bool sameIndex = left.remote || right.remote
+        || (left.identity.nFileIndexHigh == right.identity.nFileIndexHigh
+            && left.identity.nFileIndexLow == right.identity.nFileIndexLow);
     return left.identity.dwVolumeSerialNumber == right.identity.dwVolumeSerialNumber
-        && left.identity.nFileIndexHigh == right.identity.nFileIndexHigh
-        && left.identity.nFileIndexLow == right.identity.nFileIndexLow
+        && sameIndex
         && left.identity.nFileSizeHigh == right.identity.nFileSizeHigh
         && left.identity.nFileSizeLow == right.identity.nFileSizeLow
         && left.basic.ChangeTime.QuadPart == right.basic.ChangeTime.QuadPart
         && left.basic.LastWriteTime.QuadPart == right.basic.LastWriteTime.QuadPart;
+}
+
+bool ReadFileSnapshot(HANDLE file, DocumentFileSnapshot& snapshot) {
+    FILE_REMOTE_PROTOCOL_INFO protocol{};
+    snapshot.remote = GetFileInformationByHandleEx(file, FileRemoteProtocolInfo, &protocol, sizeof(protocol)) != FALSE;
+    return GetFileInformationByHandle(file, &snapshot.identity) != FALSE
+        && GetFileInformationByHandleEx(file, FileBasicInfo, &snapshot.basic, sizeof(snapshot.basic)) != FALSE;
 }
 
 bool GetFileSnapshot(const std::wstring& path, DocumentFileSnapshot& snapshot) {
@@ -401,8 +414,7 @@ bool GetFileSnapshot(const std::wstring& path, DocumentFileSnapshot& snapshot) {
         FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING,
         FILE_ATTRIBUTE_NORMAL, nullptr);
     if (file == INVALID_HANDLE_VALUE) return false;
-    const bool ok = GetFileInformationByHandle(file, &snapshot.identity) != FALSE
-        && GetFileInformationByHandleEx(file, FileBasicInfo, &snapshot.basic, sizeof(snapshot.basic)) != FALSE;
+    const bool ok = ReadFileSnapshot(file, snapshot);
     CloseHandle(file);
     return ok;
 }
@@ -449,8 +461,7 @@ bool HashFileChain(const std::wstring& path, std::wstring& hex,
         FILE_ATTRIBUTE_NORMAL, nullptr);
     if (file == INVALID_HANDLE_VALUE) return false;
     DocumentFileSnapshot before{};
-    bool ok = GetFileInformationByHandle(file, &before.identity)
-        && GetFileInformationByHandleEx(file, FileBasicInfo, &before.basic, sizeof(before.basic));
+    bool ok = ReadFileSnapshot(file, before);
     const uint64_t size = ok ? FileSnapshotSize(before) : 0;
     BCRYPT_ALG_HANDLE algorithm = nullptr;
     if (ok) ok = BCryptOpenAlgorithmProvider(&algorithm, BCRYPT_SHA256_ALGORITHM, nullptr, 0) == 0;
@@ -467,8 +478,7 @@ bool HashFileChain(const std::wstring& path, std::wstring& hex,
         offset += received;
     }
     DocumentFileSnapshot after{};
-    ok = ok && GetFileInformationByHandle(file, &after.identity)
-        && GetFileInformationByHandleEx(file, FileBasicInfo, &after.basic, sizeof(after.basic))
+    ok = ok && ReadFileSnapshot(file, after)
         && SameFileSnapshot(before, after)
         && !(cancelled && cancelled->load(std::memory_order_acquire));
     if (algorithm) BCryptCloseAlgorithmProvider(algorithm, 0);
@@ -554,8 +564,7 @@ bool ReadFileSpan(const DocumentReadSession& session, uint64_t offset, size_t ma
         FILE_ATTRIBUTE_NORMAL, nullptr);
     if (file == INVALID_HANDLE_VALUE) return false;
     DocumentFileSnapshot before{};
-    bool ok = GetFileInformationByHandle(file, &before.identity)
-        && GetFileInformationByHandleEx(file, FileBasicInfo, &before.basic, sizeof(before.basic))
+    bool ok = ReadFileSnapshot(file, before)
         && SameFileSnapshot(session.snapshot, before);
     const size_t length = static_cast<size_t>(std::min<uint64_t>(session.byteLength - offset, maximum));
     bytes.assign(length, '\0');
@@ -571,8 +580,7 @@ bool ReadFileSpan(const DocumentReadSession& session, uint64_t offset, size_t ma
         readTotal += read;
     }
     DocumentFileSnapshot after{};
-    ok = ok && GetFileInformationByHandle(file, &after.identity)
-        && GetFileInformationByHandleEx(file, FileBasicInfo, &after.basic, sizeof(after.basic))
+    ok = ok && ReadFileSnapshot(file, after)
         && SameFileSnapshot(session.snapshot, after)
         && !session.cancelled.load(std::memory_order_acquire);
     CloseHandle(file);

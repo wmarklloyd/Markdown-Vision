@@ -2651,6 +2651,7 @@ function addCodeCopyButtons(container) {
       const highlighted = highlightCode(text, select.value);
       code.innerHTML = highlighted === null ? escapeHtml(text) : highlighted;
       code.classList.toggle('syntax-code', highlighted !== null);
+      code.classList.toggle('syntax-code-wrap', highlighted !== null && window.markdownVisionCode.wrapsHighlighted(text));
       pre.dataset.codeInfo = select.value;
     });
     controls.append(select);
@@ -4035,8 +4036,10 @@ function showDocument(markdown, name = interfaceText('Untitled.md'), documentId 
       collectedContext,
     });
   } else if (/\.json$/i.test(name)) {
-    elements.markdownOutput.innerHTML = '<pre data-code-info="json"><code class="syntax-code">'
-      + (highlightCode(markdown, 'json') ?? escapeHtml(markdown)) + '</code></pre>';
+    const highlighted = highlightCode(markdown, 'json');
+    elements.markdownOutput.innerHTML = '<pre data-code-info="json">' + (highlighted === null
+      ? '<code>' + escapeHtml(markdown)
+      : '<code class="' + window.markdownVisionCode.highlightedCodeClass(markdown) + '">' + highlighted) + '</code></pre>';
   } else elements.markdownOutput.replaceChildren(parseMarkdown(markdown, { asFragment: true }));
   updateDocumentSearchAvailability();
   addCodeCopyButtons(elements.markdownOutput);

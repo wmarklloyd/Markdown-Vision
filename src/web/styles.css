@@ -587,6 +587,7 @@ kbd { background: var(--surface); border: 1px solid var(--faint); border-radius:
 .markdown-body pre { padding: 1.15em; background: var(--code-bg); border-radius: 7px; overflow-x: auto; line-height: 1.55; font-family: var(--reader-mono-font, ui-monospace, SFMono-Regular, Consolas, monospace); }
 .markdown-body pre { padding-block-end: max(16px, 1.15em); }
 .markdown-body pre code { padding: 0; background: none; }
+.markdown-body pre code.syntax-code-wrap { white-space: pre-wrap; overflow-wrap: anywhere; }
 .markdown-body pre > code.large-code-streamed { display: block; white-space: normal; }
 .markdown-body .large-code-page { margin-block: 0; }
 /* A block longer than a page goes on in the next section without a gap, and
