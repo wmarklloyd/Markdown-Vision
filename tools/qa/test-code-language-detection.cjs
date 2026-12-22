@@ -1,0 +1,135 @@
+'use strict';
+// Automatic code-language detection for unlabeled fenced blocks. The examples
+// fixture labels one block per language and format the menu offers; with the
+// labels removed, detection must find each one. Prose and other plain text must
+// stay uncolored, because a wrong language is worse than none.
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const vm = require('node:vm');
+
+const root = path.resolve(__dirname, '../..');
+const context = vm.createContext({ performance });
+context.self = context;
+context.globalThis = context;
+for (const file of ['vendor/highlight.min.js', 'vendor/highlight-powershell.min.js', 'code-highlighting.js']) {
+  const filename = path.join(root, 'src/web', file);
+  vm.runInContext(fs.readFileSync(filename, 'utf8'), context, { filename });
+}
+const code = context.markdownVisionCode;
+
+function fencedBlocks(markdown) {
+  const blocks = [];
+  let heading = '';
+  let open = null;
+  for (const line of markdown.split(/\r?\n/)) {
+    if (!open) {
+      heading = /^## (.*)/.exec(line)?.[1] ?? heading;
+      const fence = /^(`{3,}|~{3,})\s*(\S*)/.exec(line);
+      if (fence) open = { fence: fence[1], info: fence[2], heading, lines: [] };
+    } else if (line.trim() === open.fence) {
+      blocks.push({ heading: open.heading, info: open.info, text: open.lines.join('\n') + '\n' });
+      open = null;
+    } else {
+      open.lines.push(line);
+    }
+  }
+  return blocks;
+}
+
+function checkExamples() {
+  const blocks = fencedBlocks(fs.readFileSync(path.join(root, 'tests/fixtures/code-language-examples.md'), 'utf8'));
+  assert.ok(blocks.length >= 39, `examples fixture has ${blocks.length} blocks`);
+  // Blocks the fixture itself leaves unlabeled, by heading.
+  const unlabeled = { 'Automatic language detection': 'python' };
+  const covered = new Set();
+  for (const block of blocks) {
+    const label = code.normalize(block.info);
+    if (!label) assert.ok(Object.hasOwn(unlabeled, block.heading), `${block.heading}: unlabeled block in the labeled fixture`);
+    const want = !label ? unlabeled[block.heading] : label === 'plaintext' ? '' : label;
+    assert.equal(code.detect(block.text), want, `${block.heading}: unlabeled block detected as the wrong language`);
+    if (want) covered.add(want);
+  }
+  const missing = Array.from(code.languages, ([language]) => language).filter((language) => !covered.has(language));
+  assert.deepEqual(missing, [], 'every menu language has an unlabeled example');
+}
+
+const SAMPLES = {
+  python: 'def greet(name):\n    print("hello", name)\n    return True',
+  javascript: 'function greet(name) { const result = "hello"; return result; }',
+  typescript: 'interface User { name: string; }\nconst greet = (u: User): string => u.name;',
+  java: 'public class Example { public static void main(String[] args) { System.out.println("hello"); } }',
+  c: '#include <stdio.h>\nint main(void) { printf("hello"); return 0; }',
+  cpp: '#include <iostream>\nint main() { std::cout << "hello"; return 0; }',
+  csharp: 'using System;\nclass Example { static void Main() { Console.WriteLine("hello"); } }',
+  go: 'package main\nimport "fmt"\nfunc main() { fmt.Println("hello") }',
+  rust: 'fn main() { let value = 42; println!("{}", value); }',
+  ruby: 'class Greeter\n  def greet(name)\n    puts "hello #{name}"\n  end\nend',
+  php: '<?php\nfunction greet($name) { return "Hello, " . $name; }',
+  swift: 'import SwiftUI\nfunc greet(name: String) -> String { return "Hello, " + name }',
+  kotlin: 'fun main() { val message: String = "hello"; println(message) }',
+  powershell: 'Get-Process | Where-Object { $_.CPU -gt 10 } | Select-Object Name, CPU',
+  xml: '<!DOCTYPE html>\n<html><body><div>Hello</div></body></html>',
+  sql: 'SELECT id, name FROM users WHERE active = TRUE ORDER BY name;',
+  bash: '#!/bin/bash\nfor item in *.txt; do\n  echo "$item"\ndone',
+  yaml: 'apiVersion: v1\nkind: Pod\nmetadata:\n  name: example\nspec:\n  containers: []',
+  diff: 'diff --git a/a b/a\n--- a/a\n+++ b/a\n@@ -1 +1 @@\n-old\n+new',
+  json: '{"message": "hello", "items": [1, 2, 3]}',
+};
+
+// Common unlabeled blocks beyond the examples fixture.
+const MORE = [
+  ['json', '{\n  // the home planet\n  "earth": "Earth",\n  "pluto": false,\n}\n'],
+  ['json', '{"planet": "Earth", "order": 3}\n{"planet": "Mars", "order": 4}\n'],
+  ['ini', '[[planets]]\nname = "Earth"\norder = 3\n\n[[planets]]\nname = "Mars"\norder = 4\n'],
+  ['xml', '<?xml version="1.0" encoding="UTF-8"?>\n<planets>\n  <planet order="3">Earth</planet>\n</planets>\n'],
+  ['xml', '<ul>\n  <li><a href="/earth">Earth</a></li>\n  <li>Mars</li>\n</ul>\n'],
+  ['yaml', 'services:\n  web:\n    image: nginx:latest\n    ports:\n      - "8080:80"\n'],
+  ['yaml', '- name: Earth\n  order: 3\n- name: Mars\n  order: 4\n'],
+  ['python', 'import sys\nfor line in sys.stdin:\n    print(line.strip().upper())\n'],
+  ['bash', 'npm install\nnpm run build\ncd dist && ls -la\n'],
+  ['powershell', '$here = Split-Path -Parent $MyInvocation.MyCommand.Path\n$sut = (Split-Path -Leaf $MyInvocation.MyCommand.Path)\n'],
+  ['powershell', "$env:MV_DOC_CHUNK = '262144'\nnode tools/qa/run.cjs\n"],
+  ['graphql', 'type Planet {\n  name: String!\n  moons: [Moon!]!\n}\n'],
+  ['javascript', "import fs from 'node:fs';\nexport default async function main() {\n  return fs.promises.readFile('a.txt', 'utf8');\n}\n"],
+];
+
+// Plain text that must stay uncolored, including prose that earlier rules or
+// the statistical fallback took for code.
+const PLAIN = [
+  'Note: Earth is the third planet; Mars is the fourth (and red).\n',
+  '- Mercury is closest to the Sun.\n- Venus is the hottest planet.\n- Earth has one moon.\n',
+  '2026-12-22 08:01:02 INFO Server started on port 8080\n2026-12-22 08:01:05 WARN Slow request: /api/planets (812 ms)\n',
+  'src/\n├── web/\n│   ├── app.js\n│   └── styles.css\n└── README.md\n',
+  'planet,order,moons\nMercury,1,0\nVenus,2,0\nEarth,3,1\n',
+  'The page worker emits the footnote footer at the end of the render pass, so the local copy does not need to do it.\n',
+  'Counting the editor matches in a worker was tried: select the text from the page, then measure it again.\n',
+  '- Passed: the virtual store benchmark at 1,000,000,000 bytes.\n- Passed: the renderer harness before adding the fixture.\n',
+  '**[Windows installer (.exe)](https://example.com/setup.exe)** · **[ZIP](https://example.com/app.zip)**\n',
+  'Run `node tools/export.cjs --check` to validate the catalog (it fails on missing keys).\n',
+  'This is ordinary prose about functions and examples.',
+];
+
+function checkSamples() {
+  for (const [language, text] of Object.entries(SAMPLES)) assert.equal(code.detect(text), language, `sample: ${language}`);
+  for (const [language, text] of MORE) assert.equal(code.detect(text), language, `more: ${text.slice(0, 40)}`);
+  for (const text of PLAIN) assert.equal(code.detect(text), '', `plain text detected as code: ${text.slice(0, 50)}`);
+  assert.equal(code.highlight(PLAIN.at(-1), ''), null);
+}
+
+function checkJsonLimit() {
+  const item = (i) => ({ name: `Planet ${i}`, moons: i % 7, ring: i % 3 === 0 });
+  const fits = JSON.stringify(Array.from({ length: 15000 }, (_, i) => item(i)));
+  assert.ok(fits.length > 16000 && fits.length < 1000000);
+  assert.equal(code.detect(fits), 'json', 'JSON past the 16 KB code limit is still detected');
+  const tooBig = JSON.stringify(Array.from({ length: 40000 }, (_, i) => item(i)));
+  assert.ok(tooBig.length > 1000000);
+  assert.equal(code.detect(tooBig), '', 'JSON over 1 MB is not parsed for detection');
+  assert.equal(code.highlight(tooBig, ''), null);
+  assert.equal(code.detect('{ "unterminated": [1, 2 '), '');
+}
+
+checkExamples();
+checkSamples();
+checkJsonLimit();
+console.log('code language detection: examples, samples, plain text and JSON limit pass');
