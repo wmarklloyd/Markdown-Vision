@@ -545,6 +545,7 @@
   }
   source.addEventListener('scroll', () => {
     if (!standaloneJsonMirror.hidden) scrollStandaloneJsonColors();
+    schedulePagedScrollRepage();
     if (jsonField === source) paintJsonIssues(source, jsonState(source).result?.issues);
   }, { passive: true });
   if (typeof ResizeObserver === 'function') new ResizeObserver(updateStandaloneJsonColors).observe(source);
@@ -658,8 +659,9 @@
 
   // Read tokens without converting numbers or collapsing duplicate properties.
   // The explicit stack also handles inputs deeper than a recursive parser can.
+  const maxJsonCheckChars = 512_000;
   function analyzeJson(text, indent = '', selection = []) {
-    const maxLength = 512_000;
+    const maxLength = maxJsonCheckChars;
     if (text.length > maxLength) return { limited: true, issues: [] };
     const tokenPattern = /[ \r\n\t]+|"(?:[^"\\\x00-\x1f]|\\(?:["\\/bfnrt]|u[0-9a-fA-F]{4}))*"|-?(?:0|[1-9][0-9]*)(?:\.[0-9]+)?(?:[eE][+-]?[0-9]+)?|true|false|null|[{}\[\]:,]/y;
     const stack = [{ next: 'value' }];
@@ -895,9 +897,15 @@
     return state;
   }
 
+  // The editor holds only a window of a long file: checking or formatting
+  // that part would report the whole file wrong.
+  function jsonFieldIsPartial(field) {
+    return field === source && pagedEditor !== null && (pagedEditor.start > 0 || pagedEditor.end < pagedEditor.length);
+  }
+
   function showJsonResult(field) {
     const state = jsonState(field);
-    state.result = analyzeJson(field.value);
+    state.result = jsonFieldIsPartial(field) ? { limited: true, issues: [] } : analyzeJson(field.value);
     const { error, duplicate, limited, issues = [] } = state.result;
     if (state.issueIndex >= issues.length) state.issueIndex = 0;
     const currentIssue = issues[state.issueIndex];
@@ -998,7 +1006,8 @@
     const state = jsonState(field);
     const unit = jsonIndentUnit(field.value);
     const direction = field.selectionDirection;
-    const result = analyzeJson(field.value, unit, [field.selectionStart, field.selectionEnd]);
+    const result = jsonFieldIsPartial(field) ? { limited: true, issues: [] }
+      : analyzeJson(field.value, unit, [field.selectionStart, field.selectionEnd]);
     if (result.limited) {
       state.status.textContent = interfaceText('JSON block is too large to format.');
       setInterfaceLanguage(state.status);
@@ -6844,6 +6853,9 @@
   // sections, which need the usual one.
   function pagedWindowChars(store, view) {
     const usual = window.MarkdownVisionPagedSourceEditor.DEFAULT_WINDOW_CHARS;
+    // A JSON file the checker can read is shown whole, so it can be checked
+    // and formatted.
+    if (/\.json$/i.test(fileName) && store.length <= maxJsonCheckChars) return Math.max(usual, store.length);
     return webkit && view === 'source' && store.length > usual ? 64 * 1024 : usual;
   }
 
@@ -6888,6 +6900,7 @@
       const top = showing ? measureSourcePosition(source.selectionStart).top - source.scrollTop : 0;
       source.value = windowState.text;
       source.setSelectionRange(start, end, inWindow ? moved.direction : windowState.selectionDirection);
+      updateStandaloneJsonColors();
       if (showing) source.scrollTop = measureSourcePosition(start).top - top;
       sourceRevision += 1;
       visualSectionIndex = null;
@@ -6907,6 +6920,93 @@
     } catch {
       // Keep the current bounded window usable if a range read fails.
       return false;
+    }
+  }
+
+  // The first character on the text box's line at y (in its scrolled
+  // content) and that line's top, measured in one layout.
+  function sourceLineAt(y) {
+    return withTextareaLayout(source, (text, origin) => {
+      const range = document.createRange();
+      const topOf = (index) => {
+        range.setStart(text, index);
+        range.setEnd(text, Math.min(index + 1, text.length));
+        return range.getBoundingClientRect().top - origin.top;
+      };
+      let low = 0;
+      let high = Math.max(0, text.length - 1);
+      while (low < high) {
+        const middle = Math.ceil((low + high) / 2);
+        if (topOf(middle) <= y) low = middle;
+        else high = middle - 1;
+      }
+      return { index: low, top: topOf(low) };
+    });
+  }
+
+  // Source view shows a window of a long document. Scrolling near the
+  // window's edge loads the window around the text on screen, which stays
+  // where it is; without this, scrolling stopped at the window's end. The
+  // caret stays if the new window holds it, otherwise it moves to the first
+  // line on screen. A selection keeps the window.
+  let pagedScrollFrame = null;
+  let pagedScrollLoading = false;
+  function schedulePagedScrollRepage() {
+    if (pagedScrollFrame !== null || pagedScrollLoading) return;
+    pagedScrollFrame = requestAnimationFrame(() => {
+      pagedScrollFrame = null;
+      const editor = pagedEditor;
+      if (!active || !editor || panes.dataset.view === 'visual' || pagedInputPending || pagedInputError
+          || source.selectionStart !== source.selectionEnd) return;
+      if (pagedScrollNearEdge(editor)) void reloadPagedWindowAtScroll();
+    });
+  }
+
+  // Whether the text box is scrolled near an edge of its window that is not
+  // the document's. While typing, the window's recorded end trails the
+  // document's length until the edit is stored, so callers ask again after
+  // the editor drains.
+  function pagedScrollNearEdge(editor) {
+    const reach = source.clientHeight * 2;
+    return (editor.end < editor.length && source.scrollTop + source.clientHeight >= source.scrollHeight - reach)
+      || (editor.start > 0 && source.scrollTop <= reach);
+  }
+
+  async function reloadPagedWindowAtScroll() {
+    const editor = pagedEditor;
+    if (!editor) return false;
+    pagedScrollLoading = true;
+    const sequence = ++pagedRepageSequence;
+    pagedSelectionExpansionSequence += 1;
+    const generation = documentGeneration;
+    const isCurrent = () => sequence === pagedRepageSequence && generation === documentGeneration
+      && editor === pagedEditor && active && panes.dataset.view !== 'visual'
+      && source.selectionStart === source.selectionEnd;
+    try {
+      await editor.drain();
+      if (!isCurrent() || pagedInputPending || source.value.length !== editor.text.length
+          || !pagedScrollNearEdge(editor)) return false;
+      const base = editor.start;
+      const line = sourceLineAt(source.scrollTop);
+      const shown = line.top - source.scrollTop;
+      const caret = base + source.selectionStart;
+      const windowState = await editor.open(base + line.index);
+      if (!isCurrent() || editor.start !== windowState.start) return false;
+      const keepCaret = caret >= windowState.start && caret <= windowState.end;
+      const local = base + line.index - windowState.start;
+      source.value = windowState.text;
+      const caretAt = keepCaret ? caret - windowState.start : local;
+      source.setSelectionRange(caretAt, caretAt, 'none');
+      updateStandaloneJsonColors();
+      source.scrollTop = measureSourcePosition(local).top - shown;
+      sourceRevision += 1;
+      visualSectionIndex = null;
+      updateCursor();
+      return true;
+    } catch {
+      return false;
+    } finally {
+      pagedScrollLoading = false;
     }
   }
 
