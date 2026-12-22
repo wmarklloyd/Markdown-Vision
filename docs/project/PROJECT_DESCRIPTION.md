@@ -11,7 +11,7 @@ Markdown Vision is a reading-first desktop application for Markdown and plain-te
 
 Electron (`src/electron/`) and the WPF host (`native-windows/`) are development hosts. They produce no release artifacts.
 
-The last published release is **2.8.91**. Version **2.8.92** is in development on branch `fix/large-document-search`. Its main work is the core document engine for large files. That engine does not yet meet its standards on the shipping hosts. See [the core engine audit and finish plan](CORE_ENGINE_AUDIT_AND_PLAN_2026-12-17.md) for status.
+The last published release is **2.8.90**. Version **3.0.0** is in development on branch `fix/large-document-search`. Its main work is the core document engine for large files: one engine for every size, responsive at 100 MB and working at 1 GB. See [the core engine audit and finish plan](CORE_ENGINE_AUDIT_AND_PLAN_2026-12-17.md) for status.
 
 | Area | Current state |
 | --- | --- |
@@ -83,11 +83,11 @@ The Windows build script targets x64 or ARM64, uses Visual Studio 18 Community a
 .\native-cpp\build-installer.bat
 ```
 
-The default output directory is `dist\MarkdownVision-Native-Editor-2.8.92\`. Its archive is `dist\MarkdownVision-Native-Editor-2.8.92-win-x64.zip`; an ARM64 build produces its own ZIP. Build output folders contain installer assets, while portable ZIPs contain only `Markdown-Vision.exe`. The executable embeds its HTML, CSS, and JavaScript assets and prepares them under `%LOCALAPPDATA%\Markdown Vision Native\web` when no adjacent `web\` directory exists. Both architectures require the target machine's Microsoft Edge WebView2 Runtime.
+The default output directory is `dist\MarkdownVision-Native-Editor-3.0.0\`. Its archive is `dist\MarkdownVision-Native-Editor-3.0.0-win-x64.zip`; an ARM64 build produces its own ZIP. Build output folders contain installer assets, while portable ZIPs contain only `Markdown-Vision.exe`. The executable embeds its HTML, CSS, and JavaScript assets and prepares them under `%LOCALAPPDATA%\Markdown Vision Native\web` when no adjacent `web\` directory exists. Both architectures require the target machine's Microsoft Edge WebView2 Runtime.
 
 The [native installer entry point](../../native-cpp/build-installer.bat) invokes the standalone build and then uses the cached NSIS compiler. The script currently locates that compiler under an Electron Builder cache path. That path is a build-time dependency only. The setup defaults to `%ProgramFiles%\MarkdownVision`, uses the previous product's uninstall identity for replacement, and registers the app and Explorer handler for the four Markdown extensions. The setup checkbox controls the registry association written for `.md`.
 
-NSIS reads the architecture-specific 2.8.92 build directories and includes the complete web asset list. Its outputs are `dist\Markdown-Vision-Native-Setup-2.8.92-Intel-AMD-x64.exe` and `dist\Markdown-Vision-Native-Setup-2.8.92-Windows-ARM64.exe`. The executables and installers expose version 2.8.92 in Windows file properties.
+NSIS reads the architecture-specific 3.0.0 build directories and includes the complete web asset list. Its outputs are `dist\Markdown-Vision-Native-Setup-3.0.0-Intel-AMD-x64.exe` and `dist\Markdown-Vision-Native-Setup-3.0.0-Windows-ARM64.exe`. The executables and installers expose version 3.0.0 in Windows file properties.
 
 ## Repository and integration status
 
