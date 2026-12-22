@@ -43,7 +43,7 @@ const untranslatedPhraseStopWords = new Set([
   'this', 'to', 'use', 'with', 'you', 'your',
 ]);
 const preservedEnglishTerms = new Set([
-  'Alt', 'Ctrl', 'DEB', 'Edge', 'Font', 'GNU', 'GPL', 'HTTP', 'HTTPS', 'License', 'Libertinus',
+  'Alt', 'Ctrl', 'DEB', 'Edge', 'Font', 'GNU', 'GPL', 'HTTP', 'HTTPS', 'License',
   'Linux', 'Lloyd', 'Markdown', 'Mark', 'Microsoft', 'Native', 'Open', 'RPM', 'SIL', 'URL',
   'UTF', 'Vision', 'WebView2', 'Windows', 'macOS',
 ].map(term => term.toLowerCase()));
@@ -68,6 +68,8 @@ const previewInterfaceSources = [
   'Markdown formatting', 'Undo', 'Redo', 'Bold (Ctrl+B)', 'Bold', 'Italic (Ctrl+I)', 'Italic',
   'Strikethrough', 'Cycle heading level (H1–H6, then normal text)', 'Cycle heading level',
   'Bulleted list', 'Task list', 'Numbered list', 'Quote', 'Inline code', 'Code block', 'Link', 'Insert table', 'Insert picture',
+  'Superscript', 'Subscript', 'Underline', 'Spoiler', 'Insert video', 'Highlight', 'Horizontal rule',
+  'Note', 'Tip', 'Important', 'Warning', 'Caution', 'Insert alert',
   'Edit Markdown', 'Return to reader', 'New Markdown file (Ctrl+N)', 'New Markdown file', 'Open Markdown file',
   'Print (Ctrl+P)', 'Print document', 'Switch to dark mode', 'Switch to light mode', 'About Markdown Vision',
   'Markdown editor', 'Editor view', 'Markdown', 'Markdown left, Visual right', 'Split ↔',
@@ -77,7 +79,10 @@ const previewInterfaceSources = [
   'Save your changes?', 'Save your current document before creating a new file.', 'Cancel', 'Discard changes',
   'Could not save the draft. Your edits are still open.', 'Copy code', 'Code copied', 'Could not copy code',
   'Code language', 'No language', 'Automatic',
-  'Could not open the print dialog.', 'Back to footnote reference', 'Loading document…',
+  'Could not open the print dialog.', '{name} (part {part} of {count})', 'Whole document as a PDF file', 'Save as PDF', 'Could not save the PDF file.', 'Longer than {count} pages. Choose a shorter part, or save the whole document as a PDF file.', 'Print', 'What to print', 'Current section', 'From the current section through', 'Estimated pages: {count}', 'Longer than {count} pages. Choose a shorter part.', 'From the current position', 'As much as fits in {count} pages', 'Back to footnote reference', 'Loading document…',
+  'Formatting is disabled because Markdown structure is uncertain in this source range.',
+  'Loading stopped. This preview is incomplete.',
+  'Search could not be completed.',
   '© 2026 Mark Lloyd', 'GNU GPLv3 license',
   'Version {version}', 'Latest version: checking…', 'Latest version: {version}',
   'Latest compatible version: {version}', 'Update', 'Check for updates', 'Restart Markdown Vision',
@@ -94,19 +99,24 @@ const previewInterfaceSources = [
   'Text',
   'Discard unsaved changes and restart?', 'Could not restart: {error}',
   'Discard your unsaved changes and open another document?',
+  'Recover unsaved changes?', 'Markdown Vision closed before your changes to {name} were saved.', 'Recover',
+  'The unsaved changes could not be recovered.',
+  'The unsaved changes could not be recovered because the file changed after they were made.',
+  'The unsaved changes could not be recovered because the file could not be opened.',
 ];
+const pagedSelectionMessageSource = 'This selection is too large to edit in the current bounded source window. Reduce the selection and try again.';
 
 function syncPreview({ messages, locales, wordForms, searchForms }, checkOnly = false) {
   const bySource = new Map(Object.values(messages).map(message => [message.source, message]));
   const interfaceSources = new Set(previewInterfaceSources);
   for (const message of Object.values(messages)) {
-    if (message.locations.includes('`src/web/editor-ui.js:')
+    if (message.source !== pagedSelectionMessageSource && (message.locations.includes('`src/web/editor-ui.js:')
         || message.locations.includes('`native-tauri/src/document.rs:')
         || message.locations.includes('`native-tauri/src/updater.rs:')
         || message.locations.includes('`native-tauri/src/main.rs:')
         || message.locations.includes('`native-tauri/bridge.js:')
         || message.locations.includes('`native-cpp/WebViewHost.cpp:')
-        || message.locations.includes('`native-windows/MainWindow.xaml.cs:')) {
+        || message.locations.includes('`native-windows/MainWindow.xaml.cs:'))) {
       interfaceSources.add(message.source);
     }
   }
@@ -137,7 +147,45 @@ function syncPreview({ messages, locales, wordForms, searchForms }, checkOnly = 
   const newline = source.includes('\r\n') ? '\r\n' : '\n';
   const rows = entries.map(([locale, copy]) => `  ${JSON.stringify(locale)}: ${JSON.stringify(copy)},`);
   const block = [start, 'const previewMessages = {', ...rows, '};', end].join(newline);
-  const revised = source.slice(0, from) + block + source.slice(to + end.length);
+  const selectionStart = '// BEGIN GENERATED PAGED SELECTION NOTICE';
+  const selectionEnd = '// END GENERATED PAGED SELECTION NOTICE';
+  const selectionFrom = source.indexOf(selectionStart);
+  const selectionTo = source.indexOf(selectionEnd);
+  if (selectionFrom < 0 || selectionTo <= selectionFrom) fail('Missing paged selection translation markers');
+  const selectionRows = locales.map(locale => {
+    const text = messages.large_selection_source_window?.translations[locale];
+    if (!text) fail(`No paged selection translation for ${locale}`);
+    return `  ${JSON.stringify(locale)}: ${JSON.stringify(text)},`;
+  });
+  const replacementRows = locales.map(locale => {
+    const text = messages.large_selection_replace_notice?.translations[locale];
+    if (!text) fail(`No selection replacement translation for ${locale}`);
+    return `  ${JSON.stringify(locale)}: ${JSON.stringify(text)},`;
+  });
+  const selectionBlock = [selectionStart, 'const pagedSelectionMessages = {', ...selectionRows, '};',
+    'const pagedSelectionReplaceMessages = {', ...replacementRows, '};', selectionEnd].join(newline);
+  const noticeStart = '  // BEGIN GENERATED RENDERER RECOVERY NOTICE';
+  const noticeEnd = '  // END GENERATED RENDERER RECOVERY NOTICE';
+  const noticeFrom = source.indexOf(noticeStart);
+  const noticeTo = source.indexOf(noticeEnd);
+  if (noticeFrom < 0 || noticeTo <= noticeFrom) fail('Missing renderer recovery notice markers');
+  const recoverySource = messages.renderer_stopped_unexpectedly_7ea192?.source;
+  if (!recoverySource) fail('Missing renderer recovery notice translations');
+  const noticeRows = locales.map(locale => {
+    const text = messages.renderer_stopped_unexpectedly_7ea192.translations[locale];
+    if (!text) fail(`No recovery notice translation for ${locale}`);
+    return `  ${JSON.stringify(locale)}: ${JSON.stringify(text)},`;
+  });
+  const noticeBlock = [noticeStart, ...noticeRows, noticeEnd].join(newline);
+  let revised = source.slice(0, from) + block + source.slice(to + end.length);
+  const adjustedSelectionFrom = revised.indexOf(selectionStart);
+  const adjustedSelectionTo = revised.indexOf(selectionEnd);
+  revised = revised.slice(0, adjustedSelectionFrom) + selectionBlock
+    + revised.slice(adjustedSelectionTo + selectionEnd.length);
+  const adjustedNoticeFrom = revised.indexOf(noticeStart);
+  const adjustedNoticeTo = revised.indexOf(noticeEnd);
+  revised = revised.slice(0, adjustedNoticeFrom) + noticeBlock
+    + revised.slice(adjustedNoticeTo + noticeEnd.length);
   if (revised !== source) {
     if (checkOnly) fail('Application translations are stale. Run node tools/export-localization.cjs --sync-preview');
     fs.writeFileSync(rendererPath, revised, 'utf8');

@@ -1,5 +1,15 @@
 #[tauri::command]
 pub fn is_markdown_default() -> Result<bool, String> {
+    // The test build does not ask to become the default: the question blocks the page.
+    #[cfg(feature = "qa")]
+    return Ok(true);
+
+    #[cfg(not(feature = "qa"))]
+    system_default()
+}
+
+#[cfg_attr(feature = "qa", allow(dead_code))]
+fn system_default() -> Result<bool, String> {
     #[cfg(target_os = "linux")]
     return linux::is_default();
 

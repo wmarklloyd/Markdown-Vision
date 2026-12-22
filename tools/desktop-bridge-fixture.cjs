@@ -9,6 +9,14 @@ function createDesktopBridgeFixture(scenario = 'default') {
   };
   const calls = [];
   let resolvePendingPreferences;
+  let pendingSave = null;
+  let saveCount = 0;
+  const beginSave = (documentId, saveAs) => {
+    calls.push(['beginSave', documentId ?? null, saveAs]);
+    if (activeScenario === 'save-cancel') return { status: 'canceled' };
+    pendingSave = { id: `fixture-save-${saveCount += 1}`, documentId: documentId ?? null, saveAs, chunks: [] };
+    return { status: 'ready', saveId: pendingSave.id };
+  };
   const fixture = {
     calls,
     async getInitialDocument() {
@@ -20,17 +28,37 @@ function createDesktopBridgeFixture(scenario = 'default') {
       if (activeScenario === 'open-error') throw new Error('Fixture open failure');
       return activeScenario === 'open-cancel' ? null : { ...document, name: 'opened.md' };
     },
-    async saveMarkdownFile(documentId, content, saveAs, imageReferences = []) {
-      calls.push(['saveMarkdownFile', documentId, content, saveAs, imageReferences]);
+    // Saves stream the document's bytes; a new document gets its id from
+    // the commit. The finished text is recorded as one 'save' call.
+    async beginSave({ documentId }) { return beginSave(documentId, false); },
+    async beginSaveAs({ documentId }) { return beginSave(documentId, true); },
+    async writeSaveChunk(saveId, sequence, bytes) {
+      if (pendingSave?.id !== saveId || sequence !== pendingSave.chunks.length) return false;
+      pendingSave.chunks.push(bytes.slice());
+      return true;
+    },
+    async commitSave(saveId, { imageReferences = [] } = {}) {
+      if (pendingSave?.id !== saveId) throw new Error('Unknown fixture save');
+      const save = pendingSave;
+      pendingSave = null;
+      const bytes = new Uint8Array(save.chunks.reduce((total, chunk) => total + chunk.length, 0));
+      let at = 0;
+      for (const chunk of save.chunks) { bytes.set(chunk, at); at += chunk.length; }
+      calls.push(['save', save.documentId, new TextDecoder('utf-8', { ignoreBOM: true }).decode(bytes), save.saveAs, imageReferences]);
       if (activeScenario === 'save-error') throw new Error('Fixture save failure');
-      if (activeScenario === 'save-cancel') return { status: 'canceled' };
       if (activeScenario === 'save-error-result') return { status: 'error', message: 'Fixture save failure' };
       return {
         status: 'saved',
-        documentId: saveAs ? 'fixture-save-as' : (documentId || 'fixture-new'),
-        name: saveAs ? 'saved-as.md' : 'saved.md',
-        imageBase: 'mvimage://localhost/fixture-save/',
+        documentId: save.documentId || 'fixture-new',
+        ...(save.saveAs ? { name: 'saved-as.md', imageBase: 'mvimage://localhost/fixture-save/' } : {}),
+        fileSession: { id: `${saveId}-file`, byteLength: bytes.length, chunkBytes: 256 * 1024,
+          async readRange(offset) { return bytes.slice(offset, offset + 256 * 1024); } },
       };
+    },
+    async cancelSave(saveId) {
+      const canceled = pendingSave?.id === saveId;
+      if (canceled) pendingSave = null;
+      return canceled;
     },
     async stageImage(name, bytes) { calls.push(['stageImage', name, bytes.length]); return true; },
     async discardStagedImage(name) { calls.push(['discardStagedImage', name]); return true; },

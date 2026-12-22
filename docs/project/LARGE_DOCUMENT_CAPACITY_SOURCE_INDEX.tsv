@@ -1,0 +1,1437 @@
+file	line	candidate kinds	source excerpt
+native-cpp/LastOpenDirectory.h	7	type	DWORD size = sizeof(stored);
+native-cpp/LastOpenDirectory.h	17	type	reinterpret_cast<const BYTE*>(directory.c_str()), static_cast<DWORD>((directory.size() + 1) * sizeof(wchar_t)));
+native-cpp/MarkdownVision.cpp	27	declaration	constexpr int kSizeTrack = 1006;
+native-cpp/MarkdownVision.cpp	34	declaration	constexpr int kSizeOutput = 1013;
+native-cpp/MarkdownVision.cpp	38	declaration	constexpr int kSizeLabel = 1017;
+native-cpp/MarkdownVision.cpp	46	declaration	constexpr int kToolbarButtonSize = 40;
+native-cpp/MarkdownVision.cpp	98	type	DWORD size = sizeof(value);
+native-cpp/MarkdownVision.cpp	110	type	static_cast<DWORD>((value.size() + 1) * sizeof(wchar_t)));
+native-cpp/MarkdownVision.cpp	118	type	static_cast<int>(value.size()), nullptr, 0);
+native-cpp/MarkdownVision.cpp	125	type	static_cast<int>(value.size()), nullptr, 0);
+native-cpp/MarkdownVision.cpp	128	type	MultiByteToWideChar(codePage, flags, value.data(), static_cast<int>(value.size()), result.data(), length);
+native-cpp/MarkdownVision.cpp	147	allocation	escaped.reserve(value.size() * 2);
+native-cpp/MarkdownVision.cpp	335	type	for (size_t i = 0; i < text.size();) {
+native-cpp/MarkdownVision.cpp	445	type	rtf += L"\\pard\\cf1\\b\\fs" + std::to_wstring((g_fontSize + static_cast<int>((7 - level) * 3)) * 2) +
+native-cpp/MarkdownVision.cpp	478	type, declaration	const int sizeNeeded = WideCharToMultiByte(CP_UTF8, 0, value.data(), static_cast<int>(value.size()), nullptr, 0, nullptr, nullptr);
+native-cpp/MarkdownVision.cpp	480	type	WideCharToMultiByte(CP_UTF8, 0, value.data(), static_cast<int>(value.size()), result.data(), sizeNeeded, nullptr, nullptr);
+native-cpp/MarkdownVision.cpp	484	type	DWORD CALLBACK StreamRtf(DWORD_PTR cookie, LPBYTE buffer, LONG count, LONG* written) {
+native-cpp/MarkdownVision.cpp	527	type, declaration	const int availableWidth = std::max(0, static_cast<int>(client.right - client.left) - 48);
+native-cpp/MarkdownVision.cpp	529	declaration	const int margin = std::max(16, (availableWidth - desired) / 2);
+native-cpp/MarkdownVision.cpp	615	type	const int index = static_cast<int>(SendMessageW(g_fontCombo, CB_ADDSTRING, 0,
+native-cpp/MarkdownVision.cpp	672	declaration	const int panelX = std::max(12, width - kSettingsWidth - 12);
+native-cpp/MarkdownVision.cpp	697	declaration	const std::wstring count = std::to_wstring(g_fonts.size());
+native-cpp/MarkdownVision.cpp	715	type	0, 0, kToolbarButtonSize, kToolbarButtonSize, window, reinterpret_cast<HMENU>(static_cast<INT_PTR>(kOpenButton)), nullptr, nullptr);
+native-cpp/MarkdownVision.cpp	717	type	0, 0, kToolbarButtonSize, kToolbarButtonSize, window, reinterpret_cast<HMENU>(static_cast<INT_PTR>(kSettingsButton)), nullptr, nullptr);
+native-cpp/MarkdownVision.cpp	719	type	0, 0, kToolbarButtonSize, kToolbarButtonSize, window, reinterpret_cast<HMENU>(static_cast<INT_PTR>(kThemeButton)), nullptr, nullptr);
+native-cpp/MarkdownVision.cpp	721	type	g_fileName = CreateWindowW(L"STATIC", L"", WS_CHILD | SS_LEFT, 0, 0, 100, 24, window, reinterpret_cast<HMENU>(static_cast<INT_PTR>(kFileName)), nullptr, nullptr);
+native-cpp/MarkdownVision.cpp	724	type	0, 0, 100, 100, window, reinterpret_cast<HMENU>(static_cast<INT_PTR>(kReader)), nullptr, nullptr);
+native-cpp/MarkdownVision.cpp	730	type	0, 0, kSettingsWidth, kSettingsHeight, window, reinterpret_cast<HMENU>(static_cast<INT_PTR>(kSettingsPanel)), nullptr, nullptr);
+native-cpp/MarkdownVision.cpp	731	literal	g_settingsHeading = CreateWindowW(L"STATIC", L"Reading settings", WS_CHILD | WS_VISIBLE, 0, 0, 160, 20, g_settingsPanel, nullptr, nullptr, nullptr);
+native-cpp/MarkdownVision.cpp	733	type	0, 0, 24, 24, g_settingsPanel, reinterpret_cast<HMENU>(static_cast<INT_PTR>(kCloseSettings)), nullptr, nullptr);
+native-cpp/MarkdownVision.cpp	734	type	g_fontLabel = CreateWindowW(L"STATIC", L"System font", WS_CHILD | WS_VISIBLE, 0, 0, 100, 18, g_settingsPanel, reinterpret_cast<HMENU>(static_cast<INT_PTR>(kFontLabel)), nullptr, nullptr);
+native-cpp/MarkdownVision.cpp	736	type	0, 0, 240, 400, g_settingsPanel, reinterpret_cast<HMENU>(static_cast<INT_PTR>(kFontCombo)), nullptr, nullptr);
+native-cpp/MarkdownVision.cpp	737	type	g_fontStatus = CreateWindowW(L"STATIC", L"", WS_CHILD | WS_VISIBLE | SS_LEFT, 0, 0, 100, 36, g_settingsPanel, reinterpret_cast<HMENU>(static_cast<INT_PTR>(kFontStatus)), nullptr, nullptr);
+native-cpp/MarkdownVision.cpp	739	type, literal	g_sizeLabel = CreateWindowW(L"STATIC", L"Text size", WS_CHILD | WS_VISIBLE, 0, 0, 100, 18, g_settingsPanel, reinterpret_cast<HMENU>(static_cast<INT_PTR>(kSizeLabel)), nullptr, nullptr);
+native-cpp/MarkdownVision.cpp	741	type	0, 0, 240, 24, g_settingsPanel, reinterpret_cast<HMENU>(static_cast<INT_PTR>(kSizeTrack)), nullptr, nullptr);
+native-cpp/MarkdownVision.cpp	742	type	g_sizeOutput = CreateWindowW(L"STATIC", L"", WS_CHILD | WS_VISIBLE | SS_RIGHT, 0, 0, 60, 18, g_settingsPanel, reinterpret_cast<HMENU>(static_cast<INT_PTR>(kSizeOutput)), nullptr, nullptr);
+native-cpp/MarkdownVision.cpp	744	type	g_lineLabel = CreateWindowW(L"STATIC", L"Line spacing", WS_CHILD | WS_VISIBLE, 0, 0, 100, 18, g_settingsPanel, reinterpret_cast<HMENU>(static_cast<INT_PTR>(kLineLabel)), nullptr, nullptr);
+native-cpp/MarkdownVision.cpp	746	type	0, 0, 240, 24, g_settingsPanel, reinterpret_cast<HMENU>(static_cast<INT_PTR>(kLineTrack)), nullptr, nullptr);
+native-cpp/MarkdownVision.cpp	747	type	g_lineOutput = CreateWindowW(L"STATIC", L"", WS_CHILD | WS_VISIBLE | SS_RIGHT, 0, 0, 60, 18, g_settingsPanel, reinterpret_cast<HMENU>(static_cast<INT_PTR>(kLineOutput)), nullptr, nullptr);
+native-cpp/MarkdownVision.cpp	749	type, literal	g_widthLabel = CreateWindowW(L"STATIC", L"Page width", WS_CHILD | WS_VISIBLE, 0, 0, 100, 18, g_settingsPanel, reinterpret_cast<HMENU>(static_cast<INT_PTR>(kWidthLabel)), nullptr, nullptr);
+native-cpp/MarkdownVision.cpp	751	type	0, 0, 240, 24, g_settingsPanel, reinterpret_cast<HMENU>(static_cast<INT_PTR>(kWidthTrack)), nullptr, nullptr);
+native-cpp/MarkdownVision.cpp	752	type	g_widthOutput = CreateWindowW(L"STATIC", L"", WS_CHILD | WS_VISIBLE | SS_RIGHT, 0, 0, 60, 18, g_settingsPanel, reinterpret_cast<HMENU>(static_cast<INT_PTR>(kWidthOutput)), nullptr, nullptr);
+native-cpp/MarkdownVision.cpp	780	literal	g_linePercent = std::clamp(_wtoi(ReadRegistryString(L"Line", L"175").c_str()), 135, 210);
+native-cpp/MarkdownVision.cpp	781	literal	g_width = std::clamp(_wtoi(ReadRegistryString(L"Width", L"720").c_str()), 540, 920);
+native-cpp/MarkdownVision.cpp	864	type	g_fontSize = static_cast<int>(SendMessageW(g_sizeTrack, TBM_GETPOS, 0, 0));
+native-cpp/MarkdownVision.cpp	871	type	g_linePercent = static_cast<int>(SendMessageW(g_lineTrack, TBM_GETPOS, 0, 0));
+native-cpp/MarkdownVision.cpp	878	type	g_width = static_cast<int>(SendMessageW(g_widthTrack, TBM_GETPOS, 0, 0));
+native-cpp/MarkdownVision.cpp	956	type	return static_cast<int>(message.wParam);
+native-cpp/PreviewHandler.cpp	41	allocation	escaped.reserve(value.size() * 2);
+native-cpp/PreviewHandler.cpp	61	type	int length = MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, value.data(), static_cast<int>(value.size()), nullptr, 0);
+native-cpp/PreviewHandler.cpp	67	type	length = MultiByteToWideChar(codePage, flags, value.data(), static_cast<int>(value.size()), nullptr, 0);
+native-cpp/PreviewHandler.cpp	70	type	MultiByteToWideChar(codePage, flags, value.data(), static_cast<int>(value.size()), result.data(), length);
+native-cpp/PreviewHandler.cpp	76	type, declaration	const int sizeNeeded = WideCharToMultiByte(CP_UTF8, 0, value.data(), static_cast<int>(value.size()), nullptr, 0, nullptr, nullptr);
+native-cpp/PreviewHandler.cpp	78	type	WideCharToMultiByte(CP_UTF8, 0, value.data(), static_cast<int>(value.size()), result.data(), sizeNeeded, nullptr, nullptr);
+native-cpp/PreviewHandler.cpp	152	type	rtf += L"\\pard\\cf1\\b\\fs" + std::to_wstring((24 + static_cast<int>((7 - level) * 3)) * 2) +
+native-cpp/PreviewHandler.cpp	189	type	for (size_t i = 0; i < text.size();) {
+native-cpp/PreviewHandler.cpp	232	type	DWORD CALLBACK StreamRtf(DWORD_PTR cookie, LPBYTE buffer, LONG count, LONG* written) {
+native-cpp/PreviewHandler.cpp	243	declaration	public IOleWindow {
+native-cpp/PreviewHandler.cpp	375	limit behavior	int Width() const { return std::max<LONG>(0, m_rect.right - m_rect.left); }
+native-cpp/PreviewHandler.cpp	376	limit behavior	int Height() const { return std::max<LONG>(0, m_rect.bottom - m_rect.top); }
+native-cpp/WebViewHost.cpp	49	declaration, literal	constexpr size_t kMaximumSaveChunkBytes = 256 * 1024;
+native-cpp/WebViewHost.cpp	193	literal	if (!IsManagedImageName(name) || bytes.empty() || bytes.size() > 25 * 1024 * 1024) return false;
+native-cpp/WebViewHost.cpp	224	literal	if (text.size() > 512 * 1024) return false;
+native-cpp/WebViewHost.cpp	232	literal	if (names.size() > 10000) return false;
+native-cpp/WebViewHost.cpp	259	declaration	const auto size = std::filesystem::file_size(file, error);
+native-cpp/WebViewHost.cpp	260	literal	if (error || size > 25 * 1024 * 1024) return std::nullopt;
+native-cpp/WebViewHost.cpp	306	type	DWORD size = static_cast<DWORD>(decoded.size());
+native-cpp/WebViewHost.cpp	334	type	DWORD size = sizeof(lightTheme);
+native-cpp/WebViewHost.cpp	401	type	bool HashBytesChain(const char* bytes, size_t length, std::wstring& hex) {
+native-cpp/WebViewHost.cpp	407	type	for (size_t offset = 0; ok && offset < length;) {
+native-cpp/WebViewHost.cpp	408	type, declaration, literal	const ULONG count = static_cast<ULONG>(std::min<size_t>(length - offset, 256 * 1024));
+native-cpp/WebViewHost.cpp	416	allocation	hex.reserve(64);
+native-cpp/WebViewHost.cpp	433	declaration	const uint64_t size = ok ? FileSnapshotSize(before) : 0;
+native-cpp/WebViewHost.cpp	442	type, declaration	const DWORD request = static_cast<DWORD>(std::min<uint64_t>(sizeof(buffer), size - offset));
+native-cpp/WebViewHost.cpp	458	allocation	hex.reserve(64);
+native-cpp/WebViewHost.cpp	498	type	if (FAILED(CoCreateGuid(&id)) || !StringFromGUID2(id, value, static_cast<int>(std::size(value)))) return {};
+native-cpp/WebViewHost.cpp	513	type, declaration, literal	const size_t length = static_cast<size_t>(std::min<uint64_t>(session.byteLength - offset, 256 * 1024));
+native-cpp/WebViewHost.cpp	516	type	position.QuadPart = static_cast<LONGLONG>(offset);
+native-cpp/WebViewHost.cpp	521	type, literal	const DWORD request = static_cast<DWORD>(std::min<size_t>(length - readTotal, 65536));
+native-cpp/WebViewHost.cpp	612	limit behavior	if (!GetTempPathW(MAX_PATH, directory) || !GetTempFileNameW(directory, L"mvr", 0, path)) return 1;
+native-cpp/WebViewHost.cpp	613	type	auto writeBytes = [&](const char* bytes, DWORD length, bool truncate) {
+native-cpp/WebViewHost.cpp	665	declaration	const bool stagedWriteOk = WriteFile(stagedFile, stagedContent, sizeof(stagedContent) - 1, &stagedWritten, nullptr)
+native-cpp/WebViewHost.cpp	688	declaration	const bool encodingMatches = ReadFileBytes(encodedStaging.wstring(), encodedActual)
+native-cpp/WebViewHost.cpp	724	declaration	const bool rejectedOutOfOrder = !AppendDocumentSaveChunk(rejectedSession->id, L"1", L"YQ==")
+native-cpp/WebViewHost.cpp	1001	type	if (!writeBytes(multiChunk.data(), static_cast<DWORD>(multiChunk.size()), true)) { DeleteFileW(path); return 19; }
+native-cpp/WebViewHost.cpp	1015	type	DWORD length = 0;
+native-cpp/WebViewHost.cpp	1016	type	if (!CryptBinaryToStringA(reinterpret_cast<const BYTE*>(bytes.data()), static_cast<DWORD>(bytes.size()),
+native-cpp/WebViewHost.cpp	1019	type	if (!CryptBinaryToStringA(reinterpret_cast<const BYTE*>(bytes.data()), static_cast<DWORD>(bytes.size()),
+native-cpp/WebViewHost.cpp	1070	declaration	const auto cacheDirectory = std::filesystem::path(localAppData) / L"Markdown Vision Native" / L"web";
+native-cpp/WebViewHost.cpp	1100	allocation	output.reserve(value.size() + 2);
+native-cpp/WebViewHost.cpp	1215	type	dialog.nMaxFile = static_cast<DWORD>(std::size(path));
+native-cpp/WebViewHost.cpp	1254	type	if (FAILED(CoCreateGuid(&id)) || !StringFromGUID2(id, suffix, static_cast<int>(std::size(suffix)))) return {};
+native-cpp/WebViewHost.cpp	1259	type	bool WriteAll(HANDLE file, const char* bytes, size_t length) {
+native-cpp/WebViewHost.cpp	1260	type	size_t offset = 0;
+native-cpp/WebViewHost.cpp	1262	type, literal	const DWORD request = static_cast<DWORD>(std::min<size_t>(length - offset, 1024 * 1024));
+native-cpp/WebViewHost.cpp	1273	allocation	normalized.reserve(32 * 1024);
+native-cpp/WebViewHost.cpp	1276	limit behavior	if (normalized.size() > static_cast<size_t>((std::numeric_limits<int>::max)())) return false;
+native-cpp/WebViewHost.cpp	1277	type, declaration	const int wideLength = static_cast<int>(normalized.size());
+native-cpp/WebViewHost.cpp	1278	declaration	const int byteLength = WideCharToMultiByte(CP_UTF8, WC_ERR_INVALID_CHARS,
+native-cpp/WebViewHost.cpp	1292	type	for (size_t index = 0; index < text.size(); ++index) {
+native-cpp/WebViewHost.cpp	1300	literal	if (normalized.size() >= 32 * 1024) {
+native-cpp/WebViewHost.cpp	1373	type	if (FAILED(CoCreateGuid(&id)) || !StringFromGUID2(id, suffix, static_cast<int>(std::size(suffix)))) return FileWriteResult::error;
+native-cpp/WebViewHost.cpp	1378	type	size_t offset = 0;
+native-cpp/WebViewHost.cpp	1380	type, declaration, literal	const DWORD count = static_cast<DWORD>(std::min<size_t>(bytes.size() - offset, 1048576));
+native-cpp/WebViewHost.cpp	1385	declaration	const bool flushed = offset == bytes.size() && FlushFileBuffers(file);
+native-cpp/WebViewHost.cpp	1563	type	DWORD size = 0;
+native-cpp/WebViewHost.cpp	1564	type	if (!CryptStringToBinaryW(encoded.c_str(), static_cast<DWORD>(encoded.size()), CRYPT_STRING_BASE64,
+native-cpp/WebViewHost.cpp	1567	type	if (!CryptStringToBinaryW(encoded.c_str(), static_cast<DWORD>(encoded.size()), CRYPT_STRING_BASE64,
+native-cpp/WebViewHost.cpp	1609	declaration	const std::optional<uint64_t>& chunkCount = std::nullopt,
+native-cpp/WebViewHost.cpp	1610	declaration	const std::optional<uint64_t>& writtenBytes = std::nullopt,
+native-cpp/WebViewHost.cpp	1699	declaration	const std::string* bytes = staged == g_stagedImages.end() ? nullptr : &staged->second;
+native-cpp/WebViewHost.cpp	1820	declaration	const auto size = std::filesystem::file_size(existingPath, error);
+native-cpp/WebViewHost.cpp	1821	literal	if (error || size > 25 * 1024 * 1024) return false;
+native-cpp/WebViewHost.cpp	1828	literal	if (existing.size() > 25 * 1024 * 1024) return false;
+native-cpp/WebViewHost.cpp	1833	type, declaration	const bool ok = WriteFile(file, bytes.data(), static_cast<DWORD>(bytes.size()), &written, nullptr)
+native-cpp/WebViewHost.cpp	1907	literal	if (preservedImageBytes + image->size() > 100 * 1024 * 1024) continue;
+native-cpp/WebViewHost.cpp	1977	allocation	output.reserve(text.size());
+native-cpp/WebViewHost.cpp	1978	type	for (size_t i = 0; i < text.size(); ++i) {
+native-cpp/WebViewHost.cpp	1992	type, declaration	constexpr size_t appUrlLength = std::size(appUrl) - 1;
+native-cpp/WebViewHost.cpp	1999	type	DWORD length = static_cast<DWORD>(std::size(path));
+native-cpp/WebViewHost.cpp	2022	type	for (size_t i = 0; i < fonts.size(); ++i) {
+native-cpp/WebViewHost.cpp	2032	allocation	message.reserve(message.size() + result.size() + 1);
+native-cpp/WebViewHost.cpp	2222	limit behavior	if (GetTempPathW(MAX_PATH, directory) && GetTempFileNameW(directory, L"mdv", 0, temporary)) {
+native-cpp/WebViewHost.cpp	2248	declaration	const LONG targetWidth = std::min(currentWidth + targetClientWidth - client.right, work.right - work.left);
+native-cpp/WebViewHost.cpp	2289	declaration	const bool valid = labels.size() == 8 && (labels[7] == L"rtl" || labels[7] == L"ltr") &&
+native-cpp/WebViewHost.cpp	2291	literal	return !label.empty() && label.size() <= 256
+native-cpp/WebViewHost.cpp	2307	type	size_t start = argument == std::wstring::npos ? message.size() : argument + 1;
+native-cpp/WebViewHost.cpp	2314	declaration	const bool valid = values.size() == 6 && IsLocalAppMessage(args)
+native-cpp/WebViewHost.cpp	2342	declaration	const bool accepted = AppendDocumentSaveChunk(message.substr(argument + 1, saveIdEnd - argument - 1),
+native-cpp/WebViewHost.cpp	2413	type	DWORD size = 0;
+native-cpp/WebViewHost.cpp	2414	literal	if (encoded.size() > 35000000 || !CryptStringToBinaryW(encoded.c_str(), 0, CRYPT_STRING_BASE64, nullptr, &size, nullptr, nullptr) || !size || size > 25 * 1024 * 1024) { Resolve(id, L"false"); return; }
+native-cpp/WebViewHost.cpp	2422	literal	if (stagedBytes + bytes.size() > 100 * 1024 * 1024) { Resolve(id, L"false"); return; }
+native-cpp/WebViewHost.cpp	2431	declaration	const bool validVersion = !version.empty() && version.size() <= 32
+native-cpp/WebViewHost.cpp	2434	declaration	const bool validDigest = digest.size() == 64 && digest.find_first_not_of(L"0123456789abcdef") == std::wstring::npos;
+native-cpp/WebViewHost.cpp	2586	allocation	const pending = new Map();
+native-cpp/WebViewHost.cpp	2604	literal	if (values.some((value) => !value || value.length > 256 || /[|\x00-\x1f\x7f-\x9f]/.test(value))) return Promise.resolve();
+native-cpp/WebViewHost.cpp	2623	type, declaration, allocation	const bytes = new Uint8Array(binary.length);
+native-cpp/WebViewHost.cpp	2644	type, literal	if (!(bytes instanceof Uint8Array) || bytes.length < 1 || bytes.length > 262144) return false;
+native-cpp/WebViewHost.cpp	2646	literal	for (let i = 0; i < bytes.length; i += 32768) binary += String.fromCharCode(...bytes.subarray(i, i + 32768));
+native-cpp/WebViewHost.cpp	2656	literal	for (let i = 0; i < bytes.length; i += 32768) binary += String.fromCharCode(...bytes.subarray(i, i + 32768));
+native-cpp/WebViewHost.cpp	2688	declaration	const auto length = GetEnvironmentVariableW(L"MARKDOWN_VISION_LANGUAGE", language, ARRAYSIZE(language));
+native-cpp/WebViewHost.cpp	2954	type	return static_cast<int>(message.wParam);
+native-tauri/bridge.js	3	declaration	const encodeChunk = (bytes) => {
+native-tauri/bridge.js	5	literal	for (let offset = 0; offset < bytes.length; offset += 32768) {
+native-tauri/bridge.js	6	literal	binary += String.fromCharCode(...bytes.subarray(offset, Math.min(bytes.length, offset + 32768)));
+native-tauri/bridge.js	144	type, declaration, allocation	const bytes = new Uint8Array(binary.length);
+native-tauri/src/associations.rs	30	declaration	let mut chars = line.chars().peekable();
+native-tauri/src/associations.rs	187	declaration	let result = tauri::async_runtime::spawn_blocking(move || receiver.recv_timeout(Duration::from_secs(180)))
+native-tauri/src/document.rs	13	declaration	const DOCUMENT_READ_BYTES: usize = 256 * 1024;
+native-tauri/src/document.rs	14	declaration	const MAX_SAFE_DOCUMENT_OFFSET: u64 = 9_007_199_254_740_991;
+native-tauri/src/document.rs	101	limit behavior	if !metadata.is_file() || metadata.len() > MAX_SAFE_DOCUMENT_OFFSET {
+native-tauri/src/document.rs	108	declaration	let byte_length = metadata.len();
+native-tauri/src/document.rs	307	type	documents: &mut Documents, owner: &str, save_id: &str, sequence: u64, bytes: &[u8],
+native-tauri/src/document.rs	312	literal	if sequence != session.next_sequence || bytes.is_empty() || bytes.len() > 4 * 1024 * 1024 {
+native-tauri/src/document.rs	315	type, declaration	let written_bytes = session.written_bytes.checked_add(bytes.len() as u64)
+native-tauri/src/document.rs	463	declaration	let mut optional_bytes = 0usize;
+native-tauri/src/document.rs	467	declaration	let bytes = staged.or(on_disk.as_deref());
+native-tauri/src/document.rs	476	literal	if optional_bytes.saturating_add(bytes.len()) > 100 * 1024 * 1024 { continue; }
+native-tauri/src/document.rs	505	limit behavior	if offset > session.byte_length || offset > MAX_SAFE_DOCUMENT_OFFSET {
+native-tauri/src/document.rs	508	declaration	let expected = (session.byte_length - offset).min(DOCUMENT_READ_BYTES as u64) as usize;
+native-tauri/src/document.rs	509	declaration	let mut bytes = vec![0; expected];
+native-tauri/src/document.rs	521	declaration, allocation	let mut encoded = String::with_capacity(bytes.len().div_ceil(3) * 4);
+native-tauri/src/document.rs	551	declaration	pub fn stage_image(state: State<'_, Mutex<Documents>>, name: String, bytes: Vec<u8>) -> Result<(), String> {
+native-tauri/src/document.rs	559	declaration	let staged_size: usize = documents.staged_images.iter().map(|(_, image)| image.len()).sum();
+native-tauri/src/document.rs	560	literal	if staged_size.saturating_add(bytes.len()) > 100 * 1024 * 1024 {
+native-tauri/src/document.rs	596	limit behavior	if !metadata.is_file() || metadata.len() > MAX_SAFE_DOCUMENT_OFFSET {
+native-tauri/src/document.rs	601	declaration	let mut prefix_length = 0;
+native-tauri/src/document.rs	603	declaration	let count = file.read(&mut prefix[prefix_length..]).map_err(|_| "Markdown Vision could not read this file.")?;
+native-tauri/src/document.rs	607	declaration	let bom = prefix_length == prefix.len() && prefix == [0xef, 0xbb, 0xbf];
+native-tauri/src/document.rs	619	limit behavior	if !before.is_file() || before.len() > MAX_SAFE_DOCUMENT_OFFSET {
+native-tauri/src/document.rs	624	declaration	let mut prefix_length = 0;
+native-tauri/src/document.rs	630	declaration	let bom = prefix_length == 3 && prefix == [0xef, 0xbb, 0xbf];
+native-tauri/src/document.rs	634	declaration, allocation	let mut utf8_tail = Vec::with_capacity(4);
+native-tauri/src/document.rs	672	declaration	let bytes = fs::read(&path).map_err(|_| "Markdown Vision could not read this file.")?;
+native-tauri/src/document.rs	757	declaration	pub fn initial_document(window: tauri::WebviewWindow, state: State<'_, Mutex<Documents>>) -> Result<Option<Value>, String> {
+native-tauri/src/document.rs	815	declaration	pub async fn pending_document(window: tauri::WebviewWindow, state: State<'_, Mutex<Documents>>, accept: bool) -> Result<Option<Value>, String> {
+native-tauri/src/document.rs	837	literal	if text.encode_utf16().count() > 200 || !text.ends_with(".md") || text.starts_with('.') || text.trim() != text
+native-tauri/src/document.rs	862	declaration	pub async fn open_document(app: tauri::AppHandle, window: tauri::WebviewWindow, state: State<'_, Mutex<Documents>>, labels: Option<Value>) -> Result<Option<Value>, String> {
+native-tauri/src/document.rs	897	declaration	let bytes = tauri::async_runtime::spawn_blocking(move || read_session_range(&session, offset))
+native-tauri/src/document.rs	939	declaration	pub fn close_read_sessions_for_window(documents: &mut Documents, owner: &str) {
+native-tauri/src/document.rs	994	declaration	pub fn write_document_save_chunk(
+native-tauri/src/document.rs	998	literal	if bytes_base64.len() > 6 * 1024 * 1024 {
+native-tauri/src/document.rs	1001	declaration	let bytes = BASE64.decode(bytes_base64).map_err(|_| "The save request could not be completed.")?;
+native-tauri/src/document.rs	1090	declaration	let bytes = encode_content(&content, bom, ending);
+native-tauri/src/document.rs	1111	declaration	let mut preserved_image_bytes = 0usize;
+native-tauri/src/document.rs	1177	declaration	let mut bytes = if bom { vec![0xef, 0xbb, 0xbf] } else { Vec::new() };
+native-tauri/src/document.rs	1275	declaration	let bytes = vec![b'x'; DOCUMENT_READ_BYTES + 17];
+native-tauri/src/document.rs	1348	allocation	let unicode_name = format!("{}.md", "文".repeat(80));
+native-tauri/src/document.rs	1351	allocation	let long_name = format!("{}.md", "a".repeat(198));
+native-tauri/src/document.rs	1527	declaration	const BYTE_LENGTH: u64 = 1_000_000_001;
+native-tauri/src/document.rs	1528	declaration	const CHUNK_BYTES: usize = 4 * 1024 * 1024;
+native-tauri/src/document.rs	1559	declaration	let mut chunk = vec![0u8; CHUNK_BYTES];
+native-tauri/src/document.rs	1563	declaration	let length = (BYTE_LENGTH - offset).min(CHUNK_BYTES as u64) as usize;
+native-tauri/src/document.rs	1567	declaration	let chunk_end = offset + length as u64;
+native-tauri/src/document.rs	1568	declaration	let overlap_start = offset.max(*marker_offset);
+native-tauri/src/document.rs	1569	declaration	let overlap_end = chunk_end.min(marker_end);
+native-tauri/src/document.rs	1573	declaration	let count = (overlap_end - overlap_start) as usize;
+native-tauri/src/document.rs	1590	literal	assert_eq!(&read_session_range(session, 500_000_000).unwrap()[..14], b"mIDDLE-MARKER\n");
+native-tauri/src/image_assets.rs	3	declaration	const MAX_IMAGE_BYTES: usize = 25 * 1024 * 1024;
+native-tauri/src/image_assets.rs	7	declaration	let mut bytes = Vec::new();
+native-tauri/src/image_assets.rs	15	declaration	pub fn write_staged_image(document: &Path, name: &str, bytes: &[u8]) -> Result<bool, String> {
+native-tauri/src/image_assets.rs	58	declaration	let bytes = uuid.as_bytes();
+native-tauri/src/image_assets.rs	67	declaration	pub fn valid_image(name: &str, bytes: &[u8]) -> bool {
+native-tauri/src/image_assets.rs	68	limit behavior	if !valid_name(name) || bytes.is_empty() || bytes.len() > MAX_IMAGE_BYTES {
+native-tauri/src/image_assets.rs	123	declaration	let bytes = read_image_bytes(&file)?;
+native-tauri/src/image_assets.rs	153	limit behavior	assert!(!valid_image(PNG_NAME, &vec![0; MAX_IMAGE_BYTES + 1]));
+native-tauri/src/main.rs	13	declaration	let builder = builder.on_web_content_process_terminate(|webview| {
+native-tauri/src/main.rs	50	declaration	let window = tauri::WebviewWindowBuilder::from_config(app, config)?
+native-tauri/src/main.rs	72	declaration	let close_window = window.clone();
+native-tauri/src/main.rs	138	declaration	let recovery_window = window.clone();
+native-tauri/src/main.rs	274	declaration	let max = CFStringGetMaximumSizeForEncoding(CFStringGetLength(name), UTF8);
+native-tauri/src/main.rs	275	type, declaration	let Some(size) = max.checked_add(1).and_then(|n| usize::try_from(n).ok()) else { continue; };
+native-tauri/src/main.rs	397	literal	!text.trim().is_empty() && text.chars().count() <= 256
+native-tauri/src/main.rs	402	literal	!text.trim().is_empty() && text.chars().count() <= 16_384
+native-tauri/src/main.rs	464	allocation	assert!(!valid_native_label(&"x".repeat(257)));
+native-tauri/src/main.rs	467	allocation	assert!(!valid_native_message(&"x".repeat(16_385)));
+native-tauri/src/preferences.rs	24	literal	"font" | "monoFont" => text.len() <= 256 && !text.chars().any(char::is_control),
+native-tauri/src/preferences.rs	44	declaration	let bytes = match fs::read(path) {
+native-tauri/src/preferences.rs	71	declaration	let bytes = serde_json::to_vec(&json!({ "version": 1, "preferences": preferences }))
+native-tauri/src/preferences.rs	85	literal	let value = json!({"theme":"dark","font":"Georgia","size":"18","line":"1.75","width":"720","extra":"ignored"});
+native-tauri/src/preferences.rs	132	literal	"size":"18", "line":"1.75", "width":"720", "readingDefaultsVersion":"1"
+native-tauri/src/updater.rs	29	declaration	let valid_version = version.split('.').count() == 3 && version.split('.').all(|part|
+native-windows/DocumentReadSession.cs	11	declaration, literal	public const int ReadBytes = 256 * 1024;
+native-windows/DocumentReadSession.cs	12	declaration	private const long MaxSafeDocumentOffset = 9_007_199_254_740_991;
+native-windows/DocumentReadSession.cs	24	limit behavior	if (byteLength < 0 || byteLength > MaxSafeDocumentOffset)
+native-windows/DocumentReadSession.cs	33	declaration	public long ByteLength { get; }
+native-windows/DocumentReadSession.cs	35	type	public async Task<string> ReadRangeAsBase64Async(long offset)
+native-windows/DocumentReadSession.cs	37	limit behavior	if (offset < 0 || offset > ByteLength || offset > MaxSafeDocumentOffset)
+native-windows/DocumentReadSession.cs	46	declaration	var expected = (int)Math.Min(ReadBytes, ByteLength - offset);
+native-windows/DocumentReadSession.cs	47	declaration	var bytes = GC.AllocateUninitializedArray<byte>(expected);
+native-windows/DocumentReadSession.cs	51	declaration	var count = await RandomAccess.ReadAsync(_stream.SafeFileHandle, bytes.AsMemory(read),
+native-windows/MainWindow.xaml.cs	13	declaration	public partial class MainWindow : Window
+native-windows/MainWindow.xaml.cs	16	declaration	private const long MaxSafeDocumentOffset = 9_007_199_254_740_991;
+native-windows/MainWindow.xaml.cs	31	declaration	public MainWindow()
+native-windows/MainWindow.xaml.cs	190	literal	return string.IsNullOrWhiteSpace(text) || text.Length > 256 ||
+native-windows/MainWindow.xaml.cs	257	declaration	var byteLength = stream.Length;
+native-windows/MainWindow.xaml.cs	258	limit behavior	if (byteLength > MaxSafeDocumentOffset)
+native-windows/MainWindow.xaml.cs	474	declaration	private async Task<object> WriteDocumentSaveChunkAsync(JsonElement payload)
+native-windows/MainWindow.xaml.cs	481	literal	if (sequence != save.NextSequence || string.IsNullOrEmpty(encoded) || encoded.Length > 6 * 1024 * 1024)
+native-windows/MainWindow.xaml.cs	486	literal	if (bytes.Length is < 1 or > 4 * 1024 * 1024)
+native-windows/MainWindow.xaml.cs	488	limit behavior	if (save.WrittenBytes > MaxSafeDocumentOffset - bytes.Length)
+native-windows/MainWindow.xaml.cs	795	type	private static bool IsValidManagedImage(string path, string name, out long length)
+native-windows/MainWindow.xaml.cs	805	literal	if (length is <= 0 or > 25 * 1024 * 1024) return false;
+native-windows/MainWindow.xaml.cs	807	declaration	var count = stream.Read(header);
+native-windows/MainWindow.xaml.cs	811	literal	".png" => count >= 8 && header[..8].SequenceEqual(new byte[] { 137, 80, 78, 71, 13, 10, 26, 10 }),
+native-windows/MainWindow.xaml.cs	980	type	private readonly record struct FileSnapshot(long Length, long LastWriteUtcTicks);
+native-windows/MainWindow.xaml.cs	1014	declaration	public long WrittenBytes { get; set; }
+native-windows/MainWindow.xaml.cs	1120	declaration	private static void OnNewWindowRequested(object? sender, CoreWebView2NewWindowRequestedEventArgs e)
+native-windows/MainWindow.xaml.cs	1135	allocation	const pending = new Map();
+native-windows/MainWindow.xaml.cs	1160	declaration	const writeMarkdownInChunks = async (saveId, markdown, lineEnding, bom) => {
+native-windows/MainWindow.xaml.cs	1162	declaration	let writtenBytes = 0;
+native-windows/MainWindow.xaml.cs	1165	type, allocation	const prefix = new Uint8Array([0xef, 0xbb, 0xbf]);
+native-windows/MainWindow.xaml.cs	1173	declaration, literal	let end = Math.min(markdown.length, offset + 128 * 1024);
+native-windows/MainWindow.xaml.cs	1179	declaration	const bytes = encoder.encode(normalized);
+native-windows/MainWindow.xaml.cs	1181	literal	for (let start = 0; start < bytes.length; start += 32768) {
+native-windows/MainWindow.xaml.cs	1182	literal	binary += String.fromCharCode(...bytes.subarray(start, Math.min(bytes.length, start + 32768)));
+native-windows/MainWindow.xaml.cs	1202	type	return Uint8Array.from(binary, (character) => character.charCodeAt(0));
+native-windows/MainWindow.xaml.cs	1223	declaration	const metadata = await writeMarkdownInChunks(begun.saveId, String(markdown ?? ''),
+native-windows/MainWindow.xaml.cs	1243	literal	for (let offset = 0; offset < bytes.length; offset += 32768) {
+native-windows/MainWindow.xaml.cs	1244	literal	binary += String.fromCharCode(...bytes.subarray(offset, Math.min(bytes.length, offset + 32768)));
+src/electron/document-edit-journal.cjs	12	declaration	const MAX_MULTI_RECORD_CHARS = 4 * 1024 * 1024;
+src/electron/document-edit-journal.cjs	13	declaration	const HEADER_BYTES = 44;
+src/electron/document-edit-journal.cjs	14	declaration	const DIGEST_BYTES = 32;
+src/electron/document-edit-journal.cjs	15	declaration	const CHUNK_BYTES = 64 * 1024;
+src/electron/document-edit-journal.cjs	18	allocation	const buffer = Buffer.alloc(length);
+src/electron/document-edit-journal.cjs	38	allocation	const header = Buffer.alloc(HEADER_BYTES);
+src/electron/document-edit-journal.cjs	44	type	header.writeBigUInt64LE(BigInt(entry[key]), 4 + index * 8);
+src/electron/document-edit-journal.cjs	58	type, limit behavior	if (value > BigInt(Number.MAX_SAFE_INTEGER)) throw new RangeError(`Invalid journal ${key}`);
+src/electron/document-edit-journal.cjs	67	limit behavior	if (kind === 'multi' && (entry.start !== 0 || entry.end !== 0 || entry.textLength > MAX_MULTI_RECORD_CHARS)) {
+src/electron/document-edit-journal.cjs	79	limit behavior	throw new RangeError('The recovery journal is too large for exact offsets');
+src/electron/document-edit-journal.cjs	84	declaration	let count = 0;
+src/electron/document-edit-journal.cjs	92	declaration	const bytes = Buffer.from(text.slice(offset, offset + CHUNK_BYTES / 2), 'utf16le');
+src/electron/document-edit-journal.cjs	114	declaration	const payloadBytes = entry.textLength * 2;
+src/electron/document-edit-journal.cjs	131	declaration	const bytes = await readExact(file, cursor, Math.min(CHUNK_BYTES, payloadStart + payloadBytes - cursor));
+src/electron/document-edit-journal.cjs	153	declaration	const manifestBytes = entry.start * 2;
+src/electron/document-file.cjs	7	declaration	const DOCUMENT_READ_BYTES = 256 * 1024;
+src/electron/document-file.cjs	8	declaration	const MAX_DOCUMENT_READ_BYTES = 1024 * 1024;
+src/electron/document-file.cjs	9	declaration	const MAX_MANAGED_IMAGE_BYTES = 25 * 1024 * 1024;
+src/electron/document-file.cjs	13	limit behavior	if (!Number.isSafeInteger(maxReadBytes) || maxReadBytes < 1 || maxReadBytes > MAX_DOCUMENT_READ_BYTES) {
+src/electron/document-file.cjs	14	limit behavior	throw new RangeError('Invalid maximum document read size.');
+src/electron/document-file.cjs	18	type	const initial = await handle.stat({ bigint: true });
+src/electron/document-file.cjs	20	type, limit behavior	if (initial.size > BigInt(Number.MAX_SAFE_INTEGER)) throw new RangeError('Document offsets cannot be represented exactly.');
+src/electron/document-file.cjs	21	declaration	const byteLength = Number(initial.size);
+src/electron/document-file.cjs	30	declaration, allocation	const buffer = Buffer.allocUnsafe(Math.min(length, byteLength - offset));
+src/electron/document-file.cjs	41	type	const current = await handle.stat({ bigint: true });
+src/electron/document-file.cjs	43	type	try { pathCurrent = await fs.stat(this.path, { bigint: true }); }
+src/electron/document-file.cjs	66	type	try { current = await fs.stat(file.path, { bigint: true }); }
+src/electron/document-file.cjs	73	type	const stat = await fs.lstat(filePath, { bigint: true });
+src/electron/document-file.cjs	89	literal	if (!Array.isArray(references) || !Array.isArray(required) || references.length > 10000 || required.length > 10000) {
+src/electron/document-file.cjs	93	allocation	const result = new Map();
+src/electron/document-file.cjs	108	literal	if (extension === 'png') return bytes.subarray(0, 8).equals(Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]));
+src/electron/document-file.cjs	129	limit behavior	if (stat.isSymbolicLink() || !stat.isFile() || stat.size > MAX_MANAGED_IMAGE_BYTES) {
+src/electron/document-file.cjs	134	limit behavior	if (!opened.isFile() || opened.size !== stat.size || opened.size > MAX_MANAGED_IMAGE_BYTES) {
+src/electron/document-file.cjs	137	declaration	const bytes = await handle.readFile();
+src/electron/document-file.cjs	176	limit behavior	if (stat.isSymbolicLink() || !stat.isFile() || stat.size !== bytes.length || stat.size > MAX_MANAGED_IMAGE_BYTES) {
+src/electron/document-file.cjs	200	limit behavior	if (!Number.isSafeInteger(readBytes) || readBytes < 1 || readBytes > MAX_DOCUMENT_READ_BYTES) {
+src/electron/document-file.cjs	203	allocation	const sessions = new Map();
+src/electron/document-file.cjs	246	declaration	const bytes = await session.file.read(offset, readBytes, session.controller.signal);
+src/electron/document-file.cjs	344	type, literal	|| !(bytes instanceof Uint8Array) || bytes.byteLength < 1 || bytes.byteLength > 4 * 1024 * 1024) {
+src/electron/document-file.cjs	388	allocation	const requiredSet = new Set(required.map((name) => name.toLowerCase()));
+src/electron/document-file.cjs	390	declaration	const bytes = await readManagedImage(save.sourcePath, name);
+src/electron/document-file.cjs	405	type	const staged = await fs.stat(save.path, { bigint: true });
+src/electron/document-file.cjs	406	type	if (staged.size !== BigInt(save.writtenBytes)) throw new Error('The staged document size is invalid.');
+src/electron/document-file.cjs	438	type	if (refreshed) refreshed.snapshot = await fs.stat(save.destinationPath, { bigint: true });
+src/electron/document-insert-buffer.cjs	11	declaration	const SLAB_CHARS = 32 * 1024;
+src/electron/document-insert-buffer.cjs	24	allocation	this.slabs = new Map();
+src/electron/document-insert-buffer.cjs	25	allocation	this.freeByCapacity = new Map();
+src/electron/document-insert-buffer.cjs	42	declaration	const chunk = text.slice(at, at + SLAB_CHARS);
+src/electron/document-insert-buffer.cjs	43	declaration	const bytes = Buffer.from(chunk, 'utf16le');
+src/electron/document-insert-buffer.cjs	44	declaration	let capacity = 2;
+src/electron/document-insert-buffer.cjs	47	declaration	const byteStart = slots?.length ? slots.pop() : this.endBytes;
+src/electron/document-insert-buffer.cjs	48	limit behavior	if (!slots?.length) this.freeByCapacity.delete(capacity);
+src/electron/document-insert-buffer.cjs	50	limit behavior	if (!Number.isSafeInteger(byteStart + capacity)) throw new RangeError('Inserted text is too large');
+src/electron/document-insert-buffer.cjs	55	declaration	const slab = { id, byteStart, length: chunk.length, capacity };
+src/electron/document-insert-buffer.cjs	113	declaration, allocation	const bytes = Buffer.alloc((end - start) * 2);
+src/electron/document-insert-buffer.cjs	125	declaration	let count = 0;
+src/electron/document-owner-client.cjs	13	allocation	const pending = new Map();
+src/electron/document-owner-client.cjs	61	limit behavior	if (pending.size >= 32) return Promise.reject(new Error('Too many outstanding document requests'));
+src/electron/document-owner.cjs	16	allocation	const transientLeases = new Map();
+src/electron/document-owner.cjs	73	declaration	let previewChars = 0;
+src/electron/document-owner.cjs	105	declaration, literal	const text = page.text.slice(0, Math.max(0, 64 * 1024 - previewChars));
+src/electron/document-owner.cjs	147	literal	|| end - start > 256 * 1024) throw new RangeError('Invalid document read range');
+src/electron/document-owner.cjs	148	literal, limit behavior	return session.store.readTextRange(start, end, { revision, maxChars: 256 * 1024 });
+src/electron/document-owner.cjs	151	literal	if (typeof message.text !== 'string' || message.text.length > 256 * 1024) throw new RangeError('Invalid document edit');
+src/electron/document-owner.cjs	157	declaration	const channel = new EditChunks();
+src/electron/document-owner.cjs	158	declaration	const edit = session.editChunks(message.start, message.end, channel, message.length, message.revision);
+src/electron/document-owner.cjs	166	declaration	const channel = new EditChunks();
+src/electron/document-owner.cjs	167	declaration	const edit = session.applyEditChunks(message.edits, channel, message.revision);
+src/electron/document-owner.cjs	173	literal	if (!editStream || typeof message.text !== 'string' || message.text.length > 64 * 1024) {
+src/electron/document-owner.cjs	209	declaration	const length = session.store.lengthAtRevision(message.revision);
+src/electron/durable-document-session.cjs	20	declaration, allocation	const headerBytes = Buffer.alloc(64 * 1024);
+src/electron/durable-document-session.cjs	34	type	const current = await fs.stat(sourcePath, { bigint: true });
+src/electron/durable-document-session.cjs	46	allocation	const buffer = Buffer.alloc(64 * 1024);
+src/electron/durable-document-session.cjs	49	declaration	const { bytesRead } = await journal.read(buffer, 0, Math.min(buffer.length, end - position), position);
+src/electron/durable-document-session.cjs	78	allocation	const leaseState = { leases: new Map(), lastId: 0 };
+src/electron/durable-document-session.cjs	80	declaration	let indexedBytes = 0;
+src/electron/durable-document-session.cjs	104	declaration	const bytes = await source.read(offset, undefined, indexing ? signal : undefined);
+src/electron/durable-document-session.cjs	133	declaration	const baseBytes = source.byteLength;
+src/electron/durable-document-session.cjs	160	allocation	const activeSaves = new Set();
+src/electron/durable-document-session.cjs	204	declaration	const endPosition = await appendEditChunks(journal, oldPosition,
+src/electron/durable-document-session.cjs	239	declaration	const manifest = edits.map(edit => ({ start: edit.start, end: edit.end, textLength: edit.text.length }));
+src/electron/durable-document-session.cjs	242	literal	for (let offset = 0; offset < edit.text.length; offset += 32 * 1024) yield edit.text.slice(offset, offset + 32 * 1024);
+src/electron/durable-document-session.cjs	258	declaration	let finalLength = store.length;
+src/electron/durable-document-session.cjs	268	limit behavior	if (!Number.isSafeInteger(finalLength) || finalLength < 0) throw new RangeError('The edited document is too large');
+src/electron/durable-document-session.cjs	280	declaration	let payloadLength = manifest.length;
+src/electron/durable-document-session.cjs	283	limit behavior	if (!Number.isSafeInteger(payloadLength)) throw new RangeError('The multi-edit transaction is too large for exact offsets');
+src/electron/durable-document-session.cjs	291	declaration	const endPosition = await appendEditChunks(journal, oldPosition,
+src/electron/durable-document-session.cjs	322	declaration	const endPosition = await appendEditChunks(journal, oldPosition,
+src/electron/durable-document-session.cjs	357	declaration	const endPosition = await appendEditChunks(journal, oldPosition,
+src/electron/durable-document-session.cjs	430	type	const stat = await journal.stat({ bigint: true });
+src/electron/durable-document-session.cjs	431	type	if (!stat.isFile() || stat.size < BigInt(position + 76)) return null;
+src/electron/durable-document-session.cjs	439	type	const base = await fs.lstat(`${journalPath}.base`, { bigint: true });
+src/electron/durable-document-session.cjs	440	type	if (!base.isFile() || base.size !== BigInt(entry.baseBytes)) return null;
+src/electron/durable-document-session.cjs	444	literal	const exported = marker?.isFile() && marker.size <= 256 ? await fs.open(markerPath, 'r').catch(() => null) : null;
+src/electron/durable-document-session.cjs	447	allocation	const buffer = Buffer.alloc(256);
+src/electron/durable-session-registry.cjs	12	allocation	const sessions = new Map();
+src/electron/durable-session-registry.cjs	13	allocation	const activeByOwner = new Map();
+src/electron/durable-session-registry.cjs	14	allocation	const opening = new Map();
+src/electron/durable-session-registry.cjs	75	literal	if (openToken !== null && (typeof openToken !== 'string' || openToken.length > 128)) throw new Error('Invalid open token');
+src/electron/durable-session-registry.cjs	190	literal	|| end - start > 256 * 1024) throw new RangeError('Invalid document read range');
+src/electron/durable-session-registry.cjs	216	literal	if (typeof text !== 'string' || text.length > 256 * 1024) throw new RangeError('Invalid document edit');
+src/electron/durable-session-registry.cjs	233	declaration	const watchdog = setTimeout(() => { try { session.terminate(); } catch {} }, 5000);
+src/electron/durable-session-registry.cjs	241	allocation	const allowed = new Set(['status', 'read', 'edit', 'apply-edits', 'begin-edit', 'begin-multi-edit', 'edit-chunk',
+src/electron/isolated-print.cjs	10	allocation	const byOwner = new Map();
+src/electron/isolated-print.cjs	11	allocation	const byChild = new Map();
+src/electron/isolated-print.cjs	80	declaration	const child = new BrowserWindow({
+src/electron/isolated-print.cjs	164	literal	|| snapshot.semanticContextJson.length > 128 * 1024))) {
+src/electron/isolated-print.cjs	172	literal	|| !Number.isSafeInteger(image.size) || image.size < 1 || image.size > 25 * 1024 * 1024
+src/electron/isolated-print.cjs	176	allocation	session.stagedImages = new Map(snapshot.stagedImages.map((image) => [image.path, image]));
+src/electron/isolated-print.cjs	185	literal	if (typeof snapshot.content !== 'string' || snapshot.content.length > 16 * 1024 * 1024) {
+src/electron/isolated-print.cjs	186	limit behavior	throw new Error('This source is too large for the bounded Print snapshot path.');
+src/electron/isolated-print.cjs	221	literal	|| start < 0 || end <= start || end > image.size || end - start > 256 * 1024) {
+src/electron/isolated-print.cjs	261	declaration	const value = Math.min(1, Math.max(session.lastProgress, progress));
+src/electron/main.cjs	13	allocation	const initialDocuments = new Map();
+src/electron/main.cjs	14	allocation	const pendingRecoveredDocuments = new Map();
+src/electron/main.cjs	15	allocation	const pendingDocumentSwitches = new Set();
+src/electron/main.cjs	26	allocation	const ownerRecoveryPrompts = new Set();
+src/electron/main.cjs	31	declaration	const window = BrowserWindow.fromWebContents(sender);
+src/electron/main.cjs	59	limit behavior	if (Number.isFinite(fraction)) window.setProgressBar(Math.min(1, fraction));
+src/electron/main.cjs	75	declaration	const window = BrowserWindow.getAllWindows().find(candidate => candidate.webContents.id === owner);
+src/electron/main.cjs	125	declaration	const cacheRoot = path.join(app.getPath('userData'), 'ChromiumCache');
+src/electron/main.cjs	167	declaration	const targetWindow = new BrowserWindow({
+src/electron/main.cjs	324	declaration	const window = BrowserWindow.getAllWindows().find(candidate => candidate.webContents === event.sender);
+src/electron/main.cjs	351	declaration	const targetWindow = BrowserWindow.fromWebContents(event.sender);
+src/electron/main.cjs	402	declaration	const targetWindow = BrowserWindow.fromWebContents(event.sender);
+src/electron/main.cjs	444	allocation	return [...new Set(stdout.split(/\r?\n/).map((font) => font.trim()).filter(Boolean))]
+src/electron/renderer-failure.cjs	12	declaration	const destroyWindow = () => {
+src/web/app.js	3	declaration, allocation	const QA_RENDERER_CHUNK_SIZES = new Set([128 * 1024, 256 * 1024]);
+src/web/app.js	4	declaration	const requestedQaRendererChunkSize = window.markdownVisionNativeCheck?.largeDocumentQaHarness === true
+src/web/app.js	6	declaration	const LARGE_MARKDOWN_STREAM_CHARS = QA_RENDERER_CHUNK_SIZES.has(requestedQaRendererChunkSize)
+src/web/app.js	12	declaration	const BROWSER_FILE_CHUNK_BYTES = 256 * 1024;
+src/web/app.js	13	declaration	const BROWSER_SAVE_FALLBACK_LIMIT_BYTES = 32 * 1024 * 1024;
+src/web/app.js	14	declaration	const MAX_LEGACY_MARKDOWN_FALLBACK_CHARS = 16 * 1024 * 1024;
+src/web/app.js	68	declaration	const counterPreview = new URLSearchParams(window.location.search).get('previewLocale');
+src/web/app.js	160	declaration	const script = (locale?.script || (typeof locale?.maximize === 'function' ? locale.maximize().script : '') || '').toLowerCase()
+src/web/app.js	176	declaration	const counterLocale = Object.hasOwn(previewMessages, preferredPreview) ? preferredPreview : 'en';
+src/web/app.js	203	allocation	const cyrillicFontLocales = new Set(['az', 'ba', 'be', 'bg', 'kk', 'ky', 'mk', 'mn', 'ru', 'sr', 'tg', 'tt', 'uk', 'uz']);
+src/web/app.js	275	declaration	const counterNumber = new Intl.NumberFormat(counterLocale);
+src/web/app.js	276	declaration	const counterPlural = new Intl.PluralRules(counterLocale);
+src/web/app.js	277	declaration	const counterMessages = previewMessages[counterLocale] ?? {
+src/web/app.js	304	declaration	const category = counterLocale === 'pt-br' && values.count === 0
+src/web/app.js	432	allocation	const accessibleInterfaceLabels = new Map();
+src/web/app.js	500	declaration	const direction = counterLocale === 'ar' ? 'rtl' : 'ltr';
+src/web/app.js	597	declaration	const fontCacheStorageKey = 'markdown-vision-font-cache';
+src/web/app.js	598	declaration	const fontCacheTtlMs = 7 * 24 * 60 * 60 * 1000;
+src/web/app.js	606	allocation	const preferenceEdits = new Set();
+src/web/app.js	615	allocation	const fontSuggestionStates = new Map(fontPickers.map((picker) => [picker.key, { items: [], activeIndex: -1, open: false }]));
+src/web/app.js	616	declaration	let searchMatchCount = 0;
+src/web/app.js	631	allocation	const documentOpenOperations = new Set();
+src/web/app.js	637	declaration	const MAX_PRINT_TREE_CACHE_SOURCE_CODE_UNITS = 32 * 1024 * 1024;
+src/web/app.js	646	declaration	let resumeLargeMarkdownBatch = null;
+src/web/app.js	647	declaration	let largeMarkdownFirstBatchResolve = null;
+src/web/app.js	665	allocation	const isolatedPrintSnapshots = new Map();
+src/web/app.js	706	declaration	const terminate = worker.terminate.bind(worker);
+src/web/app.js	803	declaration	const armTimeout = () => {
+src/web/app.js	902	literal	if (merged.size === '18' && merged.width === '720') {
+src/web/app.js	1008	declaration	const cachedFonts = JSON.parse(localStorage.getItem(fontCacheStorageKey) || 'null');
+src/web/app.js	1036	literal	if (!normalizedQuery) return availableFonts.slice(0, 200);
+src/web/app.js	1060	allocation	const fontWidthKinds = new Map();
+src/web/app.js	1069	limit behavior	if (Math.max(...widths) - Math.min(...widths) < 0.5) kind = 'Fixed-width';
+src/web/app.js	1107	declaration	const activeIndex = Math.min(state.activeIndex, items.length - 1);
+src/web/app.js	1139	declaration	const count = suggestions.length;
+src/web/app.js	1180	allocation	const allowedHtmlTags = new Set([
+src/web/app.js	1186	allocation	const allowedHtmlAttributes = new Set([
+src/web/app.js	1190	allocation	const allowedStyleProperties = new Set([
+src/web/app.js	1195	allocation	const autoDirectionTags = new Set(['p', 'h1', 'h2', 'h3', 'h4', 'h5', 'h6', 'li', 'th', 'td']);
+src/web/app.js	1202	allocation	const stagedImageUrls = new Map();
+src/web/app.js	1203	allocation	const stagedImageBlobs = new Map();
+src/web/app.js	1204	declaration	const MAX_STAGED_PRINT_IMAGE_BYTES = 25 * 1024 * 1024;
+src/web/app.js	1207	allocation	let activeIsolatedPrintImageUrlByPath = new Map();
+src/web/app.js	1382	allocation	return text.replace(inlineCodePattern, (code) => ' '.repeat(code.length));
+src/web/app.js	1445	declaration	const markdownParser = window.markdownit({ html: true, linkify: true, maxNesting: 100 })
+src/web/app.js	1479	literal	if (isCurrentDocument && source.length <= 512 * 1024 && tokens.length <= 30000) {
+src/web/app.js	1497	declaration	const end = Math.max(start, (offsets[endLine] ?? offset) - 1);
+src/web/app.js	1572	declaration	const itemCount = tokens.slice(first, last).filter((entry) => entry.type === 'list_item_open').length;
+src/web/app.js	1627	declaration	const targetOutsideWindow = targetSection?.dataset.readerOutsideWindow === 'true';
+src/web/app.js	1653	declaration	const backgroundTheme = channels && channels.length === 3
+src/web/app.js	1792	allocation	for (const node of new Set([match.firstNode, match.lastNode])) {
+src/web/app.js	1803	declaration	const start = isEnd ? Math.max(0, Math.min(node.length - 1, offset - 1))
+src/web/app.js	1886	declaration	const length = searchFold(segment).length;
+src/web/app.js	1907	declaration	const end = directOffsets ? index + lowerQuery.length : ends[index + lowerQuery.length - 1];
+src/web/app.js	2023	declaration	const checkpoints = [];
+src/web/app.js	2025	declaration	const windowSize = overlap + 16_384;
+src/web/app.js	2026	declaration	let count = 0;
+src/web/app.js	2030	declaration	const pageCount = root.childNodes.length;
+src/web/app.js	2048	declaration	const checkpoint = checkpoints[low];
+src/web/app.js	2061	declaration	const matches = replayReaderSearchWindow(root, checkpoint, needle);
+src/web/app.js	2071	literal	if (lastProgressTime && now - lastProgressTime < 200 && (activeSearchMatchIndex >= 0 || count === 0)) return false;
+src/web/app.js	2074	declaration	const sourceLength = currentDocument?.sourceLength;
+src/web/app.js	2076	literal	? Math.min(99, Math.floor(pageEnd / sourceLength * 100))
+src/web/app.js	2077	literal	: Math.min(99, Math.floor((pageIndex + 1) / Math.max(1, pageCount) * 100));
+src/web/app.js	2084	declaration	const scanWindow = (done) => {
+src/web/app.js	2085	declaration	const cutoff = done ? text.length : Math.max(0, text.length - overlap);
+src/web/app.js	2135	declaration	let end = Math.min(pendingNode.length, offset + windowSize - text.length);
+src/web/app.js	2185	literal	if (!needle || needle.length > 32_000) {
+src/web/app.js	2199	declaration	const checkpoints = [];
+src/web/app.js	2200	declaration	const highlightLimit = 5_000;
+src/web/app.js	2202	declaration	let count = 0;
+src/web/app.js	2205	declaration	const windowSize = overlap + 16_384;
+src/web/app.js	2222	declaration	const cutoff = done ? text.length : text.length - overlap;
+src/web/app.js	2269	declaration	let end = Math.min(pendingNode.length, offset + windowSize - text.length);
+src/web/app.js	2288	declaration	let cachedCheckpoint = null;
+src/web/app.js	2289	declaration	let cachedMatches = [];
+src/web/app.js	2300	declaration	const checkpoint = checkpoints[low];
+src/web/app.js	2302	declaration	const cached = cachedMatches[index - checkpoint.firstResult];
+src/web/app.js	2364	literal	if ((currentDocument?.batched || currentDocument?.content.length > 1_000_000) && !editorSearch()) {
+src/web/app.js	2377	declaration	const from = Math.max(start, segment.start) - segment.start;
+src/web/app.js	2378	declaration	const to = Math.min(end, segment.end) - segment.start;
+src/web/app.js	2538	declaration	const lineCount = Math.max(1, lineBreaks + (text.endsWith('\n') ? 0 : 1));
+src/web/app.js	2590	declaration	const chunk = data.codeChunk;
+src/web/app.js	2660	declaration	const chunk = data.paragraphChunk;
+src/web/app.js	2690	declaration	const chunk = data.sourceBlockChunk;
+src/web/app.js	2855	declaration	const maxItems = 64;
+src/web/app.js	2856	declaration	const maxMarkupChars = 256 * 1024;
+src/web/app.js	2879	limit behavior	if (page && (page.list.childElementCount >= maxItems || page.chars + html.length > maxMarkupChars)) {
+src/web/app.js	2893	limit behavior	if (page.backlinks && page.chars + html.length > maxMarkupChars) {
+src/web/app.js	2944	declaration	const fontSize = Number.parseFloat(style.fontSize) || 18;
+src/web/app.js	2947	declaration	const width = Math.max(fontSize * 12, elements.markdownOutput.clientWidth || 800);
+src/web/app.js	2948	declaration	const averageCharactersPerLine = Math.max(24, width / (fontSize * 0.54));
+src/web/app.js	2953	limit behavior	return Math.max(1200, Math.ceil((sourceChars / metrics.averageCharactersPerLine) * metrics.lineHeight * 1.2));
+src/web/app.js	3070	allocation	const existingIds = new Set(record.accessibility.headingId ? [record.accessibility.headingId] : []);
+src/web/app.js	3262	declaration	const sourceLength = documentStore?.length ?? renderSource.length;
+src/web/app.js	3282	limit behavior	return documentStore.readTextRange(start, end, { revision: renderBinding.revision, maxChars: end - start });
+src/web/app.js	3299	declaration	const next = Math.min(1, Math.max(0, Number.isFinite(value) ? value : 0));
+src/web/app.js	3312	declaration	const renderComplete = new Promise((resolve) => { resolveFirstBatch = resolve; });
+src/web/app.js	3315	declaration	let firstBatch = true;
+src/web/app.js	3343	declaration	const fallbackLength = Math.min(sourceLength, 64 * 1024);
+src/web/app.js	3445	limit behavior	if (sourceLength > MAX_LEGACY_MARKDOWN_FALLBACK_CHARS) {
+src/web/app.js	3487	declaration	const fraction = sourceLength ? offset / sourceLength : 1;
+src/web/app.js	3531	declaration	const renderBatch = (data) => {
+src/web/app.js	3537	declaration	const firstRenderedBatch = firstBatch;
+src/web/app.js	3567	limit behavior	if (data.contextMetadataRequired === true && !Array.isArray(data.contextRanges)) overflow = true;
+src/web/app.js	3578	declaration	const section = appendStreamedCodeChunk(elements.markdownOutput, streamedCodeBlock, data, true);
+src/web/app.js	3587	declaration	const section = appendStreamedParagraphChunk(elements.markdownOutput, data, sectionHeightMetrics);
+src/web/app.js	3590	declaration	const section = appendStreamedSourceBlockChunk(elements.markdownOutput, data);
+src/web/app.js	3685	declaration	const cached = renderPlan?.cached.get(data.sourceStart);
+src/web/app.js	3831	declaration	const ranges = selection ? Array.from({ length: selection.rangeCount }, (_, index) => selection.getRangeAt(index).cloneRange()) : [];
+src/web/app.js	3849	declaration	const MAX_CODE_COPY_CHARS = 16 * 1024 * 1024;
+src/web/app.js	3852	limit behavior	if (!code || !Number.isSafeInteger(limit) || limit < 0) return null;
+src/web/app.js	3854	declaration	let length = 0;
+src/web/app.js	3858	limit behavior	if (text.length > limit - length) return null;
+src/web/app.js	3872	limit behavior	throw new RangeError('Code exceeds the clipboard memory budget');
+src/web/app.js	3876	declaration	const rangeEnd = Math.min(end, offset + LARGE_MARKDOWN_STREAM_CHARS);
+src/web/app.js	3912	limit behavior	if (editor.value.length > MAX_CODE_COPY_CHARS) throw new RangeError('Code exceeds the clipboard memory budget');
+src/web/app.js	3917	limit behavior	if (text === null) throw new RangeError('Code exceeds the clipboard memory budget');
+src/web/app.js	3958	declaration	const preserveReaderUntilBatch = previewContent !== null && loadState.loading === true;
+src/web/app.js	3959	declaration	const batched = Boolean(documentStore) || usesBatchedMarkdown(markdown, name);
+src/web/app.js	4100	literal	: `${interfaceText('Print document')} ${counterNumber.format(Math.floor(progress * 100))}%`;
+src/web/app.js	4103	limit behavior	if (progress !== null) elements.printProgress.value = Math.min(1, Math.max(0, progress));
+src/web/app.js	4220	declaration	const sourceLength = store.lengthAtRevision(revision);
+src/web/app.js	4264	literal	if (now - lastProgressAt < 100 && offset < sourceLength) return;
+src/web/app.js	4266	declaration	const fraction = sourceLength ? offset / sourceLength : 1;
+src/web/app.js	4311	declaration	const section = appendStreamedParagraphChunk(target, {
+src/web/app.js	4325	declaration	const section = appendStreamedSourceBlockChunk(target, {
+src/web/app.js	4336	declaration	const section = appendStreamedCodeChunk(target, streamedCodeBlock, {
+src/web/app.js	4401	allocation	const stagedByPath = new Map(activeIsolatedPrintSnapshot.stagedImages.map((image) => [image.path, image]));
+src/web/app.js	4408	declaration	const cachedUrl = activeIsolatedPrintImageUrlByPath.get(staged.path);
+src/web/app.js	4414	literal	for (let start = 0; start < staged.size; start += 256 * 1024) {
+src/web/app.js	4416	declaration, literal	const end = Math.min(staged.size, start + 256 * 1024);
+src/web/app.js	4420	type, declaration, allocation	const bytes = new Uint8Array(binary.length);
+src/web/app.js	4482	declaration	const result = await window.desktop.printInIsolatedWindow();
+src/web/app.js	4550	declaration	const partEnd = Math.min(end, cursor + LARGE_MARKDOWN_STREAM_CHARS);
+src/web/app.js	4590	declaration	const draftStoreLength = draft.documentStore?.lengthAtRevision?.(draftStoreRevision);
+src/web/app.js	4591	limit behavior	if (draftStoreLength > MAX_PRINT_TREE_CACHE_SOURCE_CODE_UNITS) clearPreparedPrintDocument();
+src/web/app.js	4631	limit behavior	if (draft.documentStore && draftStoreLength <= MAX_PRINT_TREE_CACHE_SOURCE_CODE_UNITS
+src/web/app.js	4831	allocation	const stagedImages = new Map([...stagedImageBlobs].filter(([, blob]) =>
+src/web/app.js	4833	declaration	const stagedImageInfo = [...stagedImages].map(([path, blob]) => ({ path, size: blob.size, type: blob.type }));
+src/web/app.js	4851	declaration	const length = store.lengthAtRevision(revision);
+src/web/app.js	4900	literal	|| start < 0 || end <= start || end > blob.size || end - start > 256 * 1024) {
+src/web/app.js	4903	type, declaration, allocation	const bytes = new Uint8Array(await blob.slice(start, end).arrayBuffer());
+src/web/app.js	5090	literal	markdown = markdown.slice(0, 64 * 1024);
+src/web/app.js	5096	literal	while (position < markdown.length && lines < 512) {
+src/web/app.js	5098	declaration	const lineEnd = newline < 0 ? markdown.length : newline;
+src/web/app.js	5120	declaration, literal	let preview = markdown.slice(0, Math.min(markdown.length, 64 * 1024));
+src/web/app.js	5148	declaration	const end = Math.min(file.size, offset + BROWSER_FILE_CHUNK_BYTES);
+src/web/app.js	5149	type, allocation	return new Uint8Array(await file.slice(offset, end).arrayBuffer());
+src/web/app.js	5157	allocation	const sessions = new Map();
+src/web/app.js	5159	declaration	const maxFallbackBytes = BROWSER_SAVE_FALLBACK_LIMIT_BYTES;
+src/web/app.js	5167	limit behavior	return supportsFilePicker || (Number.isSafeInteger(byteLength) && byteLength <= maxFallbackBytes);
+src/web/app.js	5191	type	if (!session || sequence !== session.sequence || !(bytes instanceof Uint8Array)
+src/web/app.js	5193	limit behavior	if (!session.writable && session.writtenBytes + bytes.byteLength > maxFallbackBytes) return false;
+src/web/app.js	5211	declaration	const blob = new Blob(session.chunks, { type: 'text/markdown;charset=utf-8' });
+src/web/app.js	5272	declaration	const timer = setTimeout(() => fail(new Error('Markdown context collection timed out')), 30_000);
+src/web/app.js	5278	literal	sourceLengthUpperBound: true, pageChars: LARGE_MARKDOWN_STREAM_CHARS, maxCarryChars: 1024 * 1024,
+src/web/app.js	5285	declaration	let end = Math.min(text.length, position + LARGE_MARKDOWN_STREAM_CHARS);
+src/web/app.js	5347	literal	preview += page.text.slice(0, 64 * 1024 - preview.length);
+src/web/app.js	5348	literal, limit behavior	if (preview.length >= Math.min(64 * 1024, Math.max(entry.fileSession.chunkBytes, 8 * 1024))) {
+src/web/app.js	5448	declaration	const previewChunks = [];
+src/web/app.js	5449	declaration	const previewSourceLimit = 64 * 1024;
+src/web/app.js	5450	declaration	const previewSourceThreshold = Math.min(previewSourceLimit, Math.max(chunkBytes, 8 * 1024));
+src/web/app.js	5451	declaration	let previewSourceLength = 0;
+src/web/app.js	5638	declaration	const length = store.length;
+src/web/app.js	5658	declaration	const printCacheMatch = Boolean(preparedPrintDocument
+src/web/app.js	5994	declaration	const cachedFonts = readCachedFonts();
+src/web/app.js	5996	allocation	installedFonts = [...new Set(cachedFonts)].sort((a, b) => a.localeCompare(b));
+src/web/app.js	6006	allocation	installedFonts = [...new Set(fonts)].sort((a, b) => a.localeCompare(b));
+src/web/app.js	6104	declaration, literal	const timeout = setTimeout(() => controller.abort(), 5000);
+src/web/app.js	6161	declaration	const isWindowsUpdater = Boolean(window.desktop?.installUpdate);
+src/web/code-highlighting.js	26	literal	if (!root.hljs || text.length < 12 || text.length > 16000 || !/[{};=()\[\]#<>$:+-]/.test(text)) return '';
+src/web/code-highlighting.js	27	literal	const sample = text.slice(0, 8192);
+src/web/code-highlighting.js	38	literal	if (text.length <= 16000 && /^[\s]*[\[{]/.test(text)) {
+src/web/code-highlighting.js	64	declaration	const maxLength = language === 'json' ? 1000000 : 16000;
+src/web/code-highlighting.js	65	limit behavior	if (!language || text.length > maxLength || !root.hljs?.getLanguage(language)) return null;
+src/web/editor-ui.js	47	declaration	let batchedMarkdown = current?.batched === true;
+src/web/editor-ui.js	89	declaration	let visualWindowReferences = null;
+src/web/editor-ui.js	94	allocation	let visualBlocks = new Map();
+src/web/editor-ui.js	95	allocation	let visualRanges = new Map();
+src/web/editor-ui.js	96	allocation	let visualCodeOrigins = new Map();
+src/web/editor-ui.js	97	allocation	const visualDirtyBlocks = new Set();
+src/web/editor-ui.js	142	declaration	const minSourceShare = Number(divider.getAttribute('aria-valuemin'));
+src/web/editor-ui.js	143	declaration	const maxSourceShare = Number(divider.getAttribute('aria-valuemax'));
+src/web/editor-ui.js	154	allocation	let searchFields = new Map();
+src/web/editor-ui.js	167	declaration	let counterpartTimer = null;
+src/web/editor-ui.js	168	declaration	let counterpartVisualRange = null;
+src/web/editor-ui.js	173	declaration	let readerIndexSize = -1;
+src/web/editor-ui.js	176	declaration	let cachedReaderMetrics = null;
+src/web/editor-ui.js	178	declaration	let largeReaderSectionIndexChildCount = 0;
+src/web/editor-ui.js	180	declaration	const counterpartOverlay = document.createElement('div');
+src/web/editor-ui.js	188	declaration	let counterpartFieldMark = null;
+src/web/editor-ui.js	193	declaration	const maxWordSegmentRun = 64 * 1024;
+src/web/editor-ui.js	194	declaration	const wordCountSyncLimit = 128 * 1024;
+src/web/editor-ui.js	195	declaration	const jsonIndentSampleChars = 256 * 1024;
+src/web/editor-ui.js	196	declaration	const codeEditorMaxRows = 40;
+src/web/editor-ui.js	197	declaration	const codeEditorRowScanChars = 64 * 1024;
+src/web/editor-ui.js	199	declaration	let lastCountedSource = null;
+src/web/editor-ui.js	200	declaration	let wordCountResult = null;
+src/web/editor-ui.js	201	declaration	let wordCountTimer = null;
+src/web/editor-ui.js	202	declaration	const sourceHistoryByteBudget = 8 * 1024 * 1024;
+src/web/editor-ui.js	203	declaration	const sourceHistoryEntryLimit = 1000;
+src/web/editor-ui.js	206	declaration	let sourceHistoryBytes = 0;
+src/web/editor-ui.js	227	declaration	const length = Math.max(3, longestBacktickRun(text) + 1);
+src/web/editor-ui.js	228	declaration, allocation	const delimiter = '\x60'.repeat(length);
+src/web/editor-ui.js	233	declaration	const length = Math.max(1, longestBacktickRun(text) + 1);
+src/web/editor-ui.js	234	declaration, allocation	const delimiter = '\x60'.repeat(length);
+src/web/editor-ui.js	245	declaration	const bodyStart = firstLineEnd < 0 ? text.length : firstLineEnd + 1;
+src/web/editor-ui.js	256	declaration	const bodyEnd = closer ? Math.max(bodyStart, lastLineStart - 1) : text.length;
+src/web/editor-ui.js	282	declaration	const lineEnd = newline < 0 ? text.length : newline;
+src/web/editor-ui.js	320	declaration	const contentStart = blank ? sourceContentEnd : Math.min(sourceStart + width, sourceContentEnd);
+src/web/editor-ui.js	334	declaration	const sourceEnd = sourceNewline < 0 ? text.length : sourceNewline;
+src/web/editor-ui.js	336	declaration	const bodyEnd = bodyNewline < 0 ? body.length : bodyNewline;
+src/web/editor-ui.js	391	declaration	const sourceEnd = sourceNewline < 0 ? text.length : sourceNewline;
+src/web/editor-ui.js	393	declaration	const bodyEnd = bodyNewline < 0 ? body.length : bodyNewline;
+src/web/editor-ui.js	441	declaration	let count = 0;
+src/web/editor-ui.js	490	declaration	const lineEnd = newline < 0 ? normalizedBody.length : newline;
+src/web/editor-ui.js	495	limit behavior	if (runEnd > lineStart && suffixEnd === lineEnd) width = Math.max(width, runEnd - lineStart + 1);
+src/web/editor-ui.js	499	allocation	const opening = marker.repeat(width) + code.openerInfo;
+src/web/editor-ui.js	502	declaration	const closingWidth = Math.max(width, code.closerLength);
+src/web/editor-ui.js	503	allocation	return opening + code.lineEnding + encodedBody + code.lineEnding + marker.repeat(closingWidth)
+src/web/editor-ui.js	577	limit behavior	if (value.length > sample.length) rows = Math.max(rows, 8);
+src/web/editor-ui.js	600	allocation, limit behavior	return width ? ' '.repeat(Math.min(width, 8)) : '  ';
+src/web/editor-ui.js	621	declaration	const replacedEnd = closer ? end + after.match(/^[ \t]*/)[0].length : end;
+src/web/editor-ui.js	647	declaration	const maxLength = 512_000;
+src/web/editor-ui.js	648	limit behavior	if (text.length > maxLength) return { limited: true, issues: [] };
+src/web/editor-ui.js	657	declaration	let formatLength = 0;
+src/web/editor-ui.js	659	declaration, literal	const limit = 300;
+src/web/editor-ui.js	660	limit behavior	if (list.at(-1)?.start === start && list.at(-1)?.end === Math.max(start, end)) return;
+src/web/editor-ui.js	661	limit behavior	if (list.length < limit) list.push({ start, end: Math.max(start, end), kind });
+src/web/editor-ui.js	678	declaration	let cursor = Math.max(start + 1, bad + 1);
+src/web/editor-ui.js	741	allocation	if (kind === '{') stack.push({ close: '}', next: 'firstKey', keys: new Set(), start });
+src/web/editor-ui.js	772	declaration	const depth = Math.max(0, stack.length - 1 - Number(opens));
+src/web/editor-ui.js	776	literal, limit behavior	if (depth > 128) return { limited: true, issues: [] };
+src/web/editor-ui.js	777	allocation	spacing = '\n' + indent.repeat(depth);
+src/web/editor-ui.js	783	limit behavior	if (formatLength > maxLength) return { limited: true, issues: [] };
+src/web/editor-ui.js	791	declaration	const position = Math.max(0, text.length - 1);
+src/web/editor-ui.js	827	declaration	const left = Math.max(bounds.left, clip.left, bounds.left + rect.left - origin.left - field.scrollLeft);
+src/web/editor-ui.js	828	declaration	const top = Math.max(bounds.top, clip.top, bounds.top + rect.top - origin.top - field.scrollTop);
+src/web/editor-ui.js	829	declaration	const right = Math.min(bounds.right, clip.right, bounds.left + rect.right - origin.left - field.scrollLeft);
+src/web/editor-ui.js	830	declaration	const bottom = Math.min(bounds.bottom, clip.bottom, bounds.top + rect.bottom - origin.top - field.scrollTop);
+src/web/editor-ui.js	925	declaration	const width = Math.max(0, Math.min(bounds.right, viewport.right) - Math.max(bounds.left, viewport.left));
+src/web/editor-ui.js	926	declaration	const height = Math.max(0, Math.min(bounds.bottom, viewport.bottom) - Math.max(bounds.top, viewport.top));
+src/web/editor-ui.js	970	declaration	const end = Math.min(Math.max(issue.start + 1, issue.end), field.value.length);
+src/web/editor-ui.js	991	limit behavior	if (result.limited) {
+src/web/editor-ui.js	1022	allocation	A: new Set(['href']),
+src/web/editor-ui.js	1023	allocation	IMG: new Set(['alt', 'src']),
+src/web/editor-ui.js	1024	allocation	BR: new Set(), B: new Set(), STRONG: new Set(), I: new Set(), EM: new Set(),
+src/web/editor-ui.js	1025	allocation	S: new Set(), DEL: new Set(), STRIKE: new Set(), MARK: new Set(), INS: new Set(), U: new Set(), SUB: new Set(), SUP: new Set(), CODE: new Set()
+src/web/editor-ui.js	1056	declaration	const length = Math.max(1, longestBacktickRun(raw) + 1);
+src/web/editor-ui.js	1057	declaration, allocation	const delimiter = '\x60'.repeat(length);
+src/web/editor-ui.js	1070	declaration	const delimiter = bold ? '**' : '*';
+src/web/editor-ui.js	1128	allocation	if (/^H[1-6]$/.test(tag)) return '#'.repeat(Number(tag[1])) + ' ' + lines(node);
+src/web/editor-ui.js	1133	allocation	const usedItems = new Set();
+src/web/editor-ui.js	1172	allocation	const used = new Set();
+src/web/editor-ui.js	1200	declaration, allocation	const marker = '\x60'.repeat(Math.max(label.codeSpan.length, longest + 1));
+src/web/editor-ui.js	1206	allocation	value = value.replace(/^[ \t\u00a0]+|[ \t\u00a0]+$/g, (spaces) => '&#32;'.repeat(spaces.length));
+src/web/editor-ui.js	1256	allocation	visualRanges = new Map();
+src/web/editor-ui.js	1329	declaration	const length = end - start;
+src/web/editor-ui.js	1331	limit behavior	if (length <= maxWordSegmentRun) {
+src/web/editor-ui.js	1337	limit behavior	if (scriptWithoutWordSpaces.test(text.slice(offset, Math.min(end, offset + maxWordSegmentRun)))) {
+src/web/editor-ui.js	1356	declaration	const totals = { count: 0, approximateRuns: 0 };
+src/web/editor-ui.js	1381	declaration	const totals = { count: 0, approximateRuns: 0 };
+src/web/editor-ui.js	1398	literal	if ((offset & 4095) === 0 && performance.now() >= deadline) break;
+src/web/editor-ui.js	1408	literal	wordCountTimer = setTimeout(countBatch, 120);
+src/web/editor-ui.js	1434	declaration	const localBudget = 4096;
+src/web/editor-ui.js	1459	declaration	const before = countWords(edit.before);
+src/web/editor-ui.js	1460	declaration	const after = countWords(edit.after);
+src/web/editor-ui.js	1592	declaration	const offset = Math.max(current.start, visualScope.start - Math.floor(visualSourceLimit / 2));
+src/web/editor-ui.js	1595	declaration	const offset = Math.min(current.end - 1, visualScope.end + Math.floor(visualSourceLimit / 2));
+src/web/editor-ui.js	1675	declaration	const low = Math.max(0, Math.min(source.value.length, Math.min(start, end) - pageBase));
+src/web/editor-ui.js	1676	declaration	const high = Math.max(low, Math.min(source.value.length, Math.max(start, end) - pageBase));
+src/web/editor-ui.js	1683	limit behavior	if (first < 0) return { start: Math.max(0, low), end: Math.min(source.value.length, high) };
+src/web/editor-ui.js	1694	declaration	const parseEnd = Math.min(markdown.length, scope.end + visualSourceLimit);
+src/web/editor-ui.js	1780	limit behavior	return sections[Math.max(0, low - 1)] || sections[0] || null;
+src/web/editor-ui.js	1794	declaration	const segment = segments[Math.min(low, segments.length - 1)];
+src/web/editor-ui.js	1801	declaration	const targetLine = Math.max(0, Math.floor((viewportTop - bounds.top) / lineHeight));
+src/web/editor-ui.js	1846	type, allocation	const map = new Uint32Array(raw.length + 1);
+src/web/editor-ui.js	1877	declaration	const textLength = visibleTextLength(node);
+src/web/editor-ui.js	1882	declaration	const sourceLength = Math.max(1, range.end - range.start);
+src/web/editor-ui.js	1883	declaration	const target = Math.max(0, Math.min(textLength, (offset - range.start) / sourceLength * textLength));
+src/web/editor-ui.js	1893	allocation	const seen = new Set();
+src/web/editor-ui.js	1901	literal, limit behavior	if (references.length > 10000) throw new Error('Too many managed image references to save safely.');
+src/web/editor-ui.js	1908	allocation	const current = new Map();
+src/web/editor-ui.js	1918	literal, limit behavior	if (current.size >= 10000) overflow = true;
+src/web/editor-ui.js	1925	limit behavior	if (overflow) throw new Error('Too many managed image references to save safely.');
+src/web/editor-ui.js	1929	limit behavior	if (overflow) throw new Error('Too many managed image references to save safely.');
+src/web/editor-ui.js	1930	allocation	const all = new Map([...current.values(), ...managedImageReferences('')]
+src/web/editor-ui.js	1932	literal, limit behavior	if (all.size > 10000) throw new Error('Too many managed image references to save safely.');
+src/web/editor-ui.js	2008	declaration	const percent = totalChars ? Math.min(100, Math.floor(writtenChars * 100 / totalChars)) : 100;
+src/web/editor-ui.js	2048	declaration	const percent = totalBytes ? Math.min(100, Math.floor(loadedBytes * 100 / totalBytes)) : 100;
+src/web/editor-ui.js	2156	declaration	const percent = totalChars ? Math.min(100, Math.floor(writtenChars * 100 / totalChars)) : 100;
+src/web/editor-ui.js	2183	declaration	const percent = totalBytes ? Math.min(100, Math.floor(loadedBytes * 100 / totalBytes)) : 100;
+src/web/editor-ui.js	2317	literal	if (scoped && nextSource.length <= 1_000_000 && scope.end - scope.start > visualSourceLimit) {
+src/web/editor-ui.js	2383	allocation	visualBlocks = new Map();
+src/web/editor-ui.js	2384	allocation	visualRanges = new Map();
+src/web/editor-ui.js	2385	allocation	visualCodeOrigins = new Map();
+src/web/editor-ui.js	2396	allocation	const referenceLabels = new Set(blocks.filter(({ kind }) => !['code', 'indented-code'].includes(kind)).flatMap(({ source }) =>
+src/web/editor-ui.js	2543	allocation	const groups = new Map();
+src/web/editor-ui.js	2550	allocation	const accepted = new Set();
+src/web/editor-ui.js	2571	type	function countLines(text, limit = Number.MAX_SAFE_INTEGER) {
+src/web/editor-ui.js	2572	type, declaration	const maxLines = Number.isSafeInteger(limit) && limit > 0 ? limit : Number.MAX_SAFE_INTEGER;
+src/web/editor-ui.js	2573	declaration	let count = 1;
+src/web/editor-ui.js	2761	declaration	const rectangular = rows.every((row) => row.cells.length === rows[0].cells.length);
+src/web/editor-ui.js	2804	declaration	const entry = { index, start: raw.start + start, length: markdown.length };
+src/web/editor-ui.js	2845	declaration	let nextIndex = Math.max(-1, ...labels.map((label) => label.index)) + 1;
+src/web/editor-ui.js	2907	declaration, allocation	const textCounts = new Map();
+src/web/editor-ui.js	2911	declaration	const offset = item ? item.bodyStart : quote ? quote[0].length : (lineText.match(/^[ \t]*/)?.[0].length || 0);
+src/web/editor-ui.js	2952	allocation	const fields = new Array(safe.length);
+src/web/editor-ui.js	3083	allocation	const offsets = new Map();
+src/web/editor-ui.js	3101	allocation	const starts = new Set(mappedBlocks.map((entry) => entry.markedStart));
+src/web/editor-ui.js	3102	allocation	const tracedBlocks = new Map(window.markdownVisionReader.renderBlocks(markedSource, starts)
+src/web/editor-ui.js	3111	allocation	const confirmed = new Set();
+src/web/editor-ui.js	3126	declaration	const firstIndex = existing.reduce((next, label) => Math.max(next, label.index + 1), 0);
+src/web/editor-ui.js	3188	declaration	const target = matching.length === 1 ? matching[0] : emptyLine
+src/web/editor-ui.js	3309	declaration	const left = Math.max(12, Math.min(element.left, window.innerWidth - restriction.offsetWidth - 12));
+src/web/editor-ui.js	3310	declaration	const below = Math.max(element.bottom, surface.top) + 8;
+src/web/editor-ui.js	3311	declaration	const above = Math.min(element.top, surface.bottom) - restriction.offsetHeight - 8;
+src/web/editor-ui.js	3312	declaration	const bottomLimit = Math.min(surface.bottom, window.innerHeight) - restriction.offsetHeight;
+src/web/editor-ui.js	3376	declaration	const virtualSearchThreshold = 1_000_000;
+src/web/editor-ui.js	3377	declaration	const virtualSearchWindow = 64 * 1024;
+src/web/editor-ui.js	3378	declaration	const virtualSearchCheckpointStride = 4096;
+src/web/editor-ui.js	3379	declaration	const virtualSearchDirectLimit = 32768;
+src/web/editor-ui.js	3380	declaration	const visualSourceLimit = 32 * 1024;
+src/web/editor-ui.js	3384	declaration	const overlap = Math.max(32, query.length * 4 + 16);
+src/web/editor-ui.js	3386	declaration	const coreEnd = Math.min(to, coreStart + virtualSearchWindow);
+src/web/editor-ui.js	3387	declaration	let windowStart = Math.max(0, coreStart - overlap);
+src/web/editor-ui.js	3388	declaration	let windowEnd = Math.min(text.length, coreEnd + overlap);
+src/web/editor-ui.js	3403	declaration	const checkpoints = [];
+src/web/editor-ui.js	3405	declaration	let count = 0;
+src/web/editor-ui.js	3473	declaration	const scanFromCheckpoint = (checkpoint, targetIndex) => {
+src/web/editor-ui.js	3530	declaration	let answer = Math.min(count - 1, indexBase);
+src/web/editor-ui.js	3561	declaration	const end = Math.min(text.length, scanOffset + virtualSearchWindow);
+src/web/editor-ui.js	3651	allocation	if (span.text === visualText) return new Map(hits.map((hit) => [hit.source.end - span.start, hit]));
+src/web/editor-ui.js	3665	allocation	const byEnd = new Map();
+src/web/editor-ui.js	3673	allocation	return rendered + traced.slice(offset) === visualText ? byEnd : new Map();
+src/web/editor-ui.js	3735	allocation	const byEnd = candidates.length ? traceSearchMatches(span, candidates, visible.text) : new Map();
+src/web/editor-ui.js	3736	allocation	const pending = new Set(formatted);
+src/web/editor-ui.js	3752	allocation	if (virtualSearchIndex && supportsVirtualSearchView(searchView)) return new Map();
+src/web/editor-ui.js	3753	allocation	const fields = new Map();
+src/web/editor-ui.js	3795	declaration	const right = left + Math.max(characterWidth, (match.end - match.start) * characterWidth);
+src/web/editor-ui.js	3796	declaration	const clippedLeft = Math.max(bounds.left, left);
+src/web/editor-ui.js	3797	declaration	const clippedTop = Math.max(bounds.top, top);
+src/web/editor-ui.js	3798	declaration	const clippedRight = Math.min(bounds.right, right);
+src/web/editor-ui.js	3799	declaration	const clippedBottom = Math.min(bounds.bottom, top + lineHeight);
+src/web/editor-ui.js	3814	declaration	const left = Math.max(visualBounds.left, rect.left);
+src/web/editor-ui.js	3815	declaration	const top = Math.max(visualBounds.top, rect.top);
+src/web/editor-ui.js	3816	declaration	const width = Math.min(visualBounds.right, rect.right) - left;
+src/web/editor-ui.js	3817	declaration	const height = Math.min(visualBounds.bottom, rect.bottom) - top;
+src/web/editor-ui.js	3829	declaration	const clipTop = field === source ? bounds.top : Math.max(bounds.top, visualBounds.top);
+src/web/editor-ui.js	3830	declaration	const clipBottom = field === source ? bottom : Math.min(bottom, visualBounds.bottom);
+src/web/editor-ui.js	3831	declaration	const clipLeft = field === source ? bounds.left : Math.max(bounds.left, visualBounds.left);
+src/web/editor-ui.js	3832	declaration	const clipRight = field === source ? right : Math.min(right, visualBounds.right);
+src/web/editor-ui.js	3837	declaration	const left = Math.max(clipLeft, x + rect.left);
+src/web/editor-ui.js	3838	declaration	const top = Math.max(clipTop, y + rect.top);
+src/web/editor-ui.js	3839	declaration	const width = Math.min(clipRight, x + rect.right) - left;
+src/web/editor-ui.js	3840	declaration	const height = Math.min(clipBottom, y + rect.bottom) - top;
+src/web/editor-ui.js	3900	declaration	const left = Math.max(bounds.left, rect.left);
+src/web/editor-ui.js	3901	declaration	const top = Math.max(bounds.top, rect.top);
+src/web/editor-ui.js	3902	declaration	const right = Math.min(bounds.right, rect.right);
+src/web/editor-ui.js	3903	declaration	const bottom = Math.min(bounds.bottom, rect.bottom);
+src/web/editor-ui.js	3921	declaration	const left = Math.max(bounds.left, clip.left, bounds.left + rect.left - origin.left - field.scrollLeft);
+src/web/editor-ui.js	3922	declaration	const top = Math.max(bounds.top, clip.top, bounds.top + rect.top - origin.top - field.scrollTop);
+src/web/editor-ui.js	3923	declaration	const right = Math.min(bounds.right, clip.right, bounds.left + rect.right - origin.left - field.scrollLeft);
+src/web/editor-ui.js	3924	declaration	const bottom = Math.min(bounds.bottom, clip.bottom, bounds.top + rect.bottom - origin.top - field.scrollTop);
+src/web/editor-ui.js	4038	literal	if (raw.length > 2000) return;
+src/web/editor-ui.js	4098	allocation	searchFields = new Map();
+src/web/editor-ui.js	4127	declaration	const chunkChars = 64 * 1024;
+src/web/editor-ui.js	4130	declaration	const carryLength = query.length * 4 + 8;
+src/web/editor-ui.js	4150	declaration	let carryStart = Math.max(nextMatchStart - base, text.length - carryLength);
+src/web/editor-ui.js	4169	literal	if (!store || !normalizedQuery || normalizedQuery.length > 32_000) {
+src/web/editor-ui.js	4189	declaration	const state = { query: normalizedQuery, store, revision, checkpoints: [], count: 0, selected: -1 };
+src/web/editor-ui.js	4202	literal	if (state.count % 4096 === 0) state.checkpoints.push({ index: state.count, offset: match.start });
+src/web/editor-ui.js	4207	literal	if (lastProgress && now - lastProgress < 200 && processed < store.length) return;
+src/web/editor-ui.js	4245	declaration	const checkpointIndex = Math.floor(index / 4096) * 4096;
+src/web/editor-ui.js	4246	declaration	const checkpoint = state.checkpoints[Math.floor(index / 4096)];
+src/web/editor-ui.js	4260	declaration	const changedWindow = found.start < editor.start || found.start >= editor.end;
+src/web/editor-ui.js	4327	literal	if (!supportsVirtualSearchView(view) || query.length > 32_000) {
+src/web/editor-ui.js	4447	declaration	const visualOffset = Math.max(24, Math.min(previousTop, preview.clientHeight / 3));
+src/web/editor-ui.js	4453	declaration	const visibleOffset = Math.max(18, Math.min(sourceOffset, source.clientHeight - 32));
+src/web/editor-ui.js	4471	declaration	const line = newlineCountBefore(field.value, field.selectionStart);
+src/web/editor-ui.js	4481	declaration	const lineIndex = newlineCountBefore(field.value, offset);
+src/web/editor-ui.js	4485	declaration	const sourceLineLimit = sourceLineEnd < 0 ? span.text.length : sourceLineEnd;
+src/web/editor-ui.js	4597	declaration	const observer = typeof ResizeObserver === 'function' ? new ResizeObserver(updateSelection) : null;
+src/web/editor-ui.js	4708	allocation	delta < 0 ? text.slice(-delta) : ' '.repeat(delta) + text);
+src/web/editor-ui.js	4716	allocation	const blocks = window.markdownVisionReader.renderBlocks(candidate, new Set());
+src/web/editor-ui.js	4724	declaration	const originalLength = shifted[0].length;
+src/web/editor-ui.js	4771	declaration	const nextEnd = nextNewline < 0 ? text.length : nextNewline;
+src/web/editor-ui.js	4785	declaration	const markerStart = backticks < 0 ? tildes : tildes < 0 ? backticks : Math.min(backticks, tildes);
+src/web/editor-ui.js	4786	limit behavior	if (markerStart < 0 || markerStart >= limit) break;
+src/web/editor-ui.js	4791	declaration	const lineEnd = newline < 0 || newline > limit ? limit : newline;
+src/web/editor-ui.js	4796	declaration	const runLength = runEnd - markerStart;
+src/web/editor-ui.js	4848	declaration	const nextEnd = nextNewline < 0 ? text.length : nextNewline;
+src/web/editor-ui.js	4853	declaration	const followingEnd = followingNewline < 0 ? text.length : followingNewline;
+src/web/editor-ui.js	4864	allocation	const localSpan = window.markdownVisionReader.renderBlocks(local.text, new Set())
+src/web/editor-ui.js	4868	allocation	const span = window.markdownVisionReader.renderBlocks(text, new Set())
+src/web/editor-ui.js	4907	declaration	const rowEnd = newline < 0 ? source.value.length : newline;
+src/web/editor-ui.js	4974	declaration	const choices = Array.from({ length: 6 }, (_, index) => ['h' + (index + 1), interfaceText('Heading {level}', { level: index + 1 })]);
+src/web/editor-ui.js	4979	allocation	return [span.start, span.end, '#'.repeat(level) + ' ' + lines[0].text.replace(/^ {0,3}/, '')];
+src/web/editor-ui.js	5003	declaration	const lineEnd = newline < 0 ? markdown.length : newline;
+src/web/editor-ui.js	5053	declaration	const writer = createChunkedTextWriter();
+src/web/editor-ui.js	5071	declaration	const lineCount = countLines(normalized);
+src/web/editor-ui.js	5072	declaration	const writer = createChunkedTextWriter();
+src/web/editor-ui.js	5135	declaration	const offset = Math.max(0, Math.min(cell.text.length, visibleOffset));
+src/web/editor-ui.js	5143	limit behavior	return segments[Math.min(low, segments.length - 1)];
+src/web/editor-ui.js	5190	declaration	const offset = Math.max(0, Math.min(cell.text.length, visibleOffset));
+src/web/editor-ui.js	5231	allocation	const addition = (hasClosingPipe ? '' : ' |') + '   |'.repeat(column - row.cells.length) + ' ' + text + ' |';
+src/web/editor-ui.js	5268	declaration	const after = rows[Math.max(index, 1)].end;
+src/web/editor-ui.js	5269	allocation	const added = '\n' + prefix + '|' + '   |'.repeat(row.cells.length);
+src/web/editor-ui.js	5388	allocation	const intact = new Set([...preview.children]
+src/web/editor-ui.js	5405	allocation	if (onBaseline) visualRanges = new Map([...visualBlocks].map(([id, { start, end }]) => [id, { start, end }]));
+src/web/editor-ui.js	5414	declaration	const start = Math.max(0, Math.min(source.value.length,
+src/web/editor-ui.js	5416	declaration	const end = Math.max(start, Math.min(source.value.length,
+src/web/editor-ui.js	5522	declaration	const width = Math.min(maxSourceShare, Math.max(minSourceShare, percent));
+src/web/editor-ui.js	5564	declaration	const cached = readerBlockIndexes.get(block);
+src/web/editor-ui.js	5579	declaration	let length = 0;
+src/web/editor-ui.js	5592	declaration	const length = visibleTextLength(node);
+src/web/editor-ui.js	5605	declaration	const from = Math.max(0, offset - 48);
+src/web/editor-ui.js	5606	declaration	const sample = text.slice(from, Math.min(text.length, offset + 48));
+src/web/editor-ui.js	5623	declaration	const from = Math.max(0, Math.floor(expected - radius));
+src/web/editor-ui.js	5624	declaration	const to = Math.min(text.length, Math.ceil(expected + radius));
+src/web/editor-ui.js	5665	declaration	const length = current?.documentStore?.length ?? current?.sourceLength;
+src/web/editor-ui.js	5670	declaration	const maximumOffset = largeDocumentSourceLength();
+src/web/editor-ui.js	5671	limit behavior	if (Number.isInteger(endpoint.sourceOffset)) return Math.max(0, Math.min(maximumOffset, endpoint.sourceOffset));
+src/web/editor-ui.js	5674	declaration	const start = Math.max(0, Math.min(maximumOffset, endpoint.mappedStart));
+src/web/editor-ui.js	5675	declaration	const end = Math.max(start, Math.min(maximumOffset, endpoint.mappedEnd));
+src/web/editor-ui.js	5679	declaration	const radius = Math.min(64 * 1024, Math.max(256, end - start));
+src/web/editor-ui.js	5681	limit behavior	if (exact >= start && exact < end) return Math.min(end, exact + (endpoint.nodeOffset || 0));
+src/web/editor-ui.js	5682	limit behavior	return Math.max(start, Math.min(end, guess));
+src/web/editor-ui.js	5693	limit behavior	if (exact >= start && exact < end) return Math.min(end, exact + (endpoint.nodeOffset || 0));
+src/web/editor-ui.js	5694	limit behavior	return Math.max(start, Math.min(end, guess));
+src/web/editor-ui.js	5699	declaration	const length = visibleTextLength(node);
+src/web/editor-ui.js	5700	declaration	const ratio = length ? Math.max(0, Math.min(1, endpoint.within / length)) : 0;
+src/web/editor-ui.js	5702	declaration	const radius = Math.min(64_000, Math.max(256, sourceEnd - sourceStart));
+src/web/editor-ui.js	5705	limit behavior	if (exact >= 0) return Math.max(0, Math.min(maximumOffset, exact + (endpoint.nodeOffset || 0)));
+src/web/editor-ui.js	5709	limit behavior	if (found >= 0) return Math.max(0, Math.min(maximumOffset, found + word.within));
+src/web/editor-ui.js	5711	limit behavior	return Math.max(0, Math.min(maximumOffset, guess));
+src/web/editor-ui.js	5715	limit behavior	if (!block || !metrics.total) return Math.round(maximumOffset * endpoint.blockIndex / Math.max(1, metrics.blocks.length));
+src/web/editor-ui.js	5716	declaration	const visibleOffset = block.start + Math.max(0, Math.min(block.length, endpoint.within));
+src/web/editor-ui.js	5718	declaration	const radius = Math.min(1_000_000, Math.max(16_000, Math.round(maximumOffset * 0.03)));
+src/web/editor-ui.js	5721	limit behavior	if (exact >= 0) return Math.max(0, Math.min(maximumOffset, exact + (endpoint.nodeOffset || 0)));
+src/web/editor-ui.js	5725	limit behavior	if (found >= 0) return Math.max(0, Math.min(maximumOffset, found + word.within));
+src/web/editor-ui.js	5732	limit behavior	return Math.max(0, Math.min(store.length, endpoint.sourceOffset));
+src/web/editor-ui.js	5737	declaration	let visibleLength = Number(endpoint?.mappedLength);
+src/web/editor-ui.js	5749	declaration	const sourceLength = end - start;
+src/web/editor-ui.js	5750	declaration	const ratio = Math.max(0, Math.min(1, within / Math.max(1, visibleLength)));
+src/web/editor-ui.js	5757	declaration, literal	const readBudget = 128 * 1024;
+src/web/editor-ui.js	5762	declaration	const readStart = readWholeBlock ? start : Math.max(start, expectedNodeStart - searchRadius);
+src/web/editor-ui.js	5763	declaration	const readEnd = readWholeBlock ? end : Math.min(end, expectedNodeStart + searchRadius + nodeText.length);
+src/web/editor-ui.js	5770	limit behavior	if (exact >= 0) return Math.max(start, Math.min(end, readStart + exact + (endpoint.nodeOffset || 0)));
+src/web/editor-ui.js	5775	limit behavior	if (found >= 0) return Math.max(start, Math.min(end, readStart + found + word.within));
+src/web/editor-ui.js	5807	declaration	const documentLength = document?.documentStore?.length ?? document?.sourceLength;
+src/web/editor-ui.js	5808	declaration	const maximumOffset = Number.isSafeInteger(documentLength) && documentLength >= 0
+src/web/editor-ui.js	5810	declaration	const clampedOffset = Math.max(0, Math.min(maximumOffset, offset));
+src/web/editor-ui.js	5838	declaration	const segment = codeSegments[Math.min(codeLow, codeSegments.length - 1)];
+src/web/editor-ui.js	5841	declaration	const segmentTextLength = segment.firstChild?.length ?? segment.textContent.length;
+src/web/editor-ui.js	5842	declaration	const withinSegment = Math.max(0, Math.min(segmentTextLength, clampedOffset - segmentSourceStart));
+src/web/editor-ui.js	5847	declaration	const sourceSpan = Math.max(1, block.sourceEnd - block.sourceStart);
+src/web/editor-ui.js	5854	declaration	const length = visibleTextLength(mapped);
+src/web/editor-ui.js	5855	declaration	const localTarget = (clampedOffset - start) / Math.max(1, end - start) * length;
+src/web/editor-ui.js	5887	declaration	const firstIndex = Math.max(0, blockIndex - 2);
+src/web/editor-ui.js	5888	declaration	const lastIndex = Math.min(output.children.length - 1, blockIndex + 2);
+src/web/editor-ui.js	5894	declaration	const candidateLength = visibleTextLength(candidateNode);
+src/web/editor-ui.js	5895	declaration	const candidateTarget = Math.max(0, Math.min(candidateLength,
+src/web/editor-ui.js	5899	declaration	const sourceDistance = Math.abs(candidateStart + found / Math.max(1, candidateLength) * (candidateEnd - candidateStart) - clampedOffset);
+src/web/editor-ui.js	5934	limit behavior	if (node === container) return total + Math.max(0, Math.min(offset, node.length));
+src/web/editor-ui.js	5975	declaration	const contextStart = Math.max(0, offset - 24);
+src/web/editor-ui.js	6001	declaration	const sourceSpan = Math.max(1, sourceEnd - sourceStart);
+src/web/editor-ui.js	6002	declaration	const visibleLength = Math.max(1, visibleTextLength(block));
+src/web/editor-ui.js	6004	declaration	const radius = Math.min(64_000, Math.max(256, sourceSpan));
+src/web/editor-ui.js	6026	declaration	const sourceLength = Math.max(1, currentBlockSource.length);
+src/web/editor-ui.js	6027	declaration	let sourceOffset = range.start + Math.round(within / Math.max(1, visibleTextLength(block)) * sourceLength);
+src/web/editor-ui.js	6031	declaration	const expected = within / Math.max(1, visibleTextLength(block)) * currentBlockSource.length;
+src/web/editor-ui.js	6076	declaration	const approximate = Math.min(block.source.length, endpoint.within);
+src/web/editor-ui.js	6084	limit behavior	if (best >= 0) return Math.min(block.end, block.start + best);
+src/web/editor-ui.js	6086	limit behavior	return Math.min(block.end, block.start + endpoint.within);
+src/web/editor-ui.js	6094	declaration	const local = Math.max(0, Math.min(block.source.length, offset - block.start));
+src/web/editor-ui.js	6100	declaration	const within = Math.min(block.text.length, prefixText.length);
+src/web/editor-ui.js	6101	declaration	const word = block.source.slice(Math.max(0, local - 80), Math.min(block.source.length, local + 80))
+src/web/editor-ui.js	6103	declaration	const wordStart = word ? block.source.indexOf(word, Math.max(0, local - 80)) : -1;
+src/web/editor-ui.js	6168	declaration	const from = text.indexOf(selectedText, Math.max(0, start.within - selectedText.length));
+src/web/editor-ui.js	6255	declaration	const localStart = Math.max(0, Math.min(source.value.length, startOffset - pageBase));
+src/web/editor-ui.js	6256	declaration	const localEnd = Math.max(localStart, Math.min(source.value.length, endOffset - pageBase));
+src/web/editor-ui.js	6297	declaration	const start = Math.min(startPosition.within, startCode.value.length);
+src/web/editor-ui.js	6298	declaration	const end = Math.min(endPosition.within, startCode.value.length);
+src/web/editor-ui.js	6388	declaration	const maxSelection = window.MarkdownVisionPagedSourceEditor?.MAX_WINDOW_CHARS ?? 512 * 1024;
+src/web/editor-ui.js	6392	declaration	const windowState = keepReaderRange
+src/web/editor-ui.js	6424	declaration	const margin = Math.min(4096, Math.floor(editor.windowChars / 8));
+src/web/editor-ui.js	6437	declaration	const windowState = await editor.open(globalOffset);
+src/web/editor-ui.js	6470	declaration	const extendsBeforeWindow = focusLocal === 0 && editor.start > 0;
+src/web/editor-ui.js	6471	declaration	const extendsAfterWindow = focusLocal === source.value.length && editor.end < editor.length;
+src/web/editor-ui.js	6655	limit behavior	if ((newDocument || !position) && window.matchMedia('(max-width: 235px)').matches) {
+src/web/editor-ui.js	6703	limit behavior	if (!Number.isInteger(start) || !Number.isInteger(end) || Math.max(start, end) > event.detail.sourceEnd) return;
+src/web/editor-ui.js	6937	literal	? text.slice(Math.max(0, start - 4096), start) : '',
+src/web/editor-ui.js	6939	literal	? text.slice(start, start + 4096) : '',
+src/web/editor-ui.js	6953	declaration	const selectedLength = pending.end - pending.start;
+src/web/editor-ui.js	6959	declaration	const removedLength = pending.beforeLength - text.length;
+src/web/editor-ui.js	6970	declaration	const insertedLength = text.length - (pending.beforeLength - selectedLength);
+src/web/editor-ui.js	7021	declaration	const insertedLength = nextValue.length - (beforeValue.length - beforeText.length);
+src/web/editor-ui.js	7078	allocation	const sourceInlineCommands = new Set([
+src/web/editor-ui.js	7081	allocation	const pagedSafeInlineCommands = new Set(['bold', 'italic', 'strike']);
+src/web/editor-ui.js	7099	declaration	const end = newline < 0 ? text.length : newline;
+src/web/editor-ui.js	7107	declaration	const chunks = [];
+src/web/editor-ui.js	7109	declaration	let chunkLength = 0;
+src/web/editor-ui.js	7148	allocation	const prefix = level ? '#'.repeat(level) + ' ' : '';
+src/web/editor-ui.js	7189	declaration	const lastLineEnd = followingNewline < 0 ? value.length : followingNewline;
+src/web/editor-ui.js	7215	declaration	let spanCount = 0;
+src/web/editor-ui.js	7224	limit behavior	if (!spanCount) start = Math.min(from, match.index);
+src/web/editor-ui.js	7232	declaration	const writer = createChunkedTextWriter();
+src/web/editor-ui.js	7261	declaration	const chunks = [];
+src/web/editor-ui.js	7263	declaration	let length = 0;
+src/web/editor-ui.js	7274	literal	const available = 64 * 1024 - length;
+src/web/editor-ui.js	7275	declaration	const end = Math.min(text.length, offset + available);
+src/web/editor-ui.js	7279	literal	if (length >= 64 * 1024) flush();
+src/web/editor-ui.js	7290	declaration	const writer = createChunkedTextWriter();
+src/web/editor-ui.js	7344	declaration	const chunks = [];
+src/web/editor-ui.js	7346	declaration	let chunkLength = 0;
+src/web/editor-ui.js	7357	literal	if (chunkLength >= 64 * 1024 || parts.length >= 4096) flush();
+src/web/editor-ui.js	7396	declaration, allocation	const delimiter = '\x60'.repeat(Math.max(3, longest + 1));
+src/web/editor-ui.js	7410	declaration	let rangeEnd = nextNewline < 0 ? value.length : nextNewline;
+src/web/editor-ui.js	7414	declaration	const lineEnd = newline < 0 ? value.length : newline;
+src/web/editor-ui.js	7499	declaration	const point = caret === null ? null : Math.min(bodyEnd, bodyStart + caret - rangeStart);
+src/web/editor-ui.js	7513	declaration	const count = Number(digits);
+src/web/editor-ui.js	7597	declaration	const existing = matches.length === 1 ? matches[0] : null;
+src/web/editor-ui.js	7807	declaration	const insertAt = lineEnd < 0 ? source.value.length : lineEnd;
+src/web/editor-ui.js	7814	declaration	const columns = parseTableColumnCount(window.prompt(interfaceText('Number of columns (2–8)'), '3'));
+src/web/editor-ui.js	7816	declaration	const heading = Array.from({ length: columns }, (_, index) => interfaceText('Header {number}', { number: index + 1 }, false));
+src/web/editor-ui.js	7817	declaration	const row = Array.from({ length: columns }, () => interfaceText('Cell'));
+src/web/editor-ui.js	7821	declaration	const insertAt = lineEnd < 0 ? source.value.length : lineEnd;
+src/web/editor-ui.js	8008	allocation	const nodes = new Map([...preview.children].map((node) => [node.dataset.visualBlock, node]));
+src/web/editor-ui.js	8009	allocation	visualBlocks = new Map([...snapshot.blocks].flatMap(([id, block]) => {
+src/web/editor-ui.js	8014	allocation	visualCodeOrigins = new Map([...snapshot.origins].map(([id, origin]) => {
+src/web/editor-ui.js	8073	declaration	let size = 0;
+src/web/editor-ui.js	8077	literal	if (i < visualUndo.length - 1 && (size > 4_000_000 || visualUndo.length - i > 100)) {
+src/web/editor-ui.js	8206	declaration	const start = Math.min(source.value.length, selection.start);
+src/web/editor-ui.js	8207	declaration	const end = Math.min(source.value.length, Math.max(start, selection.end));
+src/web/editor-ui.js	8241	declaration	const caretEnd = caretMark ? caretStart + caretMark.textContent.length : null;
+src/web/editor-ui.js	8251	declaration	const from = Math.max(0, (caretStart ?? start) - offset);
+src/web/editor-ui.js	8252	declaration	const to = Math.min(mark.textContent.length, (caretEnd ?? end) - offset);
+src/web/editor-ui.js	8301	allocation	visualTypingMarks = { node: range.startContainer, offset: range.startOffset, marks: new Map() };
+src/web/editor-ui.js	8468	declaration	const before = text.slice(0, Math.min(text.length, caret - 1));
+src/web/editor-ui.js	8481	allocation	const splitBlocks = new Map();
+src/web/editor-ui.js	8585	allocation	const selectedItems = new Map(targets.map((node) => [children.indexOf(node), new Set(
+src/web/editor-ui.js	8681	allocation	const selectedByBlock = new Map(targets.map((block) => [children.indexOf(block), new Set(
+src/web/editor-ui.js	8708	declaration	const sourceWindowEdgeBlocked = editingSurface === source && pagedStoreMode
+src/web/editor-ui.js	8907	declaration	const start = Math.min(source.selectionStart, source.selectionEnd);
+src/web/editor-ui.js	8908	declaration	const end = Math.max(source.selectionStart, source.selectionEnd);
+src/web/editor-ui.js	8909	declaration	const startLine = source.value.lastIndexOf('\n', Math.max(0, start - 1)) + 1;
+src/web/editor-ui.js	8918	declaration	const start = editor.start + Math.min(source.selectionStart, source.selectionEnd);
+src/web/editor-ui.js	8919	declaration	const end = editor.start + Math.max(source.selectionStart, source.selectionEnd);
+src/web/editor-ui.js	8927	declaration	const selectionStart = Math.min(source.selectionStart, source.selectionEnd);
+src/web/editor-ui.js	8928	declaration	const selectionEnd = Math.max(source.selectionStart, source.selectionEnd);
+src/web/editor-ui.js	8934	declaration	const lineEnd = newline < 0 ? source.value.length : newline;
+src/web/editor-ui.js	8959	declaration	const selectionStart = Math.min(source.selectionStart, source.selectionEnd);
+src/web/editor-ui.js	8960	declaration	const selectionEnd = Math.max(source.selectionStart, source.selectionEnd);
+src/web/editor-ui.js	8975	declaration	let line = source.value.lastIndexOf('\n', Math.max(0, selectionStart - 1)) + 1;
+src/web/editor-ui.js	8991	declaration	const boundedEnd = nextEnd < 0 ? source.value.length : nextEnd;
+src/web/editor-ui.js	9002	declaration, allocation	const supportedDelimiters = new Set();
+src/web/editor-ui.js	9043	declaration	const lineStart = source.value.lastIndexOf('\n', Math.max(0, start - 1)) + 1;
+src/web/editor-ui.js	9045	declaration	const boundedLineEnd = lineEnd < 0 ? source.value.length : lineEnd;
+src/web/editor-ui.js	9066	declaration	const lineStart = source.value.lastIndexOf('\n', Math.max(0, start - 1)) + 1;
+src/web/editor-ui.js	9067	declaration	const lineEnd = source.value.indexOf('\n', Math.max(start, end));
+src/web/editor-ui.js	9068	declaration	const line = source.value.slice(lineStart, lineEnd < 0 ? source.value.length : lineEnd);
+src/web/editor-ui.js	9070	declaration	const delimiterRow = /^\s*\|?\s*:?-{3,}:?\s*(?:\|\s*:?-{3,}:?\s*)+\|?\s*$/.test(line);
+src/web/editor-ui.js	9075	declaration	const lineStart = source.value.lastIndexOf('\n', Math.max(0, start - 1)) + 1;
+src/web/editor-ui.js	9077	declaration	const line = source.value.slice(lineStart, lineEnd < 0 ? source.value.length : lineEnd);
+src/web/editor-ui.js	9312	declaration	const start = Math.max(0, Math.min(source.value.length, visualPosition.start.sourceOffset - pageBase));
+src/web/editor-ui.js	9313	declaration	const end = Math.max(start, Math.min(source.value.length, visualPosition.end.sourceOffset - pageBase));
+src/web/editor-ui.js	9342	type, declaration, allocation	const bytes = crypto.getRandomValues(new Uint8Array(16));
+src/web/editor-ui.js	9367	literal	if (!file.size || file.size > 25 * 1024 * 1024) { pictureError(); return; }
+src/web/editor-ui.js	9382	type, declaration, allocation	const bytes = new Uint8Array(await file.arrayBuffer());
+src/web/editor-ui.js	9626	limit behavior	if (event.inputType.startsWith('delete') && event.target.textContent.length <= Math.max(1, selection.toString().length)) {
+src/web/index.html	151	literal	<input id="readingWidth" type="range" min="540" max="1600" step="20" value="680" />
+src/web/indexeddb-insert-buffer.js	10	declaration	const SLAB_CHARS = 32 * 1024;
+src/web/indexeddb-insert-buffer.js	90	type, allocation	const data = new Uint16Array(text.length);
+src/web/indexeddb-insert-buffer.js	98	limit behavior	if (!Number.isSafeInteger(id)) throw new RangeError('Insertion storage has too many slabs');
+src/web/indexeddb-insert-buffer.js	108	declaration	const count = Math.min(SLAB_CHARS - buffered, text.length - offset);
+src/web/indexeddb-insert-buffer.js	136	type	if (!(data instanceof Uint16Array) || data.length !== slab.length) throw new Error('An insertion slab is unavailable');
+src/web/indexeddb-insert-buffer.js	138	literal	for (let offset = start; offset < end; offset += 8192) {
+src/web/indexeddb-insert-buffer.js	139	literal	parts.push(String.fromCharCode(...data.subarray(offset, Math.min(end, offset + 8192))));
+src/web/indexeddb-insert-buffer.js	146	declaration	let count = 0;
+src/web/indexeddb-insert-buffer.js	168	literal	async collectGarbage(liveIds, through, { signal, batchSize = 256 } = {}) {
+src/web/indexeddb-insert-buffer.js	170	literal	|| !Number.isSafeInteger(batchSize) || batchSize < 1 || batchSize > 4096) {
+src/web/large-markdown-worker.js	10	allocation	const STREAM_CONTEXT_KINDS = new Map([
+src/web/large-markdown-worker.js	17	declaration	const parser = self.markdownit({ html: true, linkify: true, maxNesting: 100 }).use(self.markdownitFootnote);
+src/web/large-markdown-worker.js	34	declaration	const maxRanges = 2048;
+src/web/large-markdown-worker.js	39	limit behavior	if (ranges.length >= maxRanges) { overflow = true; return false; }
+src/web/large-markdown-worker.js	50	declaration	const prefixEnd = Math.min(lineEnd, lineStart + footnotePrefix[0].length);
+src/web/large-markdown-worker.js	70	limit behavior	return { contextRanges: ranges, contextOverflow: overflow };
+src/web/large-markdown-worker.js	90	declaration	let sourceLength = 0;
+src/web/large-markdown-worker.js	101	declaration	const SEMANTIC_CACHE_BYTES_PER_FAMILY = 2 * 1024 * 1024;
+src/web/large-markdown-worker.js	107	allocation	const entries = new Map();
+src/web/large-markdown-worker.js	151	literal	state.residentHeadingBytes += 128 + 2 * (base.length + (shortId?.length || 0));
+src/web/large-markdown-worker.js	180	literal	state.residentAliasBytes += previous === undefined ? 128 + 2 * (label.length + id.length)
+src/web/large-markdown-worker.js	198	allocation	const labels = new Set();
+src/web/large-markdown-worker.js	225	allocation	const items = storage && labels.size ? await storage.readFootnoteOccurrences({ labels }) : new Map();
+src/web/large-markdown-worker.js	226	allocation	const assigned = new Map([...items.values()].map(item => [':' + item.label, item.id]));
+src/web/large-markdown-worker.js	274	literal	state.residentFootnoteBodyBytes += 128 + 2 * (label.length + (body.html?.length || 0));
+src/web/large-markdown-worker.js	300	declaration	const previousCount = state.footnoteOrderCount;
+src/web/large-markdown-worker.js	303	literal	state.residentFootnoteOrderBytes += 128 + 2 * (list[id].label?.length || 0);
+src/web/large-markdown-worker.js	326	literal	state.residentReferenceBytes += 128 + 2 * (label.length + definition.href.length + definition.title.length);
+src/web/large-markdown-worker.js	337	declaration	let batch = [];
+src/web/large-markdown-worker.js	368	allocation	const lookedUp = new Set();
+src/web/large-markdown-worker.js	370	allocation	const missing = new Set();
+src/web/large-markdown-worker.js	392	declaration	let chars = 0;
+src/web/large-markdown-worker.js	464	allocation	const pendingFootnoteSourceRequests = new Map();
+src/web/large-markdown-worker.js	465	declaration	const FOOTNOTE_SOURCE_BATCH_MAX_ITEMS = 16;
+src/web/large-markdown-worker.js	466	declaration	const FOOTNOTE_SOURCE_BATCH_MAX_CHARS = 256 * 1024;
+src/web/large-markdown-worker.js	485	allocation	const requestedLabels = activeFootnoteReparse.labels || new Set([activeFootnoteReparse.label]);
+src/web/large-markdown-worker.js	595	declaration	const totalChars = ranges.reduce((sum, range) => {
+src/web/large-markdown-worker.js	596	declaration	const length = range.sourceEnd - range.sourceStart;
+src/web/large-markdown-worker.js	617	declaration	let totalChars = 0;
+src/web/large-markdown-worker.js	622	declaration	const length = Number.isSafeInteger(body?.sourceStart) && Number.isSafeInteger(body?.sourceEnd)
+src/web/large-markdown-worker.js	639	allocation	if (!records.length) return new Map();
+src/web/large-markdown-worker.js	643	allocation	if (streamState !== state) return new Map();
+src/web/large-markdown-worker.js	644	allocation	const labels = new Set(records.map((record) => record.label));
+src/web/large-markdown-worker.js	645	allocation	const active = { labels, results: new Map() };
+src/web/large-markdown-worker.js	689	declaration	const count = state.footnoteOrderStorage ? state.footnoteOrderCount : footnotes?.list?.length;
+src/web/large-markdown-worker.js	691	declaration, literal	const progress = (id, fraction) => Math.min(0.999, (id + fraction) / count);
+src/web/large-markdown-worker.js	698	declaration	const endIndex = Math.min(count, entryIndex + FOOTNOTE_SOURCE_BATCH_MAX_ITEMS);
+src/web/large-markdown-worker.js	715	declaration	const batch = nextFootnoteSourceBatch(state, entries, entryIndex, bodies);
+src/web/large-markdown-worker.js	726	allocation	? await renderFootnoteDefinitionSources(reparseRecords, state) : new Map();
+src/web/large-markdown-worker.js	741	declaration	const anchorCount = Math.max(1, item.count || 0);
+src/web/large-markdown-worker.js	762	declaration	const end = Math.min(anchorCount, start + 128);
+src/web/large-markdown-worker.js	847	allocation	this.last = new Map();
+src/web/large-markdown-worker.js	855	literal	if (!this.last.has(this.width) && this.last.size >= 1024) {
+src/web/large-markdown-worker.js	894	literal	if (this.spans.length >= 2048) return false;
+src/web/large-markdown-worker.js	984	declaration, literal	const chunk = Math.min(32 * 1024, state.pages.pageChars - 1 || 1);
+src/web/large-markdown-worker.js	986	declaration	const requestedEnd = Math.min(end, start + chunk + 1);
+src/web/large-markdown-worker.js	989	declaration	let length = Math.min(chunk, source.length);
+src/web/large-markdown-worker.js	1014	declaration	const progress = state.sourceLength ? next / state.sourceLength : 1;
+src/web/large-markdown-worker.js	1020	declaration	const value = text.slice(Math.max(0, from - start), to - start);
+src/web/large-markdown-worker.js	1062	literal	if (streamState.candidateRanges.length < 16384) {
+src/web/large-markdown-worker.js	1075	allocation	const definitions = state.persistFootnotes ? new Set() : null;
+src/web/large-markdown-worker.js	1146	allocation	const lineOffsets = new Array(lines.length + 1);
+src/web/large-markdown-worker.js	1170	allocation	const labels = new Set();
+src/web/large-markdown-worker.js	1175	allocation	? await state.aliasStorage.readHeadingAliases(state.aliasPass, labels) : new Map();
+src/web/large-markdown-worker.js	1183	declaration	const maxContextRangesPerPage = 2048;
+src/web/large-markdown-worker.js	1187	limit behavior	if (contextRanges.length >= maxContextRangesPerPage) {
+src/web/large-markdown-worker.js	1252	declaration	const prefixEnd = Math.min(lineEnd, lineStart + footnotePrefix[0].length);
+src/web/large-markdown-worker.js	1291	declaration	const reusableProse = contextRanges.length === 0 && !contextOverflow && !page.source.includes('[')
+src/web/large-markdown-worker.js	1324	literal	if (!Array.isArray(data.resolutionRanges) || data.resolutionRanges.length > 16384) {
+src/web/large-markdown-worker.js	1341	declaration	const incomingContext = inheritedContext || data.env || {};
+src/web/large-markdown-worker.js	1378	allocation	pendingFootnoteBodies: data.mode === 'render' && referenceStorageName && self.indexedDB ? new Map() : null,
+src/web/large-markdown-worker.js	1396	allocation	footnoteDefinitions: new Map(),
+src/web/large-markdown-worker.js	1397	allocation	decorationState: { aliases: new Map(), aliasesComplete: Boolean(inheritedContext || data.env?.anchorAliases),
+src/web/large-markdown-worker.js	1398	allocation	usedIds: new Set(), nextSuffix: new Map() },
+src/web/large-markdown-worker.js	1401	literal	pageChars: data.pageChars || 64 * 1024,
+src/web/large-markdown-worker.js	1407	declaration	const budget = new MarkdownContextBudget(data.contextBudget || {});
+src/web/large-markdown-worker.js	1431	allocation	streamState.decorationState.aliases = new Map(Object.entries(streamState.env.anchorAliases || {}));
+src/web/large-markdown-worker.js	1439	limit behavior	throw new RangeError('A Markdown source range exceeds the configured page limit');
+src/web/large-markdown-worker.js	1626	literal	return token.type === 'fence' && token.level === 0 && token.content.length > 1_000_001;
+src/web/large-markdown-worker.js	1669	declaration	let size = 0;
+src/web/large-markdown-worker.js	1673	limit behavior	if (token.map) progressEnd = Math.max(progressEnd, lineOffsets[token.map[1]] ?? sourceLength);
+src/web/large-markdown-worker.js	1675	literal	if (size >= 24_000 && token.type === 'tr_close') break;
+src/web/large-markdown-worker.js	1699	declaration	let count = 0;
+src/web/large-markdown-worker.js	1715	limit behavior	if (tag[1]) htmlDepth = Math.max(0, htmlDepth - 1);
+src/web/large-markdown-worker.js	1719	literal	if (count >= 24_000 && nesting === 0 && htmlDepth === 0) break;
+src/web/large-markdown-worker.js	1723	declaration	const end = nextLine < 0 ? sourceLength : (lineOffsets[nextLine] ?? sourceLength);
+src/web/large-markdown-worker.js	1762	limit behavior	if (typeof data.source !== 'string' || data.source.length > MAX_CARRY_CHARS || data.source.includes('\r')
+src/web/large-markdown-worker.js	1793	allocation	const offsets = new Array(lines.length + 1);
+src/web/large-markdown-worker.js	1809	allocation	streamState = { mode: 'render', options: data.options || {}, footnoteDefinitions: new Map() };
+src/web/large-markdown-worker.js	1842	type, allocation	lineOffsets = new Uint32Array(lines.length);
+src/web/large-markdown-worker.js	1853	type, allocation	nextMappedLine = new Int32Array(tokens.length + 1);
+src/web/large-markdown-worker.js	1924	allocation	const source = typeof Blob !== 'undefined' && payload instanceof Blob ? await payload.text() : payload;
+src/web/markdown-context-index.js	8	declaration	const RANGE_BYTES = 26;
+src/web/markdown-context-index.js	9	declaration	const RANGE_CHUNK_SIZE = 4096;
+src/web/markdown-context-index.js	10	declaration	const DEFAULT_MAX_RANGE_BYTES = 32 * 1024 * 1024;
+src/web/markdown-context-index.js	11	declaration	const DEFAULT_MAX_RANGES = Math.floor(DEFAULT_MAX_RANGE_BYTES / RANGE_BYTES);
+src/web/markdown-context-index.js	12	declaration	const DEFAULT_MAX_UNCERTAIN_REGIONS = 4096;
+src/web/markdown-context-index.js	13	declaration	const DEFAULT_MAX_EDITS = 512;
+src/web/markdown-context-index.js	14	declaration	const DEFAULT_MAX_QUERY_CHECKS = 4096;
+src/web/markdown-context-index.js	33	type	// beyond 4 GiB remain exact up to Number.MAX_SAFE_INTEGER. Fixed chunks keep
+src/web/markdown-context-index.js	41	allocation	this.kindIds = new Map();
+src/web/markdown-context-index.js	47	limit behavior	if (this.length >= this.limit) return false;
+src/web/markdown-context-index.js	50	literal	if (this.kinds.length >= 65536) return false;
+src/web/markdown-context-index.js	55	declaration	const chunkIndex = Math.floor(this.length / RANGE_CHUNK_SIZE);
+src/web/markdown-context-index.js	56	declaration	let chunk = this.chunks[chunkIndex];
+src/web/markdown-context-index.js	58	declaration	const capacity = Math.min(RANGE_CHUNK_SIZE, this.limit - this.length);
+src/web/markdown-context-index.js	60	type, allocation	chunk = { starts: new Float64Array(capacity), ends: new Float64Array(capacity),
+src/web/markdown-context-index.js	61	type, allocation	maxEnds: new Float64Array(capacity), kinds: new Uint16Array(capacity) };
+src/web/markdown-context-index.js	81	limit behavior	maxEndAt(index) { return this.chunks[Math.floor(index / RANGE_CHUNK_SIZE)].maxEnds[index % RANGE_CHUNK_SIZE]; }
+src/web/markdown-context-index.js	92	allocation	this.logicalRevisionByExternal = new Map([[revision, revision]]);
+src/web/markdown-context-index.js	93	allocation	this.pinnedRevisionAliases = new Set([revision]);
+src/web/markdown-context-index.js	97	declaration	const byteLimitedRanges = Math.floor(this.maxRangeBytes / RANGE_BYTES);
+src/web/markdown-context-index.js	109	allocation	this.editsByRevision = new Map();
+src/web/markdown-context-index.js	191	literal	if (pageEnd - pageStart + delta > 1024 * 1024) return null;
+src/web/markdown-context-index.js	195	declaration	const from = Math.max(0, start - 1024);
+src/web/markdown-context-index.js	196	declaration	const oldTo = Math.min(this.coveredThrough, oldEnd + 1024);
+src/web/markdown-context-index.js	295	limit behavior	if (last && start <= last.end) { last.end = Math.max(last.end, end); return; }
+src/web/markdown-context-index.js	296	limit behavior	if (this.uncertainRegions.length >= this.maxUncertainRegions) {
+src/web/markdown-context-index.js	319	limit behavior	if (!edit || traversed++ >= this.maxEdits) {
+src/web/markdown-context-index.js	386	limit behavior	if (this.editCount >= this.maxEdits) {
+src/web/markdown-context-index.js	410	limit behavior	return { safe: false, kind: 'unknown', reason: 'edit-log-limit' };
+src/web/markdown-context-index.js	419	limit behavior	if (!edit || editPath.length >= this.maxEdits) {
+src/web/markdown-context-index.js	420	limit behavior	return { safe: false, kind: 'unknown', reason: 'edit-log-limit' };
+src/web/markdown-context-index.js	444	limit behavior	return { safe: false, kind: 'unknown', reason: 'range-limit' };
+src/web/markdown-context-index.js	448	limit behavior	return { safe: false, kind: 'unknown', reason: 'range-limit' };
+src/web/markdown-context-index.js	529	limit behavior	if (++checked > this.maxQueryChecks) return { kind: 'unknown' };
+src/web/markdown-context-index.js	545	limit behavior	if (checked > this.maxQueryChecks) return { kind: 'unknown' };
+src/web/markdown-context-index.js	556	allocation	this.entries = new Map();
+src/web/markdown-context-index.js	567	literal	let weight = 128 + 96 * (headings.length + footnotes.length);
+src/web/markdown-context-index.js	570	limit behavior	if (this.bytes + weight > this.maxBytes) return null;
+src/web/markdown-context-index.js	586	literal	|| this.entries.size > 16384) return null;
+src/web/markdown-context-index.js	588	declaration, allocation	const cached = new Map();
+src/web/markdown-context-index.js	722	declaration	const end = range?.[1] ?? Math.min(this.length, start + this.pageChars);
+src/web/markdown-context-index.js	803	declaration	let count = 0;
+src/web/markdown-page-reconstruction.js	8	declaration	const MAX_PAGE_CHARS = root.MarkdownVisionMarkdownPageStream?.MAX_CARRY_CHARS ?? 1024 * 1024;
+src/web/markdown-page-reconstruction.js	9	declaration	const MAX_PENDING_REQUESTS = 128;
+src/web/markdown-page-reconstruction.js	78	limit behavior	if (this.disposed || this.pendingCount >= MAX_PENDING_REQUESTS) {
+src/web/markdown-page-reconstruction.js	79	limit behavior	return Promise.reject(new Error(this.disposed ? 'The Markdown page service is closed' : 'Too many pending page requests'));
+src/web/markdown-page-reconstruction.js	146	limit behavior	return { MarkdownPageReconstruction, MAX_PAGE_CHARS, MAX_PENDING_REQUESTS };
+src/web/markdown-page-stream.js	8	declaration	const MAX_PAGE_CHARS = 256 * 1024;
+src/web/markdown-page-stream.js	9	declaration	const MAX_CARRY_CHARS = 1024 * 1024;
+src/web/markdown-page-stream.js	10	declaration	const PLAIN_PARAGRAPH_LINKIFY_TAIL_CHARS = 512;
+src/web/markdown-page-stream.js	11	declaration	const MAX_PLAIN_PARAGRAPH_CHUNK_CHARS = 32 * 1024;
+src/web/markdown-page-stream.js	12	declaration	const MAX_SOURCE_BLOCK_CHUNK_CHARS = 64 * 1024;
+src/web/markdown-page-stream.js	13	declaration	const MAX_CONTEXT_ENTRIES = 250_000;
+src/web/markdown-page-stream.js	14	declaration	const MAX_CONTEXT_CHARACTERS = 32 * 1024 * 1024;
+src/web/markdown-page-stream.js	16	declaration	const REFERENCE_TRANSFER_CHARS = 256 * 1024;
+src/web/markdown-page-stream.js	27	allocation	const requestedKeys = new Set(keys.slice(0, consumed));
+src/web/markdown-page-stream.js	28	declaration	let chars = 0;
+src/web/markdown-page-stream.js	39	declaration, literal	const limit = 128 * 1024;
+src/web/markdown-page-stream.js	53	limit behavior	return json.length <= limit ? json : null;
+src/web/markdown-page-stream.js	145	allocation	const results = new Map();
+src/web/markdown-page-stream.js	159	declaration	let chars = 0;
+src/web/markdown-page-stream.js	168	declaration	const size = value ? key.length + value.href.length + value.title.length : 0;
+src/web/markdown-page-stream.js	195	allocation	const aliases = new Map();
+src/web/markdown-page-stream.js	214	allocation	const known = new Set();
+src/web/markdown-page-stream.js	233	allocation	const bodies = new Map();
+src/web/markdown-page-stream.js	258	allocation	const entries = new Map();
+src/web/markdown-page-stream.js	295	allocation	const ids = new Map();
+src/web/markdown-page-stream.js	296	allocation	const suffixes = new Map();
+src/web/markdown-page-stream.js	297	allocation	const occurrences = new Map();
+src/web/markdown-page-stream.js	346	declaration	const expected = ids.get(base) ? count : count - 1;
+src/web/markdown-page-stream.js	417	limit behavior	if (!Number.isSafeInteger(maxEntries) || maxEntries < 0
+src/web/markdown-page-stream.js	419	limit behavior	throw new RangeError('Invalid Markdown context budget');
+src/web/markdown-page-stream.js	445	limit behavior	if (this.entries > this.maxEntries || this.characters > this.maxCharacters) {
+src/web/markdown-page-stream.js	455	limit behavior	if (nextEntries > this.maxEntries || nextCharacters > this.maxCharacters) {
+src/web/markdown-page-stream.js	487	declaration	const chunk = page.code || page.paragraph || page.sourceBlock;
+src/web/markdown-page-stream.js	502	literal	constructor({ parser, pageChars = 256 * 1024, maxCarryChars = 1024 * 1024 } = {}) {
+src/web/markdown-page-stream.js	506	limit behavior	throw new RangeError('Invalid Markdown page limits');
+src/web/markdown-page-stream.js	508	limit behavior	if (pageChars > MAX_PAGE_CHARS || maxCarryChars > MAX_CARRY_CHARS) {
+src/web/markdown-page-stream.js	509	limit behavior	throw new RangeError('Markdown page limits exceed the configured memory bounds');
+src/web/markdown-page-stream.js	526	limit behavior	if (text.length > this.maxCarryChars) throw new OversizedMarkdownBlockError(this.maxCarryChars);
+src/web/markdown-page-stream.js	543	limit behavior	if (this.buffer.length > this.maxCarryChars) {
+src/web/markdown-page-stream.js	544	limit behavior	if (!this._beginOversizedFence()) throw new OversizedMarkdownBlockError(this.maxCarryChars);
+src/web/markdown-page-stream.js	569	limit behavior	if (!this._beginOversizedFence()) throw new OversizedMarkdownBlockError(this.maxCarryChars);
+src/web/markdown-page-stream.js	593	limit behavior	if (end === null && (this.buffer.length <= this.maxCarryChars || awaitingBoundary)) return awaitingBoundary;
+src/web/markdown-page-stream.js	594	limit behavior	if (end > this.pageChars && end <= this.maxCarryChars) {
+src/web/markdown-page-stream.js	640	declaration	let cut = Math.min(chunkLimit, textLength);
+src/web/markdown-page-stream.js	642	declaration	const whitespace = Math.max(this.buffer.lastIndexOf(' ', cut - 1),
+src/web/markdown-page-stream.js	675	declaration	let terminalText = paragraph.terminalTextChars;
+src/web/markdown-page-stream.js	705	declaration	const chunkLimit = Math.min(this.pageChars, MAX_PLAIN_PARAGRAPH_CHUNK_CHARS);
+src/web/markdown-page-stream.js	709	limit behavior	if (!cut && !done) throw new OversizedMarkdownBlockError(this.maxCarryChars);
+src/web/markdown-page-stream.js	710	declaration	const textLength = done ? availableText : cut;
+src/web/markdown-page-stream.js	711	declaration	const consumeLength = done ? remaining : cut;
+src/web/markdown-page-stream.js	744	declaration	let cut = Math.min(text.length, limit);
+src/web/markdown-page-stream.js	761	declaration	const available = boundary === null ? this.buffer.length : boundary;
+src/web/markdown-page-stream.js	763	declaration	const chunkLimit = Math.min(this.pageChars, MAX_SOURCE_BLOCK_CHUNK_CHARS);
+src/web/markdown-page-stream.js	764	declaration	const cut = this._safeSourceBlockCut(this.buffer, Math.min(available, chunkLimit));
+src/web/markdown-page-stream.js	816	declaration	const markerLength = match[1].length;
+src/web/markdown-page-stream.js	820	declaration	const lineEnd = newline < 0 ? this.buffer.length : newline;
+src/web/markdown-page-stream.js	865	declaration	let cut = Math.min(text.length, limit);
+src/web/markdown-page-stream.js	920	declaration	const lineEnd = newline < 0 ? input.length : newline;
+src/web/markdown-page-stream.js	929	declaration	const closingLength = candidate.length + (newline < 0 ? 0 : 1);
+src/web/markdown-page-stream.js	946	declaration	const lineEnd = newline < 0 ? input.length : newline + 1;
+src/web/markdown-rendering.js	25	declaration	const delimiter = state.scanDelims(state.pos, true);
+src/web/markdown-rendering.js	148	allocation	const aliases = decorationState?.aliases || new Map();
+src/web/markdown-rendering.js	149	allocation	const usedIds = decorationState?.usedIds || new Set();
+src/web/markdown-rendering.js	150	allocation	const nextSuffix = decorationState?.nextSuffix || new Map();
+src/web/markdown-rendering.js	311	literal	if (source.length > 1_000_000) return true;
+src/web/markdown-rendering.js	312	literal	if (source.length < 128_000) return false;
+src/web/open-document-store.js	8	declaration	const DEFAULT_PAGE_BYTES = 256 * 1024;
+src/web/open-document-store.js	9	declaration	const MAX_PAGE_BYTES = 1024 * 1024;
+src/web/open-document-store.js	10	declaration	const INSERT_SLAB_CHARS = 64 * 1024;
+src/web/open-document-store.js	11	declaration	const LINE_CHECKPOINT_INTERVAL = 1024;
+src/web/open-document-store.js	12	declaration	const LINE_DENSITY_SAMPLE_CHARS = 512;
+src/web/open-document-store.js	13	declaration	const DENSE_LINE_SAMPLE_THRESHOLD = 16;
+src/web/open-document-store.js	14	declaration	const DEFAULT_CACHE_BYTES = 8 * 1024 * 1024;
+src/web/open-document-store.js	15	declaration	const DEFAULT_READ_LIMIT = 1024 * 1024;
+src/web/open-document-store.js	16	declaration	const MAX_READ_LIMIT = 4 * 1024 * 1024;
+src/web/open-document-store.js	17	literal	// The smallest native save receiver accepts 256 KiB of encoded bytes.
+src/web/open-document-store.js	19	declaration	const SAVE_TRANSFER_BYTES = 256 * 1024;
+src/web/open-document-store.js	24	declaration	const CONTEXT_EDIT_WINDOW = 4096;
+src/web/open-document-store.js	25	declaration	const MAX_CONTEXT_CANDIDATE_CHARS = 2048;
+src/web/open-document-store.js	29	declaration	let writtenChars = 0;
+src/web/open-document-store.js	30	declaration	let writtenBytes = 0;
+src/web/open-document-store.js	37	declaration	let bytes = encoded;
+src/web/open-document-store.js	39	type, allocation	bytes = new Uint8Array(3 + encoded.length);
+src/web/open-document-store.js	46	declaration	const end = Math.min(bytes.length, at + SAVE_TRANSFER_BYTES);
+src/web/open-document-store.js	91	limit behavior	if (this.labelChars > MAX_CONTEXT_CANDIDATE_CHARS) {
+src/web/open-document-store.js	130	declaration	let count = 0;
+src/web/open-document-store.js	136	declaration	const checkpoints = [];
+src/web/open-document-store.js	138	declaration	const sampleEnd = Math.min(text.length, LINE_DENSITY_SAMPLE_CHARS);
+src/web/open-document-store.js	143	declaration	let count = 0;
+src/web/open-document-store.js	146	declaration	let groupCount = 0;
+src/web/open-document-store.js	157	type	return { count, checkpoints: Uint32Array.from(checkpoints) };
+src/web/open-document-store.js	164	allocation	const searchable = text + '\n'.repeat(LINE_CHECKPOINT_INTERVAL);
+src/web/open-document-store.js	165	declaration	const checkpointPattern = /(?:[^\n]*\n){1024}/g;
+src/web/open-document-store.js	166	declaration	let count = 0;
+src/web/open-document-store.js	182	type	return { count, checkpoints: Uint32Array.from(checkpoints) };
+src/web/open-document-store.js	195	type, allocation	function pendingUtf8Suffix(bytes, prefix = new Uint8Array(0)) {
+src/web/open-document-store.js	196	declaration	const length = prefix.length + bytes.length;
+src/web/open-document-store.js	198	declaration	const start = Math.max(0, length - 3);
+src/web/open-document-store.js	201	declaration	const needed = expectedUtf8Length(leadByte);
+src/web/open-document-store.js	213	type, allocation	const suffix = new Uint8Array(length - lead);
+src/web/open-document-store.js	218	type, allocation	return new Uint8Array(0);
+src/web/open-document-store.js	231	limit behavior	if (!Number.isSafeInteger(pageBytes) || pageBytes < 1 || pageBytes > MAX_PAGE_BYTES
+src/web/open-document-store.js	237	type, allocation	this.buffer = new Uint8Array(pageBytes);
+src/web/open-document-store.js	245	type, allocation	this.seed = new Uint8Array(0);
+src/web/open-document-store.js	257	type	if (this.finished || !(bytes instanceof Uint8Array)) throw new TypeError('Invalid saved document bytes');
+src/web/open-document-store.js	262	declaration	const count = Math.min(this.pageBytes - this.used, bytes.length - offset);
+src/web/open-document-store.js	270	declaration	const bytes = this.buffer.subarray(0, this.used);
+src/web/open-document-store.js	271	declaration	const seedBytes = this.seed;
+src/web/open-document-store.js	367	declaration	const oldLength = this.length;
+src/web/open-document-store.js	383	limit behavior	if (!Number.isSafeInteger(oldLength + text.length)) throw new RangeError('Inserted text is too large');
+src/web/open-document-store.js	391	type, allocation	slab = { data: new Uint16Array(INSERT_SLAB_CHARS), used: 0, newlines: 0 };
+src/web/open-document-store.js	397	declaration	const length = Math.min(text.length - copied, INSERT_SLAB_CHARS - start);
+src/web/open-document-store.js	442	declaration	const count = Math.min(end - offset, INSERT_SLAB_CHARS - (offset % INSERT_SLAB_CHARS));
+src/web/open-document-store.js	443	literal	for (let base = offset; base < offset + count; base += 8192) {
+src/web/open-document-store.js	444	declaration, literal	const view = slab.data.subarray(base, Math.min(offset + count, base + 8192));
+src/web/open-document-store.js	455	declaration	let count = 0;
+src/web/open-document-store.js	476	declaration	const [right, piece] = popMaximum(root.right);
+src/web/open-document-store.js	482	declaration	const [left, piece] = popMinimum(root.left);
+src/web/open-document-store.js	521	allocation	this.pageCache = new Map();
+src/web/open-document-store.js	528	allocation	this.roots = new Map();
+src/web/open-document-store.js	529	allocation	this.pinnedRevisions = new Map();
+src/web/open-document-store.js	578	declaration	const count = this.pinnedRevisions.get(revision) || 0;
+src/web/open-document-store.js	666	declaration	const bytes = await this._readHostRange(offset, signal);
+src/web/open-document-store.js	669	type	if (!(bytes instanceof Uint8Array) || bytes.length < 1 || bytes.length > this.chunkBytes
+src/web/open-document-store.js	673	limit behavior	if (this.contentHashAlgorithm && bytes.length !== Math.min(this.chunkBytes, this.byteLength - offset)) {
+src/web/open-document-store.js	676	declaration	const consumed = Math.min(bytes.length, end - offset);
+src/web/open-document-store.js	683	type, allocation	const result = new Uint8Array(total);
+src/web/open-document-store.js	711	declaration	let bytes = 0, text = 0, lines = 0;
+src/web/open-document-store.js	718	type	|| !(page.lineCheckpoints instanceof Uint32Array) || !(page.seedBytes instanceof Uint8Array)
+src/web/open-document-store.js	726	declaration	let checkpoint = 0;
+src/web/open-document-store.js	748	declaration	const original = text ? { kind: 'original', start: 0, length: text, newlines: lines } : null;
+src/web/open-document-store.js	774	type, allocation	let utf8Seed = new Uint8Array(0);
+src/web/open-document-store.js	781	type, allocation	let contentHash = this.contentHashAlgorithm ? new Uint8Array(32) : null;
+src/web/open-document-store.js	789	declaration	let lastProgressBytes = 0;
+src/web/open-document-store.js	801	declaration	const byteStart = this._indexedBytes;
+src/web/open-document-store.js	802	declaration	const byteCount = Math.min(this.pageBytes, this.byteLength - byteStart);
+src/web/open-document-store.js	803	declaration	const bytes = await this._readBytes(byteStart, byteCount, (loadedBytes) => reportProgress(loadedBytes));
+src/web/open-document-store.js	804	declaration	const isLast = byteStart + bytes.length === this.byteLength;
+src/web/open-document-store.js	806	type, allocation	const input = new Uint8Array(contentHash.length + bytes.length);
+src/web/open-document-store.js	809	type, allocation	contentHash = new Uint8Array(await crypto.digest('SHA-256', input));
+src/web/open-document-store.js	814	declaration	const seedBytes = utf8Seed;
+src/web/open-document-store.js	875	type, allocation	contentHash = new Uint8Array(await crypto.digest('SHA-256', contentHash));
+src/web/open-document-store.js	920	declaration	const bytes = text.length * 2;
+src/web/open-document-store.js	955	declaration	const cached = this.pageCache.get(index);
+src/web/open-document-store.js	962	declaration	const bytes = await this._readPageBytes(page, signal);
+src/web/open-document-store.js	999	limit behavior	return Math.min(low, this.pages.length - 1);
+src/web/open-document-store.js	1041	declaration	const leftLength = root.left?.length || 0;
+src/web/open-document-store.js	1055	declaration	const leftPieceLength = pieceOffset;
+src/web/open-document-store.js	1056	declaration	const rightPieceLength = root.piece.length - pieceOffset;
+src/web/open-document-store.js	1057	declaration	const leftPiece = { ...root.piece, length: leftPieceLength,
+src/web/open-document-store.js	1059	declaration	const rightPiece = { ...root.piece, start: root.piece.start + pieceOffset, length: rightPieceLength,
+src/web/open-document-store.js	1101	declaration	const [leftRest, leftBoundary] = popMaximum(left);
+src/web/open-document-store.js	1102	declaration	const [rightRest, rightBoundary] = popMinimum(right);
+src/web/open-document-store.js	1166	limit behavior	if (!Number.isSafeInteger(maxNodes) || maxNodes < 1) throw new RangeError('Invalid insertion collection budget');
+src/web/open-document-store.js	1180	allocation	const liveIds = new Set();
+src/web/open-document-store.js	1189	limit behavior	if (++visited > maxNodes) return { supported: true, complete: false, removed: 0 };
+src/web/open-document-store.js	1208	declaration	let finalLength = this.length;
+src/web/open-document-store.js	1221	declaration	const textLength = streamed ? edit.textLength : edit.text.length;
+src/web/open-document-store.js	1227	limit behavior	if (!Number.isSafeInteger(finalLength) || finalLength < 0) throw new RangeError('The edited document is too large for exact offsets');
+src/web/open-document-store.js	1283	declaration	const streaming = typeof text !== 'string';
+src/web/open-document-store.js	1284	declaration	const textLength = streaming ? text.textLength : text.length;
+src/web/open-document-store.js	1287	limit behavior	throw new RangeError('The edited document is too large for exact offsets');
+src/web/open-document-store.js	1302	declaration	let count = 0;
+src/web/open-document-store.js	1332	declaration	const nextLength = nextRoot?.length || 0;
+src/web/open-document-store.js	1333	declaration	const windows = textLength <= CONTEXT_EDIT_WINDOW * 2
+src/web/open-document-store.js	1365	declaration	const requestedLimit = options.maxChars;
+src/web/open-document-store.js	1366	declaration	const maxChars = Number.isSafeInteger(requestedLimit) && requestedLimit >= 0
+src/web/open-document-store.js	1368	limit behavior	try { return await this._readTextFromRoot(start, end, root, maxChars, options.signal); }
+src/web/open-document-store.js	1387	declaration	const budget = { remaining: 8192 };
+src/web/open-document-store.js	1389	limit behavior	if (!node || budget.remaining <= 0) return;
+src/web/open-document-store.js	1395	declaration	const from = Math.max(at, start);
+src/web/open-document-store.js	1406	declaration	const n = Math.min(a.length, b.length);
+src/web/open-document-store.js	1421	declaration	const length = root?.length || 0;
+src/web/open-document-store.js	1423	limit behavior	if (end - start > maxChars) throw new RangeError('Use iterateTextRanges for a large document range');
+src/web/open-document-store.js	1428	declaration	const leftLength = node.left?.length || 0;
+src/web/open-document-store.js	1433	declaration	const localStart = Math.max(0, start - pieceStart);
+src/web/open-document-store.js	1434	declaration	const localEnd = Math.min(node.piece.length, end - pieceStart);
+src/web/open-document-store.js	1455	declaration	const length = root?.length || 0;
+src/web/open-document-store.js	1458	declaration	const chunkChars = Math.max(1, Math.min(this.maxMaterializedChars,
+src/web/open-document-store.js	1466	declaration	const nominalEnd = Math.min(end, offset + chunkChars);
+src/web/open-document-store.js	1488	declaration	const totalChars = root?.length || 0;
+src/web/open-document-store.js	1489	declaration	let writtenChars = 0;
+src/web/open-document-store.js	1518	declaration	const totalChars = root?.length || 0;
+src/web/open-document-store.js	1519	declaration	const chunkChars = Math.max(1, Math.min(this.maxMaterializedChars,
+src/web/open-document-store.js	1577	declaration	const accepted = await host.writeSaveChunk(saveId, sequence, bytes, progress);
+src/web/open-document-store.js	1634	limit behavior	return countNewlines(text, Math.max(0, start - this.pages[first].textStart), Math.min(text.length, end - this.pages[first].textStart));
+src/web/open-document-store.js	1638	declaration	let count = countNewlines(firstText, Math.max(0, start - firstPage.textStart));
+src/web/open-document-store.js	1640	declaration	const fullEnd = Math.min(last, this.pages.length);
+src/web/open-document-store.js	1652	declaration	const leftLength = root.left?.length || 0;
+src/web/open-document-store.js	1654	declaration	let count = root.left?.newlines || 0;
+src/web/open-document-store.js	1655	declaration	const inPiece = Math.min(root.piece.length, offset - leftLength);
+src/web/open-document-store.js	1664	declaration	const before = await this._countOriginalNewlines(0, start);
+src/web/open-document-store.js	1677	declaration	const pageIndex = Math.min(low, this.pages.length - 1);
+src/web/open-document-store.js	1681	declaration	const checkpointIndex = Math.floor(relativeLine / LINE_CHECKPOINT_INTERVAL) - 1;
+src/web/open-document-store.js	1682	declaration	const checkpointLine = checkpointIndex >= 0 ? (checkpointIndex + 1) * LINE_CHECKPOINT_INTERVAL : 0;
+src/web/open-document-store.js	1699	declaration	const leftLength = root.left?.length || 0;
+src/web/paged-source-editor.js	8	declaration	const DEFAULT_WINDOW_CHARS = 256 * 1024;
+src/web/paged-source-editor.js	9	declaration	const MAX_WINDOW_CHARS = 512 * 1024;
+src/web/paged-source-editor.js	10	declaration	const MAX_EDIT_BUFFER_CHARS = 4 * 1024 * 1024;
+src/web/paged-source-editor.js	11	declaration	const SELECTION_CONTEXT_CHARS = 64 * 1024;
+src/web/paged-source-editor.js	12	declaration	const VERIFY_CHUNK_CHARS = 256 * 1024;
+src/web/paged-source-editor.js	13	declaration	const DEFAULT_HISTORY_BYTES = 16 * 1024 * 1024;
+src/web/paged-source-editor.js	29	declaration	const shared = Math.min(previous.length, next.length);
+src/web/paged-source-editor.js	53	declaration	const boundedLineEnd = lineEnd < 0 ? source.length : lineEnd;
+src/web/paged-source-editor.js	79	declaration	const isTableDelimiter = (line) => /^\s*\|?\s*:?-{3,}:?\s*(?:\|\s*:?-{3,}:?\s*)+\|?\s*$/.test(line);
+src/web/paged-source-editor.js	80	declaration	const unescapedPipeCount = (text) => {
+src/web/paged-source-editor.js	81	declaration	let count = 0;
+src/web/paged-source-editor.js	90	declaration	const tablePipeStructureChanged = unescapedPipeCount(originalLine) !== unescapedPipeCount(changedLine)
+src/web/paged-source-editor.js	99	declaration	const changeTouchesBlockPrefix = diff.start - lineStart < Math.max(oldBlockPrefix.length, newBlockPrefix.length);
+src/web/paged-source-editor.js	133	declaration	const nextEnd = followingEnd < 0 ? source.length : followingEnd;
+src/web/paged-source-editor.js	151	limit behavior	return { structural: false, localUnsafeStart: start, localUnsafeEnd: Math.max(start, postEditEnd) };
+src/web/paged-source-editor.js	167	declaration	const limit = next < 0 ? source.length : next;
+src/web/paged-source-editor.js	168	limit behavior	if (!source.slice(end + 1, limit).trim()) break;
+src/web/paged-source-editor.js	221	declaration	const requestedWindow = options.windowChars ?? DEFAULT_WINDOW_CHARS;
+src/web/paged-source-editor.js	222	limit behavior	if (!Number.isSafeInteger(requestedWindow) || requestedWindow < 1024 || requestedWindow > MAX_WINDOW_CHARS) {
+src/web/paged-source-editor.js	223	limit behavior	throw new RangeError(`windowChars must be between 1024 and ${MAX_WINDOW_CHARS}`);
+src/web/paged-source-editor.js	228	declaration	const storeRevisionLimit = Number.isSafeInteger(store.maxRetainedRevisions)
+src/web/paged-source-editor.js	277	declaration	const length = this.store.length;
+src/web/paged-source-editor.js	279	declaration	let start = Math.max(0, Math.min(length - this.windowChars, offset - Math.floor(this.windowChars / 2)));
+src/web/paged-source-editor.js	280	declaration	let end = Math.min(length, start + this.windowChars);
+src/web/paged-source-editor.js	295	declaration	const rangeStart = Math.min(anchor, focus);
+src/web/paged-source-editor.js	296	declaration	const rangeEnd = Math.max(anchor, focus);
+src/web/paged-source-editor.js	297	declaration	const rangeLength = rangeEnd - rangeStart;
+src/web/paged-source-editor.js	298	limit behavior	if (rangeLength > MAX_WINDOW_CHARS) {
+src/web/paged-source-editor.js	299	limit behavior	throw new RangeError(`A paged selection cannot exceed ${MAX_WINDOW_CHARS} characters`);
+src/web/paged-source-editor.js	301	declaration	const context = Math.min(SELECTION_CONTEXT_CHARS, Math.floor((MAX_WINDOW_CHARS - rangeLength) / 2));
+src/web/paged-source-editor.js	302	declaration	const targetLength = Math.min(this.store.length,
+src/web/paged-source-editor.js	305	declaration	let start = Math.max(0, Math.min(this.store.length - targetLength, rangeStart - leftContext));
+src/web/paged-source-editor.js	306	declaration	let end = Math.min(this.store.length, start + targetLength);
+src/web/paged-source-editor.js	316	declaration	const edge = await this.store.readTextRange(start - 1, start + 1, { maxChars: 2 });
+src/web/paged-source-editor.js	321	declaration	const edge = await this.store.readTextRange(end - 1, end + 1, { maxChars: 2 });
+src/web/paged-source-editor.js	325	declaration	const text = await this.store.readTextRange(start, end, { maxChars: MAX_WINDOW_CHARS + 2 });
+src/web/paged-source-editor.js	335	declaration	const selectionStart = Math.min(anchor, focus) - this.start;
+src/web/paged-source-editor.js	336	declaration	const selectionEnd = Math.max(anchor, focus) - this.start;
+src/web/paged-source-editor.js	373	limit behavior	if (nextText.length > MAX_EDIT_BUFFER_CHARS) {
+src/web/paged-source-editor.js	374	limit behavior	return Promise.reject(new RangeError(`One editing window cannot exceed ${MAX_EDIT_BUFFER_CHARS} characters`));
+src/web/paged-source-editor.js	519	declaration	const window = await this._open(focus);
+src/web/paged-source-editor.js	617	declaration	const safeOffset = Number.isSafeInteger(offset) ? Math.min(offset, this.store.length)
+src/web/paged-source-editor.js	627	declaration	const currentLength = this.store.length;
+src/web/paged-source-editor.js	647	declaration	const safeOffset = Number.isSafeInteger(offset) ? Math.min(offset, this.store.length) : Math.min(this.start, this.store.length);
+src/web/paged-source-editor.js	690	declaration	const expected = this.text.slice(offset, Math.min(this.text.length, offset + VERIFY_CHUNK_CHARS));
+src/web/paged-source-editor.js	707	limit behavior	return { PagedSourceEditor, DEFAULT_WINDOW_CHARS, MAX_WINDOW_CHARS, DEFAULT_HISTORY_BYTES, boundedDiff,
+src/web/reader-page-virtualizer.js	7	declaration	const DEFAULT_MAX_RESIDENT_PAGES = 24;
+src/web/reader-page-virtualizer.js	10	declaration	const DEFAULT_MAX_PAGE_CHARS = 512 * 1024;
+src/web/reader-page-virtualizer.js	11	declaration	const DEFAULT_MAX_RESIDENT_ESTIMATED_BYTES = 16 * 1024 * 1024;
+src/web/reader-page-virtualizer.js	12	declaration, literal	const READER_WINDOW_ACTIVATION_HEIGHT = 8_000_000;
+src/web/reader-page-virtualizer.js	13	declaration, literal	const READER_WINDOW_MAX_HEIGHT = 6_000_000;
+src/web/reader-page-virtualizer.js	14	declaration, literal	const READER_WINDOW_SPACER_HEIGHT = 1_000_000;
+src/web/reader-page-virtualizer.js	15	declaration, literal	const READER_WINDOW_MAX_SECTIONS = 128;
+src/web/reader-page-virtualizer.js	16	declaration	const MAX_RESTORABLE_STATE_NODES = 4096;
+src/web/reader-page-virtualizer.js	44	limit behavior	if (stateNodes > MAX_RESTORABLE_STATE_NODES) return false;
+src/web/reader-page-virtualizer.js	78	declaration	const fontSize = Number.parseFloat(rootStyle?.fontSize) || 18;
+src/web/reader-page-virtualizer.js	81	declaration	const width = Math.max(fontSize * 12, section.parentElement?.clientWidth || 800);
+src/web/reader-page-virtualizer.js	86	declaration	const averageCharactersPerLine = Math.max(24, width / (fontSize * 0.54));
+src/web/reader-page-virtualizer.js	90	declaration	let estimatedBytes = 0;
+src/web/reader-page-virtualizer.js	91	declaration	let textLength = 0;
+src/web/reader-page-virtualizer.js	93	declaration	let blockCount = 0;
+src/web/reader-page-virtualizer.js	94	declaration	let imageCount = 0;
+src/web/reader-page-virtualizer.js	111	literal	estimatedBytes += 160 + node.attributes.length * 32;
+src/web/reader-page-virtualizer.js	120	declaration	const maxBlockSize = Number.parseFloat(view?.getComputedStyle(pre || section).maxBlockSize) || 1200;
+src/web/reader-page-virtualizer.js	123	declaration	const visualLines = Math.max(1, lineBreaks + blockCount,
+src/web/reader-page-virtualizer.js	148	type, allocation	return new Uint8Array(await new Response(transformed).arrayBuffer());
+src/web/reader-page-virtualizer.js	185	literal	function accessibleTextPrefix(root, limit = 160) {
+src/web/reader-page-virtualizer.js	191	declaration, literal	const sampleLimit = Math.min(node.data.length, Math.max(256, (limit - label.length) * 2));
+src/web/reader-page-virtualizer.js	194	limit behavior	return label.trim().slice(0, limit);
+src/web/reader-page-virtualizer.js	261	allocation	this.byPageIndex = new Map();
+src/web/reader-page-virtualizer.js	262	allocation	this.anchors = new Map();
+src/web/reader-page-virtualizer.js	264	allocation	this.windowAnchorSections = new Map();
+src/web/reader-page-virtualizer.js	265	allocation	this.residentRecords = new Set();
+src/web/reader-page-virtualizer.js	270	allocation	this.searchPinnedRecords = new Set();
+src/web/reader-page-virtualizer.js	278	allocation	this.pendingRestores = new Set();
+src/web/reader-page-virtualizer.js	307	declaration	let windowSection = this.windowSectionByNode.get(section);
+src/web/reader-page-virtualizer.js	327	declaration	const sourceLength = footerPage === null ? Number(section.dataset.sourceLength) : 0;
+src/web/reader-page-virtualizer.js	328	limit behavior	if ((footerPage === null && (!Number.isSafeInteger(sourceLength) || sourceLength <= 0 || sourceLength > this.maxPageChars))
+src/web/reader-page-virtualizer.js	391	declaration	const first = this.windowed && this.windowStartSection >= 0 ? this.windowStartSection : 0;
+src/web/reader-page-virtualizer.js	412	declaration	let center = this._windowSectionIndex(centerPageIndex);
+src/web/reader-page-virtualizer.js	414	declaration	let first = this._windowSectionIndex(Math.min(requestedFirstPage, requestedLastPage));
+src/web/reader-page-virtualizer.js	416	declaration	let last = this._windowSectionIndex(Math.max(requestedFirstPage, requestedLastPage));
+src/web/reader-page-virtualizer.js	418	declaration	let start = Math.min(first, last);
+src/web/reader-page-virtualizer.js	419	declaration	let end = Math.max(first, last) + 1;
+src/web/reader-page-virtualizer.js	426	declaration	const selectionStart = this._windowSectionIndex(coverage.firstPageIndex);
+src/web/reader-page-virtualizer.js	427	declaration	const selectionEnd = this._windowSectionIndex(coverage.lastPageIndex);
+src/web/reader-page-virtualizer.js	484	declaration	const top = this.windowStartSection > 0 ? this.windowSpacerHeight : 0;
+src/web/reader-page-virtualizer.js	485	declaration	const bottom = this.windowEndSection < this.windowSections.length ? this.windowSpacerHeight : 0;
+src/web/reader-page-virtualizer.js	494	declaration	const isOutside = entry.section.dataset.readerOutsideWindow === 'true';
+src/web/reader-page-virtualizer.js	501	declaration	const next = this._buildWindow(centerPageIndex, requestedFirstPage, requestedLastPage);
+src/web/reader-page-virtualizer.js	504	declaration	const previousWindowed = this.windowed;
+src/web/reader-page-virtualizer.js	507	declaration	let anchorEntry = anchor || this._visibleWindowSection();
+src/web/reader-page-virtualizer.js	549	declaration	const targetIndex = this._windowSectionIndex(alignPage);
+src/web/reader-page-virtualizer.js	573	declaration	const visible = this._visibleWindowSection();
+src/web/reader-page-virtualizer.js	588	declaration	const margin = Math.max(240, this.scrollRoot.clientHeight * 0.6);
+src/web/reader-page-virtualizer.js	622	declaration	const next = Math.max(1, entry.contentRect.height);
+src/web/reader-page-virtualizer.js	638	declaration	const visible = this._visibleWindowSection();
+src/web/reader-page-virtualizer.js	661	declaration	let compressedBytes = 0;
+src/web/reader-page-virtualizer.js	662	declaration	let sourceChars = 0;
+src/web/reader-page-virtualizer.js	716	declaration	const windowEntry = this.windowAnchorSections.get(id) || this._footnoteAnchorPage(id);
+src/web/reader-page-virtualizer.js	820	declaration	const first = Math.min(firstPageIndex, lastPageIndex);
+src/web/reader-page-virtualizer.js	821	declaration	const last = Math.max(firstPageIndex, lastPageIndex);
+src/web/reader-page-virtualizer.js	825	declaration	const firstIndex = this._windowSectionIndex(first);
+src/web/reader-page-virtualizer.js	826	declaration	const afterLastIndex = this._windowSectionIndex(last + 1);
+src/web/reader-page-virtualizer.js	846	declaration	const applied = await this._applyWindow(centeredPage, indexedFirst, indexedLast, { alignPage: centeredPage });
+src/web/reader-page-virtualizer.js	865	allocation	record.pinTokens ||= new Set();
+src/web/reader-page-virtualizer.js	949	declaration	const incoming = entries.filter((entry) => entry.isIntersecting)
+src/web/reader-page-virtualizer.js	1035	declaration	const residentEstimatedBytes = this.residentEstimatedBytes;
+src/web/reader-page-virtualizer.js	1036	declaration	let excessPages = Math.max(0, residentPages - this.maxResidentPages);
+src/web/reader-page-virtualizer.js	1037	declaration	let excessBytes = Math.max(0, residentEstimatedBytes - this.maxResidentEstimatedBytes);
+src/web/reader-page-virtualizer.js	1165	allocation	const representedIds = new Set(shell.flatMap((element) => element.id ? [element.id] : []));
+src/web/remote-document-store.js	18	allocation	this.lengths = new Map();
+src/web/remote-document-store.js	19	allocation	this.leases = new Map();
+src/web/remote-document-store.js	39	limit behavior	if (this.lengths.size <= this.maxRetainedRevisions) break;
+src/web/remote-document-store.js	101	declaration	const chunks = [];
+src/web/remote-document-store.js	102	literal	for (let offset = start; offset < end; offset += 256 * 1024) {
+src/web/remote-document-store.js	104	literal	chunks.push(await this.bridge.read(offset, Math.min(end, offset + 256 * 1024), revision));
+src/web/remote-document-store.js	113	literal	if (text.length <= 256 * 1024) return this._update(await this.bridge.edit(start, end, text, revision));
+src/web/remote-document-store.js	116	literal	for (let offset = 0; offset < text.length; offset += 64 * 1024) {
+src/web/remote-document-store.js	118	literal	await this.bridge.editChunk(text.slice(offset, offset + 64 * 1024));
+src/web/remote-document-store.js	146	declaration	const metadata = edits.map(edit => ({ start: edit.start, end: edit.end, textLength: edit.text.length }));
+src/web/remote-document-store.js	150	literal	for (let offset = 0; offset < edit.text.length; offset += 64 * 1024) {
+src/web/remote-document-store.js	152	literal	await this.bridge.editChunk(edit.text.slice(offset, offset + 64 * 1024));
+src/web/remote-document-store.js	166	declaration	const end = options.end ?? this.lengthAtRevision(revision);
+src/web/remote-document-store.js	167	declaration	const chunkChars = Math.max(1, Math.min(256 * 1024 - 1,
+src/web/remote-document-store.js	176	declaration	const nominalEnd = Math.min(end, offset + chunkChars);
+src/web/remote-document-store.js	177	declaration	const text = await this.bridge.read(offset, Math.min(end, nominalEnd + 1), revision);
+src/web/remote-document-store.js	191	declaration	const totalChars = this.lengthAtRevision(revision);
+src/web/remote-document-store.js	212	declaration	const ranges = this.iterateTextRanges({ revision, signal: options.signal, chunkChars: options.chunkChars });
+src/web/remote-document-store.js	214	declaration	const accepted = await host.writeSaveChunk(saveId, sequence, bytes, progress);
+src/web/remote-document-store.js	229	declaration	const result = await host.commitSave(saveId, { revision, chunkCount: sequence, writtenBytes: written.writtenBytes,
+src/web/styles.css	174	declaration	var(--editor-divider-width) minmax(0, 1fr);
+src/web/styles.css	179	declaration	var(--editor-divider-width) minmax(0, 1fr);
+src/web/styles.css	204	literal	.source-pane h2 { margin: 0; padding: 10px 18px 0; color: var(--muted); font-size: 11px; font-weight: 650; letter-spacing: .06em; text-transform: uppercase; }
+src/web/styles.css	205	literal	.editor-pane textarea { flex: 1; width: 100%; min-height: 0; resize: none; padding: 18px; border: 0; outline: 0; color: var(--text); background: transparent; font-family: var(--reader-mono-font, Consolas, monospace); font-size: max(.875rem, calc(var(--reader-s
+src/web/styles.css	208	literal	#standaloneJsonColors { position: absolute; inset: 0 auto auto 0; height: 100%; margin: 0; padding: 18px; overflow: hidden; pointer-events: none; white-space: pre-wrap; overflow-wrap: break-word; font-family: var(--reader-mono-font, Consolas, monospace); font-
+src/web/styles.css	238	literal	padding-inline: max(var(--reading-gutter), calc((100% - var(--reader-width)) / 2));
+src/web/styles.css	257	literal	display: block; inline-size: max-content; max-inline-size: 100%; block-size: 0;
+src/web/styles.css	422	literal	.close-button { width: 30px; height: 30px; font-size: 24px; font-weight: 300; }
+src/web/styles.css	467	literal	.primary-button { border: 0; border-radius: 5px; padding: 13px 19px; background: var(--accent); color: #fff; cursor: pointer; font-size: 14px; font-weight: 650; }
+src/web/styles.css	489	literal	.markdown-body { max-width: var(--reader-width); margin: 0 auto; font-family: var(--reader-font); font-size: var(--reader-size); font-weight: 350; line-height: var(--reader-line); overflow-wrap: break-word; }
+src/web/styles.css	515	literal	.reader-page-restore-fallback > p { margin: 0 0 .5em; color: var(--muted); font: 500 .9em var(--interface-font); }
+src/web/styles.css	516	literal	.reader-page-source-fallback { max-width: 100%; white-space: pre-wrap; overflow-wrap: anywhere; }
+src/web/styles.css	617	literal	.markdown-body table { width: auto; max-width: 100%; table-layout: auto; overflow-wrap: break-word; border-collapse: collapse; margin: 1.5em 0; font-size: .9em; font-variant-numeric: proportional-nums slashed-zero; }
+src/web/styles.css	630	literal	margin-inline: calc((100% - max(0px, calc(100cqw - 2 * var(--reading-gutter) - 14px))) / 2);
+src/web/styles.css	644	literal	min-inline-size: min(100%, var(--code-available-width));

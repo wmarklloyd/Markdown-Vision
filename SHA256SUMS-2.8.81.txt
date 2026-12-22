@@ -1,0 +1,4 @@
+77d26428074d51b5d543a617b6e5f6c2392c2b1e601b08ff3b3f0f08c02e4e58  MarkdownVision-Native-Editor-2.8.81-win-x64.zip
+a32037a6e347bb821969ba22c3aea933c3409fcc478990149d6136afdd2cd8bf  MarkdownVision-Native-Editor-2.8.81-win-arm64.zip
+e1f9fd5e681590cef2183042fbfc78e313d2ee7f12b9392c75d3c801524f5dc7  Markdown-Vision-Native-Setup-2.8.81-Intel-AMD-x64.exe
+bee90a541451bc2a3febca4bdfa24a79d102c6c65ae60c80ff2a2643291c5873  Markdown-Vision-Native-Setup-2.8.81-Windows-ARM64.exe

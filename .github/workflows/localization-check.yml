@@ -35,7 +35,7 @@ permissions:
 jobs:
   localized-renderer:
     runs-on: windows-latest
-    timeout-minutes: 20
+    timeout-minutes: 50
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -85,5 +85,20 @@ jobs:
           if (-not $rendererText.Contains('"zh-hans"') -or -not $rendererText.Contains('"pt-br"')) {
             throw 'Published Windows host is missing generated locale data.'
           }
+      # About 5 minutes on a desktop computer; these runners are slower.
       - name: Exercise localized interface
+        timeout-minutes: 25
         run: node tools/run-renderer-ui-harness.cjs
+      - name: Recover journaled edits after a crash (real IndexedDB)
+        if: ${{ !cancelled() }}
+        timeout-minutes: 5
+        run: node tools/qa/test-edit-journal.cjs
+      - name: Audit the reader and Visual editor against the GFM examples
+        if: ${{ !cancelled() }}
+        shell: pwsh
+        run: |
+          $spec = Join-Path $env:RUNNER_TEMP 'gfm-spec.txt'
+          Invoke-WebRequest -Uri 'https://raw.githubusercontent.com/github/cmark-gfm/7fe8904ee31fa24b772ae565c4908b1394850de6/test/spec.txt' -OutFile $spec
+          if ((Get-FileHash $spec -Algorithm SHA256).Hash.ToLowerInvariant() -ne '7d8e5814befec287ac116786d81ff14e0adc9b13295b4494649e995408fd871c') { throw 'Unexpected GFM specification checksum.' }
+          node tools/run-gfm-browser-audits.cjs $spec
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }

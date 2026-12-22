@@ -243,6 +243,8 @@ Each JSON array contains the language name, the language label, the restart noti
 | `percent_visual_a8635d` | {percent}% Visual | `src/web/index.html:154` | Percentage of the editing split assigned to the Visual pane. Preserve the percentage placeholder. |
 | `visual_editor_5665dd` | Visual editor | `src/web/index.html:157`, `src/web/index.html:158` | The rich text editor pane, where editing is visual. |
 | `visual_editing_restriction_d42cea` | Visual editing restriction | `src/web/index.html:159` | Heading for guidance about content the visual editor cannot safely modify; users can switch to Markdown editing. |
+| `large_selection_source_window` | This selection is too large to edit in the current bounded source window. Reduce the selection and try again. | `src/web/editor-ui.js:6120` | Notice shown when a selection crosses the maximum source window size; ask the user to select less text and retry. |
+| `large_selection_replace_notice` | The selection extends beyond the visible source. Typing replaces the entire selection. | `src/web/editor-ui.js` | Explain that typing replaces the complete selection, including its portions outside the visible source window. |
 | `edit_in_markdown_165fd4` | Edit in Markdown | `src/web/editor-ui.js:1162`, `src/web/editor-ui.js:739`, `src/web/index.html:162` | Action that opens the current item’s Markdown source for editing when the visual editor cannot safely represent its structure. |
 | `dismiss_48845b` | Dismiss | `src/web/index.html:163` | Hide the visual editing restriction notice. |
 | `count_word_1f505c` | {count} word | `src/web/editor-ui.js:312`, `src/web/index.html:169` | Singular reference for the editor status bar. The count describes the open document. |
@@ -389,6 +391,22 @@ Each JSON array contains the language name, the language label, the restart noti
 | `edit_linked_image_2f9456` | Edit linked image | `src/web/editor-ui.js:2061` | Action for editing an image that is embedded by a Markdown URL. |
 | `edit_image_d9d12b` | Edit image | `src/web/editor-ui.js:2061` | Action for editing the Markdown image syntax and its alternative text. |
 | `insert_picture_draft` | Insert picture | `src/web/index.html:29` | Toolbar command to insert a picture. |
+| `superscript_formatting` | Superscript | `src/web/index.html:20` | Markdown formatting toolbar label. |
+| `subscript_formatting` | Subscript | `src/web/index.html` | Markdown formatting toolbar label. |
+| `underline_formatting` | Underline | `src/web/index.html` | Markdown formatting toolbar label. |
+| `highlight_formatting` | Highlight | `src/web/index.html` | Markdown formatting toolbar label. |
+| `horizontal_rule_formatting` | Horizontal rule | `src/web/index.html` | Markdown formatting toolbar label. |
+| `github_alert_note` | Note | `src/web/app.js` | GitHub alert type label. |
+| `insert_github_alert` | Insert alert | `src/web/index.html` | Insert a GitHub alert block. |
+| `github_alert_tip` | Tip | `src/web/app.js` | GitHub alert type label. |
+| `github_alert_important` | Important | `src/web/app.js` | GitHub alert type label. |
+| `github_alert_warning` | Warning | `src/web/app.js` | GitHub alert type label. |
+| `github_alert_caution` | Caution | `src/web/app.js` | GitHub alert type label. |
+| `spoiler_formatting` | Spoiler | `src/web/index.html:25` | Markdown formatting toolbar label. |
+| `insert_video_formatting` | Insert video | `src/web/index.html:32` | Markdown formatting toolbar label. |
+| `video_url_formatting` | Video URL | `src/web/editor-ui.js:4425` | Video insertion or playback text. |
+| `invalid_video_url_formatting` | Invalid video URL. | `src/web/editor-ui.js:4428` | Video insertion or playback text. |
+| `watch_on_youtube_formatting` | Watch on YouTube | `src/web/editor-ui.js:4434` | Video insertion or playback text. |
 | `edit_link_94026c` | Edit link | `src/web/editor-ui.js:2061` | Action for editing a Markdown link’s visible text or destination URL. |
 | `enter_text_without_a_closing_bracket_0e7315` | Enter text without a closing bracket. | `src/web/editor-ui.js:2062` | Prompt for link text; the editor adds the Markdown closing bracket automatically, so users should not type one. |
 | `enter_an_http_or_https_url_without_spaces_or_parenthese_0f4abf` | Enter an HTTP or HTTPS URL without spaces or parentheses. | `src/web/editor-ui.js:2066` | Validation hint for a link or image address. Preserve HTTP and HTTPS and do not add spaces or parentheses. |
@@ -502,13 +520,40 @@ Each JSON array contains the language name, the language label, the restart noti
 | `link_text_insert_default` | link text | `src/web/editor-ui.js:2457` | Initial text inserted inside a new Markdown link when no text is selected. |
 | `back_to_footnote_reference` | Back to footnote reference | `src/web/app.js` | Accessible name for the arrow returning from a footnote to its reference in the document. |
 | `large_document_loading` | Loading document… | `src/web/app.js:1691` | Status shown above a large Markdown document while it is being parsed and rendered. |
+| `large_document_partial` | Loading stopped. This preview is incomplete. | `src/web/app.js` | Status shown when the user cancels loading after a partial preview is available. |
+| `search_could_not_be_completed` | Search could not be completed. | `src/web/app.js` | Status shown when an editor search fails or is unavailable for a very large document. |
+| `reader_memory_source_fallback` | Memory is limited. This section is shown as Markdown source. | `src/web/app.js` | Accessible notice when memory pressure requires a bounded, raw-Markdown Reader page fallback. |
+| `renderer_stopped_unexpectedly_7ea192` | Markdown Vision restarted after the document view stopped unexpectedly. The original file remains on disk; unsaved edits could not be recovered. | `src/web/app.js` | Recovery notice after a native renderer process exits. Clarify that the disk file remains and unsaved renderer state was lost. |
+| `print_5b221e` | Print | `src/web/app.js` | Title and button of the Print dialog. |
+| `what_to_print_64751d` | What to print | `src/web/app.js` | Heading above the Print dialog's choices of what to print. |
+| `current_section_0cf15e` | Current section | `src/web/app.js` | Print dialog choice: print the section (heading and its content) at the reading position. The heading's text follows. |
+| `from_the_current_section_through_457371` | From the current section through | `src/web/app.js` | Print dialog choice; a list of later headings follows, and the chosen heading's section is the last one printed. |
+| `estimated_pages_count_e647f2` | Estimated pages: {count} | `src/web/app.js` | Estimated number of printed pages for a Print dialog choice. Keep the {count} placeholder. |
+| `longer_than_count_pages_choose_a_shorter_part_b6525c` | Longer than {count} pages. Choose a shorter part. | `src/web/app.js` | Why a Print dialog choice is unavailable: it would print more than the limit. Keep the {count} placeholder. |
+| `from_the_current_position_b9c814` | From the current position | `src/web/app.js` | Shown in place of a heading when no heading precedes the reading position: printing starts there. |
+| `as_much_as_fits_in_count_pages_c5b56d` | As much as fits in {count} pages | `src/web/app.js` | Last entry in the Print dialog's list of headings: print from the current section up to the page limit. Keep the {count} placeholder. |
+| `whole_document_as_a_pdf_file_af8e1c` | Whole document as a PDF file | `src/web/app.js` | Print dialog choice: save the entire document to a PDF file in place of printing it. |
+| `save_as_pdf_cb2425` | Save as PDF | `src/web/app.js` | Button of the Print dialog when saving to a PDF file is chosen, and the status while the file is written. |
+| `could_not_save_the_pdf_file_081242` | Could not save the PDF file. | `src/web/app.js` | Status when saving the document to a PDF file failed. |
+| `longer_than_count_pages_choose_a_shorter_part_or_save_the_whole_document_as_a_pdf_file_78583b` | Longer than {count} pages. Choose a shorter part, or save the whole document as a PDF file. | `src/web/app.js` | Why printing the whole document is unavailable when it would print more than {count} pages; saving it to a PDF file remains available. |
+| `name_part_part_of_count_1b929a` | {name} (part {part} of {count}) | `src/web/app.js` | Name of each file when a PDF too large for one file is saved in parts; {name} is the document's name, {part} the part's number and {count} the number of parts. |
 
+| `markdown_source_context_uncertain` | Formatting is disabled because Markdown structure is uncertain in this source range. | `src/web/editor-ui.js`, `src/web/app.js` | Accessible explanation when source formatting is disabled because parser context is unknown or stale. |
+| `recover_unsaved_changes_97f578` | Recover unsaved changes? | `src/web/app.js` | Title of the prompt shown at startup when the app or its document view stopped before edits were saved. |
+| `markdown_vision_closed_before_your_changes_to_name_were_75bcef` | Markdown Vision closed before your changes to {name} were saved. | `src/web/app.js` | Message in the recovery prompt. {name} is the document's file name; keep the placeholder. |
+| `recover_0c5327` | Recover | `src/web/app.js` | Button in the recovery prompt that restores the unsaved edits. |
+| `the_unsaved_changes_could_not_be_recovered_8d62d9` | The unsaved changes could not be recovered. | `src/web/app.js` | Error after the user chose to recover unsaved edits. |
+| `the_unsaved_changes_could_not_be_recovered_because_the_0a7490` | The unsaved changes could not be recovered because the file changed after they were made. | `src/web/app.js` | Error when the file on disk was changed by something else after the unsaved edits were made. |
+| `the_unsaved_changes_could_not_be_recovered_because_the_cdca42` | The unsaved changes could not be recovered because the file could not be opened. | `src/web/app.js` | Error when the document's file was moved, deleted or is unreadable. |
 ## Locale ar
 
 Arabic
 
 | Key | Translation |
 | --- | --- |
+| `reader_memory_source_fallback` | الذاكرة محدودة. يُعرض هذا القسم كمصدر Markdown. |
+| `large_document_partial` | توقف التحميل. هذه المعاينة غير مكتملة. |
+| `search_could_not_be_completed` | تعذر إكمال البحث. |
 | `json_go_to_issue` | انتقل إلى موضع المشكلة في JSON |
 | `json_format` | نسّق JSON |
 | `json_valid` | JSON صالح |
@@ -590,6 +635,9 @@ Arabic
 | `percent_visual_a8635d` | {percent}% المحرر المرئي |
 | `visual_editor_5665dd` | المحرر المرئي |
 | `visual_editing_restriction_d42cea` | تقييد التحرير المرئي |
+| `large_selection_source_window` | هذا التحديد كبير جدًا لتحريره في نافذة المصدر المحدودة الحالية. قلّص التحديد وحاول مرة أخرى. |
+| `large_selection_replace_notice` | يمتد التحديد خارج المصدر المرئي. تحل الكتابة محل التحديد بالكامل. |
+| `markdown_source_context_uncertain` | تم تعطيل التنسيق لأن بنية Markdown غير مؤكدة في هذا النطاق من المصدر. |
 | `edit_in_markdown_165fd4` | تحرير في Markdown |
 | `dismiss_48845b` | إغلاق الإشعار |
 | `count_word_1f505c` | عدد الكلمات: {count} |
@@ -736,6 +784,22 @@ Arabic
 | `edit_linked_image_2f9456` | تحرير الصورة المرتبطة |
 | `edit_image_d9d12b` | تحرير الصورة |
 | `insert_picture_draft` | إدراج صورة |
+| `superscript_formatting` | مرتفع |
+| `subscript_formatting` | منخفض |
+| `underline_formatting` | تسطير |
+| `highlight_formatting` | تمييز |
+| `horizontal_rule_formatting` | خط أفقي |
+| `github_alert_note` | ملاحظة |
+| `insert_github_alert` | إدراج تنبيه |
+| `github_alert_tip` | نصيحة |
+| `github_alert_important` | مهم |
+| `github_alert_warning` | تحذير |
+| `github_alert_caution` | تنبيه |
+| `spoiler_formatting` | نص مخفي |
+| `insert_video_formatting` | إدراج فيديو |
+| `video_url_formatting` | عنوان URL للفيديو |
+| `invalid_video_url_formatting` | عنوان URL للفيديو غير صالح. |
+| `watch_on_youtube_formatting` | المشاهدة على YouTube |
 | `edit_link_94026c` | تعديل الرابط |
 | `enter_text_without_a_closing_bracket_0e7315` | أدخل نصًا بدون قوس إغلاق. |
 | `enter_an_http_or_https_url_without_spaces_or_parenthese_0f4abf` | أدخل عنوان URL HTTP أو HTTPS بدون مسافات أو أقواس. |
@@ -849,6 +913,26 @@ Arabic
 | `link_text_insert_default` | نص الرابط |
 | `back_to_footnote_reference` | العودة إلى موضع الحاشية |
 | `large_document_loading` | جارٍ تحميل المستند… |
+| `renderer_stopped_unexpectedly_7ea192` | أُعيد تشغيل Markdown Vision بعد توقف عرض المستند بشكل غير متوقع. لا يزال الملف الأصلي على القرص؛ وتعذر استرداد التعديلات غير المحفوظة. |
+| `recover_unsaved_changes_97f578` | هل تريد استرداد التغييرات غير المحفوظة؟ |
+| `markdown_vision_closed_before_your_changes_to_name_were_75bcef` | أُغلق Markdown Vision قبل حفظ تغييراتك على {name}. |
+| `recover_0c5327` | استرداد |
+| `the_unsaved_changes_could_not_be_recovered_8d62d9` | تعذّر استرداد التغييرات غير المحفوظة. |
+| `the_unsaved_changes_could_not_be_recovered_because_the_0a7490` | تعذّر استرداد التغييرات غير المحفوظة لأن الملف تغيّر بعد إجرائها. |
+| `the_unsaved_changes_could_not_be_recovered_because_the_cdca42` | تعذّر استرداد التغييرات غير المحفوظة لأنه تعذّر فتح الملف. |
+| `print_5b221e` | طباعة |
+| `what_to_print_64751d` | ما الذي تريد طباعته |
+| `current_section_0cf15e` | القسم الحالي |
+| `from_the_current_section_through_457371` | من القسم الحالي حتى |
+| `estimated_pages_count_e647f2` | عدد الصفحات المقدّر: {count} |
+| `longer_than_count_pages_choose_a_shorter_part_b6525c` | أطول من {count} صفحة. اختر جزءًا أقصر. |
+| `from_the_current_position_b9c814` | من الموضع الحالي |
+| `as_much_as_fits_in_count_pages_c5b56d` | ما يتسع في {count} صفحة |
+| `whole_document_as_a_pdf_file_af8e1c` | المستند بأكمله كملف PDF |
+| `save_as_pdf_cb2425` | حفظ بتنسيق PDF |
+| `could_not_save_the_pdf_file_081242` | تعذّر حفظ ملف PDF. |
+| `longer_than_count_pages_choose_a_shorter_part_or_save_the_whole_document_as_a_pdf_file_78583b` | أطول من {count} صفحة. اختر جزءًا أقصر، أو احفظ المستند بأكمله كملف PDF. |
+| `name_part_part_of_count_1b929a` | {name} (الجزء {part} من {count}) |
 
 ## Locale zh-hans
 
@@ -856,6 +940,9 @@ Chinese (Simplified)
 
 | Key | Translation |
 | --- | --- |
+| `reader_memory_source_fallback` | 内存有限。此部分将以 Markdown 源码显示。 |
+| `large_document_partial` | 加载已停止。此预览不完整。 |
+| `search_could_not_be_completed` | 无法完成搜索。 |
 | `json_go_to_issue` | 转到 JSON 问题 |
 | `json_format` | 格式化 JSON |
 | `json_valid` | JSON 有效 |
@@ -937,6 +1024,9 @@ Chinese (Simplified)
 | `percent_visual_a8635d` | {percent}%视觉 |
 | `visual_editor_5665dd` | 可视化编辑器 |
 | `visual_editing_restriction_d42cea` | 可视化编辑限制 |
+| `large_selection_source_window` | 此选区过大，无法在当前受限的源代码窗口中编辑。请缩小选区后重试。 |
+| `large_selection_replace_notice` | 选区超出可见源代码范围。输入会替换整个选区。 |
+| `markdown_source_context_uncertain` | 此源范围的 Markdown 结构尚不确定，格式设置已禁用。 |
 | `edit_in_markdown_165fd4` | 编辑于Markdown |
 | `dismiss_48845b` | 关闭提示 |
 | `count_word_1f505c` | {count}字 |
@@ -1083,6 +1173,22 @@ Chinese (Simplified)
 | `edit_linked_image_2f9456` | 编辑链接图像 |
 | `edit_image_d9d12b` | 编辑图像 |
 | `insert_picture_draft` | 插入图片 |
+| `superscript_formatting` | 上标 |
+| `subscript_formatting` | 下标 |
+| `underline_formatting` | 下划线 |
+| `highlight_formatting` | 高亮 |
+| `horizontal_rule_formatting` | 水平分隔线 |
+| `github_alert_note` | 注意 |
+| `insert_github_alert` | 插入提示框 |
+| `github_alert_tip` | 提示 |
+| `github_alert_important` | 重要 |
+| `github_alert_warning` | 警告 |
+| `github_alert_caution` | 小心 |
+| `spoiler_formatting` | 隐藏文本 |
+| `insert_video_formatting` | 插入视频 |
+| `video_url_formatting` | 视频 URL |
+| `invalid_video_url_formatting` | 视频 URL 无效。 |
+| `watch_on_youtube_formatting` | 在 YouTube 上观看 |
 | `edit_link_94026c` | 编辑链接 |
 | `enter_text_without_a_closing_bracket_0e7315` | 输入不带右括号的文本。 |
 | `enter_an_http_or_https_url_without_spaces_or_parenthese_0f4abf` | 输入不带空格或括号的 HTTP 或 HTTPS URL。 |
@@ -1196,6 +1302,26 @@ Chinese (Simplified)
 | `link_text_insert_default` | 链接文本 |
 | `back_to_footnote_reference` | 返回脚注引用处 |
 | `large_document_loading` | 正在加载文档… |
+| `renderer_stopped_unexpectedly_7ea192` | 文档视图意外停止后，Markdown Vision 已重新启动。原文件仍保存在磁盘上；无法恢复未保存的编辑。 |
+| `recover_unsaved_changes_97f578` | 恢复未保存的更改吗？ |
+| `markdown_vision_closed_before_your_changes_to_name_were_75bcef` | Markdown Vision 在保存您对 {name} 的更改之前已关闭。 |
+| `recover_0c5327` | 恢复 |
+| `the_unsaved_changes_could_not_be_recovered_8d62d9` | 无法恢复未保存的更改。 |
+| `the_unsaved_changes_could_not_be_recovered_because_the_0a7490` | 无法恢复未保存的更改，因为文件在进行这些更改后已被修改。 |
+| `the_unsaved_changes_could_not_be_recovered_because_the_cdca42` | 无法恢复未保存的更改，因为无法打开该文件。 |
+| `print_5b221e` | 打印 |
+| `what_to_print_64751d` | 打印内容 |
+| `current_section_0cf15e` | 当前章节 |
+| `from_the_current_section_through_457371` | 从当前章节到 |
+| `estimated_pages_count_e647f2` | 预计页数：{count} |
+| `longer_than_count_pages_choose_a_shorter_part_b6525c` | 超过 {count} 页。请选择较短的部分。 |
+| `from_the_current_position_b9c814` | 从当前位置开始 |
+| `as_much_as_fits_in_count_pages_c5b56d` | {count} 页内能容纳的内容 |
+| `whole_document_as_a_pdf_file_af8e1c` | 整个文档存为 PDF 文件 |
+| `save_as_pdf_cb2425` | 另存为 PDF |
+| `could_not_save_the_pdf_file_081242` | 无法保存 PDF 文件。 |
+| `longer_than_count_pages_choose_a_shorter_part_or_save_the_whole_document_as_a_pdf_file_78583b` | 超过 {count} 页。请选择较短的部分，或将整个文档存为 PDF 文件。 |
+| `name_part_part_of_count_1b929a` | {name}（第 {part} 部分，共 {count} 部分） |
 
 ## Locale zh-hant
 
@@ -1203,6 +1329,9 @@ Chinese (Traditional)
 
 | Key | Translation |
 | --- | --- |
+| `reader_memory_source_fallback` | 記憶體有限。此區段將以 Markdown 原始碼顯示。 |
+| `large_document_partial` | 載入已停止。此預覽尚未完成。 |
+| `search_could_not_be_completed` | 無法完成搜尋。 |
 | `json_go_to_issue` | 移至 JSON 問題 |
 | `json_format` | 格式化 JSON |
 | `json_valid` | JSON 有效 |
@@ -1284,6 +1413,9 @@ Chinese (Traditional)
 | `percent_visual_a8635d` | {percent}%視覺 |
 | `visual_editor_5665dd` | 視覺化編輯器 |
 | `visual_editing_restriction_d42cea` | 視覺化編輯限制 |
+| `large_selection_source_window` | 此選取範圍過大，無法在目前受限的原始碼視窗中編輯。請縮小選取範圍後再試一次。 |
+| `large_selection_replace_notice` | 選取範圍超出可見原始碼。輸入會取代整個選取範圍。 |
+| `markdown_source_context_uncertain` | 此來源範圍的 Markdown 結構尚不確定，格式設定已停用。 |
 | `edit_in_markdown_165fd4` | 在 Markdown 中編輯 |
 | `dismiss_48845b` | 關閉通知 |
 | `count_word_1f505c` | {count}字 |
@@ -1430,6 +1562,22 @@ Chinese (Traditional)
 | `edit_linked_image_2f9456` | 編輯連結圖像 |
 | `edit_image_d9d12b` | 編輯影像 |
 | `insert_picture_draft` | 插入圖片 |
+| `superscript_formatting` | 上標 |
+| `subscript_formatting` | 下標 |
+| `underline_formatting` | 底線 |
+| `highlight_formatting` | 醒目提示 |
+| `horizontal_rule_formatting` | 水平分隔線 |
+| `github_alert_note` | 注意 |
+| `insert_github_alert` | 插入提示框 |
+| `github_alert_tip` | 提示 |
+| `github_alert_important` | 重要 |
+| `github_alert_warning` | 警告 |
+| `github_alert_caution` | 小心 |
+| `spoiler_formatting` | 隱藏文字 |
+| `insert_video_formatting` | 插入影片 |
+| `video_url_formatting` | 影片 URL |
+| `invalid_video_url_formatting` | 影片 URL 無效。 |
+| `watch_on_youtube_formatting` | 在 YouTube 上觀看 |
 | `edit_link_94026c` | 編輯連結 |
 | `enter_text_without_a_closing_bracket_0e7315` | 輸入不帶右括號的文字。 |
 | `enter_an_http_or_https_url_without_spaces_or_parenthese_0f4abf` | 輸入不含空格或括號的 HTTP 或 HTTPS URL。 |
@@ -1543,6 +1691,26 @@ Chinese (Traditional)
 | `link_text_insert_default` | 連結文字 |
 | `back_to_footnote_reference` | 返回註腳引用處 |
 | `large_document_loading` | 正在載入文件… |
+| `renderer_stopped_unexpectedly_7ea192` | 文件檢視意外停止後，Markdown Vision 已重新啟動。原始檔案仍保存在磁碟上；無法復原未儲存的編輯。 |
+| `recover_unsaved_changes_97f578` | 要復原未儲存的變更嗎？ |
+| `markdown_vision_closed_before_your_changes_to_name_were_75bcef` | Markdown Vision 在儲存您對 {name} 的變更之前已關閉。 |
+| `recover_0c5327` | 復原 |
+| `the_unsaved_changes_could_not_be_recovered_8d62d9` | 無法復原未儲存的變更。 |
+| `the_unsaved_changes_could_not_be_recovered_because_the_0a7490` | 無法復原未儲存的變更，因為檔案在進行這些變更後已被修改。 |
+| `the_unsaved_changes_could_not_be_recovered_because_the_cdca42` | 無法復原未儲存的變更，因為無法開啟該檔案。 |
+| `print_5b221e` | 列印 |
+| `what_to_print_64751d` | 列印內容 |
+| `current_section_0cf15e` | 目前章節 |
+| `from_the_current_section_through_457371` | 從目前章節到 |
+| `estimated_pages_count_e647f2` | 預估頁數：{count} |
+| `longer_than_count_pages_choose_a_shorter_part_b6525c` | 超過 {count} 頁。請選擇較短的部分。 |
+| `from_the_current_position_b9c814` | 從目前位置開始 |
+| `as_much_as_fits_in_count_pages_c5b56d` | {count} 頁內可容納的內容 |
+| `whole_document_as_a_pdf_file_af8e1c` | 整份文件存為 PDF 檔案 |
+| `save_as_pdf_cb2425` | 另存為 PDF |
+| `could_not_save_the_pdf_file_081242` | 無法儲存 PDF 檔案。 |
+| `longer_than_count_pages_choose_a_shorter_part_or_save_the_whole_document_as_a_pdf_file_78583b` | 超過 {count} 頁。請選擇較短的部分，或將整份文件存為 PDF 檔案。 |
+| `name_part_part_of_count_1b929a` | {name}（第 {part} 部分，共 {count} 部分） |
 
 ## Locale cs
 
@@ -1550,6 +1718,9 @@ Czech
 
 | Key | Translation |
 | --- | --- |
+| `reader_memory_source_fallback` | Paměť je omezená. Tato část se zobrazuje jako zdroj Markdownu. |
+| `large_document_partial` | Načítání se zastavilo. Tento náhled není úplný. |
+| `search_could_not_be_completed` | Hledání se nepodařilo dokončit. |
 | `json_go_to_issue` | Přejít na problém v JSON |
 | `json_format` | Formátovat JSON |
 | `json_valid` | Platný JSON |
@@ -1631,6 +1802,9 @@ Czech
 | `percent_visual_a8635d` | {percent}% Vizuální |
 | `visual_editor_5665dd` | Vizuální editor |
 | `visual_editing_restriction_d42cea` | Omezení vizuální úpravy |
+| `large_selection_source_window` | Tento výběr je příliš velký na úpravu v aktuálním omezeném okně zdroje. Zmenšete výběr a zkuste to znovu. |
+| `large_selection_replace_notice` | Výběr přesahuje viditelný zdrojový text. Psaní nahradí celý výběr. |
+| `markdown_source_context_uncertain` | Formátování je vypnuto, protože struktura Markdownu v tomto rozsahu zdroje není jistá. |
 | `edit_in_markdown_165fd4` | Upravit v Markdown |
 | `dismiss_48845b` | Zavřít oznámení |
 | `count_word_1f505c` | Slovo {count} |
@@ -1777,6 +1951,22 @@ Czech
 | `edit_linked_image_2f9456` | Upravit propojený obrázek |
 | `edit_image_d9d12b` | Upravit obrázek |
 | `insert_picture_draft` | Vložit obrázek |
+| `superscript_formatting` | Horní index |
+| `subscript_formatting` | Dolní index |
+| `underline_formatting` | Podtržení |
+| `highlight_formatting` | Zvýraznění |
+| `horizontal_rule_formatting` | Vodorovná čára |
+| `github_alert_note` | Poznámka |
+| `insert_github_alert` | Vložit upozornění |
+| `github_alert_tip` | Tip pro čtenáře |
+| `github_alert_important` | Důležité |
+| `github_alert_warning` | Varování |
+| `github_alert_caution` | Upozornění |
+| `spoiler_formatting` | Skrytý text |
+| `insert_video_formatting` | Vložit video |
+| `video_url_formatting` | Adresa URL videa |
+| `invalid_video_url_formatting` | Neplatná adresa URL videa. |
+| `watch_on_youtube_formatting` | Přehrát na YouTube |
 | `edit_link_94026c` | Upravit odkaz |
 | `enter_text_without_a_closing_bracket_0e7315` | Zadejte text bez uzavírací závorky. |
 | `enter_an_http_or_https_url_without_spaces_or_parenthese_0f4abf` | Zadejte adresu URL HTTP nebo HTTPS bez mezer nebo závorek. |
@@ -1890,6 +2080,26 @@ Czech
 | `link_text_insert_default` | text odkazu |
 | `back_to_footnote_reference` | Zpět na odkaz na poznámku |
 | `large_document_loading` | Načítání dokumentu… |
+| `renderer_stopped_unexpectedly_7ea192` | Markdown Vision se restartoval po neočekávaném zastavení zobrazení dokumentu. Původní soubor zůstává na disku; neuložené úpravy se nepodařilo obnovit. |
+| `recover_unsaved_changes_97f578` | Obnovit neuložené změny? |
+| `markdown_vision_closed_before_your_changes_to_name_were_75bcef` | Markdown Vision se zavřel dříve, než se uložily vaše změny v souboru {name}. |
+| `recover_0c5327` | Obnovit |
+| `the_unsaved_changes_could_not_be_recovered_8d62d9` | Neuložené změny se nepodařilo obnovit. |
+| `the_unsaved_changes_could_not_be_recovered_because_the_0a7490` | Neuložené změny se nepodařilo obnovit, protože se soubor po jejich provedení změnil. |
+| `the_unsaved_changes_could_not_be_recovered_because_the_cdca42` | Neuložené změny se nepodařilo obnovit, protože soubor nelze otevřít. |
+| `print_5b221e` | Tisk |
+| `what_to_print_64751d` | Co vytisknout |
+| `current_section_0cf15e` | Aktuální oddíl |
+| `from_the_current_section_through_457371` | Od aktuálního oddílu po |
+| `estimated_pages_count_e647f2` | Odhadovaný počet stran: {count} |
+| `longer_than_count_pages_choose_a_shorter_part_b6525c` | Delší než {count} stran. Vyberte kratší část. |
+| `from_the_current_position_b9c814` | Od aktuální pozice |
+| `as_much_as_fits_in_count_pages_c5b56d` | Tolik, kolik se vejde na {count} stran |
+| `whole_document_as_a_pdf_file_af8e1c` | Celý dokument jako soubor PDF |
+| `save_as_pdf_cb2425` | Uložit jako PDF |
+| `could_not_save_the_pdf_file_081242` | Soubor PDF nelze uložit. |
+| `longer_than_count_pages_choose_a_shorter_part_or_save_the_whole_document_as_a_pdf_file_78583b` | Delší než {count} stran. Vyberte kratší část nebo uložte celý dokument jako soubor PDF. |
+| `name_part_part_of_count_1b929a` | {name} (část {part} z {count}) |
 
 ## Locale nl
 
@@ -1897,6 +2107,9 @@ Dutch
 
 | Key | Translation |
 | --- | --- |
+| `reader_memory_source_fallback` | Er is weinig geheugen beschikbaar. Deze sectie wordt als Markdown-bron weergegeven. |
+| `large_document_partial` | Het laden is gestopt. Dit voorbeeld is onvolledig. |
+| `search_could_not_be_completed` | Zoeken kon niet worden voltooid. |
 | `json_go_to_issue` | Naar JSON-probleem |
 | `json_format` | JSON opmaken |
 | `json_valid` | Geldige JSON |
@@ -1978,6 +2191,9 @@ Dutch
 | `percent_visual_a8635d` | {percent}% Visueel |
 | `visual_editor_5665dd` | Visuele editor |
 | `visual_editing_restriction_d42cea` | Beperking voor visuele bewerking |
+| `large_selection_source_window` | Deze selectie is te groot om in het huidige beperkte bronvenster te bewerken. Verklein de selectie en probeer het opnieuw. |
+| `large_selection_replace_notice` | De selectie loopt buiten de zichtbare brontekst. Typen vervangt de hele selectie. |
+| `markdown_source_context_uncertain` | Opmaak is uitgeschakeld omdat de Markdown-structuur voor dit bronbereik onzeker is. |
 | `edit_in_markdown_165fd4` | Bewerken in Markdown |
 | `dismiss_48845b` | Melding sluiten |
 | `count_word_1f505c` | {count}-woord |
@@ -2124,6 +2340,22 @@ Dutch
 | `edit_linked_image_2f9456` | Gekoppelde afbeelding bewerken |
 | `edit_image_d9d12b` | Afbeelding bewerken |
 | `insert_picture_draft` | Afbeelding invoegen |
+| `superscript_formatting` | Superschrift |
+| `subscript_formatting` | Onderindex |
+| `underline_formatting` | Onderstrepen |
+| `highlight_formatting` | Markeren |
+| `horizontal_rule_formatting` | Horizontale lijn |
+| `github_alert_note` | Opmerking |
+| `insert_github_alert` | Melding invoegen |
+| `github_alert_tip` | Advies |
+| `github_alert_important` | Belangrijk |
+| `github_alert_warning` | Waarschuwing |
+| `github_alert_caution` | Let op |
+| `spoiler_formatting` | Verborgen tekst |
+| `insert_video_formatting` | Video invoegen |
+| `video_url_formatting` | Video-URL |
+| `invalid_video_url_formatting` | Ongeldige video-URL. |
+| `watch_on_youtube_formatting` | Bekijken op YouTube |
 | `edit_link_94026c` | Link bewerken |
 | `enter_text_without_a_closing_bracket_0e7315` | Voer tekst in zonder haakje sluiten. |
 | `enter_an_http_or_https_url_without_spaces_or_parenthese_0f4abf` | Voer een HTTP- of HTTPS-URL in zonder spaties of haakjes. |
@@ -2237,6 +2469,26 @@ Dutch
 | `link_text_insert_default` | linktekst |
 | `back_to_footnote_reference` | Terug naar de voetnootverwijzing |
 | `large_document_loading` | Document laden… |
+| `renderer_stopped_unexpectedly_7ea192` | Markdown Vision is opnieuw gestart nadat de documentweergave onverwacht stopte. Het oorspronkelijke bestand staat nog op schijf; niet-opgeslagen bewerkingen konden niet worden hersteld. |
+| `recover_unsaved_changes_97f578` | Niet-opgeslagen wijzigingen herstellen? |
+| `markdown_vision_closed_before_your_changes_to_name_were_75bcef` | Markdown Vision is gesloten voordat uw wijzigingen in {name} waren opgeslagen. |
+| `recover_0c5327` | Herstellen |
+| `the_unsaved_changes_could_not_be_recovered_8d62d9` | De niet-opgeslagen wijzigingen konden niet worden hersteld. |
+| `the_unsaved_changes_could_not_be_recovered_because_the_0a7490` | De niet-opgeslagen wijzigingen konden niet worden hersteld omdat het bestand daarna is gewijzigd. |
+| `the_unsaved_changes_could_not_be_recovered_because_the_cdca42` | De niet-opgeslagen wijzigingen konden niet worden hersteld omdat het bestand niet kon worden geopend. |
+| `print_5b221e` | Afdrukken |
+| `what_to_print_64751d` | Wat afdrukken |
+| `current_section_0cf15e` | Huidige sectie |
+| `from_the_current_section_through_457371` | Van de huidige sectie tot en met |
+| `estimated_pages_count_e647f2` | Geschat aantal pagina’s: {count} |
+| `longer_than_count_pages_choose_a_shorter_part_b6525c` | Langer dan {count} pagina’s. Kies een korter deel. |
+| `from_the_current_position_b9c814` | Vanaf de huidige positie |
+| `as_much_as_fits_in_count_pages_c5b56d` | Zoveel als past op {count} pagina’s |
+| `whole_document_as_a_pdf_file_af8e1c` | Het hele document als pdf-bestand |
+| `save_as_pdf_cb2425` | Opslaan als pdf |
+| `could_not_save_the_pdf_file_081242` | Kan het pdf-bestand niet opslaan. |
+| `longer_than_count_pages_choose_a_shorter_part_or_save_the_whole_document_as_a_pdf_file_78583b` | Langer dan {count} pagina’s. Kies een korter deel of sla het hele document op als pdf-bestand. |
+| `name_part_part_of_count_1b929a` | {name} (deel {part} van {count}) |
 
 ## Locale fr
 
@@ -2244,6 +2496,9 @@ French
 
 | Key | Translation |
 | --- | --- |
+| `reader_memory_source_fallback` | La mémoire est limitée. Cette section s’affiche en source Markdown. |
+| `large_document_partial` | Le chargement est arrêté. Cet aperçu est incomplet. |
+| `search_could_not_be_completed` | La recherche n'a pas pu aboutir. |
 | `json_go_to_issue` | Aller au problème JSON |
 | `json_format` | Formater le JSON |
 | `json_valid` | JSON valide |
@@ -2325,6 +2580,9 @@ French
 | `percent_visual_a8635d` | {percent}% Visuel |
 | `visual_editor_5665dd` | Éditeur visuel |
 | `visual_editing_restriction_d42cea` | Restriction d’édition visuelle |
+| `large_selection_source_window` | Cette sélection est trop grande pour être modifiée dans la fenêtre source limitée actuelle. Réduisez la sélection et réessayez. |
+| `large_selection_replace_notice` | La sélection dépasse le texte source visible. La saisie remplace toute la sélection. |
+| `markdown_source_context_uncertain` | La mise en forme est désactivée, car la structure Markdown de cette plage source est incertaine. |
 | `edit_in_markdown_165fd4` | Modifier dans Markdown |
 | `dismiss_48845b` | Fermer la notification |
 | `count_word_1f505c` | {count} mot |
@@ -2471,6 +2729,22 @@ French
 | `edit_linked_image_2f9456` | Modifier l’image liée |
 | `edit_image_d9d12b` | Modifier l’image |
 | `insert_picture_draft` | Insérer une image |
+| `superscript_formatting` | Exposant |
+| `subscript_formatting` | Indice |
+| `underline_formatting` | Souligner |
+| `highlight_formatting` | Surligner |
+| `horizontal_rule_formatting` | Ligne horizontale |
+| `github_alert_note` | Remarque |
+| `insert_github_alert` | Insérer une alerte |
+| `github_alert_tip` | Conseil |
+| `github_alert_important` | Important à savoir |
+| `github_alert_warning` | Avertissement |
+| `github_alert_caution` | Prudence |
+| `spoiler_formatting` | Texte masqué |
+| `insert_video_formatting` | Insérer une vidéo |
+| `video_url_formatting` | URL de la vidéo |
+| `invalid_video_url_formatting` | URL de vidéo non valide. |
+| `watch_on_youtube_formatting` | Regarder sur YouTube |
 | `edit_link_94026c` | Modifier le lien |
 | `enter_text_without_a_closing_bracket_0e7315` | Saisissez le texte sans crochet fermant. |
 | `enter_an_http_or_https_url_without_spaces_or_parenthese_0f4abf` | Saisissez une URL HTTP ou HTTPS sans espaces ni parenthèses. |
@@ -2584,6 +2858,26 @@ French
 | `link_text_insert_default` | texte du lien |
 | `back_to_footnote_reference` | Retour à l’appel de note |
 | `large_document_loading` | Chargement du document… |
+| `renderer_stopped_unexpectedly_7ea192` | Markdown Vision a redémarré après l’arrêt inattendu de l’affichage du document. Le fichier d’origine est toujours sur le disque ; les modifications non enregistrées n’ont pas pu être récupérées. |
+| `recover_unsaved_changes_97f578` | Récupérer les modifications non enregistrées ? |
+| `markdown_vision_closed_before_your_changes_to_name_were_75bcef` | Markdown Vision s’est fermé avant l’enregistrement de vos modifications de {name}. |
+| `recover_0c5327` | Récupérer |
+| `the_unsaved_changes_could_not_be_recovered_8d62d9` | Les modifications non enregistrées n’ont pas pu être récupérées. |
+| `the_unsaved_changes_could_not_be_recovered_because_the_0a7490` | Les modifications non enregistrées n’ont pas pu être récupérées, car le fichier a changé depuis. |
+| `the_unsaved_changes_could_not_be_recovered_because_the_cdca42` | Les modifications non enregistrées n’ont pas pu être récupérées, car le fichier n’a pas pu être ouvert. |
+| `print_5b221e` | Imprimer |
+| `what_to_print_64751d` | Que faut-il imprimer |
+| `current_section_0cf15e` | Section actuelle |
+| `from_the_current_section_through_457371` | De la section actuelle jusqu’à |
+| `estimated_pages_count_e647f2` | Nombre de pages estimé : {count} |
+| `longer_than_count_pages_choose_a_shorter_part_b6525c` | Plus de {count} pages. Choisissez une partie plus courte. |
+| `from_the_current_position_b9c814` | À partir de la position actuelle |
+| `as_much_as_fits_in_count_pages_c5b56d` | Autant que possible sur {count} pages |
+| `whole_document_as_a_pdf_file_af8e1c` | Tout le document dans un fichier PDF |
+| `save_as_pdf_cb2425` | Enregistrer en PDF |
+| `could_not_save_the_pdf_file_081242` | Impossible d’enregistrer le fichier PDF. |
+| `longer_than_count_pages_choose_a_shorter_part_or_save_the_whole_document_as_a_pdf_file_78583b` | Plus de {count} pages. Choisissez une partie plus courte ou enregistrez tout le document dans un fichier PDF. |
+| `name_part_part_of_count_1b929a` | {name} (partie {part} sur {count}) |
 
 ## Locale de
 
@@ -2591,6 +2885,9 @@ German
 
 | Key | Translation |
 | --- | --- |
+| `reader_memory_source_fallback` | Der Arbeitsspeicher ist knapp. Dieser Abschnitt wird als Markdown-Quelltext angezeigt. |
+| `large_document_partial` | Das Laden wurde angehalten. Diese Vorschau ist unvollständig. |
+| `search_could_not_be_completed` | Die Suche konnte nicht abgeschlossen werden. |
 | `json_go_to_issue` | Zum JSON-Problem springen |
 | `json_format` | JSON formatieren |
 | `json_valid` | Gültiges JSON |
@@ -2672,6 +2969,9 @@ German
 | `percent_visual_a8635d` | {percent}% Visuell |
 | `visual_editor_5665dd` | Visueller Editor |
 | `visual_editing_restriction_d42cea` | Einschränkung der visuellen Bearbeitung |
+| `large_selection_source_window` | Diese Auswahl ist zu groß, um sie im aktuellen begrenzten Quellfenster zu bearbeiten. Verkleinern Sie die Auswahl und versuchen Sie es erneut. |
+| `large_selection_replace_notice` | Die Auswahl reicht über den sichtbaren Quelltext hinaus. Die Eingabe ersetzt die gesamte Auswahl. |
+| `markdown_source_context_uncertain` | Die Formatierung ist deaktiviert, weil die Markdown-Struktur für diesen Quellbereich ungewiss ist. |
 | `edit_in_markdown_165fd4` | Bearbeiten in Markdown |
 | `dismiss_48845b` | Hinweis schließen |
 | `count_word_1f505c` | {count} Wort |
@@ -2818,6 +3118,22 @@ German
 | `edit_linked_image_2f9456` | Verlinktes Bild bearbeiten |
 | `edit_image_d9d12b` | Bild bearbeiten |
 | `insert_picture_draft` | Bild einfügen |
+| `superscript_formatting` | Hochgestellt |
+| `subscript_formatting` | Tiefgestellt |
+| `underline_formatting` | Unterstreichen |
+| `highlight_formatting` | Hervorheben |
+| `horizontal_rule_formatting` | Horizontale Linie |
+| `github_alert_note` | Hinweis |
+| `insert_github_alert` | Hinweis einfügen |
+| `github_alert_tip` | Empfehlung |
+| `github_alert_important` | Wichtig |
+| `github_alert_warning` | Warnung |
+| `github_alert_caution` | Vorsicht |
+| `spoiler_formatting` | Verborgener Text |
+| `insert_video_formatting` | Video einfügen |
+| `video_url_formatting` | Video-URL |
+| `invalid_video_url_formatting` | Ungültige Video-URL. |
+| `watch_on_youtube_formatting` | Auf YouTube ansehen |
 | `edit_link_94026c` | Link bearbeiten |
 | `enter_text_without_a_closing_bracket_0e7315` | Geben Sie Text ohne schließende Klammer ein. |
 | `enter_an_http_or_https_url_without_spaces_or_parenthese_0f4abf` | Geben Sie eine HTTP- oder HTTPS-URL ohne Leerzeichen oder Klammern ein. |
@@ -2931,6 +3247,26 @@ German
 | `link_text_insert_default` | Linktext |
 | `back_to_footnote_reference` | Zurück zum Fußnotenverweis |
 | `large_document_loading` | Dokument wird geladen… |
+| `renderer_stopped_unexpectedly_7ea192` | Markdown Vision wurde neu gestartet, nachdem die Dokumentansicht unerwartet beendet wurde. Die Originaldatei ist weiterhin auf dem Datenträger; nicht gespeicherte Änderungen konnten nicht wiederhergestellt werden. |
+| `recover_unsaved_changes_97f578` | Nicht gespeicherte Änderungen wiederherstellen? |
+| `markdown_vision_closed_before_your_changes_to_name_were_75bcef` | Markdown Vision wurde beendet, bevor Ihre Änderungen an {name} gespeichert wurden. |
+| `recover_0c5327` | Wiederherstellen |
+| `the_unsaved_changes_could_not_be_recovered_8d62d9` | Die nicht gespeicherten Änderungen konnten nicht wiederhergestellt werden. |
+| `the_unsaved_changes_could_not_be_recovered_because_the_0a7490` | Die nicht gespeicherten Änderungen konnten nicht wiederhergestellt werden, weil sich die Datei danach geändert hat. |
+| `the_unsaved_changes_could_not_be_recovered_because_the_cdca42` | Die nicht gespeicherten Änderungen konnten nicht wiederhergestellt werden, weil die Datei nicht geöffnet werden konnte. |
+| `print_5b221e` | Drucken |
+| `what_to_print_64751d` | Was drucken |
+| `current_section_0cf15e` | Aktueller Abschnitt |
+| `from_the_current_section_through_457371` | Vom aktuellen Abschnitt bis einschließlich |
+| `estimated_pages_count_e647f2` | Geschätzte Seitenzahl: {count} |
+| `longer_than_count_pages_choose_a_shorter_part_b6525c` | Länger als {count} Seiten. Wählen Sie einen kürzeren Teil. |
+| `from_the_current_position_b9c814` | Ab der aktuellen Position |
+| `as_much_as_fits_in_count_pages_c5b56d` | So viel, wie auf {count} Seiten passt |
+| `whole_document_as_a_pdf_file_af8e1c` | Gesamtes Dokument als PDF-Datei |
+| `save_as_pdf_cb2425` | Als PDF speichern |
+| `could_not_save_the_pdf_file_081242` | Die PDF-Datei konnte nicht gespeichert werden. |
+| `longer_than_count_pages_choose_a_shorter_part_or_save_the_whole_document_as_a_pdf_file_78583b` | Länger als {count} Seiten. Wählen Sie einen kürzeren Teil, oder speichern Sie das gesamte Dokument als PDF-Datei. |
+| `name_part_part_of_count_1b929a` | {name} (Teil {part} von {count}) |
 
 ## Locale hi
 
@@ -2938,6 +3274,9 @@ Hindi
 
 | Key | Translation |
 | --- | --- |
+| `reader_memory_source_fallback` | मेमोरी सीमित है। यह अनुभाग Markdown स्रोत के रूप में दिखाया गया है। |
+| `large_document_partial` | लोडिंग रुक गई है। यह पूर्वावलोकन अधूरा है। |
+| `search_could_not_be_completed` | खोज पूरी नहीं की जा सकी। |
 | `json_go_to_issue` | JSON समस्या पर जाएँ |
 | `json_format` | JSON फ़ॉर्मैट करें |
 | `json_valid` | मान्य JSON |
@@ -3019,6 +3358,9 @@ Hindi
 | `percent_visual_a8635d` | {percent}% दृश्य |
 | `visual_editor_5665dd` | विज़ुअल संपादक |
 | `visual_editing_restriction_d42cea` | दृश्य संपादन प्रतिबंध |
+| `large_selection_source_window` | मौजूदा सीमित स्रोत विंडो में संपादित करने के लिए यह चयन बहुत बड़ा है। चयन छोटा करें और फिर कोशिश करें। |
+| `large_selection_replace_notice` | चयन दिखाई देने वाले स्रोत से आगे तक है। टाइप करने पर पूरा चयन बदल जाएगा। |
+| `markdown_source_context_uncertain` | फ़ॉर्मैटिंग बंद है क्योंकि इस स्रोत सीमा की Markdown संरचना अनिश्चित है। |
 | `edit_in_markdown_165fd4` | Markdown में संपादित करें |
 | `dismiss_48845b` | सूचना बंद करें |
 | `count_word_1f505c` | {count} शब्द |
@@ -3165,6 +3507,22 @@ Hindi
 | `edit_linked_image_2f9456` | लिंक की गई छवि संपादित करें |
 | `edit_image_d9d12b` | छवि संपादित करें |
 | `insert_picture_draft` | चित्र सम्मिलित करें |
+| `superscript_formatting` | अधिलेख |
+| `subscript_formatting` | अधोलिपि |
+| `underline_formatting` | रेखांकित |
+| `highlight_formatting` | हाइलाइट |
+| `horizontal_rule_formatting` | क्षैतिज रेखा |
+| `github_alert_note` | टिप्पणी |
+| `insert_github_alert` | अलर्ट डालें |
+| `github_alert_tip` | सुझाव |
+| `github_alert_important` | महत्वपूर्ण |
+| `github_alert_warning` | चेतावनी |
+| `github_alert_caution` | सावधानी |
+| `spoiler_formatting` | छिपा पाठ |
+| `insert_video_formatting` | वीडियो डालें |
+| `video_url_formatting` | वीडियो का URL |
+| `invalid_video_url_formatting` | वीडियो का URL अमान्य है। |
+| `watch_on_youtube_formatting` | YouTube पर देखें |
 | `edit_link_94026c` | लिंक संपादित करें |
 | `enter_text_without_a_closing_bracket_0e7315` | समापन कोष्ठक के बिना पाठ दर्ज करें। |
 | `enter_an_http_or_https_url_without_spaces_or_parenthese_0f4abf` | रिक्त स्थान या कोष्ठक के बिना HTTP या HTTPS URL दर्ज करें। |
@@ -3278,6 +3636,26 @@ Hindi
 | `link_text_insert_default` | लिंक का पाठ |
 | `back_to_footnote_reference` | पाद-टिप्पणी के संदर्भ पर वापस जाएँ |
 | `large_document_loading` | दस्तावेज़ लोड हो रहा है… |
+| `renderer_stopped_unexpectedly_7ea192` | दस्तावेज़ दृश्य अप्रत्याशित रूप से रुकने के बाद Markdown Vision पुनः शुरू हुआ। मूल फ़ाइल डिस्क पर बनी हुई है; सहेजे नहीं गए बदलाव वापस नहीं लाए जा सके। |
+| `recover_unsaved_changes_97f578` | सहेजे न गए परिवर्तन पुनर्प्राप्त करें? |
+| `markdown_vision_closed_before_your_changes_to_name_were_75bcef` | {name} में आपके परिवर्तन सहेजे जाने से पहले Markdown Vision बंद हो गया। |
+| `recover_0c5327` | पुनर्प्राप्त करें |
+| `the_unsaved_changes_could_not_be_recovered_8d62d9` | सहेजे न गए परिवर्तन पुनर्प्राप्त नहीं किए जा सके। |
+| `the_unsaved_changes_could_not_be_recovered_because_the_0a7490` | सहेजे न गए परिवर्तन पुनर्प्राप्त नहीं किए जा सके, क्योंकि उनके बाद फ़ाइल बदल गई। |
+| `the_unsaved_changes_could_not_be_recovered_because_the_cdca42` | सहेजे न गए परिवर्तन पुनर्प्राप्त नहीं किए जा सके, क्योंकि फ़ाइल खोली नहीं जा सकी। |
+| `print_5b221e` | प्रिंट करें |
+| `what_to_print_64751d` | क्या प्रिंट करना है |
+| `current_section_0cf15e` | वर्तमान अनुभाग |
+| `from_the_current_section_through_457371` | वर्तमान अनुभाग से इस तक |
+| `estimated_pages_count_e647f2` | अनुमानित पृष्ठ: {count} |
+| `longer_than_count_pages_choose_a_shorter_part_b6525c` | {count} पृष्ठों से लंबा। छोटा भाग चुनें। |
+| `from_the_current_position_b9c814` | वर्तमान स्थान से |
+| `as_much_as_fits_in_count_pages_c5b56d` | {count} पृष्ठों में जितना आ सके |
+| `whole_document_as_a_pdf_file_af8e1c` | पूरा दस्तावेज़ PDF फ़ाइल के रूप में |
+| `save_as_pdf_cb2425` | PDF के रूप में सहेजें |
+| `could_not_save_the_pdf_file_081242` | PDF फ़ाइल सहेजी नहीं जा सकी। |
+| `longer_than_count_pages_choose_a_shorter_part_or_save_the_whole_document_as_a_pdf_file_78583b` | {count} पृष्ठों से लंबा। छोटा भाग चुनें, या पूरे दस्तावेज़ को PDF फ़ाइल के रूप में सहेजें। |
+| `name_part_part_of_count_1b929a` | {name} ({count} में से भाग {part}) |
 
 ## Locale id
 
@@ -3285,6 +3663,9 @@ Indonesian
 
 | Key | Translation |
 | --- | --- |
+| `reader_memory_source_fallback` | Memori terbatas. Bagian ini ditampilkan sebagai sumber Markdown. |
+| `large_document_partial` | Pemuatan dihentikan. Pratinjau ini belum lengkap. |
+| `search_could_not_be_completed` | Pencarian tidak dapat diselesaikan. |
 | `json_go_to_issue` | Buka lokasi masalah JSON |
 | `json_format` | Rapikan JSON |
 | `json_valid` | JSON valid |
@@ -3366,6 +3747,9 @@ Indonesian
 | `percent_visual_a8635d` | {percent}% Visual |
 | `visual_editor_5665dd` | Editor visual |
 | `visual_editing_restriction_d42cea` | Pembatasan pengeditan visual |
+| `large_selection_source_window` | Pilihan ini terlalu besar untuk diedit di jendela sumber terbatas saat ini. Perkecil pilihan dan coba lagi. |
+| `large_selection_replace_notice` | Pilihan melampaui sumber yang terlihat. Mengetik akan mengganti seluruh pilihan. |
+| `markdown_source_context_uncertain` | Pemformatan dinonaktifkan karena struktur Markdown untuk rentang sumber ini tidak pasti. |
 | `edit_in_markdown_165fd4` | Sunting di Markdown |
 | `dismiss_48845b` | Tutup pemberitahuan |
 | `count_word_1f505c` | kata {count} |
@@ -3512,6 +3896,22 @@ Indonesian
 | `edit_linked_image_2f9456` | Sunting gambar tertaut |
 | `edit_image_d9d12b` | Sunting gambar |
 | `insert_picture_draft` | Sisipkan gambar |
+| `superscript_formatting` | Teks pangkat |
+| `subscript_formatting` | Subskrip |
+| `underline_formatting` | Garis bawah |
+| `highlight_formatting` | Sorot |
+| `horizontal_rule_formatting` | Garis horizontal |
+| `github_alert_note` | Catatan |
+| `insert_github_alert` | Sisipkan peringatan |
+| `github_alert_tip` | Saran |
+| `github_alert_important` | Penting |
+| `github_alert_warning` | Peringatan |
+| `github_alert_caution` | Perhatian |
+| `spoiler_formatting` | Teks tersembunyi |
+| `insert_video_formatting` | Sisipkan video |
+| `video_url_formatting` | URL video |
+| `invalid_video_url_formatting` | URL video tidak valid. |
+| `watch_on_youtube_formatting` | Tonton di YouTube |
 | `edit_link_94026c` | Sunting tautan |
 | `enter_text_without_a_closing_bracket_0e7315` | Masukkan teks tanpa tanda kurung tutup. |
 | `enter_an_http_or_https_url_without_spaces_or_parenthese_0f4abf` | Masukkan URL HTTP atau HTTPS tanpa spasi atau tanda kurung. |
@@ -3625,6 +4025,26 @@ Indonesian
 | `link_text_insert_default` | teks tautan |
 | `back_to_footnote_reference` | Kembali ke rujukan catatan kaki |
 | `large_document_loading` | Memuat dokumen… |
+| `renderer_stopped_unexpectedly_7ea192` | Markdown Vision dimulai ulang setelah tampilan dokumen berhenti secara tak terduga. File asli tetap ada di disk; perubahan yang belum disimpan tidak dapat dipulihkan. |
+| `recover_unsaved_changes_97f578` | Pulihkan perubahan yang belum disimpan? |
+| `markdown_vision_closed_before_your_changes_to_name_were_75bcef` | Markdown Vision tertutup sebelum perubahan Anda pada {name} disimpan. |
+| `recover_0c5327` | Pulihkan |
+| `the_unsaved_changes_could_not_be_recovered_8d62d9` | Perubahan yang belum disimpan tidak dapat dipulihkan. |
+| `the_unsaved_changes_could_not_be_recovered_because_the_0a7490` | Perubahan yang belum disimpan tidak dapat dipulihkan karena file telah berubah setelahnya. |
+| `the_unsaved_changes_could_not_be_recovered_because_the_cdca42` | Perubahan yang belum disimpan tidak dapat dipulihkan karena file tidak dapat dibuka. |
+| `print_5b221e` | Cetak |
+| `what_to_print_64751d` | Yang akan dicetak |
+| `current_section_0cf15e` | Bagian saat ini |
+| `from_the_current_section_through_457371` | Dari bagian saat ini sampai |
+| `estimated_pages_count_e647f2` | Perkiraan jumlah halaman: {count} |
+| `longer_than_count_pages_choose_a_shorter_part_b6525c` | Lebih dari {count} halaman. Pilih bagian yang lebih pendek. |
+| `from_the_current_position_b9c814` | Dari posisi saat ini |
+| `as_much_as_fits_in_count_pages_c5b56d` | Sebanyak yang muat dalam {count} halaman |
+| `whole_document_as_a_pdf_file_af8e1c` | Seluruh dokumen sebagai file PDF |
+| `save_as_pdf_cb2425` | Simpan sebagai PDF |
+| `could_not_save_the_pdf_file_081242` | Tidak dapat menyimpan file PDF. |
+| `longer_than_count_pages_choose_a_shorter_part_or_save_the_whole_document_as_a_pdf_file_78583b` | Lebih dari {count} halaman. Pilih bagian yang lebih pendek, atau simpan seluruh dokumen sebagai file PDF. |
+| `name_part_part_of_count_1b929a` | {name} (bagian {part} dari {count}) |
 
 ## Locale it
 
@@ -3632,6 +4052,9 @@ Italian
 
 | Key | Translation |
 | --- | --- |
+| `reader_memory_source_fallback` | La memoria è limitata. Questa sezione viene mostrata come sorgente Markdown. |
+| `large_document_partial` | Caricamento interrotto. Questa anteprima è incompleta. |
+| `search_could_not_be_completed` | Impossibile completare la ricerca. |
 | `json_go_to_issue` | Vai al problema JSON |
 | `json_format` | Formatta JSON |
 | `json_valid` | JSON valido |
@@ -3713,6 +4136,9 @@ Italian
 | `percent_visual_a8635d` | {percent}% visuale |
 | `visual_editor_5665dd` | Editor visuale |
 | `visual_editing_restriction_d42cea` | Restrizione alla modifica visiva |
+| `large_selection_source_window` | Questa selezione è troppo grande per essere modificata nella finestra sorgente limitata attuale. Riduci la selezione e riprova. |
+| `large_selection_replace_notice` | La selezione si estende oltre il testo sorgente visibile. La digitazione sostituisce l’intera selezione. |
+| `markdown_source_context_uncertain` | La formattazione è disattivata perché la struttura Markdown per questo intervallo sorgente è incerta. |
 | `edit_in_markdown_165fd4` | Modifica in Markdown |
 | `dismiss_48845b` | Chiudi avviso |
 | `count_word_1f505c` | Parola {count} |
@@ -3859,6 +4285,22 @@ Italian
 | `edit_linked_image_2f9456` | Modifica l'immagine collegata |
 | `edit_image_d9d12b` | Modifica immagine |
 | `insert_picture_draft` | Inserisci immagine |
+| `superscript_formatting` | Apice |
+| `subscript_formatting` | Pedice |
+| `underline_formatting` | Sottolineato |
+| `highlight_formatting` | Evidenzia |
+| `horizontal_rule_formatting` | Linea orizzontale |
+| `github_alert_note` | Nota |
+| `insert_github_alert` | Inserisci avviso |
+| `github_alert_tip` | Suggerimento |
+| `github_alert_important` | Importante |
+| `github_alert_warning` | Avviso |
+| `github_alert_caution` | Attenzione |
+| `spoiler_formatting` | Testo nascosto |
+| `insert_video_formatting` | Inserisci video |
+| `video_url_formatting` | URL del video |
+| `invalid_video_url_formatting` | URL del video non valido. |
+| `watch_on_youtube_formatting` | Guarda su YouTube |
 | `edit_link_94026c` | Modifica collegamento |
 | `enter_text_without_a_closing_bracket_0e7315` | Inserisci il testo senza parentesi di chiusura. |
 | `enter_an_http_or_https_url_without_spaces_or_parenthese_0f4abf` | Inserisci un URL HTTP o HTTPS senza spazi o parentesi. |
@@ -3972,6 +4414,26 @@ Italian
 | `link_text_insert_default` | testo del link |
 | `back_to_footnote_reference` | Torna al riferimento della nota |
 | `large_document_loading` | Caricamento del documento… |
+| `renderer_stopped_unexpectedly_7ea192` | Markdown Vision è stato riavviato dopo l'arresto imprevisto della visualizzazione del documento. Il file originale è ancora sul disco; non è stato possibile recuperare le modifiche non salvate. |
+| `recover_unsaved_changes_97f578` | Vuoi recuperare le modifiche non salvate? |
+| `markdown_vision_closed_before_your_changes_to_name_were_75bcef` | Markdown Vision si è chiuso prima che le modifiche a {name} fossero salvate. |
+| `recover_0c5327` | Recupera |
+| `the_unsaved_changes_could_not_be_recovered_8d62d9` | Non è stato possibile recuperare le modifiche non salvate. |
+| `the_unsaved_changes_could_not_be_recovered_because_the_0a7490` | Non è stato possibile recuperare le modifiche non salvate perché il file è cambiato in seguito. |
+| `the_unsaved_changes_could_not_be_recovered_because_the_cdca42` | Non è stato possibile recuperare le modifiche non salvate perché non è stato possibile aprire il file. |
+| `print_5b221e` | Stampa |
+| `what_to_print_64751d` | Cosa stampare |
+| `current_section_0cf15e` | Sezione corrente |
+| `from_the_current_section_through_457371` | Dalla sezione corrente fino a |
+| `estimated_pages_count_e647f2` | Pagine stimate: {count} |
+| `longer_than_count_pages_choose_a_shorter_part_b6525c` | Più di {count} pagine. Scegli una parte più breve. |
+| `from_the_current_position_b9c814` | Dalla posizione corrente |
+| `as_much_as_fits_in_count_pages_c5b56d` | Quanto entra in {count} pagine |
+| `whole_document_as_a_pdf_file_af8e1c` | Intero documento come file PDF |
+| `save_as_pdf_cb2425` | Salva come PDF |
+| `could_not_save_the_pdf_file_081242` | Impossibile salvare il file PDF. |
+| `longer_than_count_pages_choose_a_shorter_part_or_save_the_whole_document_as_a_pdf_file_78583b` | Più di {count} pagine. Scegli una parte più breve o salva l’intero documento come file PDF. |
+| `name_part_part_of_count_1b929a` | {name} (parte {part} di {count}) |
 
 ## Locale ja
 
@@ -3979,6 +4441,9 @@ Japanese
 
 | Key | Translation |
 | --- | --- |
+| `reader_memory_source_fallback` | メモリが不足しています。このセクションは Markdown ソースとして表示されます。 |
+| `large_document_partial` | 読み込みを停止しました。このプレビューは未完了です。 |
+| `search_could_not_be_completed` | 検索を完了できませんでした。 |
 | `json_go_to_issue` | JSON の問題箇所へ移動 |
 | `json_format` | JSON を整形 |
 | `json_valid` | 有効な JSON |
@@ -4060,6 +4525,9 @@ Japanese
 | `percent_visual_a8635d` | {percent}% ビジュアル |
 | `visual_editor_5665dd` | ビジュアルエディター |
 | `visual_editing_restriction_d42cea` | ビジュアル編集の制限 |
+| `large_selection_source_window` | この選択範囲は現在の制限付きソースウィンドウで編集するには大きすぎます。選択範囲を縮小して、もう一度お試しください。 |
+| `large_selection_replace_notice` | 選択範囲は表示中のソースの外まで続いています。入力すると選択範囲全体が置き換わります。 |
+| `markdown_source_context_uncertain` | このソース範囲の Markdown 構造が不確かなため、書式設定は無効です。 |
 | `edit_in_markdown_165fd4` | Markdownで編集 |
 | `dismiss_48845b` | 通知を閉じる |
 | `count_word_1f505c` | {count}語 |
@@ -4206,6 +4674,22 @@ Japanese
 | `edit_linked_image_2f9456` | リンクされた画像を編集する |
 | `edit_image_d9d12b` | 画像の編集 |
 | `insert_picture_draft` | 画像を挿入 |
+| `superscript_formatting` | 上付き文字 |
+| `subscript_formatting` | 下付き文字 |
+| `underline_formatting` | 下線 |
+| `highlight_formatting` | ハイライト |
+| `horizontal_rule_formatting` | 水平線 |
+| `github_alert_note` | 注記 |
+| `insert_github_alert` | アラートを挿入 |
+| `github_alert_tip` | ヒント |
+| `github_alert_important` | 重要 |
+| `github_alert_warning` | 警告 |
+| `github_alert_caution` | 注意 |
+| `spoiler_formatting` | 隠しテキスト |
+| `insert_video_formatting` | 動画を挿入 |
+| `video_url_formatting` | 動画の URL |
+| `invalid_video_url_formatting` | 動画の URL が無効です。 |
+| `watch_on_youtube_formatting` | YouTube で見る |
 | `edit_link_94026c` | リンクを編集 |
 | `enter_text_without_a_closing_bracket_0e7315` | 右括弧を付けずにテキストを入力します。 |
 | `enter_an_http_or_https_url_without_spaces_or_parenthese_0f4abf` | HTTP または HTTPS URL をスペースや括弧なしで入力します。 |
@@ -4319,6 +4803,26 @@ Japanese
 | `link_text_insert_default` | リンクテキスト |
 | `back_to_footnote_reference` | 脚注の参照元に戻る |
 | `large_document_loading` | 文書を読み込み中… |
+| `renderer_stopped_unexpectedly_7ea192` | ドキュメントの表示が予期せず停止したため、Markdown Vision を再起動しました。元のファイルはディスク上に残っていますが、未保存の編集内容は復元できませんでした。 |
+| `recover_unsaved_changes_97f578` | 未保存の変更を復元しますか? |
+| `markdown_vision_closed_before_your_changes_to_name_were_75bcef` | {name} への変更が保存される前に Markdown Vision が終了しました。 |
+| `recover_0c5327` | 復元する |
+| `the_unsaved_changes_could_not_be_recovered_8d62d9` | 未保存の変更を復元できませんでした。 |
+| `the_unsaved_changes_could_not_be_recovered_because_the_0a7490` | 変更後にファイルが更新されたため、未保存の変更を復元できませんでした。 |
+| `the_unsaved_changes_could_not_be_recovered_because_the_cdca42` | ファイルを開けなかったため、未保存の変更を復元できませんでした。 |
+| `print_5b221e` | 印刷 |
+| `what_to_print_64751d` | 印刷する範囲 |
+| `current_section_0cf15e` | 現在のセクション |
+| `from_the_current_section_through_457371` | 現在のセクションから選択した見出しまで |
+| `estimated_pages_count_e647f2` | 推定ページ数: {count} |
+| `longer_than_count_pages_choose_a_shorter_part_b6525c` | {count} ページを超えています。短い範囲を選んでください。 |
+| `from_the_current_position_b9c814` | 現在の位置から |
+| `as_much_as_fits_in_count_pages_c5b56d` | {count} ページに収まる分 |
+| `whole_document_as_a_pdf_file_af8e1c` | 文書全体を PDF ファイルに |
+| `save_as_pdf_cb2425` | PDF として保存 |
+| `could_not_save_the_pdf_file_081242` | PDF ファイルを保存できませんでした。 |
+| `longer_than_count_pages_choose_a_shorter_part_or_save_the_whole_document_as_a_pdf_file_78583b` | {count} ページを超えています。短い範囲を選ぶか、文書全体を PDF ファイルに保存してください。 |
+| `name_part_part_of_count_1b929a` | {name}（パート {part}/{count}） |
 
 ## Locale ko
 
@@ -4326,6 +4830,9 @@ Korean
 
 | Key | Translation |
 | --- | --- |
+| `reader_memory_source_fallback` | 메모리가 부족합니다. 이 섹션은 Markdown 원본으로 표시됩니다. |
+| `large_document_partial` | 로드를 중지했습니다. 이 미리보기는 불완전합니다. |
+| `search_could_not_be_completed` | 검색을 완료하지 못했습니다. |
 | `json_go_to_issue` | JSON 문제 위치로 이동 |
 | `json_format` | JSON 서식 지정 |
 | `json_valid` | 유효한 JSON |
@@ -4407,6 +4914,9 @@ Korean
 | `percent_visual_a8635d` | {percent}% 시각 편집 |
 | `visual_editor_5665dd` | 시각 편집기 |
 | `visual_editing_restriction_d42cea` | 시각적 편집 제한 |
+| `large_selection_source_window` | 이 선택 영역은 현재 제한된 소스 창에서 편집하기에 너무 큽니다. 선택 영역을 줄이고 다시 시도하세요. |
+| `large_selection_replace_notice` | 선택 영역이 보이는 원본 범위를 벗어납니다. 입력하면 전체 선택 영역이 바뀝니다. |
+| `markdown_source_context_uncertain` | 이 소스 범위의 Markdown 구조가 불확실하여 서식이 비활성화되었습니다. |
 | `edit_in_markdown_165fd4` | Markdown에서 편집 |
 | `dismiss_48845b` | 알림 닫기 |
 | `count_word_1f505c` | {count} 워드 |
@@ -4553,6 +5063,22 @@ Korean
 | `edit_linked_image_2f9456` | 연결된 이미지 편집 |
 | `edit_image_d9d12b` | 이미지 편집 |
 | `insert_picture_draft` | 그림 삽입 |
+| `superscript_formatting` | 위 첨자 |
+| `subscript_formatting` | 아래 첨자 |
+| `underline_formatting` | 밑줄 |
+| `highlight_formatting` | 강조 표시 |
+| `horizontal_rule_formatting` | 가로선 |
+| `github_alert_note` | 참고 |
+| `insert_github_alert` | 알림 삽입 |
+| `github_alert_tip` | 도움말 |
+| `github_alert_important` | 중요 |
+| `github_alert_warning` | 경고 |
+| `github_alert_caution` | 주의 |
+| `spoiler_formatting` | 숨긴 텍스트 |
+| `insert_video_formatting` | 동영상 삽입 |
+| `video_url_formatting` | 동영상 URL |
+| `invalid_video_url_formatting` | 잘못된 동영상 URL입니다. |
+| `watch_on_youtube_formatting` | YouTube에서 보기 |
 | `edit_link_94026c` | 링크 수정 |
 | `enter_text_without_a_closing_bracket_0e7315` | 닫는 괄호 없이 텍스트를 입력하세요. |
 | `enter_an_http_or_https_url_without_spaces_or_parenthese_0f4abf` | 공백이나 괄호 없이 HTTP 또는 HTTPS URL을 입력하세요. |
@@ -4666,6 +5192,26 @@ Korean
 | `link_text_insert_default` | 링크 텍스트 |
 | `back_to_footnote_reference` | 각주 참조로 돌아가기 |
 | `large_document_loading` | 문서를 불러오는 중… |
+| `renderer_stopped_unexpectedly_7ea192` | 문서 보기가 예기치 않게 중지되어 Markdown Vision이 다시 시작되었습니다. 원본 파일은 디스크에 남아 있지만 저장하지 않은 편집 내용은 복구할 수 없습니다. |
+| `recover_unsaved_changes_97f578` | 저장하지 않은 변경 사항을 복구하시겠습니까? |
+| `markdown_vision_closed_before_your_changes_to_name_were_75bcef` | {name}의 변경 사항이 저장되기 전에 Markdown Vision이 종료되었습니다. |
+| `recover_0c5327` | 복구 |
+| `the_unsaved_changes_could_not_be_recovered_8d62d9` | 저장하지 않은 변경 사항을 복구할 수 없습니다. |
+| `the_unsaved_changes_could_not_be_recovered_because_the_0a7490` | 변경 후 파일이 바뀌어 저장하지 않은 변경 사항을 복구할 수 없습니다. |
+| `the_unsaved_changes_could_not_be_recovered_because_the_cdca42` | 파일을 열 수 없어 저장하지 않은 변경 사항을 복구할 수 없습니다. |
+| `print_5b221e` | 인쇄 |
+| `what_to_print_64751d` | 인쇄할 범위 |
+| `current_section_0cf15e` | 현재 섹션 |
+| `from_the_current_section_through_457371` | 현재 섹션부터 다음까지 |
+| `estimated_pages_count_e647f2` | 예상 페이지 수: {count} |
+| `longer_than_count_pages_choose_a_shorter_part_b6525c` | {count}페이지를 넘습니다. 더 짧은 부분을 선택하세요. |
+| `from_the_current_position_b9c814` | 현재 위치부터 |
+| `as_much_as_fits_in_count_pages_c5b56d` | {count}페이지에 들어가는 만큼 |
+| `whole_document_as_a_pdf_file_af8e1c` | 문서 전체를 PDF 파일로 |
+| `save_as_pdf_cb2425` | PDF로 저장 |
+| `could_not_save_the_pdf_file_081242` | PDF 파일을 저장할 수 없습니다. |
+| `longer_than_count_pages_choose_a_shorter_part_or_save_the_whole_document_as_a_pdf_file_78583b` | {count}페이지를 넘습니다. 더 짧은 부분을 선택하거나 문서 전체를 PDF 파일로 저장하세요. |
+| `name_part_part_of_count_1b929a` | {name} (파트 {part}/{count}) |
 
 ## Locale pl
 
@@ -4673,6 +5219,9 @@ Polish
 
 | Key | Translation |
 | --- | --- |
+| `reader_memory_source_fallback` | Pamięć jest ograniczona. Ta sekcja jest wyświetlana jako źródło Markdown. |
+| `large_document_partial` | Wczytywanie zostało zatrzymane. Ten podgląd jest niekompletny. |
+| `search_could_not_be_completed` | Nie udało się ukończyć wyszukiwania. |
 | `json_go_to_issue` | Przejdź do problemu w JSON |
 | `json_format` | Formatuj JSON |
 | `json_valid` | Poprawny JSON |
@@ -4754,6 +5303,9 @@ Polish
 | `percent_visual_a8635d` | {percent}% widoku wizualnego |
 | `visual_editor_5665dd` | Edytor wizualny |
 | `visual_editing_restriction_d42cea` | Ograniczenia edycji wizualnej |
+| `large_selection_source_window` | To zaznaczenie jest zbyt duże, aby edytować je w bieżącym ograniczonym oknie źródła. Zmniejsz zaznaczenie i spróbuj ponownie. |
+| `large_selection_replace_notice` | Zaznaczenie wykracza poza widoczny tekst źródłowy. Pisanie zastąpi całe zaznaczenie. |
+| `markdown_source_context_uncertain` | Formatowanie jest wyłączone, ponieważ struktura Markdown w tym zakresie źródła jest niepewna. |
 | `edit_in_markdown_165fd4` | Edytuj w Markdown |
 | `dismiss_48845b` | Zamknij powiadomienie |
 | `count_word_1f505c` | Słowo {count} |
@@ -4900,6 +5452,22 @@ Polish
 | `edit_linked_image_2f9456` | Edytuj połączony obraz |
 | `edit_image_d9d12b` | Edytuj obraz |
 | `insert_picture_draft` | Wstaw obraz |
+| `superscript_formatting` | Indeks górny |
+| `subscript_formatting` | Indeks dolny |
+| `underline_formatting` | Podkreślenie |
+| `highlight_formatting` | Wyróżnienie |
+| `horizontal_rule_formatting` | Linia pozioma |
+| `github_alert_note` | Uwaga |
+| `insert_github_alert` | Wstaw alert |
+| `github_alert_tip` | Wskazówka |
+| `github_alert_important` | Ważne |
+| `github_alert_warning` | Ostrzeżenie |
+| `github_alert_caution` | Przestroga |
+| `spoiler_formatting` | Ukryty tekst |
+| `insert_video_formatting` | Wstaw film |
+| `video_url_formatting` | Adres URL filmu |
+| `invalid_video_url_formatting` | Nieprawidłowy adres URL filmu. |
+| `watch_on_youtube_formatting` | Obejrzyj w YouTube |
 | `edit_link_94026c` | Edytuj link |
 | `enter_text_without_a_closing_bracket_0e7315` | Wprowadź tekst bez nawiasu zamykającego. |
 | `enter_an_http_or_https_url_without_spaces_or_parenthese_0f4abf` | Wprowadź adres URL HTTP lub HTTPS bez spacji i nawiasów. |
@@ -5013,6 +5581,26 @@ Polish
 | `link_text_insert_default` | tekst linku |
 | `back_to_footnote_reference` | Wróć do odwołania do przypisu |
 | `large_document_loading` | Wczytywanie dokumentu… |
+| `renderer_stopped_unexpectedly_7ea192` | Markdown Vision uruchomiono ponownie po nieoczekiwanym zatrzymaniu widoku dokumentu. Oryginalny plik nadal znajduje się na dysku; nie można było odzyskać niezapisanych zmian. |
+| `recover_unsaved_changes_97f578` | Odzyskać niezapisane zmiany? |
+| `markdown_vision_closed_before_your_changes_to_name_were_75bcef` | Markdown Vision został zamknięty przed zapisaniem zmian w pliku {name}. |
+| `recover_0c5327` | Odzyskaj |
+| `the_unsaved_changes_could_not_be_recovered_8d62d9` | Nie można było odzyskać niezapisanych zmian. |
+| `the_unsaved_changes_could_not_be_recovered_because_the_0a7490` | Nie można było odzyskać niezapisanych zmian, ponieważ plik zmienił się później. |
+| `the_unsaved_changes_could_not_be_recovered_because_the_cdca42` | Nie można było odzyskać niezapisanych zmian, ponieważ nie udało się otworzyć pliku. |
+| `print_5b221e` | Drukuj |
+| `what_to_print_64751d` | Co wydrukować |
+| `current_section_0cf15e` | Bieżąca sekcja |
+| `from_the_current_section_through_457371` | Od bieżącej sekcji do |
+| `estimated_pages_count_e647f2` | Szacowana liczba stron: {count} |
+| `longer_than_count_pages_choose_a_shorter_part_b6525c` | Ponad {count} stron. Wybierz krótszą część. |
+| `from_the_current_position_b9c814` | Od bieżącej pozycji |
+| `as_much_as_fits_in_count_pages_c5b56d` | Tyle, ile zmieści się na {count} stronach |
+| `whole_document_as_a_pdf_file_af8e1c` | Cały dokument jako plik PDF |
+| `save_as_pdf_cb2425` | Zapisz jako PDF |
+| `could_not_save_the_pdf_file_081242` | Nie można zapisać pliku PDF. |
+| `longer_than_count_pages_choose_a_shorter_part_or_save_the_whole_document_as_a_pdf_file_78583b` | Ponad {count} stron. Wybierz krótszą część albo zapisz cały dokument jako plik PDF. |
+| `name_part_part_of_count_1b929a` | {name} (część {part} z {count}) |
 
 ## Locale pt-br
 
@@ -5020,6 +5608,9 @@ Portuguese (Brazil)
 
 | Key | Translation |
 | --- | --- |
+| `reader_memory_source_fallback` | A memória está limitada. Esta seção é exibida como código-fonte Markdown. |
+| `large_document_partial` | O carregamento foi interrompido. Esta prévia está incompleta. |
+| `search_could_not_be_completed` | Não foi possível concluir a pesquisa. |
 | `json_go_to_issue` | Ir para o problema no JSON |
 | `json_format` | Formatar JSON |
 | `json_valid` | JSON válido |
@@ -5101,6 +5692,9 @@ Portuguese (Brazil)
 | `percent_visual_a8635d` | {percent}% Visual |
 | `visual_editor_5665dd` | Editor visual |
 | `visual_editing_restriction_d42cea` | Restrição de edição visual |
+| `large_selection_source_window` | Esta seleção é grande demais para ser editada na janela de origem limitada atual. Reduza a seleção e tente novamente. |
+| `large_selection_replace_notice` | A seleção vai além do código-fonte visível. A digitação substitui toda a seleção. |
+| `markdown_source_context_uncertain` | A formatação está desativada porque a estrutura Markdown deste intervalo de origem é incerta. |
 | `edit_in_markdown_165fd4` | Editar em Markdown |
 | `dismiss_48845b` | Fechar aviso |
 | `count_word_1f505c` | Palavra {count} |
@@ -5247,6 +5841,22 @@ Portuguese (Brazil)
 | `edit_linked_image_2f9456` | Editar imagem vinculada |
 | `edit_image_d9d12b` | Editar imagem |
 | `insert_picture_draft` | Inserir imagem |
+| `superscript_formatting` | Sobrescrito |
+| `subscript_formatting` | Subscrito |
+| `underline_formatting` | Sublinhado |
+| `highlight_formatting` | Realçar |
+| `horizontal_rule_formatting` | Linha horizontal |
+| `github_alert_note` | Observação |
+| `insert_github_alert` | Inserir alerta |
+| `github_alert_tip` | Dica |
+| `github_alert_important` | Importante |
+| `github_alert_warning` | Aviso |
+| `github_alert_caution` | Cuidado |
+| `spoiler_formatting` | Texto oculto |
+| `insert_video_formatting` | Inserir vídeo |
+| `video_url_formatting` | URL do vídeo |
+| `invalid_video_url_formatting` | URL do vídeo inválido. |
+| `watch_on_youtube_formatting` | Assistir no YouTube |
 | `edit_link_94026c` | Editar link |
 | `enter_text_without_a_closing_bracket_0e7315` | Insira o texto sem colchete de fechamento. |
 | `enter_an_http_or_https_url_without_spaces_or_parenthese_0f4abf` | Insira um URL HTTP ou HTTPS sem espaços ou parênteses. |
@@ -5360,6 +5970,26 @@ Portuguese (Brazil)
 | `link_text_insert_default` | texto do link |
 | `back_to_footnote_reference` | Voltar à referência da nota de rodapé |
 | `large_document_loading` | Carregando documento… |
+| `renderer_stopped_unexpectedly_7ea192` | O Markdown Vision foi reiniciado após a exibição do documento parar inesperadamente. O arquivo original continua no disco; não foi possível recuperar as edições não salvas. |
+| `recover_unsaved_changes_97f578` | Recuperar alterações não salvas? |
+| `markdown_vision_closed_before_your_changes_to_name_were_75bcef` | O Markdown Vision foi fechado antes que suas alterações em {name} fossem salvas. |
+| `recover_0c5327` | Recuperar |
+| `the_unsaved_changes_could_not_be_recovered_8d62d9` | Não foi possível recuperar as alterações não salvas. |
+| `the_unsaved_changes_could_not_be_recovered_because_the_0a7490` | Não foi possível recuperar as alterações não salvas porque o arquivo mudou depois delas. |
+| `the_unsaved_changes_could_not_be_recovered_because_the_cdca42` | Não foi possível recuperar as alterações não salvas porque o arquivo não pôde ser aberto. |
+| `print_5b221e` | Imprimir |
+| `what_to_print_64751d` | O que imprimir |
+| `current_section_0cf15e` | Seção atual |
+| `from_the_current_section_through_457371` | Da seção atual até |
+| `estimated_pages_count_e647f2` | Páginas estimadas: {count} |
+| `longer_than_count_pages_choose_a_shorter_part_b6525c` | Mais de {count} páginas. Escolha uma parte menor. |
+| `from_the_current_position_b9c814` | A partir da posição atual |
+| `as_much_as_fits_in_count_pages_c5b56d` | O que couber em {count} páginas |
+| `whole_document_as_a_pdf_file_af8e1c` | Documento inteiro como arquivo PDF |
+| `save_as_pdf_cb2425` | Salvar como PDF |
+| `could_not_save_the_pdf_file_081242` | Não foi possível salvar o arquivo PDF. |
+| `longer_than_count_pages_choose_a_shorter_part_or_save_the_whole_document_as_a_pdf_file_78583b` | Mais de {count} páginas. Escolha uma parte menor ou salve o documento inteiro como arquivo PDF. |
+| `name_part_part_of_count_1b929a` | {name} (parte {part} de {count}) |
 
 ## Locale ru
 
@@ -5367,6 +5997,9 @@ Russian
 
 | Key | Translation |
 | --- | --- |
+| `reader_memory_source_fallback` | Память ограничена. Этот раздел отображается как исходный текст Markdown. |
+| `large_document_partial` | Загрузка остановлена. Этот предварительный просмотр неполный. |
+| `search_could_not_be_completed` | Не удалось завершить поиск. |
 | `json_go_to_issue` | Перейти к проблеме в JSON |
 | `json_format` | Форматировать JSON |
 | `json_valid` | Корректный JSON |
@@ -5448,6 +6081,9 @@ Russian
 | `percent_visual_a8635d` | {percent}% Визуальный |
 | `visual_editor_5665dd` | Визуальный редактор |
 | `visual_editing_restriction_d42cea` | Ограничение визуального редактирования |
+| `large_selection_source_window` | Это выделение слишком велико для редактирования в текущем ограниченном окне исходного кода. Уменьшите выделение и попробуйте снова. |
+| `large_selection_replace_notice` | Выделение выходит за пределы видимого исходного текста. Ввод заменит всё выделение. |
+| `markdown_source_context_uncertain` | Форматирование отключено, поскольку структура Markdown для этого диапазона исходного текста не определена. |
 | `edit_in_markdown_165fd4` | Редактировать в Markdown |
 | `dismiss_48845b` | Закрыть уведомление |
 | `count_word_1f505c` | слово {count} |
@@ -5594,6 +6230,22 @@ Russian
 | `edit_linked_image_2f9456` | Изменить связанное изображение |
 | `edit_image_d9d12b` | Редактировать изображение |
 | `insert_picture_draft` | Вставить изображение |
+| `superscript_formatting` | Надстрочный текст |
+| `subscript_formatting` | Нижний индекс |
+| `underline_formatting` | Подчёркивание |
+| `highlight_formatting` | Выделить |
+| `horizontal_rule_formatting` | Горизонтальная линия |
+| `github_alert_note` | Примечание |
+| `insert_github_alert` | Вставить блок уведомления |
+| `github_alert_tip` | Совет |
+| `github_alert_important` | Важно |
+| `github_alert_warning` | Предупреждение |
+| `github_alert_caution` | Осторожно |
+| `spoiler_formatting` | Скрытый текст |
+| `insert_video_formatting` | Вставить видео |
+| `video_url_formatting` | URL видео |
+| `invalid_video_url_formatting` | Недопустимый URL видео. |
+| `watch_on_youtube_formatting` | Смотреть на YouTube |
 | `edit_link_94026c` | Изменить ссылку |
 | `enter_text_without_a_closing_bracket_0e7315` | Введите текст без закрывающей скобки. |
 | `enter_an_http_or_https_url_without_spaces_or_parenthese_0f4abf` | Введите URL-адрес HTTP или HTTPS без пробелов и круглых скобок. |
@@ -5707,6 +6359,26 @@ Russian
 | `link_text_insert_default` | текст ссылки |
 | `back_to_footnote_reference` | Вернуться к ссылке на сноску |
 | `large_document_loading` | Загрузка документа… |
+| `renderer_stopped_unexpectedly_7ea192` | Markdown Vision перезапустился после неожиданной остановки отображения документа. Исходный файл остался на диске; несохранённые изменения восстановить не удалось. |
+| `recover_unsaved_changes_97f578` | Восстановить несохранённые изменения? |
+| `markdown_vision_closed_before_your_changes_to_name_were_75bcef` | Markdown Vision закрылся до сохранения ваших изменений в {name}. |
+| `recover_0c5327` | Восстановить |
+| `the_unsaved_changes_could_not_be_recovered_8d62d9` | Не удалось восстановить несохранённые изменения. |
+| `the_unsaved_changes_could_not_be_recovered_because_the_0a7490` | Не удалось восстановить несохранённые изменения, так как файл после них изменился. |
+| `the_unsaved_changes_could_not_be_recovered_because_the_cdca42` | Не удалось восстановить несохранённые изменения, так как файл не удалось открыть. |
+| `print_5b221e` | Печать |
+| `what_to_print_64751d` | Что печатать |
+| `current_section_0cf15e` | Текущий раздел |
+| `from_the_current_section_through_457371` | От текущего раздела до |
+| `estimated_pages_count_e647f2` | Примерное число страниц: {count} |
+| `longer_than_count_pages_choose_a_shorter_part_b6525c` | Больше {count} страниц. Выберите часть покороче. |
+| `from_the_current_position_b9c814` | С текущего места |
+| `as_much_as_fits_in_count_pages_c5b56d` | Сколько поместится на {count} страницах |
+| `whole_document_as_a_pdf_file_af8e1c` | Весь документ в файл PDF |
+| `save_as_pdf_cb2425` | Сохранить как PDF |
+| `could_not_save_the_pdf_file_081242` | Не удалось сохранить файл PDF. |
+| `longer_than_count_pages_choose_a_shorter_part_or_save_the_whole_document_as_a_pdf_file_78583b` | Больше {count} страниц. Выберите часть покороче или сохраните весь документ в файл PDF. |
+| `name_part_part_of_count_1b929a` | {name} (часть {part} из {count}) |
 
 ## Locale es
 
@@ -5714,6 +6386,9 @@ Spanish
 
 | Key | Translation |
 | --- | --- |
+| `reader_memory_source_fallback` | La memoria es limitada. Esta sección se muestra como código fuente Markdown. |
+| `large_document_partial` | La carga se detuvo. Esta vista previa está incompleta. |
+| `search_could_not_be_completed` | No se pudo completar la búsqueda. |
 | `json_go_to_issue` | Ir al problema de JSON |
 | `json_format` | Formatear JSON |
 | `json_valid` | JSON válido |
@@ -5795,6 +6470,9 @@ Spanish
 | `percent_visual_a8635d` | {percent}% visual |
 | `visual_editor_5665dd` | Editor visual |
 | `visual_editing_restriction_d42cea` | Restricción de edición visual |
+| `large_selection_source_window` | Esta selección es demasiado grande para editarla en la ventana de código fuente limitada actual. Reduzca la selección e inténtelo de nuevo. |
+| `large_selection_replace_notice` | La selección se extiende fuera del texto fuente visible. Al escribir se reemplaza toda la selección. |
+| `markdown_source_context_uncertain` | El formato está desactivado porque la estructura Markdown de este intervalo de origen es incierta. |
 | `edit_in_markdown_165fd4` | Editar en Markdown |
 | `dismiss_48845b` | Cerrar aviso |
 | `count_word_1f505c` | {count} palabra |
@@ -5941,6 +6619,22 @@ Spanish
 | `edit_linked_image_2f9456` | Editar imagen vinculada |
 | `edit_image_d9d12b` | Editar imagen |
 | `insert_picture_draft` | Insertar imagen |
+| `superscript_formatting` | Superíndice |
+| `subscript_formatting` | Subíndice |
+| `underline_formatting` | Subrayado |
+| `highlight_formatting` | Resaltar |
+| `horizontal_rule_formatting` | Línea horizontal |
+| `github_alert_note` | Nota |
+| `insert_github_alert` | Insertar aviso |
+| `github_alert_tip` | Consejo |
+| `github_alert_important` | Importante |
+| `github_alert_warning` | Advertencia |
+| `github_alert_caution` | Precaución |
+| `spoiler_formatting` | Texto oculto |
+| `insert_video_formatting` | Insertar vídeo |
+| `video_url_formatting` | URL del vídeo |
+| `invalid_video_url_formatting` | La URL del vídeo no es válida. |
+| `watch_on_youtube_formatting` | Ver en YouTube |
 | `edit_link_94026c` | Editar enlace |
 | `enter_text_without_a_closing_bracket_0e7315` | Escriba texto sin corchetes de cierre. |
 | `enter_an_http_or_https_url_without_spaces_or_parenthese_0f4abf` | Escriba una URL HTTP o HTTPS sin espacios ni paréntesis. |
@@ -6054,6 +6748,26 @@ Spanish
 | `link_text_insert_default` | texto del enlace |
 | `back_to_footnote_reference` | Volver a la referencia de la nota al pie |
 | `large_document_loading` | Cargando documento… |
+| `renderer_stopped_unexpectedly_7ea192` | Markdown Vision se reinició después de que la vista del documento se detuviera inesperadamente. El archivo original sigue en el disco; no se pudieron recuperar los cambios sin guardar. |
+| `recover_unsaved_changes_97f578` | ¿Recuperar los cambios sin guardar? |
+| `markdown_vision_closed_before_your_changes_to_name_were_75bcef` | Markdown Vision se cerró antes de guardar los cambios en {name}. |
+| `recover_0c5327` | Recuperar |
+| `the_unsaved_changes_could_not_be_recovered_8d62d9` | No se pudieron recuperar los cambios sin guardar. |
+| `the_unsaved_changes_could_not_be_recovered_because_the_0a7490` | No se pudieron recuperar los cambios sin guardar porque el archivo cambió después. |
+| `the_unsaved_changes_could_not_be_recovered_because_the_cdca42` | No se pudieron recuperar los cambios sin guardar porque no se pudo abrir el archivo. |
+| `print_5b221e` | Imprimir |
+| `what_to_print_64751d` | Qué imprimir |
+| `current_section_0cf15e` | Sección actual |
+| `from_the_current_section_through_457371` | Desde la sección actual hasta |
+| `estimated_pages_count_e647f2` | Páginas estimadas: {count} |
+| `longer_than_count_pages_choose_a_shorter_part_b6525c` | Más de {count} páginas. Elija una parte más corta. |
+| `from_the_current_position_b9c814` | Desde la posición actual |
+| `as_much_as_fits_in_count_pages_c5b56d` | Lo que quepa en {count} páginas |
+| `whole_document_as_a_pdf_file_af8e1c` | Todo el documento como archivo PDF |
+| `save_as_pdf_cb2425` | Guardar como PDF |
+| `could_not_save_the_pdf_file_081242` | No se pudo guardar el archivo PDF. |
+| `longer_than_count_pages_choose_a_shorter_part_or_save_the_whole_document_as_a_pdf_file_78583b` | Más de {count} páginas. Elija una parte más corta o guarde todo el documento como archivo PDF. |
+| `name_part_part_of_count_1b929a` | {name} (parte {part} de {count}) |
 
 ## Locale sv
 
@@ -6061,6 +6775,9 @@ Swedish
 
 | Key | Translation |
 | --- | --- |
+| `reader_memory_source_fallback` | Minnet är begränsat. Det här avsnittet visas som Markdown-källa. |
+| `large_document_partial` | Inläsningen har stoppats. Förhandsvisningen är ofullständig. |
+| `search_could_not_be_completed` | Sökningen kunde inte slutföras. |
 | `json_go_to_issue` | Gå till JSON-problemet |
 | `json_format` | Formatera JSON |
 | `json_valid` | Giltig JSON |
@@ -6142,6 +6859,9 @@ Swedish
 | `percent_visual_a8635d` | {percent} % Visuell |
 | `visual_editor_5665dd` | Visuell redigerare |
 | `visual_editing_restriction_d42cea` | Visuell redigeringsbegränsning |
+| `large_selection_source_window` | Markeringen är för stor för att redigeras i det aktuella begränsade källfönstret. Minska markeringen och försök igen. |
+| `large_selection_replace_notice` | Markeringen sträcker sig utanför den synliga källtexten. Det du skriver ersätter hela markeringen. |
+| `markdown_source_context_uncertain` | Formatering är inaktiverad eftersom Markdown-strukturen för det här källområdet är osäker. |
 | `edit_in_markdown_165fd4` | Redigera i Markdown |
 | `dismiss_48845b` | Stäng meddelandet |
 | `count_word_1f505c` | {count} ord |
@@ -6288,6 +7008,22 @@ Swedish
 | `edit_linked_image_2f9456` | Redigera länkad bild |
 | `edit_image_d9d12b` | Redigera bild |
 | `insert_picture_draft` | Infoga bild |
+| `superscript_formatting` | Upphöjd text |
+| `subscript_formatting` | Nedsänkt |
+| `underline_formatting` | Understruken |
+| `highlight_formatting` | Markera |
+| `horizontal_rule_formatting` | Horisontell linje |
+| `github_alert_note` | Anmärkning |
+| `insert_github_alert` | Infoga meddelande |
+| `github_alert_tip` | Råd |
+| `github_alert_important` | Viktigt |
+| `github_alert_warning` | Varning |
+| `github_alert_caution` | Försiktighet |
+| `spoiler_formatting` | Dold text |
+| `insert_video_formatting` | Infoga video |
+| `video_url_formatting` | Videons URL |
+| `invalid_video_url_formatting` | Ogiltig video-URL. |
+| `watch_on_youtube_formatting` | Titta på YouTube |
 | `edit_link_94026c` | Redigera länk |
 | `enter_text_without_a_closing_bracket_0e7315` | Skriv in text utan avslutande parentes. |
 | `enter_an_http_or_https_url_without_spaces_or_parenthese_0f4abf` | Ange en HTTP- eller HTTPS-URL utan mellanslag eller parentes. |
@@ -6401,6 +7137,26 @@ Swedish
 | `link_text_insert_default` | länktext |
 | `back_to_footnote_reference` | Tillbaka till fotnotshänvisningen |
 | `large_document_loading` | Läser in dokumentet… |
+| `renderer_stopped_unexpectedly_7ea192` | Markdown Vision startades om efter att dokumentvyn oväntat slutade fungera. Originalfilen finns kvar på disken; ändringar som inte sparats kunde inte återställas. |
+| `recover_unsaved_changes_97f578` | Återställa ändringar som inte sparats? |
+| `markdown_vision_closed_before_your_changes_to_name_were_75bcef` | Markdown Vision stängdes innan dina ändringar i {name} sparades. |
+| `recover_0c5327` | Återställ |
+| `the_unsaved_changes_could_not_be_recovered_8d62d9` | Ändringarna som inte sparats kunde inte återställas. |
+| `the_unsaved_changes_could_not_be_recovered_because_the_0a7490` | Ändringarna som inte sparats kunde inte återställas eftersom filen har ändrats sedan dess. |
+| `the_unsaved_changes_could_not_be_recovered_because_the_cdca42` | Ändringarna som inte sparats kunde inte återställas eftersom filen inte kunde öppnas. |
+| `print_5b221e` | Skriv ut |
+| `what_to_print_64751d` | Vad som ska skrivas ut |
+| `current_section_0cf15e` | Aktuellt avsnitt |
+| `from_the_current_section_through_457371` | Från det aktuella avsnittet till och med |
+| `estimated_pages_count_e647f2` | Uppskattat antal sidor: {count} |
+| `longer_than_count_pages_choose_a_shorter_part_b6525c` | Längre än {count} sidor. Välj en kortare del. |
+| `from_the_current_position_b9c814` | Från den aktuella positionen |
+| `as_much_as_fits_in_count_pages_c5b56d` | Så mycket som får plats på {count} sidor |
+| `whole_document_as_a_pdf_file_af8e1c` | Hela dokumentet som PDF-fil |
+| `save_as_pdf_cb2425` | Spara som PDF |
+| `could_not_save_the_pdf_file_081242` | Det gick inte att spara PDF-filen. |
+| `longer_than_count_pages_choose_a_shorter_part_or_save_the_whole_document_as_a_pdf_file_78583b` | Längre än {count} sidor. Välj en kortare del eller spara hela dokumentet som PDF-fil. |
+| `name_part_part_of_count_1b929a` | {name} (del {part} av {count}) |
 
 ## Locale th
 
@@ -6408,6 +7164,9 @@ Thai
 
 | Key | Translation |
 | --- | --- |
+| `reader_memory_source_fallback` | หน่วยความจำมีจำกัด ส่วนนี้จะแสดงเป็นซอร์ส Markdown |
+| `large_document_partial` | หยุดโหลดแล้ว ตัวอย่างนี้ยังไม่สมบูรณ์ |
+| `search_could_not_be_completed` | ไม่สามารถค้นหาให้เสร็จสิ้นได้ |
 | `json_go_to_issue` | ไปยังจุดที่มีปัญหาใน JSON |
 | `json_format` | จัดรูปแบบ JSON |
 | `json_valid` | JSON ถูกต้อง |
@@ -6489,6 +7248,9 @@ Thai
 | `percent_visual_a8635d` | {percent}% ตัวแก้ไขแบบภาพ |
 | `visual_editor_5665dd` | ตัวแก้ไขแบบภาพ |
 | `visual_editing_restriction_d42cea` | ข้อจำกัดในการแก้ไขภาพ |
+| `large_selection_source_window` | ส่วนที่เลือกมีขนาดใหญ่เกินกว่าจะแก้ไขในหน้าต่างแหล่งข้อมูลที่จำกัดในขณะนี้ โปรดย่อส่วนที่เลือกแล้วลองอีกครั้ง |
+| `large_selection_replace_notice` | ส่วนที่เลือกยาวเกินข้อความต้นฉบับที่มองเห็น การพิมพ์จะแทนที่ส่วนที่เลือกทั้งหมด |
+| `markdown_source_context_uncertain` | ปิดใช้การจัดรูปแบบเนื่องจากโครงสร้าง Markdown ในช่วงแหล่งข้อมูลนี้ไม่แน่ชัด |
 | `edit_in_markdown_165fd4` | แก้ไขใน Markdown |
 | `dismiss_48845b` | ปิดการแจ้งเตือน |
 | `count_word_1f505c` | คำว่า {count} |
@@ -6635,6 +7397,22 @@ Thai
 | `edit_linked_image_2f9456` | แก้ไขภาพที่เชื่อมโยง |
 | `edit_image_d9d12b` | แก้ไขภาพ |
 | `insert_picture_draft` | แทรกรูปภาพ |
+| `superscript_formatting` | ตัวยก |
+| `subscript_formatting` | ตัวห้อย |
+| `underline_formatting` | ขีดเส้นใต้ |
+| `highlight_formatting` | เน้นข้อความ |
+| `horizontal_rule_formatting` | เส้นแนวนอน |
+| `github_alert_note` | หมายเหตุ |
+| `insert_github_alert` | แทรกข้อความแจ้งเตือน |
+| `github_alert_tip` | เคล็ดลับ |
+| `github_alert_important` | สำคัญ |
+| `github_alert_warning` | คำเตือน |
+| `github_alert_caution` | ข้อควรระวัง |
+| `spoiler_formatting` | ข้อความซ่อน |
+| `insert_video_formatting` | แทรกวิดีโอ |
+| `video_url_formatting` | URL ของวิดีโอ |
+| `invalid_video_url_formatting` | URL ของวิดีโอไม่ถูกต้อง |
+| `watch_on_youtube_formatting` | ดูบน YouTube |
 | `edit_link_94026c` | แก้ไขลิงค์ |
 | `enter_text_without_a_closing_bracket_0e7315` | ป้อนข้อความโดยไม่มีวงเล็บปิด |
 | `enter_an_http_or_https_url_without_spaces_or_parenthese_0f4abf` | ป้อน HTTP หรือ HTTPS URL โดยไม่ต้องเว้นวรรคหรือวงเล็บ |
@@ -6748,6 +7526,26 @@ Thai
 | `link_text_insert_default` | ข้อความลิงก์ |
 | `back_to_footnote_reference` | กลับไปยังจุดอ้างอิงเชิงอรรถ |
 | `large_document_loading` | กำลังโหลดเอกสาร… |
+| `renderer_stopped_unexpectedly_7ea192` | Markdown Vision เริ่มต้นใหม่หลังจากมุมมองเอกสารหยุดทำงานโดยไม่คาดคิด ไฟล์ต้นฉบับยังคงอยู่บนดิสก์ แต่ไม่สามารถกู้คืนการแก้ไขที่ยังไม่ได้บันทึกได้ |
+| `recover_unsaved_changes_97f578` | กู้คืนการเปลี่ยนแปลงที่ยังไม่ได้บันทึกหรือไม่ |
+| `markdown_vision_closed_before_your_changes_to_name_were_75bcef` | Markdown Vision ปิดลงก่อนที่จะบันทึกการเปลี่ยนแปลงของคุณใน {name} |
+| `recover_0c5327` | กู้คืน |
+| `the_unsaved_changes_could_not_be_recovered_8d62d9` | ไม่สามารถกู้คืนการเปลี่ยนแปลงที่ยังไม่ได้บันทึกได้ |
+| `the_unsaved_changes_could_not_be_recovered_because_the_0a7490` | ไม่สามารถกู้คืนการเปลี่ยนแปลงที่ยังไม่ได้บันทึกได้ เนื่องจากไฟล์มีการเปลี่ยนแปลงในภายหลัง |
+| `the_unsaved_changes_could_not_be_recovered_because_the_cdca42` | ไม่สามารถกู้คืนการเปลี่ยนแปลงที่ยังไม่ได้บันทึกได้ เนื่องจากไม่สามารถเปิดไฟล์ได้ |
+| `print_5b221e` | พิมพ์ |
+| `what_to_print_64751d` | สิ่งที่จะพิมพ์ |
+| `current_section_0cf15e` | ส่วนปัจจุบัน |
+| `from_the_current_section_through_457371` | ตั้งแต่ส่วนปัจจุบันจนถึง |
+| `estimated_pages_count_e647f2` | จำนวนหน้าโดยประมาณ: {count} |
+| `longer_than_count_pages_choose_a_shorter_part_b6525c` | ยาวเกิน {count} หน้า โปรดเลือกส่วนที่สั้นกว่า |
+| `from_the_current_position_b9c814` | ตั้งแต่ตำแหน่งปัจจุบัน |
+| `as_much_as_fits_in_count_pages_c5b56d` | เท่าที่พอดีกับ {count} หน้า |
+| `whole_document_as_a_pdf_file_af8e1c` | ทั้งเอกสารเป็นไฟล์ PDF |
+| `save_as_pdf_cb2425` | บันทึกเป็น PDF |
+| `could_not_save_the_pdf_file_081242` | ไม่สามารถบันทึกไฟล์ PDF ได้ |
+| `longer_than_count_pages_choose_a_shorter_part_or_save_the_whole_document_as_a_pdf_file_78583b` | ยาวเกิน {count} หน้า โปรดเลือกส่วนที่สั้นกว่า หรือบันทึกทั้งเอกสารเป็นไฟล์ PDF |
+| `name_part_part_of_count_1b929a` | {name} (ส่วนที่ {part} จาก {count}) |
 
 ## Locale tr
 
@@ -6755,6 +7553,9 @@ Turkish
 
 | Key | Translation |
 | --- | --- |
+| `reader_memory_source_fallback` | Bellek sınırlı. Bu bölüm Markdown kaynağı olarak gösteriliyor. |
+| `large_document_partial` | Yükleme durduruldu. Bu önizleme eksik. |
+| `search_could_not_be_completed` | Arama tamamlanamadı. |
 | `json_go_to_issue` | JSON sorununa git |
 | `json_format` | JSON’u biçimlendir |
 | `json_valid` | Geçerli JSON |
@@ -6836,6 +7637,9 @@ Turkish
 | `percent_visual_a8635d` | {percent}% Görsel |
 | `visual_editor_5665dd` | Görsel düzenleyici |
 | `visual_editing_restriction_d42cea` | Görsel düzenleme kısıtlaması |
+| `large_selection_source_window` | Bu seçim geçerli sınırlı kaynak penceresinde düzenlenemeyecek kadar büyük. Seçimi küçültüp yeniden deneyin. |
+| `large_selection_replace_notice` | Seçim görünür kaynak metnin dışına uzanıyor. Yazmak seçimin tamamını değiştirir. |
+| `markdown_source_context_uncertain` | Bu kaynak aralığındaki Markdown yapısı belirsiz olduğu için biçimlendirme devre dışı. |
 | `edit_in_markdown_165fd4` | Markdown'da düzenle |
 | `dismiss_48845b` | Bildirimi kapat |
 | `count_word_1f505c` | {count} kelime |
@@ -6982,6 +7786,22 @@ Turkish
 | `edit_linked_image_2f9456` | Bağlantılı resmi düzenle |
 | `edit_image_d9d12b` | Resmi düzenle |
 | `insert_picture_draft` | Resim ekle |
+| `superscript_formatting` | Üst simge |
+| `subscript_formatting` | Alt simge |
+| `underline_formatting` | Altı çizili |
+| `highlight_formatting` | Vurgula |
+| `horizontal_rule_formatting` | Yatay çizgi |
+| `github_alert_note` | Not |
+| `insert_github_alert` | Uyarı ekle |
+| `github_alert_tip` | Öneri |
+| `github_alert_important` | Önemli |
+| `github_alert_warning` | Uyarı |
+| `github_alert_caution` | Dikkat |
+| `spoiler_formatting` | Gizli metin |
+| `insert_video_formatting` | Video ekle |
+| `video_url_formatting` | Video adresi |
+| `invalid_video_url_formatting` | Geçersiz video adresi. |
+| `watch_on_youtube_formatting` | YouTube’da izle |
 | `edit_link_94026c` | Bağlantıyı düzenle |
 | `enter_text_without_a_closing_bracket_0e7315` | Metni kapanış parantezi olmadan girin. |
 | `enter_an_http_or_https_url_without_spaces_or_parenthese_0f4abf` | Boşluk veya parantez olmadan bir HTTP veya HTTPS URL'si girin. |
@@ -7095,6 +7915,26 @@ Turkish
 | `link_text_insert_default` | bağlantı metni |
 | `back_to_footnote_reference` | Dipnot başvurusuna dön |
 | `large_document_loading` | Belge yükleniyor… |
+| `renderer_stopped_unexpectedly_7ea192` | Belge görünümü beklenmedik biçimde durduktan sonra Markdown Vision yeniden başlatıldı. Özgün dosya diskte duruyor; kaydedilmemiş düzenlemeler kurtarılamadı. |
+| `recover_unsaved_changes_97f578` | Kaydedilmemiş değişiklikler kurtarılsın mı? |
+| `markdown_vision_closed_before_your_changes_to_name_were_75bcef` | Markdown Vision, {name} üzerindeki değişiklikleriniz kaydedilmeden kapandı. |
+| `recover_0c5327` | Kurtar |
+| `the_unsaved_changes_could_not_be_recovered_8d62d9` | Kaydedilmemiş değişiklikler kurtarılamadı. |
+| `the_unsaved_changes_could_not_be_recovered_because_the_0a7490` | Dosya sonradan değiştiği için kaydedilmemiş değişiklikler kurtarılamadı. |
+| `the_unsaved_changes_could_not_be_recovered_because_the_cdca42` | Dosya açılamadığı için kaydedilmemiş değişiklikler kurtarılamadı. |
+| `print_5b221e` | Yazdır |
+| `what_to_print_64751d` | Ne yazdırılacak |
+| `current_section_0cf15e` | Geçerli bölüm |
+| `from_the_current_section_through_457371` | Geçerli bölümden şuna kadar |
+| `estimated_pages_count_e647f2` | Tahmini sayfa sayısı: {count} |
+| `longer_than_count_pages_choose_a_shorter_part_b6525c` | {count} sayfadan uzun. Daha kısa bir bölüm seçin. |
+| `from_the_current_position_b9c814` | Geçerli konumdan itibaren |
+| `as_much_as_fits_in_count_pages_c5b56d` | {count} sayfaya sığan kadar |
+| `whole_document_as_a_pdf_file_af8e1c` | Belgenin tamamı PDF dosyası olarak |
+| `save_as_pdf_cb2425` | PDF olarak kaydet |
+| `could_not_save_the_pdf_file_081242` | PDF dosyası kaydedilemedi. |
+| `longer_than_count_pages_choose_a_shorter_part_or_save_the_whole_document_as_a_pdf_file_78583b` | {count} sayfadan uzun. Daha kısa bir bölüm seçin veya belgenin tamamını PDF dosyası olarak kaydedin. |
+| `name_part_part_of_count_1b929a` | {name} (bölüm {part}/{count}) |
 
 ## Locale uk
 
@@ -7102,6 +7942,9 @@ Ukrainian
 
 | Key | Translation |
 | --- | --- |
+| `reader_memory_source_fallback` | Пам’ять обмежена. Цей розділ показано як вихідний текст Markdown. |
+| `large_document_partial` | Завантаження зупинено. Цей попередній перегляд неповний. |
+| `search_could_not_be_completed` | Не вдалося завершити пошук. |
 | `json_go_to_issue` | Перейти до проблеми в JSON |
 | `json_format` | Форматувати JSON |
 | `json_valid` | Коректний JSON |
@@ -7183,6 +8026,9 @@ Ukrainian
 | `percent_visual_a8635d` | {percent}% Візуальний |
 | `visual_editor_5665dd` | Візуальний редактор |
 | `visual_editing_restriction_d42cea` | Обмеження візуального редагування |
+| `large_selection_source_window` | Це виділення завелике для редагування в поточному обмеженому вікні джерела. Зменште виділення й спробуйте ще раз. |
+| `large_selection_replace_notice` | Виділення виходить за межі видимого вихідного тексту. Введення замінить усе виділення. |
+| `markdown_source_context_uncertain` | Форматування вимкнено, оскільки структура Markdown для цього діапазону джерела невизначена. |
 | `edit_in_markdown_165fd4` | Редагувати в Markdown |
 | `dismiss_48845b` | Закрити сповіщення |
 | `count_word_1f505c` | Слово {count} |
@@ -7329,6 +8175,22 @@ Ukrainian
 | `edit_linked_image_2f9456` | Редагувати пов'язане зображення |
 | `edit_image_d9d12b` | Редагувати зображення |
 | `insert_picture_draft` | Вставити зображення |
+| `superscript_formatting` | Надрядковий текст |
+| `subscript_formatting` | Нижній індекс |
+| `underline_formatting` | Підкреслення |
+| `highlight_formatting` | Виділити |
+| `horizontal_rule_formatting` | Горизонтальна лінія |
+| `github_alert_note` | Примітка |
+| `insert_github_alert` | Вставити сповіщення |
+| `github_alert_tip` | Порада |
+| `github_alert_important` | Важливо |
+| `github_alert_warning` | Попередження |
+| `github_alert_caution` | Обережно |
+| `spoiler_formatting` | Прихований текст |
+| `insert_video_formatting` | Вставити відео |
+| `video_url_formatting` | URL відео |
+| `invalid_video_url_formatting` | Недійсний URL відео. |
+| `watch_on_youtube_formatting` | Дивитися на YouTube |
 | `edit_link_94026c` | Редагувати посилання |
 | `enter_text_without_a_closing_bracket_0e7315` | Введіть текст без закриваючої дужки. |
 | `enter_an_http_or_https_url_without_spaces_or_parenthese_0f4abf` | Введіть URL-адресу HTTP або HTTPS без пробілів і дужок. |
@@ -7442,6 +8304,26 @@ Ukrainian
 | `link_text_insert_default` | текст посилання |
 | `back_to_footnote_reference` | Повернутися до посилання на виноску |
 | `large_document_loading` | Завантаження документа… |
+| `renderer_stopped_unexpectedly_7ea192` | Markdown Vision перезапущено після неочікуваної зупинки перегляду документа. Оригінальний файл залишився на диску; незбережені зміни не вдалося відновити. |
+| `recover_unsaved_changes_97f578` | Відновити незбережені зміни? |
+| `markdown_vision_closed_before_your_changes_to_name_were_75bcef` | Markdown Vision закрився до збереження ваших змін у {name}. |
+| `recover_0c5327` | Відновити |
+| `the_unsaved_changes_could_not_be_recovered_8d62d9` | Не вдалося відновити незбережені зміни. |
+| `the_unsaved_changes_could_not_be_recovered_because_the_0a7490` | Не вдалося відновити незбережені зміни, бо файл після них змінився. |
+| `the_unsaved_changes_could_not_be_recovered_because_the_cdca42` | Не вдалося відновити незбережені зміни, бо файл не вдалося відкрити. |
+| `print_5b221e` | Друк |
+| `what_to_print_64751d` | Що друкувати |
+| `current_section_0cf15e` | Поточний розділ |
+| `from_the_current_section_through_457371` | Від поточного розділу до |
+| `estimated_pages_count_e647f2` | Орієнтовна кількість сторінок: {count} |
+| `longer_than_count_pages_choose_a_shorter_part_b6525c` | Понад {count} сторінок. Виберіть коротшу частину. |
+| `from_the_current_position_b9c814` | Від поточного місця |
+| `as_much_as_fits_in_count_pages_c5b56d` | Скільки вміститься на {count} сторінках |
+| `whole_document_as_a_pdf_file_af8e1c` | Увесь документ у файл PDF |
+| `save_as_pdf_cb2425` | Зберегти як PDF |
+| `could_not_save_the_pdf_file_081242` | Не вдалося зберегти файл PDF. |
+| `longer_than_count_pages_choose_a_shorter_part_or_save_the_whole_document_as_a_pdf_file_78583b` | Понад {count} сторінок. Виберіть коротшу частину або збережіть увесь документ у файл PDF. |
+| `name_part_part_of_count_1b929a` | {name} (частина {part} з {count}) |
 
 ## Locale vi
 
@@ -7449,6 +8331,9 @@ Vietnamese
 
 | Key | Translation |
 | --- | --- |
+| `reader_memory_source_fallback` | Bộ nhớ có hạn. Phần này được hiển thị dưới dạng mã nguồn Markdown. |
+| `large_document_partial` | Đã dừng tải. Bản xem trước này chưa đầy đủ. |
+| `search_could_not_be_completed` | Không thể hoàn tất tìm kiếm. |
 | `json_go_to_issue` | Đến vị trí có vấn đề trong JSON |
 | `json_format` | Định dạng JSON |
 | `json_valid` | JSON hợp lệ |
@@ -7530,6 +8415,9 @@ Vietnamese
 | `percent_visual_a8635d` | {percent}% trực quan |
 | `visual_editor_5665dd` | Trình chỉnh sửa trực quan |
 | `visual_editing_restriction_d42cea` | Hạn chế chỉnh sửa trực quan |
+| `large_selection_source_window` | Lựa chọn này quá lớn để chỉnh sửa trong cửa sổ nguồn giới hạn hiện tại. Hãy thu nhỏ lựa chọn rồi thử lại. |
+| `large_selection_replace_notice` | Vùng chọn kéo dài ngoài phần mã nguồn hiển thị. Nhập văn bản sẽ thay thế toàn bộ vùng chọn. |
+| `markdown_source_context_uncertain` | Định dạng bị tắt vì cấu trúc Markdown trong phạm vi nguồn này chưa rõ ràng. |
 | `edit_in_markdown_165fd4` | Chỉnh sửa trong Markdown |
 | `dismiss_48845b` | Đóng thông báo |
 | `count_word_1f505c` | Từ {count} |
@@ -7676,6 +8564,22 @@ Vietnamese
 | `edit_linked_image_2f9456` | Chỉnh sửa hình ảnh được liên kết |
 | `edit_image_d9d12b` | Chỉnh sửa hình ảnh |
 | `insert_picture_draft` | Chèn hình ảnh |
+| `superscript_formatting` | Chỉ số trên |
+| `subscript_formatting` | Chỉ số dưới |
+| `underline_formatting` | Gạch chân |
+| `highlight_formatting` | Tô sáng |
+| `horizontal_rule_formatting` | Đường kẻ ngang |
+| `github_alert_note` | Ghi chú |
+| `insert_github_alert` | Chèn thông báo |
+| `github_alert_tip` | Mẹo |
+| `github_alert_important` | Quan trọng |
+| `github_alert_warning` | Cảnh báo |
+| `github_alert_caution` | Thận trọng |
+| `spoiler_formatting` | Văn bản ẩn |
+| `insert_video_formatting` | Chèn video |
+| `video_url_formatting` | URL của video |
+| `invalid_video_url_formatting` | URL của video không hợp lệ. |
+| `watch_on_youtube_formatting` | Xem trên YouTube |
 | `edit_link_94026c` | Chỉnh sửa liên kết |
 | `enter_text_without_a_closing_bracket_0e7315` | Nhập văn bản không có dấu ngoặc đóng. |
 | `enter_an_http_or_https_url_without_spaces_or_parenthese_0f4abf` | Nhập URL HTTP hoặc HTTPS không có dấu cách hoặc dấu ngoặc đơn. |
@@ -7789,3 +8693,23 @@ Vietnamese
 | `link_text_insert_default` | văn bản liên kết |
 | `back_to_footnote_reference` | Quay lại vị trí tham chiếu chú thích |
 | `large_document_loading` | Đang tải tài liệu… |
+| `renderer_stopped_unexpectedly_7ea192` | Markdown Vision đã khởi động lại sau khi chế độ xem tài liệu dừng đột ngột. Tệp gốc vẫn còn trên đĩa; không thể khôi phục các chỉnh sửa chưa lưu. |
+| `recover_unsaved_changes_97f578` | Khôi phục các thay đổi chưa lưu? |
+| `markdown_vision_closed_before_your_changes_to_name_were_75bcef` | Markdown Vision đã đóng trước khi các thay đổi của bạn trong {name} được lưu. |
+| `recover_0c5327` | Khôi phục |
+| `the_unsaved_changes_could_not_be_recovered_8d62d9` | Không thể khôi phục các thay đổi chưa lưu. |
+| `the_unsaved_changes_could_not_be_recovered_because_the_0a7490` | Không thể khôi phục các thay đổi chưa lưu vì tệp đã thay đổi sau đó. |
+| `the_unsaved_changes_could_not_be_recovered_because_the_cdca42` | Không thể khôi phục các thay đổi chưa lưu vì không thể mở tệp. |
+| `print_5b221e` | In |
+| `what_to_print_64751d` | Nội dung cần in |
+| `current_section_0cf15e` | Phần hiện tại |
+| `from_the_current_section_through_457371` | Từ phần hiện tại đến hết |
+| `estimated_pages_count_e647f2` | Số trang ước tính: {count} |
+| `longer_than_count_pages_choose_a_shorter_part_b6525c` | Dài hơn {count} trang. Hãy chọn một phần ngắn hơn. |
+| `from_the_current_position_b9c814` | Từ vị trí hiện tại |
+| `as_much_as_fits_in_count_pages_c5b56d` | Nhiều nhất có thể trong {count} trang |
+| `whole_document_as_a_pdf_file_af8e1c` | Toàn bộ tài liệu thành tệp PDF |
+| `save_as_pdf_cb2425` | Lưu dưới dạng PDF |
+| `could_not_save_the_pdf_file_081242` | Không thể lưu tệp PDF. |
+| `longer_than_count_pages_choose_a_shorter_part_or_save_the_whole_document_as_a_pdf_file_78583b` | Dài hơn {count} trang. Hãy chọn một phần ngắn hơn hoặc lưu toàn bộ tài liệu thành tệp PDF. |
+| `name_part_part_of_count_1b929a` | {name} (phần {part}/{count}) |

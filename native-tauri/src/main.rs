@@ -4,11 +4,29 @@ use tauri::Manager;
 mod updater;
 mod image_assets;
 mod associations;
+mod pdf;
+#[cfg(feature = "qa")]
+mod qa;
 #[cfg(not(target_os = "linux"))]
 use tauri::menu::{MenuBuilder, MenuItemBuilder, SubmenuBuilder};
 
 fn main() {
     let builder = tauri::Builder::default();
+    #[cfg(target_os = "macos")]
+    let builder = builder.on_web_content_process_terminate(|webview| {
+        let app = webview.app_handle();
+        let recovered = {
+            let state = app.state::<std::sync::Mutex<document::Documents>>();
+            state.lock().map(|mut documents| {
+                document::prepare_renderer_recovery(&mut documents, webview.label())
+            }).unwrap_or(false)
+        };
+        if recovered {
+            if webview.reload().is_err() { app.exit(1); }
+        } else {
+            app.exit(1);
+        }
+    });
     #[cfg(target_os = "linux")]
     let builder = builder.plugin(tauri_plugin_single_instance::init(|app, args, cwd| {
         let base = std::path::Path::new(&cwd);
@@ -24,6 +42,11 @@ fn main() {
     }));
     builder
         .setup(|app| {
+            if let Ok(mut documents) = app.state::<std::sync::Mutex<document::Documents>>().lock() {
+                document::configure(&mut documents, app.path().app_config_dir().ok(), app.path().app_cache_dir().ok());
+            }
+            #[cfg(feature = "qa")]
+            qa::start(app.handle());
             let config = &app.config().app.windows[0];
             let language = std::env::var("MARKDOWN_VISION_LANGUAGE").unwrap_or_default();
             let startup_script = format!(
@@ -37,13 +60,13 @@ fn main() {
                 .on_navigation(|url| {
                     let local = (url.scheme() == "tauri" && url.host_str() == Some("localhost"))
                         || (matches!(url.scheme(), "http" | "https") && url.host_str() == Some("tauri.localhost"));
-                    if !local && matches!(url.scheme(), "http" | "https" | "mailto") {
+                    if !local && matches!(url.scheme(), "http" | "https" | "ftp" | "mailto") {
                         let _ = open::that(url.as_str());
                     }
                     local
                 })
                 .on_new_window(|url, _| {
-                    if matches!(url.scheme(), "http" | "https" | "mailto") {
+                    if matches!(url.scheme(), "http" | "https" | "ftp" | "mailto") {
                         let _ = open::that(url.as_str());
                     }
                     tauri::webview::NewWindowResponse::Deny
@@ -52,11 +75,25 @@ fn main() {
                     let _ = window.set_title(&title);
                 })
                 .build()?;
+            #[cfg(target_os = "linux")]
+            install_linux_renderer_recovery(&window, app.handle())?;
             let close_window = window.clone();
+            let session_owner = window.label().to_owned();
+            let app_handle = app.handle().clone();
             window.on_window_event(move |event| {
-                if let tauri::WindowEvent::CloseRequested { api, .. } = event {
-                    api.prevent_close();
-                    let _ = close_window.eval("window.__markdownVisionRequestClose?.()");
+                match event {
+                    tauri::WindowEvent::CloseRequested { api, .. } => {
+                        api.prevent_close();
+                        let _ = close_window.eval("window.__markdownVisionRequestClose?.()");
+                    }
+                    tauri::WindowEvent::Destroyed => {
+                        if let Some(state) = app_handle.try_state::<std::sync::Mutex<document::Documents>>() {
+                            if let Ok(mut documents) = state.lock() {
+                                document::close_read_sessions_for_window(&mut documents, &session_owner);
+                            }
+                        }
+                    }
+                    _ => {}
                 }
             });
 
@@ -65,6 +102,7 @@ fn main() {
             Ok(())
         })
         .manage(std::sync::Mutex::new(document::Documents::default()))
+        .manage(pdf::Export::default())
         .register_uri_scheme_protocol("mvimage", |context, request| {
             let state = context.app_handle().state::<std::sync::Mutex<document::Documents>>();
             let result = state.lock().ok().and_then(|documents| document::read_image(&documents, request.uri().path()));
@@ -77,7 +115,7 @@ fn main() {
                 None => tauri::http::Response::builder().status(404).body(Vec::new()).unwrap(),
             }
         })
-        .invoke_handler(tauri::generate_handler![platform_info, list_system_fonts, update_menu_labels, associations::is_markdown_default, associations::associate_markdown, updater::install_linux_update, updater::restart_after_update, document::initial_document, document::open_document, document::save_document, document::stage_image, document::clear_staged_images, document::discard_staged_image, document::has_pending_document, document::pending_document, preferences::get_preferences, preferences::save_preferences, confirm_discard, show_open_error, print_document, close_window, quit_application])
+        .invoke_handler(tauri::generate_handler![platform_info, list_system_fonts, update_menu_labels, associations::is_markdown_default, associations::associate_markdown, updater::install_linux_update, updater::restart_after_update, document::initial_document, document::acknowledge_renderer_recovery, document::open_document, document::read_document_range, document::close_document_read_session, document::set_document_encoding, document::begin_document_save, document::begin_document_save_as, document::write_document_save_chunk, document::commit_document_save, document::cancel_document_save, document::open_recovery_document, document::copy_document_save_range, document::stage_image, document::clear_staged_images, document::discard_staged_image, document::has_pending_document, document::pending_document, preferences::get_preferences, preferences::save_preferences, pdf::pdf_begin, pdf::pdf_batch, pdf::pdf_finish, pdf::pdf_cancel, confirm_discard, show_open_error, pdf::print_document, close_window, quit_application, #[cfg(feature = "qa")] qa::qa_reply])
         .build(tauri::generate_context!())
         .expect("failed to build Markdown Vision")
         .run(|_app, _event| {
@@ -96,6 +134,33 @@ fn main() {
                 }
             }
         });
+}
+
+#[cfg(target_os = "linux")]
+fn install_linux_renderer_recovery(
+    window: &tauri::WebviewWindow,
+    app: &tauri::AppHandle,
+) -> tauri::Result<()> {
+    use webkit2gtk::WebViewExt;
+
+    let owner = window.label().to_owned();
+    let recovery_window = window.clone();
+    let recovery_app = app.clone();
+    window.with_webview(move |platform| {
+        platform.inner().connect_web_process_terminated(move |_, _reason| {
+            let recovered = {
+                let state = recovery_app.state::<std::sync::Mutex<document::Documents>>();
+                state.lock().map(|mut documents| {
+                    document::prepare_renderer_recovery(&mut documents, &owner)
+                }).unwrap_or(false)
+            };
+            if recovered {
+                if recovery_window.reload().is_err() { recovery_app.exit(1); }
+            } else {
+                recovery_app.exit(1);
+            }
+        });
+    })
 }
 
 #[cfg(not(target_os = "linux"))]
@@ -450,15 +515,6 @@ fn confirm_discard(window: tauri::WebviewWindow, action: &str, labels: serde_jso
     let _ = window;
     let result = dialog.show();
     Ok(result == rfd::MessageDialogResult::Custom(discard))
-}
-
-#[tauri::command]
-fn print_document(window: tauri::WebviewWindow) -> Result<bool, String> {
-    #[cfg(target_os = "macos")]
-    let result = window.print();
-    #[cfg(not(target_os = "macos"))]
-    let result = window.eval("window.print()");
-    result.map(|_| true).map_err(|error| error.to_string())
 }
 
 #[tauri::command]

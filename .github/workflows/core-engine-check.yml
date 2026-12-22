@@ -1,0 +1,128 @@
+name: Core engine and native host
+
+on:
+  push:
+    paths:
+      - 'src/web/**'
+      - 'src/electron/**'
+      - 'native-cpp/**'
+      - 'native-tauri/bridge.js'
+      - 'tools/**'
+      - 'package.json'
+      - '.github/workflows/core-engine-check.yml'
+  pull_request:
+    paths:
+      - 'src/web/**'
+      - 'src/electron/**'
+      - 'native-cpp/**'
+      - 'native-tauri/bridge.js'
+      - 'tools/**'
+      - 'package.json'
+      - '.github/workflows/core-engine-check.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  core-tests:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - name: Check packaging asset lists
+        run: node tools/check-web-asset-lists.cjs
+      - name: Run core component tests
+        run: |
+          failed=0
+          for test in test-markdown-page-stream test-markdown-context-index \
+            test-paged-source-editor test-open-document-store test-markdown-page-reconstruction \
+            test-streaming-inline-format \
+            test-durable-session-registry test-experimental-durable-session test-experimental-owner \
+            test-file-insert-storage test-electron-stream-save test-safe-console test-document-core test-markdown-page-index test-markdown-scan-index test-rendered-search test-word-count; do
+            echo "::group::$test"
+            # Name the failed test in an annotation, which is readable without log access.
+            node "tools/qa/$test.cjs" || { failed=1; echo "::error title=$test failed::See the job log."; }
+            echo "::endgroup::"
+          done
+          node tools/test-document-file.cjs || { failed=1; echo "::error title=test-document-file failed::See the job log."; }
+          exit $failed
+      - name: Semantic oracle (chunk-size independence)
+        run: node tools/qa/check-markdown-semantic-oracle.cjs
+
+  edit-journal:
+    # Needs a real IndexedDB, so this test runs in Electron.
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: package-lock.json
+      - name: Install Electron
+        run: |
+          npm ci
+          npx --no-install install-electron
+      - name: Recover journaled edits after a crash
+        run: |
+          xvfb-run -a node tools/qa/test-edit-journal.cjs > "$RUNNER_TEMP/journal.log" 2>&1 && code=0 || code=$?
+          cat "$RUNNER_TEMP/journal.log"
+          if [ "$code" -ne 0 ]; then
+            echo "::error title=Edit journal test failed (exit $code)::$(tail -n 20 "$RUNNER_TEMP/journal.log" | sed ':a;N;$!ba;s/\n/%0A/g')"
+            exit "$code"
+          fi
+
+  native-windows-host:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - name: Install the WebView2 SDK used by the build
+        shell: pwsh
+        run: |
+          $target = Join-Path $env:USERPROFILE '.nuget\packages\microsoft.web.webview2\1.0.3537.50'
+          if (-not (Test-Path (Join-Path $target 'build\native\include\WebView2.h'))) {
+            $package = Join-Path $env:RUNNER_TEMP 'webview2.zip'
+            Invoke-WebRequest -Uri 'https://www.nuget.org/api/v2/package/Microsoft.Web.WebView2/1.0.3537.50' -OutFile $package
+            Expand-Archive -Path $package -DestinationPath $target -Force
+          }
+      - name: Build the x64 host and run its document-session self-test
+        shell: pwsh
+        run: |
+          # Publish the end of a failed build as an annotation, which is readable without log access.
+          $log = Join-Path $env:RUNNER_TEMP 'native-build.log'
+          cmd /c "native-cpp\build.bat ci-native x64 isolated-test > `"$log`" 2>&1"
+          $code = $LASTEXITCODE
+          Get-Content $log
+          if ($code -ne 0) {
+            $tail = (Get-Content $log -Tail 25) -join '%0A'
+            Write-Output "::error title=Native build failed (exit $code)::$tail"
+            exit $code
+          }
+      - name: Ensure the WebView2 Runtime is installed
+        shell: pwsh
+        run: |
+          $key = 'HKLM:\SOFTWARE\WOW6432Node\Microsoft\EdgeUpdate\Clients\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}'
+          $version = (Get-ItemProperty -Path $key -ErrorAction SilentlyContinue).pv
+          if (-not $version -or $version -eq '0.0.0.0') {
+            $installer = Join-Path $env:RUNNER_TEMP 'MicrosoftEdgeWebview2Setup.exe'
+            Invoke-WebRequest -Uri 'https://go.microsoft.com/fwlink/p/?LinkId=2124703' -OutFile $installer
+            Start-Process -FilePath $installer -ArgumentList '/silent', '/install' -Wait
+            $version = (Get-ItemProperty -Path $key -ErrorAction SilentlyContinue).pv
+          }
+          if (-not $version) { Write-Output '::error::The WebView2 Runtime could not be installed.'; exit 1 }
+          Write-Output "WebView2 Runtime $version"
+      - name: Open a small document in the built host
+        shell: pwsh
+        run: |
+          # The runner is elevated, and its WebView2 ignores WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS
+          # and the per-user policy. Pass the DevTools port through the machine policy for this exe.
+          $policy = 'HKLM:\SOFTWARE\Policies\Microsoft\Edge\WebView2\AdditionalBrowserArguments'
+          New-Item -Path $policy -Force | Out-Null
+          New-ItemProperty -Path $policy -Name 'Markdown-Vision.exe' -Value '--remote-debugging-port=9361' -PropertyType String -Force | Out-Null
+          node tools/qa/native-cpp-large-document.cjs --exe dist\ci-native\Markdown-Vision.exe --bytes 20000 --timeout-minutes 3 --smoke --port 9361

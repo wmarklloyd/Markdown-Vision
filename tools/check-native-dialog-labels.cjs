@@ -19,6 +19,26 @@ assert.ok(openDialog, 'Windows open dialog implementation not found');
 assert.match(openDialog, /COMDLG_FILTERSPEC filters\[\]/);
 assert.match(openDialog, /SetClientGuid\(kMarkdownOpenDialogClientGuid\)/,
   'The Markdown open picker must not restore state from an older dialog');
+assert.match(openDialog, /SetClientGuid\(kMarkdownOpenDialogClientGuid\)[\s\S]*ClearClientData\(\)/,
+  'The picker must clear its own persisted search state before opening');
+assert.doesNotMatch(openDialog, /if\s*\(FAILED\(dialog->ClearClientData\(\)\)\)\s*return/,
+  'A missing saved state must not prevent the picker opening');
+assert.match(openDialog, /if\s*\(!lastSelectedDirectory\.empty\(\)\)[\s\S]*SetFolder\(folder\.Get\(\)\)/,
+  'The picker should reuse the last selected folder during this session');
+assert.match(openDialog, /RememberLastSelectedDirectory\(selectedPath\)/,
+  'The picker should persist the selected folder');
+const rememberDirectory = /void RememberLastSelectedDirectory\(const std::wstring& selectedPath\) \{([\s\S]*?)\n\}/.exec(source)?.[1];
+assert.ok(rememberDirectory, 'Windows selected-folder persistence helper not found');
+assert.match(rememberDirectory, /LastSelectedDirectory\(\) = directory/);
+assert.match(rememberDirectory, /WriteLastOpenDirectory\(HKEY_CURRENT_USER/);
+const savePicker = /std::wstring PickSavePath\(const OpenDocument\* document\) \{([\s\S]*?)\n\}/.exec(source)?.[1];
+assert.ok(savePicker, 'Windows Save As picker not found');
+assert.match(savePicker, /if\s*\(directory\.empty\(\)\) directory = LastSelectedDirectory\(\)/,
+  'An untitled Save As should start in the remembered folder');
+const finishSave = /void FinishDocumentSave\(\) \{([\s\S]*?)\n\}/.exec(source)?.[1];
+assert.ok(finishSave, 'Windows document save implementation not found');
+assert.match(finishSave, /session->saveAs\)[\s\S]*RememberLastSelectedDirectory\(g_document->path\)/,
+  'A successful Save As should update the remembered folder');
 assert.match(openDialog, /g_fileDialogLabels\.markdown\.c_str\(\)/);
 assert.match(openDialog, /g_fileDialogLabels\.text\.c_str\(\)/);
 assert.match(openDialog, /SetFileTypeIndex\(1\)/, 'Markdown files must be the initial file type');
@@ -32,12 +52,14 @@ const requests = [];
 const window = {
   markdownVisionReader: { interfaceText: text => 'translated ' + text, interfaceDirection: 'rtl' },
 };
+window.top = window;
 let handleNativeMessage;
 const opened = { name: 'Document.md', content: 'Markup with "quotes", \\ and \n' };
 const chrome = { webview: {
   addEventListener(type, listener) {
-    assert.equal(type, 'message');
-    handleNativeMessage = listener;
+    // Shared-buffer reads and saves have their own event; this check covers messages.
+    assert.ok(type === 'message' || type === 'sharedbufferreceived', `unexpected bridge event ${type}`);
+    if (type === 'message') handleNativeMessage = listener;
   },
   postMessage(message) {
     requests.push(message);
@@ -51,16 +73,16 @@ vm.runInNewContext(bridge, { window, chrome, Promise });
 (async () => {
   assert.equal(await window.desktop.getInitialDocument(), opened);
   assert.equal(await window.desktop.openMarkdownFile(), opened);
-  await window.desktop.saveMarkdownFile('id', '100%\0text', true);
-  await window.desktop.saveMarkdownFile('id', 'image markdown', true, ['mv-12345678-1234-1234-1234-123456789abc.png']);
+  await window.desktop.beginSaveAs({ documentId: 'id', bom: false, lineEnding: '\r\n' });
+  await window.desktop.beginSaveAs({ documentId: null, bom: false, lineEnding: '\n' });
   assert.match(requests[0], /^1\|document\.labels\|translated Open Markdown file\|translated Save Markdown file\|translated Markdown files\|translated Text files\|translated All files\|translated Markdown Vision could not read this file\.\|translated Untitled\.md\|rtl$/);
   assert.equal(requests[1], '2|document.initial');
   assert.match(requests[2], /^3\|document\.labels\|/);
   assert.equal(requests[3], '4|document.open');
   assert.match(requests[4], /^5\|document\.labels\|/);
-  assert.equal(requests[5], '6|document.saveAs|id||100%25%00text');
+  assert.equal(requests[5], '6|document.saveStreamBeginAs|id|0|1');
   assert.equal(requests[6], '7|document.labels|translated Open Markdown file|translated Save Markdown file|translated Markdown files|translated Text files|translated All files|translated Markdown Vision could not read this file.|translated Untitled.md|rtl');
-  assert.equal(requests[7], '8|document.saveAs|id|mv-12345678-1234-1234-1234-123456789abc.png|image markdown');
+  assert.equal(requests[7], '8|document.saveStreamBeginAs||0|0', 'a new document is saved without an id');
   window.markdownVisionReader.interfaceText = () => 'bad|label';
   await window.desktop.openMarkdownFile();
   assert.equal(requests[8], '9|document.open');

@@ -1,4 +1,4 @@
-use std::{collections::BTreeSet, fs, io::{Read, Write}, path::Path};
+use std::{fs, io::{Read, Write}, path::Path};
 
 const MAX_IMAGE_BYTES: usize = 25 * 1024 * 1024;
 
@@ -78,34 +78,6 @@ pub fn valid_image(name: &str, bytes: &[u8]) -> bool {
     }
 }
 
-pub fn referenced_images(markdown: &str) -> BTreeSet<String> {
-    markdown.match_indices("assets/mv-")
-        .filter_map(|(start, _)| {
-            let tail = &markdown[start + "assets/".len()..];
-            let end = tail.find(|ch: char| !(ch.is_ascii_alphanumeric() || ch == '-' || ch == '.')).unwrap_or(tail.len());
-            let name = &tail[..end];
-            valid_name(name).then(|| name.to_owned())
-        })
-        .collect()
-}
-
-pub fn managed_images_in_document(document: &Path) -> BTreeSet<String> {
-    let Some(root) = document.parent().and_then(|parent| parent.canonicalize().ok()) else { return BTreeSet::new() };
-    let assets = root.join("assets");
-    let Ok(status) = fs::symlink_metadata(&assets) else { return BTreeSet::new() };
-    if status.file_type().is_symlink() || !status.file_type().is_dir() { return BTreeSet::new(); }
-    let Ok(asset_root) = assets.canonicalize() else { return BTreeSet::new() };
-    if !asset_root.starts_with(&root) { return BTreeSet::new(); }
-    let Ok(entries) = fs::read_dir(asset_root) else { return BTreeSet::new() };
-    entries.filter_map(|entry| {
-        let entry = entry.ok()?;
-        let kind = entry.file_type().ok()?;
-        if kind.is_symlink() || !kind.is_file() { return None; }
-        let name = entry.file_name().into_string().ok()?;
-        valid_name(&name).then_some(name)
-    }).collect()
-}
-
 /// Read only regular managed image files that remain within the document's
 /// own assets directory. Save As uses this to carry an image beside its copy.
 pub fn read_managed_image(document: &Path, name: &str) -> Option<Vec<u8>> {
@@ -154,14 +126,6 @@ mod tests {
     }
 
     #[test]
-    fn references_extract_only_managed_image_filenames() {
-        let markdown = format!(
-            "![one](assets/{PNG_NAME}) and assets/mv-invalid.png and assets/{PNG_NAME}?width=2"
-        );
-        assert_eq!(referenced_images(&markdown), [PNG_NAME.to_owned()].into());
-    }
-
-    #[test]
     fn staged_images_are_written_without_overwriting_and_can_be_copied() {
         let source = tempfile::tempdir().unwrap();
         let destination = tempfile::tempdir().unwrap();
@@ -172,7 +136,6 @@ mod tests {
 
         assert!(write_staged_image(&source_document, PNG_NAME, PNG).unwrap());
         assert_eq!(read_managed_image(&source_document, PNG_NAME).unwrap(), PNG);
-        assert_eq!(managed_images_in_document(&source_document), [PNG_NAME.to_owned()].into());
         assert!(!write_staged_image(&source_document, PNG_NAME, PNG).unwrap());
         assert!(write_staged_image(&source_document, PNG_NAME, b"\x89PNG\r\n\x1a\ndifferent").is_err());
 

@@ -1,0 +1,114 @@
+name: Tauri host
+
+# Compiles and tests the macOS and Linux host on every push. It publishes no
+# packages; linux-build, fedora-build and macos-build do that.
+on:
+  push:
+    paths:
+      - 'src/web/**'
+      - 'native-tauri/**'
+      - 'tools/stage-tauri.cjs'
+      - 'tools/generate-large-document.cjs'
+      - 'tools/test-tauri-open-queue.cjs'
+      - 'tools/qa/**'
+      - '.github/workflows/tauri-check.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: tauri-check-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  host:
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [ubuntu-24.04, macos-15]
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: tauri-check-${{ matrix.runner }}
+          workspaces: native-tauri -> target
+          cache-on-failure: true
+      - name: Install WebKitGTK
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libxdo-dev libssl-dev libayatana-appindicator3-dev librsvg2-dev pkg-config xvfb xauth dbus-x11 poppler-utils
+      - name: Stage the interface
+        run: bash tools/qa/run-annotated.sh 'Staging' node tools/stage-tauri.cjs
+      - name: Test the bridge
+        run: bash tools/qa/run-annotated.sh 'Bridge test' node tools/test-tauri-open-queue.cjs
+      - name: Compile and test the host
+        run: bash tools/qa/run-annotated.sh 'Host tests' cargo test --locked --manifest-path native-tauri/Cargo.toml
+      - name: Build the app with its test channel
+        id: build
+        env:
+          CARGO_PROFILE_RELEASE_LTO: 'off'
+          CARGO_PROFILE_RELEASE_CODEGEN_UNITS: '16'
+        run: bash tools/qa/run-annotated.sh 'App build' cargo build --release --locked --features qa,tauri/custom-protocol --manifest-path native-tauri/Cargo.toml
+      - name: Drive the app with a small document
+        if: always() && steps.build.outcome == 'success'
+        id: small
+        run: bash tools/qa/drive-tauri.sh --bytes 200000 --until pdf --pdf-batch-pages 20 --limit-minutes 6
+      - name: Drive the app with a small document with footnotes
+        if: always() && steps.build.outcome == 'success'
+        run: bash tools/qa/drive-tauri.sh --bytes 200000 --footnotes --until pdf --pdf-batch-pages 20 --limit-minutes 6
+      - name: Drive the app with 100 MB
+        # On request: start the workflow by hand, or put [large] in the commit message.
+        if: always() && steps.build.outcome == 'success' && (github.event_name == 'workflow_dispatch' || contains(github.event.head_commit.message, '[large]'))
+        run: bash tools/qa/drive-tauri.sh --bytes 100000000 --until print --timeout-minutes 5 --limit-minutes 10
+      - name: Drive the app with 100 MB with footnotes
+        if: always() && steps.build.outcome == 'success' && (github.event_name == 'workflow_dispatch' || contains(github.event.head_commit.message, '[large]'))
+        run: bash tools/qa/drive-tauri.sh --bytes 100000000 --footnotes --until blocks --timeout-minutes 5 --limit-minutes 8
+      - name: Drive the app with 1 GB
+        # On request: put [1gb] in the commit message.
+        if: always() && steps.build.outcome == 'success' && contains(github.event.head_commit.message, '[1gb]')
+        run: bash tools/qa/drive-tauri.sh --bytes 1000000000 --until print --timeout-minutes 12 --limit-minutes 30
+
+  # Fedora's WebKitGTK, on request: start the workflow by hand, or put
+  # [fedora] in the commit message.
+  fedora:
+    if: github.event_name == 'workflow_dispatch' || contains(github.event.head_commit.message, '[fedora]')
+    runs-on: ubuntu-latest
+    container:
+      image: fedora:44
+    timeout-minutes: 60
+    steps:
+      - name: Install the build and desktop packages
+        run: dnf install -y git webkit2gtk4.1-devel openssl-devel curl wget file libappindicator-gtk3-devel librsvg2-devel libxdo-devel gcc gcc-c++ make pkgconf-pkg-config xorg-x11-server-Xvfb xorg-x11-xauth dbus-daemon poppler-utils procps-ng zenity
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: tauri-check-fedora
+          workspaces: native-tauri -> target
+          cache-on-failure: true
+      - name: Stage the interface
+        run: bash tools/qa/run-annotated.sh 'Staging' node tools/stage-tauri.cjs
+      - name: Compile and test the host
+        run: bash tools/qa/run-annotated.sh 'Host tests' cargo test --locked --manifest-path native-tauri/Cargo.toml
+      - name: Build the app with its test channel
+        id: build
+        env:
+          CARGO_PROFILE_RELEASE_LTO: 'off'
+          CARGO_PROFILE_RELEASE_CODEGEN_UNITS: '16'
+        run: bash tools/qa/run-annotated.sh 'App build' cargo build --release --locked --features qa,tauri/custom-protocol --manifest-path native-tauri/Cargo.toml
+      - name: Drive the app with a small document
+        run: bash tools/qa/drive-tauri.sh --bytes 200000 --until pdf --pdf-batch-pages 20 --limit-minutes 6
+      - name: Drive the app with 100 MB
+        if: always() && steps.build.outcome == 'success'
+        run: bash tools/qa/drive-tauri.sh --bytes 100000000 --until print --timeout-minutes 5 --limit-minutes 10

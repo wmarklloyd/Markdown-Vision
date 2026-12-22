@@ -9,5 +9,6 @@
     <Compile Include="Program.cs" />
     <Compile Include="../../native-windows/StartupCulture.cs" Link="StartupCulture.cs" />
     <Compile Include="../../native-windows/StartupTranslations.cs" Link="StartupTranslations.cs" />
+    <Compile Include="../../native-windows/DocumentReadSession.cs" Link="DocumentReadSession.cs" />
   </ItemGroup>
 </Project>

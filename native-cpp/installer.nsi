@@ -4,8 +4,19 @@ Unicode True
 !include "nsDialogs.nsh"
 !include "installer-localization.nsh"
 
+; Keep existing font registrations and leave installed fonts available after uninstall.
+!macro InstallArboryxFont FILE NAME
+  ReadRegStr $0 HKLM "Software\Microsoft\Windows NT\CurrentVersion\Fonts" "${NAME} (TrueType)"
+  ${If} $0 == ""
+    IfFileExists "$FONTS\${FILE}.ttf" +4 0
+    File "..\src\web\fonts\arboryx\${FILE}.ttf"
+    WriteRegStr HKLM "Software\Microsoft\Windows NT\CurrentVersion\Fonts" "${NAME} (TrueType)" "${FILE}.ttf"
+    System::Call 'gdi32::AddFontResourceW(w "$FONTS\${FILE}.ttf") i.r0'
+  ${EndIf}
+!macroend
+
 !define APP_NAME "Markdown Vision"
-!define APP_VERSION "2.8.77"
+!define APP_VERSION "3.0.0"
 !define APP_ID "8d1dd6d6-9e38-5fc2-8139-94aece1f4a40"
 !ifndef SOURCE_DIR
 !ifdef ARM64
@@ -236,7 +247,22 @@ Section "Markdown Vision" SEC_APP
   File "${SOURCE_DIR}\web\code-highlighting.js"
   File "${SOURCE_DIR}\web\markdown-rendering.js"
   File "${SOURCE_DIR}\web\large-markdown-worker.js"
+  File "${SOURCE_DIR}\web\markdown-context-index.js"
   File "${SOURCE_DIR}\web\editor-ui.js"
+  File "${SOURCE_DIR}\web\open-document-store.js"
+  File "${SOURCE_DIR}\web\document-core.js"
+  File "${SOURCE_DIR}\web\streaming-inline-format.js"
+  File "${SOURCE_DIR}\web\indexeddb-insert-buffer.js"
+  File "${SOURCE_DIR}\web\remote-document-store.js"
+  File "${SOURCE_DIR}\web\markdown-page-stream.js"
+  File "${SOURCE_DIR}\web\markdown-scan-index.js"
+  File "${SOURCE_DIR}\web\markdown-page-reconstruction.js"
+  File "${SOURCE_DIR}\web\rendered-search.js"
+  File "${SOURCE_DIR}\web\word-count.js"
+  File "${SOURCE_DIR}\web\table-columns.js"
+  File "${SOURCE_DIR}\web\visual-regions.js"
+  File "${SOURCE_DIR}\web\reader-page-virtualizer.js"
+  File "${SOURCE_DIR}\web\paged-source-editor.js"
   File /r "${SOURCE_DIR}\web\vendor"
   File /r "${SOURCE_DIR}\web\fonts"
 
@@ -244,6 +270,16 @@ Section "Markdown Vision" SEC_APP
   MessageBox MB_ICONSTOP "$(MVInstallFailed)"
   Abort
 native_executable_ready:
+  SetOutPath "$FONTS"
+  !insertmacro InstallArboryxFont "Arboryx-Regular" "Arboryx Regular"
+  !insertmacro InstallArboryxFont "Arboryx-Bold" "Arboryx Bold"
+  !insertmacro InstallArboryxFont "Arboryx-Italic" "Arboryx Italic"
+  !insertmacro InstallArboryxFont "Arboryx-BoldItalic" "Arboryx Bold Italic"
+  !insertmacro InstallArboryxFont "ArboryxMono-Regular" "Arboryx Mono Regular"
+  !insertmacro InstallArboryxFont "ArboryxMono-Bold" "Arboryx Mono Bold"
+  !insertmacro InstallArboryxFont "ArboryxMono-Italic" "Arboryx Mono Italic"
+  !insertmacro InstallArboryxFont "ArboryxMono-BoldItalic" "Arboryx Mono Bold Italic"
+  SendMessage 0xffff 0x001d 0 0 /TIMEOUT=5000
   WriteUninstaller "$INSTDIR\UninstallMarkdownVision.exe"
 
   CreateDirectory "$SMPROGRAMS\Markdown Vision"

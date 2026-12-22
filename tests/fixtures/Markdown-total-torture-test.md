@@ -17,6 +17,7 @@ This combined test is organized by Markdown feature and editing behavior. The fi
   - [Alignment and basic structure](#alignment-and-basic-structure)
   - [Empty and irregular rows](#empty-and-irregular-rows)
   - [Inline formatting and escaped pipes](#inline-formatting-and-escaped-pipes)
+  - [Visual formatting in table cells](#visual-formatting-in-table-cells)
   - [Tables in containers](#block-boundaries-and-containers)
   - [Editing round trips and print pagination](#search-and-editing-round-trips)
 - [HTML, footnotes, tasks, and code](#html-footnotes-tasks-and-code)
@@ -25,8 +26,13 @@ This combined test is organized by Markdown feature and editing behavior. The fi
   - [Labeled code language examples](#labeled-code-language-examples)
   - [Unlabeled code language examples](#unlabeled-code-language-examples)
   - [Fenced code](#fenced-code)
+  - [GitHub alerts and editing checks](#github-alerts-and-editing-checks)
+  - [Exact fenced-code editing](#exact-fenced-code-editing)
 - [Reader and editor behavior](#search-and-editing-round-trips)
   - [Search, editing, undo, and print](#search-and-editing-round-trips)
+  - [Video and local media links](#video-and-local-media-links)
+  - [Remembered file dialog location](#remembered-file-dialog-location)
+  - [Toolbar layout in edit mode](#toolbar-layout-in-edit-mode)
 
 <!-- Source: torture-source/markdown-table-torture-test.md -->
 
@@ -95,6 +101,21 @@ Each row has two cells. All visible vertical bars in the second column belong to
 | Nested | **bold and *italic*** plus ~~strike~~ |
 
 [table-reference]: https://example.com/table-reference "Reference title"
+
+#### Visual formatting in table cells
+
+In Visual mode, select the formatted text in each cell and confirm the matching toolbar control is active. Toggle it off and back on. Switch to Markdown and back, then edit one character inside the formatted text. Check that the format returns, each pipe stays in its cell, and neighboring cells are unchanged. Undo and redo the edit.
+
+| Format | Cell text |
+| --- | --- |
+| Strikethrough | ~~removed words~~ |
+| Highlight | <mark>marked text</mark> |
+| Underline | <ins>underlined text</ins> |
+| Subscript | H<sub>2</sub>O |
+| Superscript | x<sup>2</sup> |
+| Inline code with a pipe | `left \| right` |
+| Inline code with one literal backslash before a pipe | ``left \\| right`` |
+| Inline code with two literal backslashes before a pipe | `left \\\| right` |
 
 #### Line breaks within cells
 
@@ -436,6 +457,8 @@ The same reference is used in full, collapsed, and shortcut forms: [full label][
 
 An email autolink: <test@example.invalid>. A bare URL comparison: https://example.invalid/path?q=one&x=two. Angle brackets and trailing punctuation should not become part of the destination accidentally.
 
+GFM also autolinks bare www and email forms: www.example.invalid/path, person@example.invalid. The trailing comma and period are punctuation, not part of either link.
+
 An image with formatted alternative text: ![A **bold** label](https://example.invalid/missing-image.png "Image title"). The unavailable image is intentional; check the alt text and preserve its destination when editing.
 
 The unsafe destination [should not be an executable link](javascript:alert%281%29); inspect the result without clicking it. Raw HTML filtering is application-specific and should be checked independently from CommonMark parsing.
@@ -464,6 +487,54 @@ Punctuation around ~~removed words~~, followed by ~~two~~ adjacent ~~spans~~.
 An inline footnote is here.^[Inline footnote with **emphasis**.] A separate later-defined note appears twice.[^additional-note] Here it is again.[^additional-note]
 
 [^additional-note]: A later-defined note with `code` and a [reference link][mixed ref].
+
+### GitHub alerts and editing checks
+
+These five callouts exercise GitHub's alert syntax. In Reader, confirm each has a distinct alert style and a localized title. In Visual mode, edit words inside the alert, then switch to Markdown and back; the alert marker and quote prefixes must remain intact.
+
+> [!NOTE]
+> A note with **bold text**, ~~strikethrough~~, and `inline code`.
+
+> [!TIP]
+> A tip with a nested task list:
+> - [ ] Unchecked task inside an alert
+> - [x] Completed task inside an alert
+
+> [!IMPORTANT]
+> An important alert with a table:
+>
+> | Setting | Value |
+> | --- | --- |
+> | Preserve | **formatting** |
+
+> [!WARNING]
+> A warning with a [link](https://example.invalid/alert).
+
+> [!CAUTION]
+> A caution whose text remains editable without removing the alert marker.
+
+The next quoted tasks test checkbox editing separately. Toggle only the middle checkbox, verify the other states and quote indentation stay the same, then undo and redo.
+
+> - [x] Parent task remains checked
+>   - [ ] Toggle this nested task
+>   - [x] This nested task remains checked
+> - [ ] Final task remains unchecked
+
+## Reader and editor behavior
+
+### Video and local media links
+
+In Visual mode, place the caret in a paragraph and use **Insert video** with this YouTube watch URL: `https://www.youtube.com/watch?v=M7lc1UVf-VE&t=90s`. Confirm the inserted player uses the privacy-enhanced YouTube host and includes a separate **Watch on YouTube** link with the same start time. Switch views and reopen the document to confirm the iframe and link are both preserved. Undo and redo the insertion.
+
+A local media file remains a normal relative Markdown link; it should not turn into a remote embed or an absolute file URL: [Open the local video clip](media/clip.mp4).
+
+### Remembered file dialog location
+
+Open or Save As a Markdown document from a non-default folder. Close and restart Markdown Vision, then open the file dialog again; it should start in the last-used folder. Choose a different folder and repeat the restart check to confirm the remembered location updates.
+
+### Toolbar layout in edit mode
+
+Switch to Visual editing and narrow the window until the toolbar is constrained. Both rows of formatting controls should remain visible, grouped controls should stay together, and the Visual-mode button and rightmost actions should remain reachable. Widen the window and confirm the controls return to their roomier layout.
 
 <!-- Source: torture-source/markdown-torture-6-embedded.md -->
 
@@ -522,6 +593,26 @@ This Markdown paragraph is inside a raw HTML container.
 
 Inline HTML has <kbd>Ctrl</kbd> and <mark>marked text</mark> in a sentence.
 
+#### Exact fenced-code editing
+
+In Visual mode, edit `middleword` and verify the blank lines and final newline remain. Copy the code block and confirm that no editor toolbar labels appear in the copied text. Undo and redo the edit, then save and reopen the document.
+
+```text
+first line
+
+
+middleword stays on its own line
+
+last line
+
+```
+
+The next code line is intentionally wider than a narrow Visual pane. Widen the window: the code area should grow only enough to expose the line, while the proportional text around the block keeps its normal reading width.
+
+```text
+This intentionally unbroken code line is wider than the normal reading column and should remain available by widening the code block area without stretching the surrounding proportional document text.
+```
+
 #### Complex JSON structure
 
 This nested JSON fixture exercises indentation, long property names, escaped strings, mixed arrays, null values, and Unicode inside a fenced code block.
@@ -573,8 +664,8 @@ This nested JSON fixture exercises indentation, long property names, escaped str
       "theme": "dark",
       "page": {"width": 920, "margin": {"top": 28, "right": 36, "bottom": 32, "left": 36}},
       "fonts": {
-        "proportional": {"family": "Libertinus Serif", "fallbacks": ["Georgia", "serif"]},
-        "monospace": {"family": "Libertinus Mono", "fallbacks": ["Consolas", "monospace"]}
+        "proportional": {"family": "Arboryx", "fallbacks": ["Georgia", "serif"]},
+        "monospace": {"family": "Arboryx Mono", "fallbacks": ["Consolas", "monospace"]}
       },
       "breakpoints": [
         {"name": "compact", "min": 0, "max": 640},

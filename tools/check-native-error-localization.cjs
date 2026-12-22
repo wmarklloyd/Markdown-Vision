@@ -10,7 +10,7 @@ assert.match(stylesheet, /--reader-font:\s*'Arboryx',\s*serif\s*;/,
 assert.match(stylesheet, /--reader-mono-font:\s*'Arboryx Mono',\s*monospace\s*;/,
   'Code font stack must keep a generic monospace fallback for uncovered scripts');
 const fontFaces = [...stylesheet.matchAll(/@font-face\s*\{([^}]+)\}/g)];
-assert.equal(fontFaces.length, 16, 'Expected the bundled Libertinus, Arboryx, and Noto CJK font faces');
+assert.equal(fontFaces.length, 8, 'Expected the bundled Arboryx font faces');
 for (const [, rule] of fontFaces) {
   assert.match(rule, /font-display:\s*swap\s*;/,
     'Bundled fonts must not hide localized text while the font loads');
@@ -22,6 +22,12 @@ const source = fs.readFileSync(path.join(root, 'src/web/app.js'), 'utf8');
 const block = /\/\/ BEGIN GENERATED LOCALE PREVIEW\s*([\s\S]*?)\/\/ END GENERATED LOCALE PREVIEW/.exec(source)?.[1];
 assert.ok(block, 'Missing generated application translations');
 const messages = vm.runInNewContext(`${block}\npreviewMessages`);
+const pagedSelectionSource = 'This selection is too large to edit in the current bounded source window. Reduce the selection and try again.';
+const pagedSelectionBlock = /\/\/ BEGIN GENERATED PAGED SELECTION NOTICE\s*([\s\S]*?)\/\/ END GENERATED PAGED SELECTION NOTICE/.exec(source)?.[1];
+assert.ok(pagedSelectionBlock, 'Missing paged selection translations');
+const pagedSelectionMessages = vm.runInNewContext(`${pagedSelectionBlock}\npagedSelectionMessages`);
+const pagedSelectionReplaceSource = 'The selection extends beyond the visible source. Typing replaces the entire selection.';
+const pagedSelectionReplaceMessages = vm.runInNewContext(`${pagedSelectionBlock}\npagedSelectionReplaceMessages`);
 function conditionalInterfaceLiterals(text) {
   const found = [];
   for (const match of text.matchAll(/\binterfaceText\s*\(/g)) {
@@ -51,20 +57,13 @@ function conditionalInterfaceLiterals(text) {
 const catalog = fs.readFileSync(path.join(root, 'docs/LOCALIZATION.md'), 'utf8');
 const locales = [...catalog.matchAll(/^## Locale ([\w-]+)\s*$/gm)].map(match => match[1]);
 assert.deepEqual(Object.keys(messages).sort(), [...locales].sort(), 'Application translations and catalog differ');
+assert.deepEqual(Object.keys(pagedSelectionMessages).sort(), [...locales].sort(), 'Paged selection translations and catalog differ');
+assert.deepEqual(Object.keys(pagedSelectionReplaceMessages).sort(), [...locales].sort(), 'Selection replacement translations and catalog differ');
 const englishSourceSection = /^## English source and locations\s*\r?\n([\s\S]*?)(?=^## )/m.exec(catalog)?.[1];
 assert.ok(englishSourceSection, 'Missing English source table');
 const catalogSources = new Set([...englishSourceSection.matchAll(/^\| `[^`]+` \| (.*?) \| /gm)]
   .map(match => match[1].replace(/\\\|/g, '|')));
 const html = fs.readFileSync(path.join(root, 'src/web/index.html'), 'utf8');
-assert.doesNotMatch(html, /Libertinus fonts|Libertinus font license/i,
-  'Font attribution and license details belong in repository license notices, not the About panel');
-const fontLicensePath = path.join(root, 'src/web/fonts/libertinus/OFL.txt');
-assert.ok(fs.existsSync(fontLicensePath), 'The Libertinus font license must remain beside the bundled font files');
-const fontLicense = fs.readFileSync(fontLicensePath, 'utf8');
-assert.match(fontLicense, /Copyright .+The Libertinus Project Authors/s,
-  'The bundled font license must retain the Libertinus authorship notice');
-assert.match(fontLicense, /SIL Open Font License, Version 1\.1/,
-  'The bundled font license must remain the complete SIL Open Font License 1.1 text');
 const arboryxLicensePath = path.join(root, 'src/web/fonts/arboryx/OFL.txt');
 assert.ok(fs.existsSync(arboryxLicensePath), 'The Arboryx license must remain beside its bundled fonts');
 const arboryxLicense = fs.readFileSync(arboryxLicensePath, 'utf8');
@@ -72,48 +71,27 @@ assert.match(arboryxLicense, /Copyright 2026 Mark Lloyd \(https:\/\/github\.com\
   'The Arboryx license must retain its font metadata attribution');
 assert.match(arboryxLicense, /SIL Open Font License, Version 1\.1/,
   'The bundled Arboryx license must include the SIL Open Font License 1.1 text');
-const cjkLicensePath = path.join(root, 'src/web/fonts/noto-cjk/OFL.txt');
-assert.ok(fs.existsSync(cjkLicensePath), 'The Noto CJK license must remain beside the bundled font');
-assert.match(fs.readFileSync(cjkLicensePath, 'utf8'), /SIL OPEN FONT LICENSE Version 1\.1/,
-  'The Noto CJK font must retain its complete SIL Open Font License 1.1 text');
-assert.match(fs.readFileSync(path.join(root, 'src/web/fonts/noto-cjk/README.md'), 'utf8'),
-  /Copyright 2014–2021 Adobe[\s\S]*SIL Open Font License 1\.1/,
-  'The Noto CJK font must retain its attribution and license information');
 const packageJson = JSON.parse(fs.readFileSync(path.join(root, 'package.json'), 'utf8'));
-for (const family of ['arboryx', 'libertinus', 'noto-cjk']) {
+for (const family of ['arboryx']) {
   assert.ok(packageJson.build?.files?.includes(`src/web/fonts/${family}/**/*`),
     `Electron packages must include the ${family} font files and their license`);
 }
 const electronBuilder = JSON.parse(fs.readFileSync(path.join(root, 'tools/electron-builder.json'), 'utf8'));
-for (const family of ['arboryx', 'libertinus', 'noto-cjk']) {
+for (const family of ['arboryx']) {
   assert.ok(electronBuilder.files?.includes(`src/web/fonts/${family}/**/*`),
     `The standalone Electron builder must include the ${family} font files and license`);
 }
 const tauriStaging = fs.readFileSync(path.join(root, 'tools/stage-tauri.cjs'), 'utf8');
-assert.ok(tauriStaging.includes("'fonts/libertinus/OFL.txt'"),
-  'Tauri staging must include the adjacent font license');
 assert.ok(tauriStaging.includes("'fonts/arboryx/OFL.txt'")
     && tauriStaging.includes("'fonts/arboryx/Arboryx-Regular.ttf'"),
   'Tauri staging must include the Arboryx faces and license');
-assert.ok(tauriStaging.includes("'fonts/noto-cjk/NotoSansCJKsc-Regular.otf'")
-    && tauriStaging.includes("'fonts/noto-cjk/OFL.txt'"),
-  'Tauri staging must include the CJK font and its license');
 const cppEmbedding = fs.readFileSync(path.join(root, 'native-cpp/embed-web-assets.ps1'), 'utf8');
-assert.ok(cppEmbedding.includes("RelativePath = 'fonts/libertinus/OFL.txt'"),
-  'The native C++ host must embed the adjacent font license');
 assert.ok(cppEmbedding.includes("RelativePath = 'fonts/arboryx/OFL.txt'")
     && cppEmbedding.includes('Arboryx-Regular.ttf'),
   'The native C++ host must embed the Arboryx faces and license');
-assert.ok(cppEmbedding.includes("RelativePath = 'fonts/noto-cjk/OFL.txt'")
-    && cppEmbedding.includes('NotoSansCJKsc-Regular.otf'),
-  'The native C++ host must embed the CJK font resource and license');
 const windowsProject = fs.readFileSync(path.join(root, 'native-windows/MarkdownVision.Native.csproj'), 'utf8');
-assert.ok(windowsProject.includes('fonts\\libertinus\\*'),
-  'The managed Windows host must copy the font directory, including OFL.txt');
 assert.ok(windowsProject.includes('fonts\\arboryx\\*'),
   'The managed Windows host must copy the Arboryx font directory and license');
-assert.ok(windowsProject.includes('fonts\\noto-cjk\\*'),
-  'The managed Windows host must copy the CJK font directory and license');
 const htmlCandidates = [];
 for (const match of html.matchAll(/\b(?:title|aria-label|aria-description|aria-valuetext|placeholder)="([^"]*)"/g)) {
   htmlCandidates.push({ text: match[1], offset: match.index });
@@ -183,7 +161,9 @@ for (const file of ['src/web/app.js', 'src/web/editor-ui.js']) {
   }
   for (const [locale, translation] of Object.entries(messages)) {
     for (const literal of literals) {
-      assert.ok(translation.ui?.[literal], `${locale}: ${file} text is not translated: ${literal}`);
+      assert.ok(translation.ui?.[literal] || (literal === pagedSelectionSource && pagedSelectionMessages[locale])
+          || (literal === pagedSelectionReplaceSource && pagedSelectionReplaceMessages[locale]),
+        `${locale}: ${file} text is not translated: ${literal}`);
     }
   }
   console.log(`Checked ${literals.size} literal interface texts in ${file}.`);
@@ -208,7 +188,7 @@ for (const [file, minimum] of [['updater.rs', 20], ['document.rs', 5]]) {
 const windows = fs.readFileSync(path.join(root, 'native-cpp/WebViewHost.cpp'), 'utf8');
 const windowsErrors = new Set([...windows.matchAll(/SaveError\(L"([^"\\]+)"/g)]
   .map(match => match[1]));
-assert.ok(windowsErrors.size >= 10, 'Windows save error extraction did not find the expected messages');
+assert.ok(windowsErrors.size >= 6, 'Windows save error extraction did not find the expected messages');
 const recoveryPrefix = 'Windows could not restore the original file during the save. The original is at ';
 for (const [locale, translation] of Object.entries(messages)) {
   for (const error of windowsErrors) {

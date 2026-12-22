@@ -21,7 +21,7 @@ Electron's existing `package.json` file list remains separate from the native di
 | --- | --- | --- |
 | `getInitialDocument` | `app.js` load handler; displays a file supplied at startup or stays at the empty-reader screen. | Supplied by native startup; Electron can supply a startup file. |
 | `openMarkdownFile` | Open toolbar and Ctrl/Cmd+O; selected file replaces the reader after the dirty-document prompt. | Native picker. |
-| `saveMarkdownFile` | Editor Save, Save As, Ctrl/Cmd+S and Ctrl/Cmd+Shift+S; first save chooses a path, cancel retains edits, failure displays an inline error. | Native save dialog and atomic save. |
+| `beginSave`, `beginSaveAs`, `writeSaveChunk`, `copySaveRange`, `commitSave`, `cancelSave` | Editor Save, Save As, Ctrl/Cmd+S and Ctrl/Cmd+Shift+S; first save chooses a path, cancel retains edits, failure displays an inline error. | Native save dialog and atomic save. |
 | `listSystemFonts` | Settings font pickers; uses fallback behavior if absent or rejected. | System font enumeration. |
 | `printMarkdown` | Print toolbar and Ctrl/Cmd+P; prepares the current draft and opens the host print dialog. | WebView2 print dialog. |
 | `getPreferences` / `savePreferences` | Settings initialization and changes to theme, fonts, size, line spacing, and page width. | Renderer local storage in the existing WebView2 profile. |

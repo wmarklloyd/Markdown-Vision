@@ -213,6 +213,20 @@ wait_for_unsaved_changes_prompt() {
   echo 'The in-window unsaved-changes confirmation did not change its screen region.' >&2
   return 1
 }
+# Waits until the screen stops changing, so the next key or click reaches a
+# finished dialog rather than one still being drawn.
+wait_for_stable_screen() {
+  previous=
+  attempt=0
+  while [ "$attempt" -lt 40 ]; do
+    current=$(import -window root png:- 2>/dev/null | md5sum)
+    if [ "$current" = "$previous" ]; then return 0; fi
+    previous=$current
+    attempt=$((attempt + 1))
+    sleep 0.5
+  done
+  echo '::warning::The screen kept changing for 20 seconds; continuing.'
+}
 stage='waiting for the app window'
 wait_for_app_window
 stage='waiting for the Markdown fixture to load'
@@ -222,6 +236,7 @@ stage='opening the print dialog'
 xdotool windowfocus --sync "$app_window" key --clearmodifiers ctrl+p
 stage='waiting for the print dialog'
 print_dialog=$(wait_for_print_dialog)
+wait_for_stable_screen
 import -window root "$evidence/linux-print.png"
 stage='printing to PDF'
 xdotool mousemove --window "$print_dialog" 85 85 click 1
@@ -229,12 +244,19 @@ import -window root "$evidence/linux-print-to-file.png"
 xdotool windowfocus --sync "$print_dialog" key --clearmodifiers alt+p
 pdf="$test_dir/output.pdf"
 wait_for_file "$pdf"
+# The app is ready again once the system has finished with the pages.
+wait_for_stable_screen
 file "$pdf" | grep -q 'PDF document'
 cp "$pdf" "$evidence/linux-print.pdf"
+stage='reading the printed PDF'
+pdftotext "$pdf" "$evidence/linux-print.txt"
+grep -q 'Total Markdown Torture Test' "$evidence/linux-print.txt"
+grep -q 'The shorter fence above is literal' "$evidence/linux-print.txt"
 stage='editing a new document'
 xdotool windowfocus --sync "$app_window" key --clearmodifiers ctrl+n
 require_window '^Untitled\.md$'
 stage='pasting and copying UTF-8 text'
+xdotool windowfocus --sync "$window"
 printf '\303\251' | xclip -selection clipboard -i
 xdotool key --delay 120 ctrl+v ctrl+a ctrl+c
 wait_for_clipboard "$(printf '\303\251')" "$evidence/composition.txt"
@@ -245,8 +267,24 @@ xdotool type --clearmodifiers 'Unsaved Linux test'
 xdotool key ctrl+a ctrl+c
 wait_for_clipboard 'Unsaved Linux test' "$evidence/clipboard.txt"
 grep -q 'Unsaved Linux test' "$evidence/clipboard.txt"
-stage='undoing and redoing a paste'
-xdotool key --delay 120 End ctrl+v ctrl+z ctrl+shift+z ctrl+a ctrl+c
+stage='pasting a second copy of editor text'
+xdotool windowfocus --sync "$window" key --clearmodifiers ctrl+End
+sleep 0.2
+xdotool key --clearmodifiers ctrl+v
+sleep 0.3
+xdotool key ctrl+a ctrl+c
+wait_for_clipboard 'Unsaved Linux test' "$evidence/clipboard-after-paste.txt"
+test "$(grep -o 'Unsaved Linux test' "$evidence/clipboard-after-paste.txt" | wc -l)" -eq 2
+stage='undoing the paste'
+xdotool key --clearmodifiers ctrl+z
+sleep 0.3
+xdotool key ctrl+a ctrl+c
+wait_for_clipboard 'Unsaved Linux test' "$evidence/clipboard-after-undo.txt"
+test "$(grep -o 'Unsaved Linux test' "$evidence/clipboard-after-undo.txt" | wc -l)" -eq 1
+stage='redoing the paste'
+xdotool key --clearmodifiers ctrl+shift+z
+sleep 0.3
+xdotool key ctrl+a ctrl+c
 wait_for_clipboard 'Unsaved Linux test' "$evidence/clipboard-after-redo.txt"
 test "$(grep -o 'Unsaved Linux test' "$evidence/clipboard-after-redo.txt" | wc -l)" -eq 2
 stage='searching the editor'
