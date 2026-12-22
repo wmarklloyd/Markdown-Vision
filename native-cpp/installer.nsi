@@ -245,6 +245,7 @@ Section "Markdown Vision" SEC_APP
   File "${SOURCE_DIR}\web\styles.css"
   File "${SOURCE_DIR}\web\app.js"
   File "${SOURCE_DIR}\web\code-highlighting.js"
+  File "${SOURCE_DIR}\web\json-stream.js"
   File "${SOURCE_DIR}\web\markdown-rendering.js"
   File "${SOURCE_DIR}\web\large-markdown-worker.js"
   File "${SOURCE_DIR}\web\markdown-context-index.js"

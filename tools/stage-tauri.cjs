@@ -34,6 +34,7 @@ const files = [
   'reader-page-virtualizer.js',
   'paged-source-editor.js',
   'code-highlighting.js',
+  'json-stream.js',
   'markdown-rendering.js',
   'editor-ui.js',
   'native-tauri/bridge.js',

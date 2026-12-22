@@ -642,179 +642,17 @@
     field.dispatchEvent(new InputEvent('input', { bubbles: true, inputType: 'insertLineBreak' }));
   }
 
-  function jsonStringError(text, opening) {
-    for (let offset = opening + 1; offset < text.length; offset += 1) {
-      if (text.charCodeAt(offset) < 32) return offset;
-      if (text[offset] !== '\\') continue;
-      offset += 1;
-      if (text[offset] === 'u') {
-        for (let digit = 0; digit < 4; digit += 1) {
-          offset += 1;
-          if (!/^[0-9a-f]$/i.test(text[offset] || '')) return offset;
-        }
-      } else if (!/^["\\/bfnrt]$/.test(text[offset] || '')) return offset;
-    }
-    return text.length;
+  // Checks JSON, and with indent formats it, in pieces of any size: see
+  // json-stream.js. The result has issues with line and column, and formatted
+  // text only for JSON without syntax errors.
+  function analyzeJson(text, indent = '', selection = []) {
+    return window.MarkdownVisionJson.analyze(text, indent, selection);
   }
 
-  // Read tokens without converting numbers or collapsing duplicate properties.
-  // The explicit stack also handles inputs deeper than a recursive parser can.
-  const maxJsonCheckChars = 512_000;
-  function analyzeJson(text, indent = '', selection = []) {
-    const maxLength = maxJsonCheckChars;
-    if (text.length > maxLength) return { limited: true, issues: [] };
-    const tokenPattern = /[ \r\n\t]+|"(?:[^"\\\x00-\x1f]|\\(?:["\\/bfnrt]|u[0-9a-fA-F]{4}))*"|-?(?:0|[1-9][0-9]*)(?:\.[0-9]+)?(?:[eE][+-]?[0-9]+)?|true|false|null|[{}\[\]:,]/y;
-    const stack = [{ next: 'value' }];
-    const syntaxIssues = [];
-    const duplicateIssues = [];
-    let offset = 0;
-    let previous = '';
-    const pieces = [];
-    const mappedSelection = [];
-    let formatLength = 0;
-    const addIssue = (list, start, end, kind) => {
-      const limit = 300;
-      if (list.at(-1)?.start === start && list.at(-1)?.end === Math.max(start, end)) return;
-      if (list.length < limit) list.push({ start, end: Math.max(start, end), kind });
-    };
-    const isValue = (token) => token === '{' || token === '[' || token[0] === '"'
-      || token === 'true' || token === 'false' || token === 'null' || /^-?(?:0|[1-9])/.test(token);
-    const closeFrame = (frame, start, end, valid = true) => {
-      if (!valid) addIssue(syntaxIssues, start, end, 'syntax');
-      if (frame.close && stack.at(-1) === frame) stack.pop();
-    };
-    while (offset < text.length) {
-      const start = offset;
-      tokenPattern.lastIndex = offset;
-      const token = tokenPattern.exec(text)?.[0];
-      if (!token) {
-        let end;
-        if (text[start] === '"') {
-          const bad = jsonStringError(text, start);
-          const markedStart = bad < text.length ? bad : start;
-          let cursor = Math.max(start + 1, bad + 1);
-          let escaped = false;
-          while (cursor < text.length) {
-            const character = text[cursor++];
-            if (escaped) escaped = false;
-            else if (character === '\\') escaped = true;
-            else if (character === '"') break;
-          }
-          end = cursor;
-          addIssue(syntaxIssues, markedStart, Math.min(text.length, markedStart + 1), 'syntax');
-        } else {
-          end = start + 1;
-          while (end < text.length && !/[ \r\n\t{}\[\]:,]/.test(text[end])) end += 1;
-          addIssue(syntaxIssues, start, end, 'syntax');
-        }
-        offset = end;
-        continue;
-      }
-      offset += token.length;
-      if (/^[ \r\n\t]/.test(token[0])) continue;
-      const kind = token[0];
-      let reprocess = true;
-      let attempts = 0;
-      while (reprocess && attempts++ < 3) {
-        reprocess = false;
-        const frame = stack.at(-1);
-        if (!frame) {
-          addIssue(syntaxIssues, start, offset, 'syntax');
-          break;
-        }
-        const closes = kind === frame.close;
-        const isCloser = kind === '}' || kind === ']';
-        switch (frame.next) {
-          case 'firstKey':
-          case 'key':
-            if (kind === '}' && frame.next === 'firstKey') {
-              closeFrame(frame, start, offset);
-            } else if (kind === '"') {
-              const key = JSON.parse(token);
-              if (frame.keys.has(key)) addIssue(duplicateIssues, start, offset, 'duplicate');
-              else frame.keys.add(key);
-              frame.next = 'colon';
-            } else {
-              addIssue(syntaxIssues, start, offset, 'syntax');
-              if (isCloser) closeFrame(frame, start, offset);
-            }
-            break;
-          case 'colon':
-            if (kind === ':') frame.next = 'value';
-            else {
-              addIssue(syntaxIssues, start, offset, 'syntax');
-              if (isValue(token)) {
-                frame.next = 'value';
-                reprocess = true;
-              } else if (isCloser) closeFrame(frame, start, offset);
-            }
-            break;
-          case 'firstValue':
-          case 'value':
-            if (closes && frame.next === 'firstValue') {
-              closeFrame(frame, start, offset);
-            } else if (isValue(token)) {
-              frame.next = frame.close ? 'separator' : 'end';
-              if (kind === '{') stack.push({ close: '}', next: 'firstKey', keys: new Set(), start });
-              if (kind === '[') stack.push({ close: ']', next: 'firstValue', start });
-            } else {
-              addIssue(syntaxIssues, start, offset, 'syntax');
-              if (kind === ',') frame.next = frame.keys ? 'key' : 'value';
-              else if (isCloser) closeFrame(frame, start, offset);
-            }
-            break;
-          case 'separator':
-            if (closes) closeFrame(frame, start, offset);
-            else if (kind === ',') frame.next = frame.keys ? 'key' : 'value';
-            else {
-              addIssue(syntaxIssues, start, offset, 'syntax');
-              if (isValue(token) && (!frame.keys || kind === '"')) {
-                frame.next = frame.keys ? 'key' : 'value';
-                reprocess = true;
-              } else if (isCloser) closeFrame(frame, start, offset, true);
-            }
-            break;
-          case 'end':
-            addIssue(syntaxIssues, start, text.length, 'syntax');
-            offset = text.length;
-            break;
-          default:
-            addIssue(syntaxIssues, start, offset, 'syntax');
-            break;
-        }
-      }
-      if (indent) {
-        const opens = kind === '{' || kind === '[';
-        const closes = kind === '}' || kind === ']';
-        const depth = Math.max(0, stack.length - 1 - Number(opens));
-        const afterOpen = previous === '{' || previous === '[';
-        let spacing = '';
-        if ((closes && !afterOpen) || previous === ',' || (afterOpen && !closes)) {
-          if (depth > 128) return { limited: true, issues: [] };
-          spacing = '\n' + indent.repeat(depth);
-        } else if (previous === ':') spacing = ' ';
-        while (mappedSelection.length < selection.length && selection[mappedSelection.length] <= offset) {
-          mappedSelection.push(formatLength + spacing.length + Math.max(0, selection[mappedSelection.length] - start));
-        }
-        formatLength += spacing.length + token.length;
-        if (formatLength > maxLength) return { limited: true, issues: [] };
-        pieces.push(spacing, token);
-        previous = kind;
-      }
-    }
-    if (stack.length > 1) {
-      for (const frame of stack.slice(1)) addIssue(syntaxIssues, frame.start, frame.start + 1, 'syntax');
-    } else if (stack[0]?.next !== 'end') {
-      const position = Math.max(0, text.length - 1);
-      addIssue(syntaxIssues, position, text.length, 'syntax');
-    }
-    const issues = [...syntaxIssues, ...duplicateIssues].sort((left, right) => left.start - right.start || left.end - right.end);
-    const error = syntaxIssues[0]?.start;
-    const duplicate = duplicateIssues[0]?.start;
-    if (!indent || error !== undefined) return { error, duplicate, issues };
-    while (mappedSelection.length < selection.length) mappedSelection.push(formatLength);
-    return { duplicate, issues, formatted: pieces.join(''), selection: mappedSelection };
-  }
+  // A long JSON file is checked and formatted from the document itself, in
+  // pieces of this size, when the editor holds only a window of it.
+  const wholeJsonReadChars = 1024 * 1024;
+  let wholeJsonCheck = null;
 
   function jsonLocation(value, offset) {
     offset = Math.max(0, Math.min(value.length, offset));
@@ -898,27 +736,87 @@
   }
 
   // The editor holds only a window of a long file: checking or formatting
-  // that part would report the whole file wrong.
+  // that part would report the whole file wrong, so the file is read whole.
   function jsonFieldIsPartial(field) {
     return field === source && pagedEditor !== null && (pagedEditor.start > 0 || pagedEditor.end < pagedEditor.length);
   }
 
+  // Checks the whole document behind a partial window, in the background.
+  // An edit starts the check again; showJsonResult shows it when it ends.
+  function startWholeJsonCheck(editor) {
+    const revision = editor.store.revision;
+    if (wholeJsonCheck?.editor === editor && wholeJsonCheck.revision === revision) return wholeJsonCheck;
+    const run = { editor, revision, result: null };
+    wholeJsonCheck = run;
+    void (async () => {
+      const length = editor.store.length;
+      const analyzer = new window.MarkdownVisionJson.JsonAnalyzer();
+      const current = () => wholeJsonCheck === run && editor === pagedEditor && editor.store.revision === revision;
+      try {
+        for (let offset = 0; offset < length; offset += wholeJsonReadChars) {
+          const end = Math.min(length, offset + wholeJsonReadChars);
+          const text = await editor.store.readTextRange(offset, end, { revision, maxChars: end - offset });
+          if (!current()) return;
+          analyzer.push(text);
+          await new Promise((resolve) => setTimeout(resolve, 0));
+          if (!current()) return;
+        }
+        run.result = analyzer.finish(length);
+      } catch (error) {
+        if (!current()) return;
+        console.error('Could not check the JSON document:', error);
+        // The next change or window move tries again.
+        wholeJsonCheck = null;
+        return;
+      }
+      if (current() && jsonField === source) showJsonResult(source);
+    })();
+    return run;
+  }
+
+  // The issues of a whole-document result that fall in the editor's window,
+  // in the window's offsets.
+  function windowJsonIssues(issues) {
+    const editor = pagedEditor;
+    return issues.filter((issue) => issue.end >= editor.start && issue.start <= editor.end)
+      .map((issue) => ({ ...issue, start: Math.max(0, issue.start - editor.start),
+        end: Math.min(editor.end, issue.end) - editor.start }));
+  }
+
   function showJsonResult(field) {
     const state = jsonState(field);
-    state.result = jsonFieldIsPartial(field) ? { limited: true, issues: [] } : analyzeJson(field.value);
-    const { error, duplicate, limited, issues = [] } = state.result;
-    if (state.issueIndex >= issues.length) state.issueIndex = 0;
-    const currentIssue = issues[state.issueIndex];
-    const location = currentIssue ? jsonLocation(field.value, currentIssue.start) : {};
-    const message = limited ? interfaceText('JSON block is too large to check.')
-      : currentIssue?.kind === 'duplicate' ? interfaceText('Duplicate JSON key at line {line}, column {column}.', location)
+    let documentIssues = null;
+    if (jsonFieldIsPartial(field)) {
+      // Typing still to be stored would be missed: ask again once it is.
+      const run = pagedInputPending ? null : startWholeJsonCheck(pagedEditor);
+      if (!run) setTimeout(() => { if (jsonField === field) showJsonResult(field); }, 220);
+      if (!run?.result) {
+        state.result = { checking: true, issues: [] };
+        if (state.status.textContent !== interfaceText('Checking JSON…')) state.status.textContent = interfaceText('Checking JSON…');
+        setInterfaceLanguage(state.status);
+        state.status.dataset.state = 'warning';
+        state.jump.disabled = true;
+        state.format.disabled = true;
+        if (jsonField === field) paintJsonIssues(field, []);
+        return;
+      }
+      documentIssues = run.result.issues;
+      state.result = { ...run.result, issues: windowJsonIssues(documentIssues), documentIssues };
+    } else state.result = analyzeJson(field.value);
+    const { error, duplicate, issues = [] } = state.result;
+    const allIssues = documentIssues || issues;
+    if (state.issueIndex >= allIssues.length) state.issueIndex = 0;
+    const currentIssue = allIssues[state.issueIndex];
+    const location = !currentIssue ? {} : documentIssues ? { line: currentIssue.line, column: currentIssue.column }
+      : jsonLocation(field.value, currentIssue.start);
+    const message = currentIssue?.kind === 'duplicate' ? interfaceText('Duplicate JSON key at line {line}, column {column}.', location)
       : currentIssue ? interfaceText('Invalid JSON at line {line}, column {column}.', location)
       : interfaceText('Valid JSON');
     if (state.status.textContent !== message) state.status.textContent = message;
     setInterfaceLanguage(state.status);
-    state.status.dataset.state = error !== undefined ? 'error' : duplicate !== undefined || limited ? 'warning' : 'valid';
-    state.jump.disabled = issues.length === 0;
-    state.format.disabled = limited || error !== undefined;
+    state.status.dataset.state = error !== undefined ? 'error' : duplicate !== undefined ? 'warning' : 'valid';
+    state.jump.disabled = allIssues.length === 0;
+    state.format.disabled = error !== undefined;
     if (jsonField === field) paintJsonIssues(field, issues);
   }
 
@@ -977,13 +875,26 @@
     }, 220);
   }
 
-  function jumpToJsonIssue(field) {
+  async function jumpToJsonIssue(field) {
     if (!field || !(preview.contains(field) || (field === source && /\.json$/i.test(fileName)))) return;
     const state = jsonState(field);
-    const issues = state.result?.issues || [];
+    const documentIssues = state.result?.documentIssues;
+    if (documentIssues) {
+      if (!documentIssues.length) return;
+      if (state.issueIndex >= documentIssues.length) state.issueIndex = 0;
+      const target = documentIssues[state.issueIndex];
+      const editor = pagedEditor;
+      if (target.start < editor.start || target.end > editor.end) {
+        if (!await openPagedWindowAt(target.start)) return;
+      }
+    }
+    const issues = documentIssues ? windowJsonIssues(documentIssues) : state.result?.issues || [];
     if (!issues.length) return;
-    if (state.issueIndex >= issues.length) state.issueIndex = 0;
-    const issue = issues[state.issueIndex];
+    if (state.issueIndex >= (documentIssues || issues).length) state.issueIndex = 0;
+    const issue = documentIssues
+      ? issues.find((item) => item.line === documentIssues[state.issueIndex].line
+        && item.column === documentIssues[state.issueIndex].column) || issues[0]
+      : issues[state.issueIndex];
     showJsonResult(field);
     field.focus({ preventScroll: true });
     const end = Math.min(Math.max(issue.start + 1, issue.end), field.value.length);
@@ -1003,11 +914,18 @@
 
   function formatJsonField(field) {
     if (!field || !(preview.contains(field) || (field === source && /\.json$/i.test(fileName)))) return;
+    if (jsonFieldIsPartial(field)) { void formatWholeJsonDocument(); return; }
     const state = jsonState(field);
     const unit = jsonIndentUnit(field.value);
     const direction = field.selectionDirection;
-    const result = jsonFieldIsPartial(field) ? { limited: true, issues: [] }
-      : analyzeJson(field.value, unit, [field.selectionStart, field.selectionEnd]);
+    let result;
+    try {
+      result = analyzeJson(field.value, unit, [field.selectionStart, field.selectionEnd]);
+    } catch (error) {
+      // The formatted text is longer than a string can be.
+      if (!(error instanceof RangeError)) throw error;
+      result = { limited: true };
+    }
     if (result.limited) {
       state.status.textContent = interfaceText('JSON block is too large to format.');
       setInterfaceLanguage(state.status);
@@ -1020,6 +938,102 @@
     field.value = result.formatted;
     field.setSelectionRange(...result.selection, direction);
     field.dispatchEvent(new InputEvent('input', { bubbles: true, inputType: 'insertReplacementText' }));
+  }
+
+  // Formats a JSON document the editor holds only part of: one pass checks it
+  // and counts the formatted text, the next streams that text over the
+  // document as one edit, which Undo reverts.
+  async function formatWholeJsonDocument() {
+    await storePendingEdits();
+    const editor = pagedEditor;
+    if (!editor || pagedFormatController || pagedInputPending || saving) return;
+    const controller = new AbortController();
+    pagedFormatController = controller;
+    pagedInputPending = true;
+    source.readOnly = true;
+    updateDirty();
+    updateTools();
+    const revision = editor.revision;
+    const length = editor.length;
+    const unit = jsonIndentUnit(source.value);
+    const caret = editor.start + (source.selectionDirection === 'backward' ? source.selectionStart : source.selectionEnd);
+    let release;
+    let formattedCaret = null;
+    try {
+      release = await editor.store.retainRevision(revision);
+      const read = async function* () {
+        for (let offset = 0; offset < length; offset += wholeJsonReadChars) {
+          controller.signal.throwIfAborted();
+          const end = Math.min(length, offset + wholeJsonReadChars);
+          yield await editor.store.readTextRange(offset, end, { revision, maxChars: end - offset, signal: controller.signal });
+          await new Promise((resolve) => setTimeout(resolve, 0));
+        }
+      };
+      const counter = new window.MarkdownVisionJson.JsonAnalyzer({ indent: unit, selection: [caret] });
+      for await (const text of read()) counter.push(text);
+      const counted = counter.finish(length);
+      if (counted.error !== undefined || editor !== pagedEditor || editor.revision !== revision) return;
+      formattedCaret = counted.selection[0];
+      const chunks = async function* () {
+        let pieces = [];
+        let held = 0;
+        const writer = new window.MarkdownVisionJson.JsonAnalyzer({ indent: unit,
+          onPiece: (piece) => { pieces.push(piece); held += piece.length; } });
+        for await (const text of read()) {
+          writer.push(text);
+          if (held >= wholeJsonReadChars) { yield pieces.join(''); pieces = []; held = 0; }
+        }
+        writer.finish(length);
+        if (held) yield pieces.join('');
+      };
+      await editor.replaceSourceRangeFromChunks(0, length, chunks(), counted.formattedLength, { signal: controller.signal });
+      if (editor !== pagedEditor) return;
+      const state = await editor.open(Math.min(formattedCaret, editor.length));
+      if (editor !== pagedEditor) return;
+      source.value = state.text;
+      source.setSelectionRange(state.selectionStart, state.selectionEnd, 'none');
+      updateStandaloneJsonColors();
+      sourceRevision += 1;
+      updateDirty(true);
+    } catch (error) {
+      if (editor !== pagedEditor || error?.name === 'AbortError') return;
+      console.error('Could not format the JSON document:', error);
+      pagedInputError = true;
+      saveError.textContent = interfaceText('Could not save the draft. Your edits are still open.');
+      saveError.hidden = false;
+    } finally {
+      release?.();
+      if (pagedFormatController === controller) pagedFormatController = null;
+      if (editor === pagedEditor) {
+        pagedInputPending = false;
+        source.readOnly = pagedInputError;
+        updateDirty();
+        updateTools();
+        updateCursor();
+        if (/\.json$/i.test(fileName)) scheduleJsonValidation(source);
+      }
+    }
+  }
+
+  // Loads the editor's window around a document offset, with the caret there.
+  async function openPagedWindowAt(offset) {
+    const editor = pagedEditor;
+    if (!editor) return false;
+    const sequence = ++pagedRepageSequence;
+    try {
+      await editor.drain();
+      const state = await editor.open(offset);
+      if (sequence !== pagedRepageSequence || editor !== pagedEditor || !active) return false;
+      source.value = state.text;
+      source.setSelectionRange(state.selectionStart, state.selectionEnd, 'none');
+      updateStandaloneJsonColors();
+      sourceRevision += 1;
+      visualSectionIndex = null;
+      updateCursor();
+      return true;
+    } catch {
+      return false;
+    }
   }
 
   function visualCodeText(block) {
@@ -6853,9 +6867,11 @@
   // sections, which need the usual one.
   function pagedWindowChars(store, view) {
     const usual = window.MarkdownVisionPagedSourceEditor.DEFAULT_WINDOW_CHARS;
-    // A JSON file the checker can read is shown whole, so it can be checked
-    // and formatted.
-    if (/\.json$/i.test(fileName) && store.length <= maxJsonCheckChars) return Math.max(usual, store.length);
+    // A JSON file that fits the largest window is shown whole, so it is
+    // checked and formatted as typed.
+    if (/\.json$/i.test(fileName) && store.length <= window.MarkdownVisionPagedSourceEditor.MAX_WINDOW_CHARS) {
+      return Math.max(usual, store.length);
+    }
     return webkit && view === 'source' && store.length > usual ? 64 * 1024 : usual;
   }
 
@@ -6901,6 +6917,7 @@
       source.value = windowState.text;
       source.setSelectionRange(start, end, inWindow ? moved.direction : windowState.selectionDirection);
       updateStandaloneJsonColors();
+      if (jsonField === source) showJsonResult(source);
       if (showing) source.scrollTop = measureSourcePosition(start).top - top;
       sourceRevision += 1;
       visualSectionIndex = null;
@@ -6998,6 +7015,7 @@
       const caretAt = keepCaret ? caret - windowState.start : local;
       source.setSelectionRange(caretAt, caretAt, 'none');
       updateStandaloneJsonColors();
+      if (jsonField === source) showJsonResult(source);
       source.scrollTop = measureSourcePosition(local).top - shown;
       sourceRevision += 1;
       visualSectionIndex = null;

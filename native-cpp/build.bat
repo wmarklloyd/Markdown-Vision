@@ -98,6 +98,7 @@ copy /y "%ROOT%\src\web\remote-document-store.js" "%OUT%\web\remote-document-sto
 copy /y "%ROOT%\src\web\reader-page-virtualizer.js" "%OUT%\web\reader-page-virtualizer.js" >nul
 copy /y "%ROOT%\src\web\paged-source-editor.js" "%OUT%\web\paged-source-editor.js" >nul
 copy /y "%ROOT%\src\web\code-highlighting.js" "%OUT%\web\code-highlighting.js" >nul
+copy /y "%ROOT%\src\web\json-stream.js" "%OUT%\web\json-stream.js" >nul
 copy /y "%ROOT%\src\web\markdown-rendering.js" "%OUT%\web\markdown-rendering.js" >nul
 copy /y "%ROOT%\src\web\editor-ui.js" "%OUT%\web\editor-ui.js" >nul
 copy /y "%ROOT%\src\web\streaming-inline-format.js" "%OUT%\web\streaming-inline-format.js" >nul

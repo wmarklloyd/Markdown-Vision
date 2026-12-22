@@ -45,7 +45,7 @@ const installedVersion = /id="installedVersion" data-version="([^"]+)"/.exec(sou
 assert.ok(installedVersion, 'Could not read the installed version from the shared app page.');
 const newerVersion = installedVersion.replace(/(\d+)$/, (_, patch) => String(Number(patch) + 1));
 const copyFiles = [
-  'index.html', 'styles.css', 'app.js', 'editor-ui.js', 'code-highlighting.js', 'large-markdown-worker.js', 'markdown-page-stream.js',
+  'index.html', 'styles.css', 'app.js', 'editor-ui.js', 'code-highlighting.js', 'json-stream.js', 'large-markdown-worker.js', 'markdown-page-stream.js',
   'open-document-store.js',
   'remote-document-store.js',
   'markdown-context-index.js',
