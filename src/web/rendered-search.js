@@ -540,13 +540,18 @@
       next[k] = new Set([folded[k]]);
       for (let b = border[k]; b > 0; b = border[b]) next[k].add(folded[b]);
     }
-    return pageFilter = { folded, border, next, spaces: /\s/.test(folded) };
+    // An ASCII query written plainly in the page: the page is searched
+    // without folding it. (Without the u flag, i matches ASCII letters only
+    // with ASCII letters.)
+    const plain = /^[\x00-\x7f]*$/.test(folded) ? new RegExp(folded.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'i') : null;
+    return pageFilter = { folded, border, next, plain, spaces: /\s/.test(folded) };
   }
 
   function pageMayMatch(source, query, locale) {
     const filter = pageFilterFor(query, locale);
-    if (!filter || PAGE_GENERATES_TEXT.test(source)) return true;
-    const text = searchFold(source, locale);
+    if (!filter || filter.plain?.test(source) || PAGE_GENERATES_TEXT.test(source)) return true;
+    // ASCII folds by case alone.
+    const text = /[^\x00-\x7f]/.test(source) ? searchFold(source, locale) : source.toLowerCase();
     // A code span's line ends become spaces.
     if ((filter.spaces && text.includes('`')) || MARK_AFTER_PUNCTUATION.test(text)) return true;
     const { folded, border, next } = filter;
