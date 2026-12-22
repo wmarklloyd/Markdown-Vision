@@ -17,8 +17,8 @@ node "%ROOT%\tools\export-localization.cjs" --sync-installer
 if errorlevel 1 exit /b %errorlevel%
 node "%ROOT%\tools\check-installer-associations.cjs"
 if errorlevel 1 exit /b %errorlevel%
-set "APP_OUT_NAME=MarkdownVision-Native-Editor-3.0.1"
-if /I "%ARCH%"=="arm64" set "APP_OUT_NAME=MarkdownVision-Native-Editor-3.0.1-arm64"
+set "APP_OUT_NAME=MarkdownVision-Native-Editor-3.0.2"
+if /I "%ARCH%"=="arm64" set "APP_OUT_NAME=MarkdownVision-Native-Editor-3.0.2-arm64"
 call "%~dp0build.bat" "%APP_OUT_NAME%" "%ARCH%"
 if errorlevel 1 exit /b %errorlevel%
 
@@ -38,7 +38,7 @@ popd
 if not "%RESULT%"=="0" exit /b %RESULT%
 
 if /I "%ARCH%"=="arm64" (
-  echo %ROOT%\dist\Markdown-Vision-Native-Setup-3.0.1-Windows-ARM64.exe
+  echo %ROOT%\dist\Markdown-Vision-Native-Setup-3.0.2-Windows-ARM64.exe
 ) else (
-  echo %ROOT%\dist\Markdown-Vision-Native-Setup-3.0.1-Intel-AMD-x64.exe
+  echo %ROOT%\dist\Markdown-Vision-Native-Setup-3.0.2-Intel-AMD-x64.exe
 )
