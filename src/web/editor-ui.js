@@ -523,6 +523,11 @@
   const codeMirrors = new WeakMap();
   const standaloneJsonMirror = $('#standaloneJsonColors');
   let standaloneJsonColorsSource = null;
+  // The color layer holds the text as one piece and colors only what is on
+  // screen: building colored elements for the whole text took over a second
+  // for each key typed in a 400 KB file.
+  const jsonColorKinds = ['key', 'string', 'number', 'literal', 'comment'];
+  let jsonColorFrame = 0;
 
   function scrollStandaloneJsonColors() {
     standaloneJsonMirror.scrollTop = source.scrollTop;
@@ -535,16 +540,74 @@
     const value = source.value;
     if (value !== standaloneJsonColorsSource) {
       standaloneJsonColorsSource = value;
-      standaloneJsonMirror.classList.add('syntax-code');
-      const highlighted = window.markdownVisionReader.highlightCode(value, 'json');
-      if (highlighted === null) standaloneJsonMirror.textContent = value;
-      else standaloneJsonMirror.innerHTML = highlighted;
-      if (value.endsWith('\n')) standaloneJsonMirror.append(' ');
+      setStandaloneJsonText(value.endsWith('\n') ? value + ' ' : value);
     }
     scrollStandaloneJsonColors();
+    paintStandaloneJsonColors();
+  }
+
+  // Changes only the edited span, so the layout of the rest is kept.
+  function setStandaloneJsonText(text) {
+    const node = standaloneJsonMirror.firstChild;
+    if (!(node instanceof Text) || node.nextSibling) {
+      standaloneJsonMirror.textContent = text;
+      return;
+    }
+    const before = node.data;
+    const shorter = Math.min(before.length, text.length);
+    let start = 0;
+    while (start < shorter && before.charCodeAt(start) === text.charCodeAt(start)) start += 1;
+    let tail = 0;
+    while (tail < shorter - start
+        && before.charCodeAt(before.length - 1 - tail) === text.charCodeAt(text.length - 1 - tail)) tail += 1;
+    if (start + tail < Math.max(before.length, text.length)) {
+      node.replaceData(start, before.length - start - tail, text.slice(start, text.length - tail));
+    }
+  }
+
+  function clearStandaloneJsonColors() {
+    for (const kind of jsonColorKinds) CSS.highlights?.delete(`json-source-${kind}`);
+  }
+
+  function paintStandaloneJsonColors() {
+    if (!window.CSS?.highlights || typeof Highlight !== 'function') return;
+    const node = standaloneJsonMirror.firstChild;
+    if (standaloneJsonMirror.hidden || !(node instanceof Text)) { clearStandaloneJsonColors(); return; }
+    const box = standaloneJsonMirror.getBoundingClientRect();
+    const range = document.createRange();
+    const length = node.data.length;
+    // The first character whose line passes the given test: lines run downward.
+    const firstWhere = (test) => {
+      let low = 0;
+      let high = length;
+      while (low < high) {
+        const middle = (low + high) >> 1;
+        range.setStart(node, middle);
+        range.setEnd(node, middle + 1);
+        if (test(range.getBoundingClientRect())) high = middle;
+        else low = middle + 1;
+      }
+      return low;
+    };
+    const from = firstWhere((rect) => rect.bottom > box.top);
+    const to = firstWhere((rect) => rect.top >= box.bottom);
+    const found = Object.fromEntries(jsonColorKinds.map((kind) => [kind, []]));
+    window.MarkdownVisionJson.colorSpans(node.data, from, to, (start, end, kind) => {
+      found[kind].push(new StaticRange({ startContainer: node, startOffset: Math.max(start, from),
+        endContainer: node, endOffset: Math.min(end, to) }));
+    });
+    for (const kind of jsonColorKinds) CSS.highlights.set(`json-source-${kind}`, new Highlight(...found[kind]));
+  }
+
+  function scheduleStandaloneJsonPaint() {
+    if (jsonColorFrame) return;
+    jsonColorFrame = requestAnimationFrame(() => { jsonColorFrame = 0; paintStandaloneJsonColors(); });
   }
   source.addEventListener('scroll', () => {
-    if (!standaloneJsonMirror.hidden) scrollStandaloneJsonColors();
+    if (!standaloneJsonMirror.hidden) {
+      scrollStandaloneJsonColors();
+      scheduleStandaloneJsonPaint();
+    }
     schedulePagedScrollRepage();
     if (jsonField === source) paintJsonIssues(source, jsonState(source).result?.issues);
   }, { passive: true });
@@ -7208,6 +7271,7 @@
     $('#standaloneJsonTools').hidden = !value || !standaloneJson;
     $('#standaloneSourceField').classList.toggle('json-editing', value && standaloneJson);
     $('#standaloneJsonColors').hidden = !value || !standaloneJson;
+    if (!value || !standaloneJson) clearStandaloneJsonColors();
     newFileButton.hidden = !value;
     workspace.hidden = !value;
     reader.hidden = value || !window.markdownVisionReader.getDocument();

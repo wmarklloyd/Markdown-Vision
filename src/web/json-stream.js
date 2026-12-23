@@ -325,5 +325,47 @@
     return { duplicate, issues, formatted: pieces.join(''), selection: result.selection };
   }
 
-  root.MarkdownVisionJson = { JsonAnalyzer, analyze, MAX_ISSUES };
+  // Calls emit(start, end, kind) for each colored part of the JSON between from
+  // and to: 'key', 'string', 'number', 'literal' or 'comment'. It reads from the
+  // start of from's line, where it cannot be inside a string.
+  function colorSpans(text, from, to, emit) {
+    const number = /-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?/y;
+    const literal = /true|false|null/y;
+    let index = from > 0 ? text.lastIndexOf('\n', from - 1) + 1 : 0;
+    while (index < to) {
+      const character = text.charCodeAt(index);
+      let end = index + 1;
+      let kind = null;
+      if (character === 34) {
+        while (end < text.length) {
+          const next = text.charCodeAt(end);
+          if (next === 10) break;
+          end += next === 92 ? 2 : 1;
+          if (next === 34) break;
+        }
+        end = Math.min(end, text.length);
+        let after = end;
+        while (after < text.length && (text.charCodeAt(after) === 32 || text.charCodeAt(after) === 9)) after += 1;
+        kind = text.charCodeAt(after) === 58 ? 'key' : 'string';
+      } else if (character === 47 && text.charCodeAt(index + 1) === 47) {
+        const newline = text.indexOf('\n', index);
+        end = newline < 0 ? text.length : newline;
+        kind = 'comment';
+      } else if (character === 47 && text.charCodeAt(index + 1) === 42) {
+        const close = text.indexOf('*/', index + 2);
+        end = close < 0 ? text.length : close + 2;
+        kind = 'comment';
+      } else if (character === 45 || (character >= 48 && character <= 57)) {
+        number.lastIndex = index;
+        if (number.test(text)) { end = number.lastIndex; kind = 'number'; }
+      } else if (character === 116 || character === 102 || character === 110) {
+        literal.lastIndex = index;
+        if (literal.test(text)) { end = literal.lastIndex; kind = 'literal'; }
+      }
+      if (kind && end > from) emit(index, end, kind);
+      index = end;
+    }
+  }
+
+  root.MarkdownVisionJson = { JsonAnalyzer, analyze, colorSpans, MAX_ISSUES };
 })(typeof self === 'undefined' ? globalThis : self);

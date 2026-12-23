@@ -101,4 +101,18 @@ assert.equal(result.error, undefined);
 assert.equal(result.formattedLength, JSON.stringify(JSON.parse(line), null, 2).length);
 assert.ok(elapsed < 20_000, `checking and formatting ${line.length} characters took ${Math.round(elapsed)} ms`);
 
+// The editor colors only what is on screen, from the start of that line.
+const colored = (text, from, to) => {
+  const found = [];
+  json.colorSpans(text, from, to, (start, end, kind) => found.push([text.slice(start, end), kind]));
+  return found;
+};
+const sample = '{"a": [-1.5e3, true, null],\n "b\\"c": "d: e", // f\n /* g */ "h" : "i"}';
+assert.deepEqual(colored(sample, 0, sample.length), [['"a"', 'key'], ['-1.5e3', 'number'], ['true', 'literal'],
+  ['null', 'literal'], ['"b\\"c"', 'key'], ['"d: e"', 'string'], ['// f', 'comment'], ['/* g */', 'comment'],
+  ['"h"', 'key'], ['"i"', 'string']]);
+const middle = sample.indexOf('d: e') + 1;
+assert.deepEqual(colored(sample, middle, middle + 1), [['"d: e"', 'string']], 'a span starting inside a string');
+assert.deepEqual(colored('["open\n"x"]', 0, 11), [['"open', 'string'], ['"x"', 'string']], 'an unclosed string ends at its line');
+
 console.log(`JSON checker: ${cases.length} cases at every cut, depth ${depth}, ${(line.length / 1e6).toFixed(1)} MB line in ${Math.round(elapsed)} ms pass`);
