@@ -60,6 +60,10 @@ constexpr UINT_PTR kDocumentOpenTimer = 1;
 constexpr UINT_PTR kDocumentReadTimer = 2;
 constexpr UINT_PTR kDocumentSaveTimer = 3;
 constexpr size_t kMaximumSaveChunkBytes = 256 * 1024;
+// A picture, and the pictures staged for the next save together. A picture
+// reaches the host as base64 text in one message.
+constexpr size_t kMaximumImageBytes = 256 * 1024 * 1024;
+constexpr size_t kMaximumStagedImageBytes = size_t{1024} * 1024 * 1024;
 // A batched read returns up to 4 MiB of raw bytes through a WebView2 shared
 // buffer, instead of one base64 JSON message per 256 KiB.
 constexpr size_t kDocumentReadChunkBytes = 256 * 1024;
@@ -102,6 +106,10 @@ enum class LineEnding { lf, crlf, cr, mixed };
 struct DocumentFileSnapshot {
     BY_HANDLE_FILE_INFORMATION identity{};
     FILE_BASIC_INFO basic{};
+    // A redirected drive (\\tsclient, some network file systems) may report a
+    // different file index on every open of an unchanged file, so the index
+    // only counts on local files.
+    bool remote = false;
 };
 
 struct OpenDocument {
@@ -222,7 +230,7 @@ bool HasBytes(const std::string& bytes, std::initializer_list<unsigned char> sig
 }
 
 bool IsValidStagedImage(const std::wstring& name, const std::string& bytes) {
-    if (!IsManagedImageName(name) || bytes.empty() || bytes.size() > 25 * 1024 * 1024) return false;
+    if (!IsManagedImageName(name) || bytes.empty() || bytes.size() > kMaximumImageBytes) return false;
     const auto extension = name.substr(name.rfind(L'.') + 1);
     if (extension == L"png") return HasBytes(bytes, {0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a});
     if (extension == L"jpg") return HasBytes(bytes, {0xff, 0xd8, 0xff});
@@ -268,7 +276,7 @@ std::optional<std::string> ReadManagedImage(const std::wstring& documentPath, co
     const auto file = std::filesystem::canonical(candidate, error);
     if (error || !IsPathWithin(file, assets)) return std::nullopt;
     const auto size = std::filesystem::file_size(file, error);
-    if (error || size > 25 * 1024 * 1024) return std::nullopt;
+    if (error || size > kMaximumImageBytes) return std::nullopt;
     std::string bytes;
     if (!ReadFileBytes(file.wstring(), bytes) || !IsValidStagedImage(name, bytes)) return std::nullopt;
     return bytes;
@@ -387,13 +395,22 @@ uint64_t FileSnapshotSize(const DocumentFileSnapshot& snapshot) {
 }
 
 bool SameFileSnapshot(const DocumentFileSnapshot& left, const DocumentFileSnapshot& right) {
+    const bool sameIndex = left.remote || right.remote
+        || (left.identity.nFileIndexHigh == right.identity.nFileIndexHigh
+            && left.identity.nFileIndexLow == right.identity.nFileIndexLow);
     return left.identity.dwVolumeSerialNumber == right.identity.dwVolumeSerialNumber
-        && left.identity.nFileIndexHigh == right.identity.nFileIndexHigh
-        && left.identity.nFileIndexLow == right.identity.nFileIndexLow
+        && sameIndex
         && left.identity.nFileSizeHigh == right.identity.nFileSizeHigh
         && left.identity.nFileSizeLow == right.identity.nFileSizeLow
         && left.basic.ChangeTime.QuadPart == right.basic.ChangeTime.QuadPart
         && left.basic.LastWriteTime.QuadPart == right.basic.LastWriteTime.QuadPart;
+}
+
+bool ReadFileSnapshot(HANDLE file, DocumentFileSnapshot& snapshot) {
+    FILE_REMOTE_PROTOCOL_INFO protocol{};
+    snapshot.remote = GetFileInformationByHandleEx(file, FileRemoteProtocolInfo, &protocol, sizeof(protocol)) != FALSE;
+    return GetFileInformationByHandle(file, &snapshot.identity) != FALSE
+        && GetFileInformationByHandleEx(file, FileBasicInfo, &snapshot.basic, sizeof(snapshot.basic)) != FALSE;
 }
 
 bool GetFileSnapshot(const std::wstring& path, DocumentFileSnapshot& snapshot) {
@@ -401,8 +418,7 @@ bool GetFileSnapshot(const std::wstring& path, DocumentFileSnapshot& snapshot) {
         FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING,
         FILE_ATTRIBUTE_NORMAL, nullptr);
     if (file == INVALID_HANDLE_VALUE) return false;
-    const bool ok = GetFileInformationByHandle(file, &snapshot.identity) != FALSE
-        && GetFileInformationByHandleEx(file, FileBasicInfo, &snapshot.basic, sizeof(snapshot.basic)) != FALSE;
+    const bool ok = ReadFileSnapshot(file, snapshot);
     CloseHandle(file);
     return ok;
 }
@@ -449,8 +465,7 @@ bool HashFileChain(const std::wstring& path, std::wstring& hex,
         FILE_ATTRIBUTE_NORMAL, nullptr);
     if (file == INVALID_HANDLE_VALUE) return false;
     DocumentFileSnapshot before{};
-    bool ok = GetFileInformationByHandle(file, &before.identity)
-        && GetFileInformationByHandleEx(file, FileBasicInfo, &before.basic, sizeof(before.basic));
+    bool ok = ReadFileSnapshot(file, before);
     const uint64_t size = ok ? FileSnapshotSize(before) : 0;
     BCRYPT_ALG_HANDLE algorithm = nullptr;
     if (ok) ok = BCryptOpenAlgorithmProvider(&algorithm, BCRYPT_SHA256_ALGORITHM, nullptr, 0) == 0;
@@ -467,8 +482,7 @@ bool HashFileChain(const std::wstring& path, std::wstring& hex,
         offset += received;
     }
     DocumentFileSnapshot after{};
-    ok = ok && GetFileInformationByHandle(file, &after.identity)
-        && GetFileInformationByHandleEx(file, FileBasicInfo, &after.basic, sizeof(after.basic))
+    ok = ok && ReadFileSnapshot(file, after)
         && SameFileSnapshot(before, after)
         && !(cancelled && cancelled->load(std::memory_order_acquire));
     if (algorithm) BCryptCloseAlgorithmProvider(algorithm, 0);
@@ -554,8 +568,7 @@ bool ReadFileSpan(const DocumentReadSession& session, uint64_t offset, size_t ma
         FILE_ATTRIBUTE_NORMAL, nullptr);
     if (file == INVALID_HANDLE_VALUE) return false;
     DocumentFileSnapshot before{};
-    bool ok = GetFileInformationByHandle(file, &before.identity)
-        && GetFileInformationByHandleEx(file, FileBasicInfo, &before.basic, sizeof(before.basic))
+    bool ok = ReadFileSnapshot(file, before)
         && SameFileSnapshot(session.snapshot, before);
     const size_t length = static_cast<size_t>(std::min<uint64_t>(session.byteLength - offset, maximum));
     bytes.assign(length, '\0');
@@ -571,8 +584,7 @@ bool ReadFileSpan(const DocumentReadSession& session, uint64_t offset, size_t ma
         readTotal += read;
     }
     DocumentFileSnapshot after{};
-    ok = ok && GetFileInformationByHandle(file, &after.identity)
-        && GetFileInformationByHandleEx(file, FileBasicInfo, &after.basic, sizeof(after.basic))
+    ok = ok && ReadFileSnapshot(file, after)
         && SameFileSnapshot(session.snapshot, after)
         && !session.cancelled.load(std::memory_order_acquire);
     CloseHandle(file);
@@ -1938,14 +1950,14 @@ bool WriteManagedImage(const std::wstring& documentPath, const std::wstring& nam
         const auto existingPath = std::filesystem::canonical(imagePath, error);
         if (error || !IsPathWithin(existingPath, folder)) return false;
         const auto size = std::filesystem::file_size(existingPath, error);
-        if (error || size > 25 * 1024 * 1024) return false;
+        if (error || size > kMaximumImageBytes) return false;
         std::ifstream existingFile(existingPath, std::ios::binary);
         if (!existingFile) return false;
         std::string existing;
         char buffer[16384];
         while (existingFile.read(buffer, sizeof(buffer)) || existingFile.gcount()) {
             existing.append(buffer, static_cast<size_t>(existingFile.gcount()));
-            if (existing.size() > 25 * 1024 * 1024) return false;
+            if (existing.size() > kMaximumImageBytes) return false;
         }
         return existingFile.eof() && !existingFile.bad() && existing == bytes;
     }
@@ -2735,7 +2747,7 @@ void HandleMessage(ICoreWebView2WebMessageReceivedEventArgs* args) {
         if (!IsManagedImageName(name)) { Resolve(id, L"false"); return; }
         const auto encoded = message.substr(split + 1);
         DWORD size = 0;
-        if (encoded.size() > 35000000 || !CryptStringToBinaryW(encoded.c_str(), 0, CRYPT_STRING_BASE64, nullptr, &size, nullptr, nullptr) || !size || size > 25 * 1024 * 1024) { Resolve(id, L"false"); return; }
+        if (encoded.size() > kMaximumImageBytes / 3 * 4 + 8 || !CryptStringToBinaryW(encoded.c_str(), 0, CRYPT_STRING_BASE64, nullptr, &size, nullptr, nullptr) || !size || size > kMaximumImageBytes) { Resolve(id, L"false"); return; }
         std::string bytes(size, '\0');
         if (!CryptStringToBinaryW(encoded.c_str(), 0, CRYPT_STRING_BASE64, reinterpret_cast<BYTE*>(bytes.data()), &size, nullptr, nullptr)
             || !IsValidStagedImage(name, bytes)) { Resolve(id, L"false"); return; }
@@ -2743,7 +2755,7 @@ void HandleMessage(ICoreWebView2WebMessageReceivedEventArgs* args) {
         if (found != g_stagedImages.end()) { Resolve(id, found->second == bytes ? L"true" : L"false"); return; }
         size_t stagedBytes = 0;
         for (const auto& entry : g_stagedImages) stagedBytes += entry.second.size();
-        if (stagedBytes + bytes.size() > 100 * 1024 * 1024) { Resolve(id, L"false"); return; }
+        if (stagedBytes + bytes.size() > kMaximumStagedImageBytes) { Resolve(id, L"false"); return; }
         g_stagedImages.emplace_back(name, std::move(bytes));
         Resolve(id, L"true");
     } else if (method == L"update.architecture") {

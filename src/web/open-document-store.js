@@ -664,7 +664,7 @@
       this.maxMaterializedChars = Math.max(1, Math.min(MAX_READ_LIMIT, Number.isSafeInteger(options.maxMaterializedChars)
         ? options.maxMaterializedChars : DEFAULT_READ_LIMIT));
       this.maxRetainedRevisions = Math.max(2, Number.isSafeInteger(options.maxRetainedRevisions)
-        ? options.maxRetainedRevisions : 256);
+        ? options.maxRetainedRevisions : 10_100);
       this.pageBytes = Math.max(1, Math.min(MAX_PAGE_BYTES, Number.isSafeInteger(options.pageBytes)
         ? options.pageBytes : Math.max(DEFAULT_PAGE_BYTES, this.chunkBytes)));
       // Native hash verification chains each host range in order. Keep the

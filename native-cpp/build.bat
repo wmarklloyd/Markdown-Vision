@@ -11,15 +11,15 @@ if errorlevel 1 exit /b %errorlevel%
 set "ARCH=%~2"
 if "%ARCH%"=="" set "ARCH=x64"
 if /I not "%ARCH%"=="x64" if /I not "%ARCH%"=="arm64" exit /b 1
-set "OUT_NAME=MarkdownVision-Native-Editor-3.0.2"
-if /I "%ARCH%"=="arm64" set "OUT_NAME=MarkdownVision-Native-Editor-3.0.2-arm64"
+set "OUT_NAME=MarkdownVision-Native-Editor-3.0.3"
+if /I "%ARCH%"=="arm64" set "OUT_NAME=MarkdownVision-Native-Editor-3.0.3-arm64"
 if not "%~1"=="" set "OUT_NAME=%~1"
 set "OUT=%ROOT%\dist\%OUT_NAME%"
 set "TEST_DEFINE="
 if /I "%~3"=="isolated-test" (
   if "%~1"=="" exit /b 1
-  if /I "%OUT_NAME%"=="MarkdownVision-Native-Editor-3.0.2" exit /b 1
-  if /I "%OUT_NAME%"=="MarkdownVision-Native-Editor-3.0.2-arm64" exit /b 1
+  if /I "%OUT_NAME%"=="MarkdownVision-Native-Editor-3.0.3" exit /b 1
+  if /I "%OUT_NAME%"=="MarkdownVision-Native-Editor-3.0.3-arm64" exit /b 1
   set "TEST_DEFINE=/DMARKDOWN_VISION_ISOLATED_TEST"
 )
 set "WV2=%USERPROFILE%\.nuget\packages\microsoft.web.webview2\1.0.3537.50\build\native"
@@ -98,6 +98,7 @@ copy /y "%ROOT%\src\web\remote-document-store.js" "%OUT%\web\remote-document-sto
 copy /y "%ROOT%\src\web\reader-page-virtualizer.js" "%OUT%\web\reader-page-virtualizer.js" >nul
 copy /y "%ROOT%\src\web\paged-source-editor.js" "%OUT%\web\paged-source-editor.js" >nul
 copy /y "%ROOT%\src\web\code-highlighting.js" "%OUT%\web\code-highlighting.js" >nul
+copy /y "%ROOT%\src\web\json-stream.js" "%OUT%\web\json-stream.js" >nul
 copy /y "%ROOT%\src\web\markdown-rendering.js" "%OUT%\web\markdown-rendering.js" >nul
 copy /y "%ROOT%\src\web\editor-ui.js" "%OUT%\web\editor-ui.js" >nul
 copy /y "%ROOT%\src\web\streaming-inline-format.js" "%OUT%\web\streaming-inline-format.js" >nul
@@ -116,7 +117,7 @@ if not exist "%OUT%\web\fonts\arboryx" mkdir "%OUT%\web\fonts\arboryx"
 copy /y "%ROOT%\src\web\fonts\arboryx\*" "%OUT%\web\fonts\arboryx\" >nul
 if errorlevel 1 exit /b %errorlevel%
 set "ARCHIVE=%ROOT%\dist\%OUT_NAME%-win-%ARCH%.zip"
-if /I "%ARCH%"=="arm64" if /I "%OUT_NAME%"=="MarkdownVision-Native-Editor-3.0.2-arm64" set "ARCHIVE=%ROOT%\dist\MarkdownVision-Native-Editor-3.0.2-win-arm64.zip"
+if /I "%ARCH%"=="arm64" if /I "%OUT_NAME%"=="MarkdownVision-Native-Editor-3.0.3-arm64" set "ARCHIVE=%ROOT%\dist\MarkdownVision-Native-Editor-3.0.3-win-arm64.zip"
 if exist "%ARCHIVE%" del "%ARCHIVE%"
 powershell.exe -NoProfile -NonInteractive -Command ^
   "Compress-Archive -Path '%OUT%\Markdown-Vision.exe' -DestinationPath '%ARCHIVE%' -CompressionLevel Optimal"

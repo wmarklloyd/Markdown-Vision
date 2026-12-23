@@ -43,6 +43,9 @@
   ];
   const LOCAL_LINK = /\]\([ \t]*(?:<[ \t]*)?#|\]\([ \t]*$/;
   const ANCHOR_ATTRIBUTE = /\s(?:id|data-section-anchor)="([^"]+)"/g;
+  // The length past which a code line wraps in the Reader, as highlighted code
+  // does (code-highlighting.js).
+  const LONG_CODE_LINE = 2000;
   const MAX_CONTEXT_RANGES_PER_PAGE = 2048;
   // Beyond this many link aliases only those naming a heading are kept, and
   // beyond this many unknown labels in headings the scan repeats unasked.
@@ -919,7 +922,8 @@
     }
 
     _newCode(fence, info, bodyStart) {
-      return { fence, info, bodyStart, size: 0, visible: 0, first: true, midLine: false, newline: false, cuts: [] };
+      return { fence, info, bodyStart, size: 0, visible: 0, first: true, midLine: false, newline: false, cuts: [],
+        lineLength: 0, long: false };
     }
 
     _beginCode(token) {
@@ -946,6 +950,10 @@
         return;
       }
       this._codeText(raw, length);
+      // A piece with a long line wraps (see the Reader); one with part of a
+      // line cut in two has one too.
+      if (code.lineLength > LONG_CODE_LINE) code.long = true;
+      code.lineLength = 0;
       code.midLine = false;
       code.newline = length > raw.length;
       this.lineNumber += 1;
@@ -953,6 +961,7 @@
 
     _codeText(text, length = text.length) {
       const { code } = this;
+      code.lineLength += text.length;
       // A long line is cut inside, but not inside a character.
       for (let from = 0; text.length - from > 2 * this.partChars || from;) {
         if (code.size >= this.partChars) this._cutCode();
@@ -974,20 +983,21 @@
     // is short enough (its language can then be highlighted).
     _cutCode() {
       const { code } = this;
-      code.cuts.push({ offset: this.offset, midLine: code.midLine });
+      code.cuts.push({ offset: this.offset, midLine: code.midLine, long: code.long });
       code.size = 0;
+      code.long = false;
       if (!code.fence && code.first && this.offset - code.bodyStart <= this.maxPageChars) return;
       const { cuts } = code;
       code.cuts = [];
-      for (const cut of cuts) this._emitCode(false, cut.offset, cut.midLine);
+      for (const cut of cuts) this._emitCode(false, cut.offset, cut.midLine, cut.long);
     }
 
-    _emitCode(done, bodyEnd, midLine = false) {
+    _emitCode(done, bodyEnd, midLine = false, long = this.code.long) {
       const { code } = this;
       if (done && code.cuts.length && this.offset - code.bodyStart > this.maxPageChars) {
         const { cuts } = code;
         code.cuts = [];
-        for (const cut of cuts) this._emitCode(false, cut.offset, cut.midLine);
+        for (const cut of cuts) this._emitCode(false, cut.offset, cut.midLine, cut.long);
       }
       const start = this.pageStart;
       const end = done ? this.offset : bodyEnd;
@@ -999,7 +1009,8 @@
       if (bodyEnd < end) page.ranges.push({ start: bodyEnd, end, kind: 'fence-close' });
       this._emitPage(end, { kind: 'code', first: code.first, done, info: code.info, indent: code.fence?.indent || 0,
         bodyOffset: code.bodyStart - start, bodyLength: bodyEnd - code.bodyStart, visibleStart: code.visible,
-        ...(code.continues ? { midLine: true } : {}), ...(done ? { terminalNewline: code.newline } : {}) });
+        ...(code.continues ? { midLine: true } : {}), ...(long || midLine || code.continues ? { longLines: true } : {}),
+        ...(done ? { terminalNewline: code.newline } : {}) });
       code.continues = midLine;
       code.visible += bodyEnd - code.bodyStart;
       code.bodyStart = bodyEnd;

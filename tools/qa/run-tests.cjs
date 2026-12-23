@@ -22,7 +22,7 @@ const SUITES = [
   'test-markdown-context-index', 'test-markdown-page-index', 'test-markdown-page-reconstruction',
   'test-markdown-page-stream', 'test-markdown-scan-index', 'test-open-document-store', 'test-paged-source-editor',
   'test-safe-console', 'test-rendered-search', 'test-pdf-join', 'test-streaming-inline-format', 'test-word-count', 'test-table-columns',
-  'test-edit-journal', 'test-code-language-detection', 'check-markdown-semantic-oracle',
+  'test-edit-journal', 'test-code-language-detection', 'test-json-stream', 'check-markdown-semantic-oracle',
 ];
 const OTHER = ['test-document-file', 'test-gfm-rendering', 'check-web-asset-lists', 'check-native-error-localization',
   'check-native-dialog-labels', 'test-localization-generation', 'check-desktop-bridge-fixture'];
@@ -35,6 +35,9 @@ const APP_CHECKS = {
   '100mb-footnotes': [100_000_000, 'print', ['--footnotes']],
   '1gb': [1_000_000_000, 'print', []],
   '1gb-footnotes': [1_000_000_000, 'print', ['--footnotes']],
+  // JSON files: long lines, the checker and the colors (native-json-check.cjs).
+  json: [3_000_000, null],
+  '1gb-json': [1_000_000_000, null],
 };
 
 const cannotRun = (message) => { console.log(`CANNOT RUN: ${message}`); process.exit(2); };
@@ -108,14 +111,16 @@ async function app() {
     const [bytes, until, options] = APP_CHECKS[name];
     const json = path.join(logs, `app-${name}.json`);
     fs.rmSync(json, { force: true });
-    const result = await run(`app-${name}`, ['tools/qa/native-cpp-large-document.cjs', '--exe', exe, '--bytes', String(bytes),
-      '--until', until, '--console', '--out', json, ...options]);
+    const result = await run(`app-${name}`, until === null
+      ? ['tools/qa/native-json-check.cjs', '--exe', exe, '--bytes', String(bytes), '--out', json]
+      : ['tools/qa/native-cpp-large-document.cjs', '--exe', exe, '--bytes', String(bytes),
+        '--until', until, '--console', '--out', json, ...options]);
     if (result.code !== 0 && screenLocked()) cannotRun(`the screen was locked during ${name}, so its result does not count. Not run: ${remaining}`);
     const lines = logLines(result.file).filter((line) => /^\s*- /.test(line) || /^FAIL/.test(line));
     let figures = 'no figures were written';
     try {
       const { checks, peak } = JSON.parse(fs.readFileSync(json, 'utf8'));
-      figures = JSON.stringify({ openMs: checks.open?.openMs, firstContentMs: checks.open?.pageFirstContentMs,
+      figures = until === null ? JSON.stringify(checks) : JSON.stringify({ openMs: checks.open?.openMs, firstContentMs: checks.open?.pageFirstContentMs,
         typingP95Ms: checks.edit?.typingP95Ms, findMs: (checks.find || []).map((find) => find.ms), peakMiB: peak?.privateMiB });
     } catch { /* the run stopped before its report */ }
     if (!report(result, [...(result.code === 0 ? [] : lines), figures])) failed += 1;

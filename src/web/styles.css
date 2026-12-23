@@ -210,6 +210,16 @@ body.is-editing :is(.search-panel, .settings, .about-panel) { top: 74px; max-hei
 .standalone-source-field { position: relative; display: flex; flex: 1; min-width: 0; min-height: 0; overflow: hidden; }
 #standaloneJsonColors { position: absolute; inset: 0 auto auto 0; height: 100%; margin: 0; padding: 18px; overflow: hidden; pointer-events: none; white-space: pre-wrap; overflow-wrap: break-word; font-family: var(--reader-mono-font, Consolas, monospace); font-size: max(.875rem, calc(var(--reader-size) * .85)); font-weight: 400; line-height: 1.65; tab-size: 2; color: var(--text); }
 #standaloneJsonColors[hidden] { display: none; }
+#standaloneJsonColors::highlight(json-source-key) { color: var(--syntax-key); }
+#standaloneJsonColors::highlight(json-source-string) { color: var(--syntax-string); }
+#standaloneJsonColors::highlight(json-source-number) { color: var(--syntax-number); }
+#standaloneJsonColors::highlight(json-source-literal) { color: var(--syntax-keyword); }
+#standaloneJsonColors::highlight(json-source-comment) { color: var(--syntax-comment); }
+::highlight(json-reader-key) { color: var(--syntax-key); }
+::highlight(json-reader-string) { color: var(--syntax-string); }
+::highlight(json-reader-number) { color: var(--syntax-number); }
+::highlight(json-reader-literal) { color: var(--syntax-keyword); }
+::highlight(json-reader-comment) { color: var(--syntax-comment); }
 .standalone-source-field.json-editing textarea { position: relative; color: transparent; caret-color: var(--text); }
 .standalone-source-field.json-editing textarea::selection { color: transparent; background: #6aabff70; }
 @media (forced-colors: active) { .standalone-source-field.json-editing textarea { color: CanvasText; } #standaloneJsonColors { display: none; } }
@@ -587,6 +597,7 @@ kbd { background: var(--surface); border: 1px solid var(--faint); border-radius:
 .markdown-body pre { padding: 1.15em; background: var(--code-bg); border-radius: 7px; overflow-x: auto; line-height: 1.55; font-family: var(--reader-mono-font, ui-monospace, SFMono-Regular, Consolas, monospace); }
 .markdown-body pre { padding-block-end: max(16px, 1.15em); }
 .markdown-body pre code { padding: 0; background: none; }
+.markdown-body pre code.syntax-code-wrap { white-space: pre-wrap; overflow-wrap: anywhere; }
 .markdown-body pre > code.large-code-streamed { display: block; white-space: normal; }
 .markdown-body .large-code-page { margin-block: 0; }
 /* A block longer than a page goes on in the next section without a gap, and
@@ -607,6 +618,10 @@ kbd { background: var(--surface); border: 1px solid var(--faint); border-radius:
 .markdown-body pre > code.large-code-streamed > .large-code-segment {
   display: block; box-sizing: border-box; width: 100%; max-width: 100%; min-width: 0;
   white-space: pre; content-visibility: auto; contain-intrinsic-size: auto 28px;
+}
+.markdown-body pre.large-code-fragment.large-code-wrap { max-block-size: none; overflow: visible; }
+.markdown-body pre.large-code-wrap > code.large-code-streamed > .large-code-segment {
+  white-space: pre-wrap; overflow-wrap: anywhere;
 }
 .markdown-body pre .code-block-controls {
   position: sticky; left: 0; z-index: 1; display: flex; justify-content: flex-end; gap: 6px;

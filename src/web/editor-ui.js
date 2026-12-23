@@ -196,6 +196,10 @@
   let readerBlockIndexes = new WeakMap();
   let readerMetricsRoot = null;
   let cachedReaderMetrics = null;
+  // A Reader block's visible length, which a selection change needs for both
+  // ends, kept with the block's whole text length: a page whose content is
+  // replaced in place is measured again.
+  let readerBlockLengths = new WeakMap();
   let largeReaderSectionIndexRoot = null;
   let largeReaderSectionIndexChildCount = 0;
   let largeReaderSectionIndex = [];
@@ -519,6 +523,11 @@
   const codeMirrors = new WeakMap();
   const standaloneJsonMirror = $('#standaloneJsonColors');
   let standaloneJsonColorsSource = null;
+  // The color layer holds the text as one piece and colors only what is on
+  // screen: building colored elements for the whole text took over a second
+  // for each key typed in a 400 KB file.
+  const jsonColorKinds = ['key', 'string', 'number', 'literal', 'comment'];
+  let jsonColorFrame = 0;
 
   function scrollStandaloneJsonColors() {
     standaloneJsonMirror.scrollTop = source.scrollTop;
@@ -531,21 +540,99 @@
     const value = source.value;
     if (value !== standaloneJsonColorsSource) {
       standaloneJsonColorsSource = value;
-      standaloneJsonMirror.classList.add('syntax-code');
-      const highlighted = window.markdownVisionReader.highlightCode(value, 'json');
-      if (highlighted === null) standaloneJsonMirror.textContent = value;
-      else standaloneJsonMirror.innerHTML = highlighted;
-      if (value.endsWith('\n')) standaloneJsonMirror.append(' ');
+      setStandaloneJsonText(value.endsWith('\n') ? value + ' ' : value);
     }
     scrollStandaloneJsonColors();
+    paintStandaloneJsonColors();
+  }
+
+  // Changes only the edited span, so the layout of the rest is kept.
+  function setStandaloneJsonText(text) {
+    const node = standaloneJsonMirror.firstChild;
+    if (!(node instanceof Text) || node.nextSibling) {
+      standaloneJsonMirror.textContent = text;
+      return;
+    }
+    const before = node.data;
+    const shorter = Math.min(before.length, text.length);
+    let start = 0;
+    while (start < shorter && before.charCodeAt(start) === text.charCodeAt(start)) start += 1;
+    let tail = 0;
+    while (tail < shorter - start
+        && before.charCodeAt(before.length - 1 - tail) === text.charCodeAt(text.length - 1 - tail)) tail += 1;
+    if (start + tail < Math.max(before.length, text.length)) {
+      node.replaceData(start, before.length - start - tail, text.slice(start, text.length - tail));
+    }
+  }
+
+  // The part of a laid-out text whose lines show between two heights on
+  // screen: lines run downward, so few characters are measured.
+  function textBetween(node, top, bottom) {
+    const range = document.createRange();
+    const firstWhere = (test) => {
+      let low = 0;
+      let high = node.length;
+      while (low < high) {
+        const middle = (low + high) >> 1;
+        range.setStart(node, middle);
+        range.setEnd(node, middle + 1);
+        if (test(range.getBoundingClientRect())) high = middle;
+        else low = middle + 1;
+      }
+      return low;
+    };
+    return { from: firstWhere((rect) => rect.bottom > top), to: firstWhere((rect) => rect.top >= bottom) };
+  }
+
+  function clearStandaloneJsonColors() {
+    for (const kind of jsonColorKinds) CSS.highlights?.delete(`json-source-${kind}`);
+  }
+
+  function paintStandaloneJsonColors() {
+    if (!window.CSS?.highlights || typeof Highlight !== 'function') return;
+    const node = standaloneJsonMirror.firstChild;
+    if (standaloneJsonMirror.hidden || !(node instanceof Text)) { clearStandaloneJsonColors(); return; }
+    const box = standaloneJsonMirror.getBoundingClientRect();
+    const { from, to } = textBetween(node, box.top, box.bottom);
+    const found = Object.fromEntries(jsonColorKinds.map((kind) => [kind, []]));
+    window.MarkdownVisionJson.colorSpans(node.data, from, to, (start, end, kind) => {
+      found[kind].push(new StaticRange({ startContainer: node, startOffset: Math.max(start, from),
+        endContainer: node, endOffset: Math.min(end, to) }));
+    }, pagedEditor?.start > 0); // A window may start partway along a line, inside a string.
+    for (const kind of jsonColorKinds) CSS.highlights.set(`json-source-${kind}`, new Highlight(...found[kind]));
+  }
+
+  function scheduleStandaloneJsonPaint() {
+    if (jsonColorFrame) return;
+    jsonColorFrame = requestAnimationFrame(() => {
+      jsonColorFrame = 0;
+      paintStandaloneJsonColors();
+      if (jsonField === source) paintJsonIssues(source, jsonState(source).result?.issues);
+    });
   }
   source.addEventListener('scroll', () => {
-    if (!standaloneJsonMirror.hidden) scrollStandaloneJsonColors();
-    if (jsonField === source) paintJsonIssues(source, jsonState(source).result?.issues);
+    if (!standaloneJsonMirror.hidden) {
+      scrollStandaloneJsonColors();
+      scheduleStandaloneJsonPaint();
+    }
+    schedulePagedScrollRepage();
   }, { passive: true });
   if (typeof ResizeObserver === 'function') new ResizeObserver(updateStandaloneJsonColors).observe(source);
 
+  const codeColorTimers = new WeakMap();
+  // Coloring a long block takes long enough to delay typing: it shows plain
+  // while it changes and is colored after a pause.
   function updateCodeColors(field) {
+    clearTimeout(codeColorTimers.get(field));
+    if (field.value.length <= 16000) {
+      paintCodeColors(field);
+      return;
+    }
+    field.parentElement?.classList.remove('has-code-colors');
+    codeColorTimers.set(field, setTimeout(() => { if (field.isConnected) paintCodeColors(field); }, 400));
+  }
+
+  function paintCodeColors(field) {
     const wrapper = field.parentElement;
     const info = field.dataset.codeLanguage;
     if (!wrapper || field.classList.contains('code-composing')) return;
@@ -637,178 +724,17 @@
     field.dispatchEvent(new InputEvent('input', { bubbles: true, inputType: 'insertLineBreak' }));
   }
 
-  function jsonStringError(text, opening) {
-    for (let offset = opening + 1; offset < text.length; offset += 1) {
-      if (text.charCodeAt(offset) < 32) return offset;
-      if (text[offset] !== '\\') continue;
-      offset += 1;
-      if (text[offset] === 'u') {
-        for (let digit = 0; digit < 4; digit += 1) {
-          offset += 1;
-          if (!/^[0-9a-f]$/i.test(text[offset] || '')) return offset;
-        }
-      } else if (!/^["\\/bfnrt]$/.test(text[offset] || '')) return offset;
-    }
-    return text.length;
+  // Checks JSON, and with indent formats it, in pieces of any size: see
+  // json-stream.js. The result has issues with line and column, and formatted
+  // text only for JSON without syntax errors.
+  function analyzeJson(text, indent = '', selection = []) {
+    return window.MarkdownVisionJson.analyze(text, indent, selection);
   }
 
-  // Read tokens without converting numbers or collapsing duplicate properties.
-  // The explicit stack also handles inputs deeper than a recursive parser can.
-  function analyzeJson(text, indent = '', selection = []) {
-    const maxLength = 512_000;
-    if (text.length > maxLength) return { limited: true, issues: [] };
-    const tokenPattern = /[ \r\n\t]+|"(?:[^"\\\x00-\x1f]|\\(?:["\\/bfnrt]|u[0-9a-fA-F]{4}))*"|-?(?:0|[1-9][0-9]*)(?:\.[0-9]+)?(?:[eE][+-]?[0-9]+)?|true|false|null|[{}\[\]:,]/y;
-    const stack = [{ next: 'value' }];
-    const syntaxIssues = [];
-    const duplicateIssues = [];
-    let offset = 0;
-    let previous = '';
-    const pieces = [];
-    const mappedSelection = [];
-    let formatLength = 0;
-    const addIssue = (list, start, end, kind) => {
-      const limit = 300;
-      if (list.at(-1)?.start === start && list.at(-1)?.end === Math.max(start, end)) return;
-      if (list.length < limit) list.push({ start, end: Math.max(start, end), kind });
-    };
-    const isValue = (token) => token === '{' || token === '[' || token[0] === '"'
-      || token === 'true' || token === 'false' || token === 'null' || /^-?(?:0|[1-9])/.test(token);
-    const closeFrame = (frame, start, end, valid = true) => {
-      if (!valid) addIssue(syntaxIssues, start, end, 'syntax');
-      if (frame.close && stack.at(-1) === frame) stack.pop();
-    };
-    while (offset < text.length) {
-      const start = offset;
-      tokenPattern.lastIndex = offset;
-      const token = tokenPattern.exec(text)?.[0];
-      if (!token) {
-        let end;
-        if (text[start] === '"') {
-          const bad = jsonStringError(text, start);
-          const markedStart = bad < text.length ? bad : start;
-          let cursor = Math.max(start + 1, bad + 1);
-          let escaped = false;
-          while (cursor < text.length) {
-            const character = text[cursor++];
-            if (escaped) escaped = false;
-            else if (character === '\\') escaped = true;
-            else if (character === '"') break;
-          }
-          end = cursor;
-          addIssue(syntaxIssues, markedStart, Math.min(text.length, markedStart + 1), 'syntax');
-        } else {
-          end = start + 1;
-          while (end < text.length && !/[ \r\n\t{}\[\]:,]/.test(text[end])) end += 1;
-          addIssue(syntaxIssues, start, end, 'syntax');
-        }
-        offset = end;
-        continue;
-      }
-      offset += token.length;
-      if (/^[ \r\n\t]/.test(token[0])) continue;
-      const kind = token[0];
-      let reprocess = true;
-      let attempts = 0;
-      while (reprocess && attempts++ < 3) {
-        reprocess = false;
-        const frame = stack.at(-1);
-        if (!frame) {
-          addIssue(syntaxIssues, start, offset, 'syntax');
-          break;
-        }
-        const closes = kind === frame.close;
-        const isCloser = kind === '}' || kind === ']';
-        switch (frame.next) {
-          case 'firstKey':
-          case 'key':
-            if (kind === '}' && frame.next === 'firstKey') {
-              closeFrame(frame, start, offset);
-            } else if (kind === '"') {
-              const key = JSON.parse(token);
-              if (frame.keys.has(key)) addIssue(duplicateIssues, start, offset, 'duplicate');
-              else frame.keys.add(key);
-              frame.next = 'colon';
-            } else {
-              addIssue(syntaxIssues, start, offset, 'syntax');
-              if (isCloser) closeFrame(frame, start, offset);
-            }
-            break;
-          case 'colon':
-            if (kind === ':') frame.next = 'value';
-            else {
-              addIssue(syntaxIssues, start, offset, 'syntax');
-              if (isValue(token)) {
-                frame.next = 'value';
-                reprocess = true;
-              } else if (isCloser) closeFrame(frame, start, offset);
-            }
-            break;
-          case 'firstValue':
-          case 'value':
-            if (closes && frame.next === 'firstValue') {
-              closeFrame(frame, start, offset);
-            } else if (isValue(token)) {
-              frame.next = frame.close ? 'separator' : 'end';
-              if (kind === '{') stack.push({ close: '}', next: 'firstKey', keys: new Set(), start });
-              if (kind === '[') stack.push({ close: ']', next: 'firstValue', start });
-            } else {
-              addIssue(syntaxIssues, start, offset, 'syntax');
-              if (kind === ',') frame.next = frame.keys ? 'key' : 'value';
-              else if (isCloser) closeFrame(frame, start, offset);
-            }
-            break;
-          case 'separator':
-            if (closes) closeFrame(frame, start, offset);
-            else if (kind === ',') frame.next = frame.keys ? 'key' : 'value';
-            else {
-              addIssue(syntaxIssues, start, offset, 'syntax');
-              if (isValue(token) && (!frame.keys || kind === '"')) {
-                frame.next = frame.keys ? 'key' : 'value';
-                reprocess = true;
-              } else if (isCloser) closeFrame(frame, start, offset, true);
-            }
-            break;
-          case 'end':
-            addIssue(syntaxIssues, start, text.length, 'syntax');
-            offset = text.length;
-            break;
-          default:
-            addIssue(syntaxIssues, start, offset, 'syntax');
-            break;
-        }
-      }
-      if (indent) {
-        const opens = kind === '{' || kind === '[';
-        const closes = kind === '}' || kind === ']';
-        const depth = Math.max(0, stack.length - 1 - Number(opens));
-        const afterOpen = previous === '{' || previous === '[';
-        let spacing = '';
-        if ((closes && !afterOpen) || previous === ',' || (afterOpen && !closes)) {
-          if (depth > 128) return { limited: true, issues: [] };
-          spacing = '\n' + indent.repeat(depth);
-        } else if (previous === ':') spacing = ' ';
-        while (mappedSelection.length < selection.length && selection[mappedSelection.length] <= offset) {
-          mappedSelection.push(formatLength + spacing.length + Math.max(0, selection[mappedSelection.length] - start));
-        }
-        formatLength += spacing.length + token.length;
-        if (formatLength > maxLength) return { limited: true, issues: [] };
-        pieces.push(spacing, token);
-        previous = kind;
-      }
-    }
-    if (stack.length > 1) {
-      for (const frame of stack.slice(1)) addIssue(syntaxIssues, frame.start, frame.start + 1, 'syntax');
-    } else if (stack[0]?.next !== 'end') {
-      const position = Math.max(0, text.length - 1);
-      addIssue(syntaxIssues, position, text.length, 'syntax');
-    }
-    const issues = [...syntaxIssues, ...duplicateIssues].sort((left, right) => left.start - right.start || left.end - right.end);
-    const error = syntaxIssues[0]?.start;
-    const duplicate = duplicateIssues[0]?.start;
-    if (!indent || error !== undefined) return { error, duplicate, issues };
-    while (mappedSelection.length < selection.length) mappedSelection.push(formatLength);
-    return { duplicate, issues, formatted: pieces.join(''), selection: mappedSelection };
-  }
+  // A long JSON file is checked and formatted from the document itself, in
+  // pieces of this size, when the editor holds only a window of it.
+  const wholeJsonReadChars = 1024 * 1024;
+  let wholeJsonCheck = null;
 
   function jsonLocation(value, offset) {
     offset = Math.max(0, Math.min(value.length, offset));
@@ -822,23 +748,29 @@
     return { line, column: offset - lineStart + 1 };
   }
 
+  // Marks the issues on screen: text that is not JSON has thousands of others.
   function paintJsonIssues(field, issues = []) {
     jsonErrorOverlay.replaceChildren();
     if (!field?.isConnected || field !== jsonField || !issues.length) return;
-    withTextareaLayout(field, (text, origin) => {
+    // text is laid out as in the field, this far from where the field shows it.
+    const draw = (text, across, down) => {
       const bounds = field.getBoundingClientRect();
       const clip = (field === source ? source : preview).getBoundingClientRect();
+      const range = document.createRange();
+      const { from, to } = textBetween(text, Math.max(bounds.top, clip.top) - down, Math.min(bounds.bottom, clip.bottom) - down);
       for (const issue of issues) {
-        const range = document.createRange();
-        range.setStart(text, Math.min(issue.start, text.length));
-        range.setEnd(text, Math.min(Math.max(issue.end, issue.start), text.length));
+        if (issue.end < from) continue;
+        if (issue.start > to) break;
+        const start = Math.max(issue.start, from);
+        range.setStart(text, Math.min(start, text.length));
+        range.setEnd(text, Math.min(Math.max(start, Math.min(issue.end, to)), text.length));
         const rects = [...range.getClientRects()];
         if (!rects.length) rects.push(range.getBoundingClientRect());
         for (const rect of rects) {
-          const left = Math.max(bounds.left, clip.left, bounds.left + rect.left - origin.left - field.scrollLeft);
-          const top = Math.max(bounds.top, clip.top, bounds.top + rect.top - origin.top - field.scrollTop);
-          const right = Math.min(bounds.right, clip.right, bounds.left + rect.right - origin.left - field.scrollLeft);
-          const bottom = Math.min(bounds.bottom, clip.bottom, bounds.top + rect.bottom - origin.top - field.scrollTop);
+          const left = Math.max(bounds.left, clip.left, rect.left + across);
+          const top = Math.max(bounds.top, clip.top, rect.top + down);
+          const right = Math.min(bounds.right, clip.right, rect.right + across);
+          const bottom = Math.min(bounds.bottom, clip.bottom, rect.bottom + down);
           if (right < left || bottom <= top) continue;
           const mark = document.createElement('span');
           mark.className = issue.kind === 'duplicate' ? 'json-duplicate-issue' : 'json-syntax-issue';
@@ -848,6 +780,18 @@
           jsonErrorOverlay.append(mark);
         }
       }
+    };
+    // The color layer already has the source's text laid out in place.
+    const colored = standaloneJsonMirror.firstChild;
+    if (field === source && colored instanceof Text && standaloneJsonMirror.getClientRects().length
+        && standaloneJsonColorsSource === source.value) {
+      scrollStandaloneJsonColors();
+      draw(colored, 0, 0);
+      return;
+    }
+    withTextareaLayout(field, (text, origin) => {
+      const bounds = field.getBoundingClientRect();
+      draw(text, bounds.left - origin.left - field.scrollLeft, bounds.top - origin.top - field.scrollTop);
     });
   }
 
@@ -891,13 +835,86 @@
     return state;
   }
 
+  // The editor holds only a window of a long file: checking or formatting
+  // that part would report the whole file wrong, so the file is read whole.
+  function jsonFieldIsPartial(field) {
+    return field === source && pagedEditor !== null && (pagedEditor.start > 0 || pagedEditor.end < pagedEditor.length);
+  }
+
+  // Checks the whole document behind a partial window, in the background.
+  // An edit starts the check again; showJsonResult shows it when it ends.
+  function startWholeJsonCheck(editor) {
+    const revision = editor.store.revision;
+    if (wholeJsonCheck?.editor === editor && wholeJsonCheck.revision === revision) return wholeJsonCheck;
+    const run = { editor, revision, result: null };
+    wholeJsonCheck = run;
+    void (async () => {
+      const length = editor.store.length;
+      const analyzer = new window.MarkdownVisionJson.JsonAnalyzer();
+      const current = () => wholeJsonCheck === run && editor === pagedEditor && editor.store.revision === revision;
+      try {
+        for (let offset = 0; offset < length; offset += wholeJsonReadChars) {
+          const end = Math.min(length, offset + wholeJsonReadChars);
+          const text = await editor.store.readTextRange(offset, end, { revision, maxChars: end - offset });
+          if (!current()) return;
+          analyzer.push(text);
+          await new Promise((resolve) => setTimeout(resolve, 0));
+          if (!current()) return;
+        }
+        run.result = analyzer.finish(length);
+      } catch (error) {
+        if (!current()) return;
+        console.error('Could not check the JSON document:', error);
+        if (error instanceof RangeError) {
+          // Longer than the engine can hold: checking again would end the same.
+          run.result = { limited: true, issues: [] };
+          if (jsonField === source) showJsonResult(source);
+          return;
+        }
+        // The next change or window move tries again.
+        wholeJsonCheck = null;
+        return;
+      }
+      if (current() && jsonField === source) showJsonResult(source);
+    })();
+    return run;
+  }
+
+  // The issues of a whole-document result that fall in the editor's window,
+  // in the window's offsets.
+  function windowJsonIssues(issues) {
+    const editor = pagedEditor;
+    return issues.filter((issue) => issue.end >= editor.start && issue.start <= editor.end)
+      .map((issue) => ({ ...issue, start: Math.max(0, issue.start - editor.start),
+        end: Math.min(editor.end, issue.end) - editor.start }));
+  }
+
   function showJsonResult(field) {
     const state = jsonState(field);
-    state.result = analyzeJson(field.value);
+    let documentIssues = null;
+    if (jsonFieldIsPartial(field)) {
+      // Typing still to be stored would be missed: ask again once it is.
+      const run = pagedInputPending ? null : startWholeJsonCheck(pagedEditor);
+      if (!run) setTimeout(() => { if (jsonField === field) showJsonResult(field); }, 220);
+      if (!run?.result) {
+        state.result = { checking: true, issues: [] };
+        if (state.status.textContent !== interfaceText('Checking JSON…')) state.status.textContent = interfaceText('Checking JSON…');
+        setInterfaceLanguage(state.status);
+        state.status.dataset.state = 'warning';
+        state.jump.disabled = true;
+        state.format.disabled = true;
+        if (jsonField === field) paintJsonIssues(field, []);
+        return;
+      }
+      documentIssues = run.result.issues;
+      state.result = { ...run.result, issues: windowJsonIssues(documentIssues), documentIssues };
+    } else state.result = analyzeJson(field.value);
     const { error, duplicate, limited, issues = [] } = state.result;
-    if (state.issueIndex >= issues.length) state.issueIndex = 0;
-    const currentIssue = issues[state.issueIndex];
-    const location = currentIssue ? jsonLocation(field.value, currentIssue.start) : {};
+    const allIssues = documentIssues || issues;
+    if (state.issueIndex >= allIssues.length) state.issueIndex = 0;
+    const currentIssue = allIssues[state.issueIndex];
+    const location = !currentIssue ? {} : documentIssues ? { line: currentIssue.line, column: currentIssue.column }
+      : jsonLocation(field.value, currentIssue.start);
     const message = limited ? interfaceText('JSON block is too large to check.')
       : currentIssue?.kind === 'duplicate' ? interfaceText('Duplicate JSON key at line {line}, column {column}.', location)
       : currentIssue ? interfaceText('Invalid JSON at line {line}, column {column}.', location)
@@ -905,7 +922,7 @@
     if (state.status.textContent !== message) state.status.textContent = message;
     setInterfaceLanguage(state.status);
     state.status.dataset.state = error !== undefined ? 'error' : duplicate !== undefined || limited ? 'warning' : 'valid';
-    state.jump.disabled = issues.length === 0;
+    state.jump.disabled = allIssues.length === 0;
     state.format.disabled = limited || error !== undefined;
     if (jsonField === field) paintJsonIssues(field, issues);
   }
@@ -965,13 +982,26 @@
     }, 220);
   }
 
-  function jumpToJsonIssue(field) {
+  async function jumpToJsonIssue(field) {
     if (!field || !(preview.contains(field) || (field === source && /\.json$/i.test(fileName)))) return;
     const state = jsonState(field);
-    const issues = state.result?.issues || [];
+    const documentIssues = state.result?.documentIssues;
+    if (documentIssues) {
+      if (!documentIssues.length) return;
+      if (state.issueIndex >= documentIssues.length) state.issueIndex = 0;
+      const target = documentIssues[state.issueIndex];
+      const editor = pagedEditor;
+      if (target.start < editor.start || target.end > editor.end) {
+        if (!await openPagedWindowAt(target.start)) return;
+      }
+    }
+    const issues = documentIssues ? windowJsonIssues(documentIssues) : state.result?.issues || [];
     if (!issues.length) return;
-    if (state.issueIndex >= issues.length) state.issueIndex = 0;
-    const issue = issues[state.issueIndex];
+    if (state.issueIndex >= (documentIssues || issues).length) state.issueIndex = 0;
+    const issue = documentIssues
+      ? issues.find((item) => item.line === documentIssues[state.issueIndex].line
+        && item.column === documentIssues[state.issueIndex].column) || issues[0]
+      : issues[state.issueIndex];
     showJsonResult(field);
     field.focus({ preventScroll: true });
     const end = Math.min(Math.max(issue.start + 1, issue.end), field.value.length);
@@ -985,16 +1015,24 @@
         left: bounds.left - origin.left, right: bounds.right - origin.left };
     });
     centerFieldMatch(field, { rects: [rect] });
-    state.issueIndex = (state.issueIndex + 1) % issues.length;
+    state.issueIndex = (state.issueIndex + 1) % (documentIssues || issues).length;
     scheduleCounterpart();
   }
 
   function formatJsonField(field) {
     if (!field || !(preview.contains(field) || (field === source && /\.json$/i.test(fileName)))) return;
+    if (jsonFieldIsPartial(field)) { void formatWholeJsonDocument(); return; }
     const state = jsonState(field);
     const unit = jsonIndentUnit(field.value);
     const direction = field.selectionDirection;
-    const result = analyzeJson(field.value, unit, [field.selectionStart, field.selectionEnd]);
+    let result;
+    try {
+      result = analyzeJson(field.value, unit, [field.selectionStart, field.selectionEnd]);
+    } catch (error) {
+      // The formatted text is longer than a string can be.
+      if (!(error instanceof RangeError)) throw error;
+      result = { limited: true };
+    }
     if (result.limited) {
       state.status.textContent = interfaceText('JSON block is too large to format.');
       setInterfaceLanguage(state.status);
@@ -1007,6 +1045,102 @@
     field.value = result.formatted;
     field.setSelectionRange(...result.selection, direction);
     field.dispatchEvent(new InputEvent('input', { bubbles: true, inputType: 'insertReplacementText' }));
+  }
+
+  // Formats a JSON document the editor holds only part of: one pass checks it
+  // and counts the formatted text, the next streams that text over the
+  // document as one edit, which Undo reverts.
+  async function formatWholeJsonDocument() {
+    await storePendingEdits();
+    const editor = pagedEditor;
+    if (!editor || pagedFormatController || pagedInputPending || saving) return;
+    const controller = new AbortController();
+    pagedFormatController = controller;
+    pagedInputPending = true;
+    source.readOnly = true;
+    updateDirty();
+    updateTools();
+    const revision = editor.revision;
+    const length = editor.length;
+    const unit = jsonIndentUnit(source.value);
+    const caret = editor.start + (source.selectionDirection === 'backward' ? source.selectionStart : source.selectionEnd);
+    let release;
+    let formattedCaret = null;
+    try {
+      release = await editor.store.retainRevision(revision);
+      const read = async function* () {
+        for (let offset = 0; offset < length; offset += wholeJsonReadChars) {
+          controller.signal.throwIfAborted();
+          const end = Math.min(length, offset + wholeJsonReadChars);
+          yield await editor.store.readTextRange(offset, end, { revision, maxChars: end - offset, signal: controller.signal });
+          await new Promise((resolve) => setTimeout(resolve, 0));
+        }
+      };
+      const counter = new window.MarkdownVisionJson.JsonAnalyzer({ indent: unit, selection: [caret] });
+      for await (const text of read()) counter.push(text);
+      const counted = counter.finish(length);
+      if (counted.error !== undefined || editor !== pagedEditor || editor.revision !== revision) return;
+      formattedCaret = counted.selection[0];
+      const chunks = async function* () {
+        let pieces = [];
+        let held = 0;
+        const writer = new window.MarkdownVisionJson.JsonAnalyzer({ indent: unit,
+          onPiece: (piece) => { pieces.push(piece); held += piece.length; } });
+        for await (const text of read()) {
+          writer.push(text);
+          if (held >= wholeJsonReadChars) { yield pieces.join(''); pieces = []; held = 0; }
+        }
+        writer.finish(length);
+        if (held) yield pieces.join('');
+      };
+      await editor.replaceSourceRangeFromChunks(0, length, chunks(), counted.formattedLength, { signal: controller.signal });
+      if (editor !== pagedEditor) return;
+      const state = await editor.open(Math.min(formattedCaret, editor.length));
+      if (editor !== pagedEditor) return;
+      source.value = state.text;
+      source.setSelectionRange(state.selectionStart, state.selectionEnd, 'none');
+      updateStandaloneJsonColors();
+      sourceRevision += 1;
+      updateDirty(true);
+    } catch (error) {
+      if (editor !== pagedEditor || error?.name === 'AbortError') return;
+      console.error('Could not format the JSON document:', error);
+      pagedInputError = true;
+      saveError.textContent = interfaceText('Could not save the draft. Your edits are still open.');
+      saveError.hidden = false;
+    } finally {
+      release?.();
+      if (pagedFormatController === controller) pagedFormatController = null;
+      if (editor === pagedEditor) {
+        pagedInputPending = false;
+        source.readOnly = pagedInputError;
+        updateDirty();
+        updateTools();
+        updateCursor();
+        if (/\.json$/i.test(fileName)) scheduleJsonValidation(source);
+      }
+    }
+  }
+
+  // Loads the editor's window around a document offset, with the caret there.
+  async function openPagedWindowAt(offset) {
+    const editor = pagedEditor;
+    if (!editor) return false;
+    const sequence = ++pagedRepageSequence;
+    try {
+      await editor.drain();
+      const state = await editor.open(offset);
+      if (sequence !== pagedRepageSequence || editor !== pagedEditor || !active) return false;
+      source.value = state.text;
+      source.setSelectionRange(state.selectionStart, state.selectionEnd, 'none');
+      updateStandaloneJsonColors();
+      sourceRevision += 1;
+      visualSectionIndex = null;
+      updateCursor();
+      return true;
+    } catch {
+      return false;
+    }
   }
 
   function visualCodeText(block) {
@@ -1971,6 +2105,9 @@
     if (!Number.isFinite(sourceStart)) return null;
     if (viewportTop < bounds.top) return sourceStart;
     const text = segment.firstChild?.data ?? segment.textContent;
+    if (code.closest('.large-code-wrap') && segment.firstChild instanceof Text) {
+      return sourceStart + textBetween(segment.firstChild, viewportTop, viewportTop).from;
+    }
     const lineHeight = Number.parseFloat(getComputedStyle(code.closest('pre')).lineHeight) || 28;
     const targetLine = Math.max(0, Math.floor((viewportTop - bounds.top) / lineHeight));
     let lineStart = 0;
@@ -2086,33 +2223,26 @@
     }
   }
 
+  // The largest picture that was tested to reach the hosts and to decode. The
+  // hosts check the same number of bytes.
+  const maxPictureBytes = 256 * 1024 * 1024;
+  const maxPicturePixels = 16_000 * 16_000;
+
   function createManagedImageReferenceCollector() {
     const current = new Map();
     let carry = '';
-    let overflow = false;
     return {
       push(text) {
         const scan = carry + text;
         for (const match of scan.matchAll(managedImagePattern)) {
           const key = match[1].toLowerCase();
-          if (!current.has(key)) {
-            if (current.size >= 10000) overflow = true;
-            else current.set(key, match[1]);
-          }
+          if (!current.has(key)) current.set(key, match[1]);
         }
         carry = scan.slice(-96);
       },
-      current: () => {
-        if (overflow) throw new Error('Too many managed image references to save safely.');
-        return [...current.values()];
-      },
-      all: () => {
-        if (overflow) throw new Error('Too many managed image references to save safely.');
-        const all = new Map([...current.values(), ...editedImages]
-          .map((name) => [name.toLowerCase(), name]));
-        if (all.size > 10000) throw new Error('Too many managed image references to save safely.');
-        return [...all.values()];
-      },
+      current: () => [...current.values()],
+      all: () => [...new Map([...current.values(), ...editedImages]
+        .map((name) => [name.toLowerCase(), name])).values()],
     };
   }
 
@@ -3975,6 +4105,9 @@
   function measureSourcePosition(offset) {
     return withTextareaLayout(source, (text, origin) => {
       const range = document.createRange();
+      // After the last character, and on the line a final break begins, there
+      // is nothing to measure: an invisible character stands there.
+      if (offset >= text.length) text.appendData('\u200b');
       range.setStart(text, offset);
       range.setEnd(text, Math.min(offset + 1, text.length));
       const character = range.getBoundingClientRect();
@@ -5937,8 +6070,24 @@
     return [...node.childNodes].map(visibleText).join('');
   }
 
+  const hiddenTextSelector = 'button, input, select, textarea, [hidden], [aria-hidden="true"], .visual-block-actions, .code-block-controls';
+
   function visibleTextNode(node) {
-    return !node.parentElement?.closest('button, input, select, textarea, [hidden], [aria-hidden="true"], .visual-block-actions, .code-block-controls');
+    return !node.parentElement?.closest(hiddenTextSelector);
+  }
+
+  // Walks the visible text nodes under root. A hidden part is passed over
+  // whole, so no text node needs its own ancestor check: that check made each
+  // selection change in a code block of 200,000 highlighted tokens take half
+  // a second.
+  function visibleTextWalker(root) {
+    const start = root.nodeType === Node.ELEMENT_NODE ? root : root.parentElement;
+    const hidden = Boolean(start?.closest(hiddenTextSelector));
+    return document.createTreeWalker(root, NodeFilter.SHOW_ELEMENT | NodeFilter.SHOW_TEXT, {
+      acceptNode: (node) => hidden ? NodeFilter.FILTER_REJECT
+        : node.nodeType === Node.TEXT_NODE ? NodeFilter.FILTER_ACCEPT
+          : node.matches(hiddenTextSelector) ? NodeFilter.FILTER_REJECT : NodeFilter.FILTER_SKIP
+    });
   }
 
   function readerChildIndex(root, block) {
@@ -5969,9 +6118,7 @@
   }
 
   function visibleTextLength(root) {
-    const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT, {
-      acceptNode: (node) => visibleTextNode(node) ? NodeFilter.FILTER_ACCEPT : NodeFilter.FILTER_REJECT
-    });
+    const walker = visibleTextWalker(root);
     let length = 0;
     while (walker.nextNode()) length += walker.currentNode.length;
     return length;
@@ -6028,9 +6175,7 @@
   }
 
   function mappedTextNodes(root, start, end, markdown = source.value.slice(start, end)) {
-    const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT, {
-      acceptNode: (node) => visibleTextNode(node) ? NodeFilter.FILTER_ACCEPT : NodeFilter.FILTER_REJECT
-    });
+    const walker = visibleTextWalker(root);
     const nodes = [];
     let sourceCursor = 0;
     let visibleCursor = 0;
@@ -6176,9 +6321,7 @@
 
   function visibleOccurrenceOffset(root, needle, expected) {
     if (!needle) return -1;
-    const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT, {
-      acceptNode: (node) => visibleTextNode(node) ? NodeFilter.FILTER_ACCEPT : NodeFilter.FILTER_REJECT
-    });
+    const walker = visibleTextWalker(root);
     let base = 0;
     let best = -1;
     let distance = Infinity;
@@ -6326,15 +6469,23 @@
     readerBlockIndexes = new WeakMap();
     readerMetricsRoot = null;
     cachedReaderMetrics = null;
+    readerBlockLengths = new WeakMap();
+  }
+
+  function readerBlockLength(block) {
+    const textLength = block.textContent.length;
+    const cached = readerBlockLengths.get(block);
+    if (cached?.textLength === textLength) return cached.length;
+    const length = visibleTextLength(block);
+    readerBlockLengths.set(block, { textLength, length });
+    return length;
   }
 
   function visibleTextOffset(root, container, offset) {
     if (container !== root && !root.contains(container)) return null;
     if (container.nodeType === Node.TEXT_NODE) {
       if (!visibleTextNode(container)) return null;
-      const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT, {
-        acceptNode: (node) => visibleTextNode(node) ? NodeFilter.FILTER_ACCEPT : NodeFilter.FILTER_REJECT
-      });
+      const walker = visibleTextWalker(root);
       let total = 0;
       while (walker.nextNode()) {
         const node = walker.currentNode;
@@ -6352,11 +6503,7 @@
   }
 
   function visiblePointAtTextOffset(root, offset, preferEnd = false) {
-    const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT, {
-      acceptNode(node) {
-        return visibleTextNode(node) ? NodeFilter.FILTER_ACCEPT : NodeFilter.FILTER_REJECT;
-      }
-    });
+    const walker = visibleTextWalker(root);
     let last = null;
     while (walker.nextNode()) {
       last = walker.currentNode;
@@ -6412,7 +6559,7 @@
       const sourceEnd = Number(block.dataset.sourceEnd);
       if (Number.isFinite(sourceStart) && Number.isFinite(sourceEnd) && sourceEnd >= sourceStart) {
         const sourceSpan = Math.max(1, sourceEnd - sourceStart);
-        const visibleLength = Math.max(1, visibleTextLength(block));
+        const visibleLength = Math.max(1, readerBlockLength(block));
         const guess = sourceStart + Math.round(within / visibleLength * sourceSpan);
         const radius = Math.min(64_000, Math.max(256, sourceSpan));
         const exact = nearestOccurrence(source.value, nodeText, guess - nodeOffset, radius);
@@ -6581,17 +6728,6 @@
     };
   }
 
-  function sourceLineAtOffset(text, offset) {
-    let line = 0;
-    let searchFrom = 0;
-    let newline;
-    while ((newline = text.indexOf('\n', searchFrom)) >= 0 && newline < offset) {
-      line += 1;
-      searchFrom = newline + 1;
-    }
-    return line;
-  }
-
   function restoreReaderPosition(position) {
     if (!position) return;
     const startPosition = position.start || position;
@@ -6603,9 +6739,9 @@
       const end = sourceOffsetForLargeReaderEndpoint(endPosition, output) - pageBase;
       source.setSelectionRange(start, end, position.backward ? 'backward' : 'forward');
       source.focus();
-      const line = sourceLineAtOffset(source.value, start);
+      // Lines wrap, so the caret's row is measured, not counted.
       const lineHeight = Number.parseFloat(getComputedStyle(source).lineHeight) || 20;
-      source.scrollTop = Math.max(0, (line - 3) * lineHeight);
+      source.scrollTop = Math.max(0, measureSourcePosition(start).top - 3 * lineHeight);
       updateCursor();
       return;
     }
@@ -6826,6 +6962,11 @@
   // sections, which need the usual one.
   function pagedWindowChars(store, view) {
     const usual = window.MarkdownVisionPagedSourceEditor.DEFAULT_WINDOW_CHARS;
+    // A JSON file that fits the largest window is shown whole, so it is
+    // checked and formatted as typed.
+    if (/\.json$/i.test(fileName) && store.length <= window.MarkdownVisionPagedSourceEditor.MAX_WINDOW_CHARS) {
+      return Math.max(usual, store.length);
+    }
     return webkit && view === 'source' && store.length > usual ? 64 * 1024 : usual;
   }
 
@@ -6870,6 +7011,8 @@
       const top = showing ? measureSourcePosition(source.selectionStart).top - source.scrollTop : 0;
       source.value = windowState.text;
       source.setSelectionRange(start, end, inWindow ? moved.direction : windowState.selectionDirection);
+      updateStandaloneJsonColors();
+      if (jsonField === source) showJsonResult(source);
       if (showing) source.scrollTop = measureSourcePosition(start).top - top;
       sourceRevision += 1;
       visualSectionIndex = null;
@@ -6889,6 +7032,94 @@
     } catch {
       // Keep the current bounded window usable if a range read fails.
       return false;
+    }
+  }
+
+  // The first character on the text box's line at y (in its scrolled
+  // content) and that line's top, measured in one layout.
+  function sourceLineAt(y) {
+    return withTextareaLayout(source, (text, origin) => {
+      const range = document.createRange();
+      const topOf = (index) => {
+        range.setStart(text, index);
+        range.setEnd(text, Math.min(index + 1, text.length));
+        return range.getBoundingClientRect().top - origin.top;
+      };
+      let low = 0;
+      let high = Math.max(0, text.length - 1);
+      while (low < high) {
+        const middle = Math.ceil((low + high) / 2);
+        if (topOf(middle) <= y) low = middle;
+        else high = middle - 1;
+      }
+      return { index: low, top: topOf(low) };
+    });
+  }
+
+  // Source view shows a window of a long document. Scrolling near the
+  // window's edge loads the window around the text on screen, which stays
+  // where it is; without this, scrolling stopped at the window's end. The
+  // caret stays if the new window holds it, otherwise it moves to the first
+  // line on screen. A selection keeps the window.
+  let pagedScrollFrame = null;
+  let pagedScrollLoading = false;
+  function schedulePagedScrollRepage() {
+    if (pagedScrollFrame !== null || pagedScrollLoading) return;
+    pagedScrollFrame = requestAnimationFrame(() => {
+      pagedScrollFrame = null;
+      const editor = pagedEditor;
+      if (!active || !editor || panes.dataset.view === 'visual' || pagedInputPending || pagedInputError
+          || source.selectionStart !== source.selectionEnd) return;
+      if (pagedScrollNearEdge(editor)) void reloadPagedWindowAtScroll();
+    });
+  }
+
+  // Whether the text box is scrolled near an edge of its window that is not
+  // the document's. While typing, the window's recorded end trails the
+  // document's length until the edit is stored, so callers ask again after
+  // the editor drains.
+  function pagedScrollNearEdge(editor) {
+    const reach = source.clientHeight * 2;
+    return (editor.end < editor.length && source.scrollTop + source.clientHeight >= source.scrollHeight - reach)
+      || (editor.start > 0 && source.scrollTop <= reach);
+  }
+
+  async function reloadPagedWindowAtScroll() {
+    const editor = pagedEditor;
+    if (!editor) return false;
+    pagedScrollLoading = true;
+    const sequence = ++pagedRepageSequence;
+    pagedSelectionExpansionSequence += 1;
+    const generation = documentGeneration;
+    const isCurrent = () => sequence === pagedRepageSequence && generation === documentGeneration
+      && editor === pagedEditor && active && panes.dataset.view !== 'visual'
+      && source.selectionStart === source.selectionEnd;
+    try {
+      await editor.drain();
+      if (!isCurrent() || pagedInputPending || source.value.length !== editor.text.length
+          || !pagedScrollNearEdge(editor)) return false;
+      const base = editor.start;
+      const line = sourceLineAt(source.scrollTop);
+      const shown = line.top - source.scrollTop;
+      const caret = base + source.selectionStart;
+      const windowState = await editor.open(base + line.index);
+      if (!isCurrent() || editor.start !== windowState.start) return false;
+      const keepCaret = caret >= windowState.start && caret <= windowState.end;
+      const local = base + line.index - windowState.start;
+      source.value = windowState.text;
+      const caretAt = keepCaret ? caret - windowState.start : local;
+      source.setSelectionRange(caretAt, caretAt, 'none');
+      updateStandaloneJsonColors();
+      if (jsonField === source) showJsonResult(source);
+      source.scrollTop = measureSourcePosition(local).top - shown;
+      sourceRevision += 1;
+      visualSectionIndex = null;
+      updateCursor();
+      return true;
+    } catch {
+      return false;
+    } finally {
+      pagedScrollLoading = false;
     }
   }
 
@@ -7072,6 +7303,7 @@
     $('#standaloneJsonTools').hidden = !value || !standaloneJson;
     $('#standaloneSourceField').classList.toggle('json-editing', value && standaloneJson);
     $('#standaloneJsonColors').hidden = !value || !standaloneJson;
+    if (!value || !standaloneJson) clearStandaloneJsonColors();
     newFileButton.hidden = !value;
     workspace.hidden = !value;
     reader.hidden = value || !window.markdownVisionReader.getDocument();
@@ -8776,7 +9008,7 @@
 
   // Copy and Cut of a selection larger than the text box, which holds only part
   // of it. A string can hold no more than this.
-  const maxClipboardChars = 128 * 1024 * 1024;
+  const maxClipboardChars = 511 * 1024 * 1024;
   function copyStoredSelection(cut) {
     const editor = pagedEditor;
     const selection = pagedDocumentSelection;
@@ -9445,7 +9677,7 @@
       if (!target.isConnected || !preview.contains(target) || target.closest('pre,code')
           || (!cell?.hasAttribute('data-direct-table-cell') && protectedEditTarget(target))) return;
     } else if (!acceptablePictureRange(range)) return;
-    if (!file.size || file.size > 25 * 1024 * 1024) { pictureError(); return; }
+    if (!file.size || file.size > maxPictureBytes) { pictureError(); return; }
     const sourceSnapshot = source.value;
     const previewSnapshot = preview.innerHTML;
     const pictureContextCurrent = () => generation === documentGeneration && source.value === sourceSnapshot
@@ -9478,7 +9710,7 @@
         }), new Promise((_, reject) => {
           validationTimeout = setTimeout(() => reject(new Error('Picture decoding timed out.')), 15000);
         })]);
-        if (!probe.naturalWidth || !probe.naturalHeight || probe.naturalWidth * probe.naturalHeight > 50_000_000) {
+        if (!probe.naturalWidth || !probe.naturalHeight || probe.naturalWidth * probe.naturalHeight > maxPicturePixels) {
           throw new Error('Invalid image dimensions.');
         }
       } finally {

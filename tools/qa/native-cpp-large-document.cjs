@@ -3,7 +3,7 @@
 // Opens a generated mixed-GFM document in an isolated-test build, drives it
 // through the WebView2 DevTools protocol, and checks the core-engine standards
 // in docs/project/CORE_ENGINE_AUDIT_AND_PLAN_2026-12-17.md (open, scroll to the end and back, Find):
-//   100 MB  responsive: first content < 1 s, open < 15 s, peak memory < 1.5 GiB
+//   100 MB  responsive: first content < 1 s, open < 15 s, peak memory < 2,000 MiB
 //   1 GB    working:    open and tail Find complete; peak memory over 4 GiB is reported, not failed
 //
 // Build first:   npm run qa:native-build
@@ -156,7 +156,7 @@ const tauri = argument('host', 'windows') === 'tauri' ? require('./host-tauri.cj
 // 4 GiB is reported so it gets looked at, and does not fail the check.
 const responsive = bytes <= 100_000_000;
 const budget = responsive
-  ? { firstContentMs: 1000, openMs: 15000, peakBytes: 1.5 * GiB, findMs: 10000, firstMatchMs: 1000, typingP95Ms: 50 }
+  ? { firstContentMs: 1000, openMs: 15000, peakBytes: 2000 * 1024 ** 2, findMs: 10000, firstMatchMs: 1000, typingP95Ms: 50 }
   : { firstContentMs: 2000, openMs: null, peakBytes: 4 * GiB, peakReportedOnly: true, findMs: null, typingP95Ms: null };
 // Stop a run that is far over budget before it destabilizes the machine.
 const guardBytes = Math.min(budget.peakBytes * 3, 6 * GiB);

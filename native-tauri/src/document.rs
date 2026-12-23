@@ -670,7 +670,7 @@ fn copy_stream_save_images(
             continue;
         };
         if !required.contains(&name) {
-            if optional_bytes.saturating_add(bytes.len()) > 100 * 1024 * 1024 { continue; }
+            if optional_bytes.saturating_add(bytes.len()) > crate::image_assets::MAX_STAGED_IMAGE_BYTES { continue; }
             optional_bytes += bytes.len();
         }
         match crate::image_assets::write_staged_image(destination, &name, bytes) {
@@ -758,7 +758,7 @@ pub fn stage_image(state: State<'_, Mutex<Documents>>, request: Request<'_>) -> 
         return if *existing == bytes { Ok(()) } else { Err(SAVE_ERROR.into()) };
     }
     let staged_size: usize = documents.staged_images.iter().map(|(_, image)| image.len()).sum();
-    if staged_size.saturating_add(bytes.len()) > 100 * 1024 * 1024 { return Err(SAVE_ERROR.into()); }
+    if staged_size.saturating_add(bytes.len()) > crate::image_assets::MAX_STAGED_IMAGE_BYTES { return Err(SAVE_ERROR.into()); }
     documents.staged_images.push((name, bytes));
     Ok(())
 }

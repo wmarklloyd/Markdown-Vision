@@ -297,7 +297,7 @@ function reconstructPage(data) {
 // counted. A page with HTML from the document is left to the Reader's DOM.
 function searchPage(data) {
   const { query, locale = 'en', from = 0, allowedTags = null } = data;
-  if (typeof query !== 'string' || !query || query.length > 4096 || !Number.isSafeInteger(from) || from < 0
+  if (typeof query !== 'string' || !query || query.length > 32_000 || !Number.isSafeInteger(from) || from < 0
       || typeof locale !== 'string' || (allowedTags !== null && !Array.isArray(allowedTags))) {
     throw new TypeError('Invalid Markdown page search request');
   }

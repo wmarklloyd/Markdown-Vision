@@ -6,7 +6,7 @@ const { randomUUID } = require('node:crypto');
 // Limit one read, independently of the document size or position.
 const DOCUMENT_READ_BYTES = 256 * 1024;
 const MAX_DOCUMENT_READ_BYTES = 1024 * 1024;
-const MAX_MANAGED_IMAGE_BYTES = 25 * 1024 * 1024;
+const MAX_MANAGED_IMAGE_BYTES = 256 * 1024 * 1024;
 const MANAGED_IMAGE_NAME = /^mv-[\da-f]{8}-[\da-f]{4}-[\da-f]{4}-[\da-f]{4}-[\da-f]{12}\.(?:png|jpg|gif|webp|bmp)$/i;
 
 async function openDocumentFile(filePath, maxReadBytes = DOCUMENT_READ_BYTES) {
@@ -86,7 +86,7 @@ function samePath(left, right) {
 }
 
 function normalizeImageReferences(references, required = []) {
-  if (!Array.isArray(references) || !Array.isArray(required) || references.length > 10000 || required.length > 10000) {
+  if (!Array.isArray(references) || !Array.isArray(required)) {
     throw new Error('Save As image references are invalid.');
   }
   const normalize = (items) => {

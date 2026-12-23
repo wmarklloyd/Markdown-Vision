@@ -129,7 +129,33 @@ function checkJsonLimit() {
   assert.equal(code.detect('{ "unterminated": [1, 2 '), '');
 }
 
+// Highlighted code with a line over 2,000 characters wraps: selecting with
+// the mouse in one long highlighted line froze the Reader.
+function checkSizes() {
+  const script = 'const total = items.reduce((sum, item) => sum + item.count, 0);\n'.repeat(4000);
+  assert.ok(script.length > 200000);
+  assert.equal(code.detect(script), 'javascript', 'code past 16 KB is detected');
+  assert.ok(code.highlight(script, 'javascript'), 'code past 16 KB is colored');
+  assert.equal(code.highlight('the quick brown fox jumps '.repeat(1000), 'cpp'), null,
+    'a long run of words without punctuation would take minutes');
+  assert.ok(code.highlight('the quick brown fox jumps '.repeat(100), 'cpp'), 'a short block is colored whatever it holds');
+  assert.ok(code.highlight('{"k": "' + 'word '.repeat(20000) + '"}', 'json'), 'JSON is not limited by runs');
+  const records = '{"id": 1, "ok": true}\n'.repeat(5000);
+  assert.equal(code.detect(records), 'json', 'JSON Lines of any count');
+}
+
+function checkLongLineWrap() {
+  assert.equal(code.wrapsHighlighted('x'.repeat(2000)), false);
+  assert.equal(code.wrapsHighlighted('x'.repeat(2001)), true);
+  assert.equal(code.wrapsHighlighted(('x'.repeat(2000) + '\r\n').repeat(40)), false, 'line breaks end a line');
+  assert.equal(code.highlightedCodeClass('{"a": 1}'), 'syntax-code');
+  const minified = JSON.stringify(Array.from({ length: 3000 }, (_, i) => ({ n: i, mean: i / 7 })));
+  assert.equal(code.highlightedCodeClass(minified), 'syntax-code syntax-code-wrap');
+}
+
 checkExamples();
 checkSamples();
 checkJsonLimit();
-console.log('code language detection: examples, samples, plain text and JSON limit pass');
+checkSizes();
+checkLongLineWrap();
+console.log('code language detection: examples, samples, plain text, sizes, JSON limit and long-line wrap pass');

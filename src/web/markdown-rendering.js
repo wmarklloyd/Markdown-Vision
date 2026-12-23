@@ -169,7 +169,7 @@
       + (content.endsWith('\n') ? ' data-code-terminal-newline="true"' : '');
     return highlighted === null
       ? '<pre' + attributes + '><code>' + escapeHtml(text) + '</code></pre>\n'
-      : '<pre' + attributes + '><code class="syntax-code">' + highlighted + '</code></pre>\n';
+      : '<pre' + attributes + '><code class="' + root.markdownVisionCode.highlightedCodeClass(text) + '">' + highlighted + '</code></pre>\n';
   }
 
   function decorateMarkdown(tokens, lines, locale, taskLabel, alertLabels = {}, decorationState = null,

@@ -26,6 +26,7 @@ $assets = @(
     @{ RelativePath = 'reader-page-virtualizer.js'; SourcePath = Join-Path (Join-Path $rootPath 'src/web') 'reader-page-virtualizer.js' },
     @{ RelativePath = 'paged-source-editor.js'; SourcePath = Join-Path (Join-Path $rootPath 'src/web') 'paged-source-editor.js' },
     @{ RelativePath = 'code-highlighting.js'; SourcePath = Join-Path (Join-Path $rootPath 'src/web') 'code-highlighting.js' },
+    @{ RelativePath = 'json-stream.js'; SourcePath = Join-Path (Join-Path $rootPath 'src/web') 'json-stream.js' },
     @{ RelativePath = 'markdown-rendering.js'; SourcePath = Join-Path (Join-Path $rootPath 'src/web') 'markdown-rendering.js' },
     @{ RelativePath = 'editor-ui.js'; SourcePath = Join-Path (Join-Path $rootPath 'src/web') 'editor-ui.js' },
     @{ RelativePath = 'vendor/markdown-it.js'; SourcePath = Join-Path (Join-Path $rootPath 'src/web') 'vendor/markdown-it.js' },

@@ -27,6 +27,7 @@
     "src/web/reader-page-virtualizer.js",
     "src/web/paged-source-editor.js",
     "src/web/code-highlighting.js",
+    "src/web/json-stream.js",
     "src/web/markdown-rendering.js",
     "src/web/editor-ui.js",
     "src/electron/main.cjs",

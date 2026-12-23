@@ -165,6 +165,7 @@ Each JSON array contains the language name, the language label, the restart noti
 | `json_go_to_issue` | Go to JSON issue | `src/web/editor-ui.js:310` | Button that moves the caret to the first syntax error or duplicate key. Translate the action and issue description; keep JSON uppercase and untranslated. |
 | `json_format` | Format JSON | `src/web/editor-ui.js:310` | Button that reformats the current code block. Translate the action; keep JSON uppercase and untranslated. |
 | `json_valid` | Valid JSON | `src/web/editor-ui.js:244` | Status after checking JSON syntax. Translate the status; keep JSON uppercase and untranslated. |
+| `json_checking` | Checking JSON… | `src/web/editor-ui.js:795` | Status while a JSON file that the editor shows only part of is checked in full. Keep JSON uppercase and untranslated. |
 | `json_invalid_at` | Invalid JSON at line {line}, column {column}. | `src/web/editor-ui.js:242` | Syntax diagnostic. Line and column refer to the code block. Keep the {line} and {column} placeholders and JSON uppercase and untranslated. |
 | `json_duplicate_at` | Duplicate JSON key at line {line}, column {column}. | `src/web/editor-ui.js:243` | Warning about a repeated property in the same object. Keep the {line} and {column} placeholders and JSON uppercase and untranslated. |
 | `json_check_limit` | JSON block is too large to check. | `src/web/editor-ui.js:241` | Status when live checking exceeds its size limit. Keep JSON uppercase and untranslated. |
@@ -557,6 +558,7 @@ Arabic
 | `json_go_to_issue` | انتقل إلى موضع المشكلة في JSON |
 | `json_format` | نسّق JSON |
 | `json_valid` | JSON صالح |
+| `json_checking` | جارٍ فحص JSON… |
 | `json_invalid_at` | JSON غير صالح عند السطر {line}، العمود {column}. |
 | `json_duplicate_at` | مفتاح JSON مكرر عند السطر {line}، العمود {column}. |
 | `json_check_limit` | كتلة JSON كبيرة جدًا للتحقق منها. |
@@ -946,6 +948,7 @@ Chinese (Simplified)
 | `json_go_to_issue` | 转到 JSON 问题 |
 | `json_format` | 格式化 JSON |
 | `json_valid` | JSON 有效 |
+| `json_checking` | 正在检查 JSON… |
 | `json_invalid_at` | JSON 在第 {line} 行、第 {column} 列无效。 |
 | `json_duplicate_at` | 第 {line} 行、第 {column} 列有重复的 JSON 键。 |
 | `json_check_limit` | JSON 代码块过大，无法检查。 |
@@ -1335,6 +1338,7 @@ Chinese (Traditional)
 | `json_go_to_issue` | 移至 JSON 問題 |
 | `json_format` | 格式化 JSON |
 | `json_valid` | JSON 有效 |
+| `json_checking` | 正在檢查 JSON… |
 | `json_invalid_at` | JSON 在第 {line} 行、第 {column} 欄無效。 |
 | `json_duplicate_at` | 第 {line} 行、第 {column} 欄有重複的 JSON 鍵。 |
 | `json_check_limit` | JSON 程式碼區塊過大，無法檢查。 |
@@ -1724,6 +1728,7 @@ Czech
 | `json_go_to_issue` | Přejít na problém v JSON |
 | `json_format` | Formátovat JSON |
 | `json_valid` | Platný JSON |
+| `json_checking` | Kontrola JSON… |
 | `json_invalid_at` | Neplatný JSON na řádku {line}, ve sloupci {column}. |
 | `json_duplicate_at` | Duplicitní klíč JSON na řádku {line}, ve sloupci {column}. |
 | `json_check_limit` | Blok JSON je pro kontrolu příliš velký. |
@@ -2113,6 +2118,7 @@ Dutch
 | `json_go_to_issue` | Naar JSON-probleem |
 | `json_format` | JSON opmaken |
 | `json_valid` | Geldige JSON |
+| `json_checking` | JSON controleren… |
 | `json_invalid_at` | Ongeldige JSON op regel {line}, kolom {column}. |
 | `json_duplicate_at` | Dubbele JSON-sleutel op regel {line}, kolom {column}. |
 | `json_check_limit` | JSON-blok is te groot om te controleren. |
@@ -2502,6 +2508,7 @@ French
 | `json_go_to_issue` | Aller au problème JSON |
 | `json_format` | Formater le JSON |
 | `json_valid` | JSON valide |
+| `json_checking` | Vérification du JSON… |
 | `json_invalid_at` | JSON non valide à la ligne {line}, colonne {column}. |
 | `json_duplicate_at` | Clé JSON en double à la ligne {line}, colonne {column}. |
 | `json_check_limit` | Le bloc JSON est trop volumineux pour être vérifié. |
@@ -2891,6 +2898,7 @@ German
 | `json_go_to_issue` | Zum JSON-Problem springen |
 | `json_format` | JSON formatieren |
 | `json_valid` | Gültiges JSON |
+| `json_checking` | JSON wird geprüft… |
 | `json_invalid_at` | Ungültiges JSON in Zeile {line}, Spalte {column}. |
 | `json_duplicate_at` | Doppelter JSON-Schlüssel in Zeile {line}, Spalte {column}. |
 | `json_check_limit` | Der JSON-Block ist zu groß für die Prüfung. |
@@ -3280,6 +3288,7 @@ Hindi
 | `json_go_to_issue` | JSON समस्या पर जाएँ |
 | `json_format` | JSON फ़ॉर्मैट करें |
 | `json_valid` | मान्य JSON |
+| `json_checking` | JSON की जाँच हो रही है… |
 | `json_invalid_at` | पंक्ति {line}, स्तंभ {column} पर अमान्य JSON। |
 | `json_duplicate_at` | पंक्ति {line}, स्तंभ {column} पर डुप्लिकेट JSON कुंजी। |
 | `json_check_limit` | JSON ब्लॉक जाँचने के लिए बहुत बड़ा है। |
@@ -3669,6 +3678,7 @@ Indonesian
 | `json_go_to_issue` | Buka lokasi masalah JSON |
 | `json_format` | Rapikan JSON |
 | `json_valid` | JSON valid |
+| `json_checking` | Memeriksa JSON… |
 | `json_invalid_at` | JSON tidak valid pada baris {line}, kolom {column}. |
 | `json_duplicate_at` | Kunci JSON duplikat pada baris {line}, kolom {column}. |
 | `json_check_limit` | Blok JSON terlalu besar untuk diperiksa. |
@@ -4058,6 +4068,7 @@ Italian
 | `json_go_to_issue` | Vai al problema JSON |
 | `json_format` | Formatta JSON |
 | `json_valid` | JSON valido |
+| `json_checking` | Verifica del JSON… |
 | `json_invalid_at` | JSON non valido alla riga {line}, colonna {column}. |
 | `json_duplicate_at` | Chiave JSON duplicata alla riga {line}, colonna {column}. |
 | `json_check_limit` | Il blocco JSON è troppo grande per la verifica. |
@@ -4447,6 +4458,7 @@ Japanese
 | `json_go_to_issue` | JSON の問題箇所へ移動 |
 | `json_format` | JSON を整形 |
 | `json_valid` | 有効な JSON |
+| `json_checking` | JSON を確認しています… |
 | `json_invalid_at` | {line} 行 {column} 列の JSON が無効です。 |
 | `json_duplicate_at` | {line} 行 {column} 列に重複した JSON キーがあります。 |
 | `json_check_limit` | 検証するには JSON ブロックが大きすぎます。 |
@@ -4836,6 +4848,7 @@ Korean
 | `json_go_to_issue` | JSON 문제 위치로 이동 |
 | `json_format` | JSON 서식 지정 |
 | `json_valid` | 유효한 JSON |
+| `json_checking` | JSON 확인 중… |
 | `json_invalid_at` | {line}행 {column}열의 JSON이 유효하지 않습니다. |
 | `json_duplicate_at` | {line}행 {column}열에 중복 JSON 키가 있습니다. |
 | `json_check_limit` | JSON 블록이 너무 커서 검사할 수 없습니다. |
@@ -5225,6 +5238,7 @@ Polish
 | `json_go_to_issue` | Przejdź do problemu w JSON |
 | `json_format` | Formatuj JSON |
 | `json_valid` | Poprawny JSON |
+| `json_checking` | Sprawdzanie JSON… |
 | `json_invalid_at` | Nieprawidłowy JSON w wierszu {line}, kolumnie {column}. |
 | `json_duplicate_at` | Powtórzony klucz JSON w wierszu {line}, kolumnie {column}. |
 | `json_check_limit` | Blok JSON jest za duży do sprawdzenia. |
@@ -5614,6 +5628,7 @@ Portuguese (Brazil)
 | `json_go_to_issue` | Ir para o problema no JSON |
 | `json_format` | Formatar JSON |
 | `json_valid` | JSON válido |
+| `json_checking` | Verificando JSON… |
 | `json_invalid_at` | JSON inválido na linha {line}, coluna {column}. |
 | `json_duplicate_at` | Chave JSON duplicada na linha {line}, coluna {column}. |
 | `json_check_limit` | O bloco JSON é grande demais para ser verificado. |
@@ -6003,6 +6018,7 @@ Russian
 | `json_go_to_issue` | Перейти к проблеме в JSON |
 | `json_format` | Форматировать JSON |
 | `json_valid` | Корректный JSON |
+| `json_checking` | Проверка JSON… |
 | `json_invalid_at` | Некорректный JSON в строке {line}, столбце {column}. |
 | `json_duplicate_at` | Повторяющийся ключ JSON в строке {line}, столбце {column}. |
 | `json_check_limit` | Блок JSON слишком велик для проверки. |
@@ -6392,6 +6408,7 @@ Spanish
 | `json_go_to_issue` | Ir al problema de JSON |
 | `json_format` | Formatear JSON |
 | `json_valid` | JSON válido |
+| `json_checking` | Comprobando JSON… |
 | `json_invalid_at` | JSON no válido en la línea {line}, columna {column}. |
 | `json_duplicate_at` | Clave JSON duplicada en la línea {line}, columna {column}. |
 | `json_check_limit` | El bloque JSON es demasiado grande para comprobarlo. |
@@ -6781,6 +6798,7 @@ Swedish
 | `json_go_to_issue` | Gå till JSON-problemet |
 | `json_format` | Formatera JSON |
 | `json_valid` | Giltig JSON |
+| `json_checking` | Kontrollerar JSON… |
 | `json_invalid_at` | Ogiltig JSON på rad {line}, kolumn {column}. |
 | `json_duplicate_at` | Dubblettnyckel i JSON på rad {line}, kolumn {column}. |
 | `json_check_limit` | JSON-blocket är för stort för att kontrolleras. |
@@ -7170,6 +7188,7 @@ Thai
 | `json_go_to_issue` | ไปยังจุดที่มีปัญหาใน JSON |
 | `json_format` | จัดรูปแบบ JSON |
 | `json_valid` | JSON ถูกต้อง |
+| `json_checking` | กำลังตรวจสอบ JSON… |
 | `json_invalid_at` | JSON ไม่ถูกต้องที่บรรทัด {line} คอลัมน์ {column} |
 | `json_duplicate_at` | คีย์ JSON ซ้ำที่บรรทัด {line} คอลัมน์ {column} |
 | `json_check_limit` | บล็อก JSON ใหญ่เกินกว่าจะตรวจสอบ |
@@ -7559,6 +7578,7 @@ Turkish
 | `json_go_to_issue` | JSON sorununa git |
 | `json_format` | JSON’u biçimlendir |
 | `json_valid` | Geçerli JSON |
+| `json_checking` | JSON denetleniyor… |
 | `json_invalid_at` | {line}. satır, {column}. sütunda geçersiz JSON. |
 | `json_duplicate_at` | {line}. satır, {column}. sütunda yinelenen JSON anahtarı. |
 | `json_check_limit` | JSON bloğu denetlenemeyecek kadar büyük. |
@@ -7948,6 +7968,7 @@ Ukrainian
 | `json_go_to_issue` | Перейти до проблеми в JSON |
 | `json_format` | Форматувати JSON |
 | `json_valid` | Коректний JSON |
+| `json_checking` | Перевірка JSON… |
 | `json_invalid_at` | Некоректний JSON у рядку {line}, стовпці {column}. |
 | `json_duplicate_at` | Повторюваний ключ JSON у рядку {line}, стовпці {column}. |
 | `json_check_limit` | Блок JSON завеликий для перевірки. |
@@ -8337,6 +8358,7 @@ Vietnamese
 | `json_go_to_issue` | Đến vị trí có vấn đề trong JSON |
 | `json_format` | Định dạng JSON |
 | `json_valid` | JSON hợp lệ |
+| `json_checking` | Đang kiểm tra JSON… |
 | `json_invalid_at` | JSON không hợp lệ tại dòng {line}, cột {column}. |
 | `json_duplicate_at` | Khóa JSON bị trùng tại dòng {line}, cột {column}. |
 | `json_check_limit` | Khối JSON quá lớn để kiểm tra. |

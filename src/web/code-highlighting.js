@@ -37,15 +37,37 @@
     }
     return out.replace(/,(\s*[\]}])/g, '$1');
   }
-  // highlight()'s JSON limit: a larger unlabeled block stays plain instead of being parsed whole.
-  const MAX_DETECTED_JSON = 1000000;
+  // The Reader keeps a code block of up to this size in one piece; a longer one
+  // is shown in pieces, without colors.
+  const MAX_HIGHLIGHTED_CHARS = 1024 * 1024;
+  // Several grammars take time that grows with the square of a run of words
+  // with no punctuation in it: 128,000 such characters took 42 seconds, and
+  // 1 MiB of 1,000-character runs about 2. Code breaks its runs often. A block
+  // over SHORT_BLOCK_CHARS with a longer run stays plain; JSON's grammar does
+  // not have this.
+  const MAX_UNBROKEN_RUN = 1000;
+  const SHORT_BLOCK_CHARS = 16000;
+  // Whether more than limit characters in a row pass the test. A regular
+  // expression for this takes seconds on long text.
+  function hasRunOver(text, limit, inRun) {
+    let run = 0;
+    for (let index = 0; index < text.length; index += 1) {
+      run = inRun(text.charCodeAt(index)) ? run + 1 : 0;
+      if (run > limit) return true;
+    }
+    return false;
+  }
+  // Not ASCII punctuation; the underscore is part of a word.
+  const inWordRun = (code) => code === 95 || !(code >= 33 && code <= 47 || code >= 58 && code <= 64
+    || code >= 91 && code <= 96 || code >= 123 && code <= 126);
+  const inLine = (code) => code !== 10 && code !== 13;
   function detectJson(text) {
-    if (text.length > MAX_DETECTED_JSON || !/^\s*[\[{]/.test(text)) return false;
+    if (text.length > MAX_HIGHLIGHTED_CHARS || !/^\s*[\[{]/.test(text)) return false;
     if (parsesAsJson(text)) return true;
     const relaxed = relaxedJson(text);
     if (relaxed && relaxed !== text && parsesAsJson(relaxed)) return true;
     const lines = text.split(/\r?\n/).filter((line) => line.trim());
-    return lines.length >= 2 && lines.length <= 2000 && lines.every((line) => /^\s*[\[{]/.test(line) && parsesAsJson(line));
+    return lines.length >= 2 && lines.every((line) => /^\s*[\[{]/.test(line) && parsesAsJson(line));
   }
   const CSS_PROPERTY = /(?:^|[{;\s])(?:color|display|margin|padding|font(?:-[a-z]+)?|background(?:-[a-z]+)?|border(?:-[a-z]+)*|width|height|max-width|min-height|gap|opacity|position|flex(?:-[a-z]+)?|grid(?:-[a-z]+)*|align-items|justify-content|text-[a-z]+|line-height|z-index|transition|transform|top|left|right|bottom|overflow|cursor|box-shadow|content|outline)\s*:\s*[^;{}\n]+(?:;|\s*\})/m;
   function detectStylesheet(sample) {
@@ -68,7 +90,7 @@
   function detect(text) {
     if (!root.hljs || text.length < 12) return '';
     if (detectJson(text)) return 'json';
-    if (text.length > 16000 || !/[{};=()\[\]#<>$:+-]/.test(text)) return '';
+    if (!/[{};=()\[\]#<>$:+-]/.test(text)) return '';
     const sample = text.slice(0, 8192);
     // Sessions and templates first: their contents look like the language they wrap.
     if (count(/^>>> /gm, sample) >= 1 && (count(/^>>> /gm, sample) >= 2 || /^\.\.\. /m.test(sample))) return 'python-repl';
@@ -119,10 +141,21 @@
   }
   function highlight(text, info) {
     const language = resolve(text, info);
-    const maxLength = language === 'json' ? 1000000 : 16000;
-    if (!language || text.length > maxLength || !root.hljs?.getLanguage(language)) return null;
+    if (!language || text.length > MAX_HIGHLIGHTED_CHARS || !root.hljs?.getLanguage(language)) return null;
+    if (language !== 'json' && text.length > SHORT_BLOCK_CHARS && hasRunOver(text, MAX_UNBROKEN_RUN, inWordRun)) return null;
     try { return root.hljs.highlight(text, { language, ignoreIllegals: true }).value; }
     catch { return null; }
   }
-  root.markdownVisionCode = { languages, normalize, detect, resolve, highlight };
+  // Finding the character under the pointer in one line of highlighted code
+  // takes time that grows with the square of the line's tokens (about 1 ms at
+  // 2,000 characters, 76 ms at 16,000, minutes at 750,000), and selecting with
+  // the mouse does it on every move. Highlighted code with a longer line wraps.
+  const LONG_HIGHLIGHTED_LINE = 2000;
+  function wrapsHighlighted(text) {
+    return hasRunOver(text, LONG_HIGHLIGHTED_LINE, inLine);
+  }
+  function highlightedCodeClass(text) {
+    return wrapsHighlighted(text) ? 'syntax-code syntax-code-wrap' : 'syntax-code';
+  }
+  root.markdownVisionCode = { languages, normalize, detect, resolve, highlight, wrapsHighlighted, highlightedCodeClass };
 })(typeof self === 'undefined' ? globalThis : self);
