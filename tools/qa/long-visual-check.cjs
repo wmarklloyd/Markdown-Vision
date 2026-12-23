@@ -176,6 +176,13 @@ async function checkLongVisual(window, log = console.log) {
       const box = preview.getBoundingClientRect();
       return [...preview.querySelectorAll('p')].find((node) => /^Plain/.test(node.textContent) && node.getBoundingClientRect().top >= box.top);
     };
+    const paragraphShown = (words) => {
+      const box = preview.getBoundingClientRect();
+      return [...preview.querySelectorAll('p')].some((node) => {
+        const at = node.getBoundingClientRect();
+        return node.textContent.includes(words) && at.top < box.bottom && at.bottom > box.top;
+      });
+    };
     document.querySelector('.editor-views [data-view="split"]').click();
     preview.scrollTop = 0;
     await wait(500);
@@ -250,8 +257,54 @@ async function checkLongVisual(window, log = console.log) {
     const typedShown = await until(() => preview.textContent.includes('two@beside'));
     source.dispatchEvent(new InputEvent('beforeinput', { inputType: 'historyUndo', bubbles: true, cancelable: true }));
     const undoShown = await until(() => preview.textContent.includes('two@') && !preview.textContent.includes('beside'));
+    // Find goes to a match while its text is typed; the focus stays there.
+    const box = document.querySelector('#searchInput'), found = {};
+    const beforeFind = await text();
+    for (const view of ['source', 'split']) {
+      document.querySelector('.editor-views [data-view="' + view + '"]').click();
+      await wait(300);
+      source.focus();
+      source.setSelectionRange(5, 5);
+      document.querySelector('#searchButton').click();
+      const seen = [];
+      for (const query of ['paragraph 19', 'paragraph 1900']) {
+        box.value = query;
+        box.dispatchEvent(new Event('input', { bubbles: true }));
+        await until(() => document.querySelector('#searchCount').textContent.startsWith('1 ')
+          && source.value.slice(source.selectionStart, source.selectionEnd) === query);
+        await wait(300);
+        seen.push(document.activeElement.id);
+      }
+      const at = source.scrollTop;
+      found[view] = { seen, scrolled: at > 1000, visual: view === 'source' || paragraphShown('paragraph 1900,') };
+      box.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+      found[view].closed = document.querySelector('#searchPanel').hidden;
+    }
+    found.unchanged = await text() === beforeFind;
+    // Typing near the start of the loaded text loads what is before it (it
+    // reaches the document's end here); the Markdown side keeps the focus.
+    source.focus();
+    source.setSelectionRange(4000, 4000);
+    const last = source.value;
+    document.execCommand('insertText', false, 'near');
+    const more = await until(() => Math.abs(source.value.length - last.length) > 100 || source.value.slice(0, 200) !== last.slice(0, 200));
+    await wait(300);
+    const near = { more, focus: document.activeElement.id, caret: source.value.slice(source.selectionStart - 4, source.selectionStart) };
+    // A click on a selection of the whole loaded part: the browser clears it
+    // only after the button is let go, and it does not come back.
+    source.setSelectionRange(0, source.value.length, 'forward');
+    source.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, cancelable: true }));
+    source.dispatchEvent(new MouseEvent('mouseup', { bubbles: true, cancelable: true }));
+    source.setSelectionRange(100, 100);
+    const partLength = source.value.length;
+    await wait(1200);
+    const clicked = { reaches: reader.getDocument().documentStore.length > partLength + 1000, same: source.value.length === partLength,
+      start: source.selectionStart, end: source.selectionEnd };
+    // The document's scrollbar leaves the focus in the text.
+    const bar = document.querySelector('#sourceDocumentScroll');
+    clicked.bar = !bar.hidden && !bar.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, cancelable: true }));
     document.querySelector('.editor-views [data-view="visual"]').click();
-    return { swapped, inStep, stray, typed, whileLoading, outOfStep, again, pasted, typedShown, undoShown };
+    return { found, near, clicked, swapped, inStep, stray, typed, whileLoading, outOfStep, again, pasted, typedShown, undoShown };
   })()`));
   Object.assign(result, found, far, edited, { split });
   log('Long Visual view: ' + JSON.stringify(result));
@@ -278,6 +331,11 @@ async function checkLongVisual(window, log = console.log) {
   assert.deepEqual(split.again, { removed: 0, added: '@' }, 'and typing goes on after that');
   assert.deepEqual(split.pasted, { removed: 4, added: 'one\ntwo@' }, 'pasted Windows line endings become the document\'s, and typing goes on');
   assert.deepEqual([split.typedShown, split.undoShown], [true, true], 'Visual shows typing and Undo from the Markdown side');
+  const kept = { seen: ['searchInput', 'searchInput'], scrolled: true, visual: true, closed: true };
+  assert.deepEqual(split.found, { source: kept, split: kept, unchanged: true }, 'Find keeps the focus while its text is typed, and shows the match');
+  assert.deepEqual(split.near, { more: true, focus: 'markdownSource', caret: 'near' }, 'the Markdown side keeps the focus when more text loads');
+  assert.equal(split.clicked.start, split.clicked.end, 'a click on a selection up to the edge clears it');
+  assert.deepEqual([split.clicked.reaches, split.clicked.same, split.clicked.bar], [true, true, true], 'the click loads nothing, and the scrollbar takes no focus');
 }
 
 module.exports = { checkLongVisual };

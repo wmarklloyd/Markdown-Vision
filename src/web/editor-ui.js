@@ -3792,6 +3792,10 @@
   }
 
   function replaceVisualAcross(range, insertion = '') {
+    if (visualWholeSelected()) {
+      void replaceVisualWholeSelection(insertion);
+      return;
+    }
     range = range.cloneRange();
     separateVisualHosts();
     if (!syncVisualDraft()) return;
@@ -4757,13 +4761,18 @@
       throw error;
     }
     if (!isCurrent()) return;
+    // The text takes the focus with the match only if it had it: what is
+    // typed in the search box, and Enter there, must not go into the document.
+    const focused = document.activeElement;
+    const searching = !!focused && focused !== document.body && focused !== source && !preview.contains(focused);
     source.value = windowState.text;
     const localStart = found.start - editor.start;
     const localEnd = found.end - editor.start;
     source.setSelectionRange(localStart, localEnd);
     const shouldCenter = center || changedWindow;
     const view = panes.dataset.view;
-    if (view === 'source') source.focus({ preventScroll: !shouldCenter });
+    if (view === 'source' && !searching) source.focus({ preventScroll: !shouldCenter });
+    if (searching && shouldCenter) source.scrollTop = measureSourcePosition(localStart).top - source.clientHeight / 2;
     searchDraft = source.value;
     const localMatches = occurrences(source.value, state.query).map((hit) => ({
       source: { start: hit.start, end: hit.end }, order: editor.start + hit.start,
@@ -4781,11 +4790,21 @@
       searchMatches = addVisualSearchMatches(state.query, localMatches);
       searchIndex = Math.max(0, searchMatches.findIndex((match) => match.order === found.start));
       editingSurface = preview;
-      restoreReaderPosition({
-        start: { sourceOffset: found.start }, end: { sourceOffset: found.end },
-      });
-      if (shouldCenter && searchMatches[searchIndex]?.visual?.range) centerVisualMatch(searchMatches[searchIndex].visual.range);
+      if (!searching) {
+        restoreReaderPosition({
+          start: { sourceOffset: found.start }, end: { sourceOffset: found.end },
+        });
+      }
+      const shown = searchMatches[searchIndex]?.visual;
+      if (shown?.range) {
+        if (shouldCenter || searching) centerVisualMatch(shown.range);
+      } else if (searching) {
+        searchFields = measureSearchFields();
+        if (shown?.field) centerFieldMatch(shown.field, shown);
+        else visualBlockNodeAt(localStart, true)?.scrollIntoView({ block: 'center', inline: 'nearest' });
+      }
     }
+    scheduleSearchPaint(true);
     if (view === 'source' && shouldCenter) centerFieldMatch(source, { start: localStart, end: localEnd });
     updateCursor();
   }
@@ -5064,6 +5083,9 @@
   // history, as Markdown edits.
   function storeVisualEdit(selectionStart, selectionEnd, direction = 'forward') {
     source.setSelectionRange(selectionStart, selectionEnd, direction);
+    // An edit made in Visual has its own place, also when the Markdown side
+    // still has a selection that goes past its window.
+    pagedDocumentSelection = null;
     pagedVisualInputDispatch = true;
     try { source.dispatchEvent(new Event('input', { bubbles: true })); }
     finally { pagedVisualInputDispatch = false; }
@@ -5088,6 +5110,7 @@
   }
 
   function applyVisualPatch(start, end, text) {
+    if (visualWholeSelected()) return; // replaced as a whole or not at all
     if (putBackEditorText()) {
       redrawVisualOutOfStep();
       return;
@@ -7054,6 +7077,9 @@
       const end = inWindow ? moved.end - windowState.start : windowState.selectionEnd;
       // The caret's line stays where it is on screen.
       const showing = panes.dataset.view !== 'visual';
+      // Visual takes the focus only if it had it, not from the Markdown side.
+      const inVisual = panes.dataset.view === 'visual' || preview.contains(document.activeElement);
+      const moveVisual = inVisual ? null : visualMovesWithWindow(base);
       const top = showing ? measureSourcePosition(source.selectionStart).top - source.scrollTop : 0;
       source.value = windowState.text;
       source.setSelectionRange(start, end, inWindow ? moved.direction : windowState.selectionDirection);
@@ -7062,7 +7088,8 @@
       if (jsonField === source) showJsonResult(source);
       sourceRevision += 1;
       visualSectionIndex = null;
-      if (panes.dataset.view !== 'source') {
+      if (moveVisual) moveVisual(windowState.start + start);
+      else {
         editingSurface = source;
         positionInEditor(null);
         const position = readerPosition;
@@ -7282,6 +7309,9 @@
     }
     void showDocumentPart(fraction);
   }, { passive: true });
+  // Like any scrollbar it leaves the focus in the text; browsers still let it
+  // be dragged.
+  documentScroll.addEventListener('mousedown', (event) => event.preventDefault());
   documentScroll.addEventListener('wheel', (event) => {
     if (event.ctrlKey) return;
     event.preventDefault();
@@ -7421,11 +7451,48 @@
     selectView(view);
   }
 
+  // The browser keeps a selection that is pressed on until the button is let
+  // go, and only then puts the caret there. Until that is settled it is not
+  // taken for a selection made up to the window's edge.
+  let sourcePress = null;
+  const pressedSelectionStays = () => !!sourcePress && sourcePress.start !== sourcePress.end
+    && source.selectionStart === sourcePress.start && source.selectionEnd === sourcePress.end;
+  source.addEventListener('mousedown', (event) => {
+    const beyond = pagedDocumentSelection;
+    const press = { start: source.selectionStart, end: source.selectionEnd, beyond };
+    if (event.button === 2 || (event.ctrlKey && /Mac/.test(navigator.platform))) {
+      // The menu acts on the selection, unless opening it moved the caret.
+      setTimeout(() => {
+        if (beyond && pagedDocumentSelection === beyond
+            && (source.selectionStart !== press.start || source.selectionEnd !== press.end)) pagedDocumentSelection = null;
+      });
+      return;
+    }
+    sourcePress = press;
+    pagedDocumentSelection = null;
+  });
+  // Only the part in the window would be dragged.
+  source.addEventListener('dragstart', (event) => { if (sourcePress?.beyond) event.preventDefault(); });
+  window.addEventListener('mouseup', (event) => {
+    if (!sourcePress && event.target !== source) return;
+    setTimeout(() => {
+      const beyond = pressedSelectionStays() ? sourcePress.beyond : null;
+      sourcePress = null;
+      if (beyond && !pagedDocumentSelection && beyond.revision === pagedEditor?.revision) pagedDocumentSelection = beyond;
+      capturePagedSelection();
+      if (document.activeElement === source) updateCursor();
+      updateTools();
+      schedulePagedRepage();
+      schedulePagedSelectionExpansion();
+    });
+  });
+
   function schedulePagedSelectionExpansion() {
     const editor = pagedEditor;
     // Select All already covers the document past the window.
     if (!active || !editor || pagedInputPending || pagedInputError || pagedDocumentSelection
-        || pagedSelectionExpanding || pagedSearchNavigations || source.selectionStart === source.selectionEnd) return;
+        || pagedSelectionExpanding || pagedSearchNavigations || pressedSelectionStays()
+        || source.selectionStart === source.selectionEnd) return;
     const direction = source.selectionDirection === 'backward' ? 'backward' : 'forward';
     const anchorLocal = direction === 'backward' ? source.selectionEnd : source.selectionStart;
     const focusLocal = direction === 'backward' ? source.selectionStart : source.selectionEnd;
@@ -7442,11 +7509,19 @@
     const previousEnd = editor.end;
     const sequence = ++pagedSelectionExpansionSequence;
     const generation = documentGeneration;
+    const { selectionStart, selectionEnd } = source;
+    // A selection given up or changed meanwhile does not come back.
+    const changed = () => source.selectionStart !== selectionStart || source.selectionEnd !== selectionEnd;
+    let abandoned = false;
     pagedSelectionExpanding = true;
     void (async () => {
       try {
-        const isCurrent = () => sequence === pagedSelectionExpansionSequence && generation === documentGeneration
-          && editor === pagedEditor && active;
+        const isCurrent = () => {
+          if (sequence !== pagedSelectionExpansionSequence || generation !== documentGeneration
+              || editor !== pagedEditor || !active) return false;
+          abandoned = changed() || pressedSelectionStays();
+          return !abandoned;
+        };
         await editor.drain();
         if (!isCurrent()) return;
         const state = await editor.openSelection(anchor, focus, direction, { isCurrent });
@@ -7471,6 +7546,7 @@
         // the editing budget or a backing range read fails.
       } finally {
         pagedSelectionExpanding = false;
+        if (abandoned) schedulePagedSelectionExpansion();
       }
     })();
   }
@@ -9372,7 +9448,7 @@
       event.stopImmediatePropagation();
       void selectWholeDocumentInVisual();
     } else if (pagedDocumentSelection?.visual
-        && ['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown', 'Home', 'End', 'PageUp', 'PageDown', 'Escape'].includes(event.key)) {
+        && ['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown', 'Home', 'End', 'PageUp', 'PageDown'].includes(event.key)) {
       pagedDocumentSelection = null;
       updateTools();
     }
@@ -9732,7 +9808,8 @@
     const across = currentVisualRange();
     if (crossesVisualRegions(across) && (event.key.length === 1 || ['Backspace', 'Delete', 'Enter'].includes(event.key))) {
       event.preventDefault();
-      replaceVisualAcross(across, event.key.length === 1 ? event.key : '');
+      replaceVisualAcross(across, event.key.length === 1 ? event.key
+        : event.key === 'Enter' && visualWholeSelected() ? '\n' : '');
       return;
     }
     const activatingControl = ['Enter', ' '].includes(event.key) && eventTarget.matches('td[data-visual-edit],th[data-visual-edit],img[tabindex]');
@@ -9748,6 +9825,11 @@
       if (!active || editDialog.open || (!preview.contains(event.target) && event.target !== document.body)) return;
       if (event.target.matches('[data-editable-list-link],[data-direct-table-cell]')) return;
       if (event.target.matches('.visual-code-editor')) return;
+      if (visualWholeSelected()) {
+        // The document is taken from the store, not from what is shown.
+        if (!preview.contains(event.target)) event.preventDefault();
+        return;
+      }
       const across = currentVisualRange();
       if (crossesVisualRegions(across)) {
         event.preventDefault();
@@ -10587,7 +10669,6 @@
     if (target) showRestriction(target);
     else editDirectListItem(event.target);
   });
-  source.addEventListener('mousedown', () => { pagedDocumentSelection = null; });
   for (const eventType of ['copy', 'cut']) {
     source.addEventListener(eventType, event => {
       if (!pagedDocumentSelection) return;
@@ -10610,11 +10691,6 @@
     updateTools();
     schedulePagedSelectionExpansion();
   });
-  source.addEventListener('mouseup', () => {
-    capturePagedSelection();
-    updateTools();
-    schedulePagedSelectionExpansion();
-  });
   source.addEventListener('keydown', (event) => {
     if (pagedEditor && !event.altKey && (event.ctrlKey || event.metaKey)
         && event.key.toLowerCase() === 'a' && pagedEditor.length > source.value.length
@@ -10631,7 +10707,8 @@
       updateTools();
       return;
     }
-    if (pagedDocumentSelection && (['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown', 'Home', 'End', 'PageUp', 'PageDown', 'Escape'].includes(event.key)
+    // Escape leaves the text box's selection as it is, so it stays whole.
+    if (pagedDocumentSelection && (['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown', 'Home', 'End', 'PageUp', 'PageDown'].includes(event.key)
         || ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'a'))) {
       pagedDocumentSelection = null;
     }
