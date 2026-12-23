@@ -1,6 +1,8 @@
 use std::{fs, io::{Read, Write}, path::Path};
 
-const MAX_IMAGE_BYTES: usize = 25 * 1024 * 1024;
+// A picture, and the pictures staged for the next save together.
+const MAX_IMAGE_BYTES: usize = 256 * 1024 * 1024;
+pub const MAX_STAGED_IMAGE_BYTES: usize = 1024 * 1024 * 1024;
 
 fn read_image_bytes(path: &Path) -> Option<Vec<u8>> {
     let mut file = fs::File::open(path).ok()?.take((MAX_IMAGE_BYTES + 1) as u64);
@@ -37,7 +39,7 @@ pub fn write_staged_image(document: &Path, name: &str, bytes: &[u8]) -> Result<b
         Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
             let metadata = fs::symlink_metadata(&path).map_err(|e| e.to_string())?;
             if metadata.file_type().is_symlink() || !metadata.file_type().is_file()
-                || metadata.len() > 25 * 1024 * 1024 {
+                || metadata.len() > MAX_IMAGE_BYTES as u64 {
                 return Err("An image with this name already exists.".into());
             }
             let existing_path = path.canonicalize().map_err(|e| e.to_string())?;
@@ -91,7 +93,7 @@ pub fn read_managed_image(document: &Path, name: &str) -> Option<Vec<u8>> {
     if fs::symlink_metadata(&path).ok()?.file_type().is_symlink() { return None; }
     let file = path.canonicalize().ok()?;
     if !file.starts_with(&asset_root) { return None; }
-    if fs::metadata(&file).ok()?.len() > 25 * 1024 * 1024 { return None; }
+    if fs::metadata(&file).ok()?.len() > MAX_IMAGE_BYTES as u64 { return None; }
     let bytes = read_image_bytes(&file)?;
     valid_image(name, &bytes).then_some(bytes)
 }

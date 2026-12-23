@@ -513,7 +513,7 @@
     String.raw`(?<code>(\x60+)(?!\x60)[^]*?[^\x60]\2(?!\x60)|\x60+)`,
     String.raw`(?<image>!\[(?:\\.|[^\]\\]){0,2000}\](?:${destination}|\[[^\]]*\]))`,
     String.raw`(?<auto><(?:[a-z][a-z0-9+.-]+:[^<>\s]*|[^<>\s@]+@[^<>\s]+)>)`,
-    String.raw`(?<tag><\/?[a-z](?:"[^"]*"|'[^']*'|[^<>"'])*>|<!--[^]*?-->)`,
+    String.raw`(?<tag><\/?[a-z](?:"[^"]*"|'[^']*'|[^<>"'])*>|<!--(?:(?!<!--)[^])*?-->)`,
     String.raw`(?<entity>&(?:#\d{1,7}|#x[\da-f]{1,6}|[a-z][a-z\d]{1,31});)`,
     String.raw`(?<note>\[\^[^\]\s]+\])`,
     String.raw`(?<open>\^?\[)`,
@@ -525,8 +525,13 @@
   const textOnly = /^\s*\\?\s*$/;
   const labelOf = (label) => label.trim().replace(/\s+/g, ' ').toLowerCase();
 
+  // The pattern's slowest inputs, such as repeated "![", take about 2 seconds
+  // at this length. An unclosed "<!--" stops at the next one: scanning each to
+  // the end took 38 seconds.
+  const MAX_INLINE_CHARS = 1024 * 1024;
+
   function inlineParts(content, labels) {
-    if (content.length > 64 * 1024) return [{ kind: 'text', value: content }];
+    if (content.length > MAX_INLINE_CHARS) return [{ kind: 'text', value: content }];
     const parts = [], opened = [];
     for (const match of content.matchAll(inlinePattern)) {
       const found = match.groups, value = match[0];

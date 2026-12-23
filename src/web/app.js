@@ -3871,7 +3871,8 @@ async function copyCodeText(text) {
 }
 
 let codeCopyStatusTimer;
-const MAX_CODE_COPY_CHARS = 16 * 1024 * 1024;
+// Just under the longest string JavaScript can hold.
+const MAX_CODE_COPY_CHARS = 511 * 1024 * 1024;
 
 function readCodeTextForClipboard(code, limit = MAX_CODE_COPY_CHARS) {
   if (!code || !Number.isSafeInteger(limit) || limit < 0) return null;
@@ -4157,7 +4158,7 @@ async function waitForPrintResources(signal) {
 const PRINT_MAX_PAGES = 1000;
 // The A4 page box of the print rules (20 mm margins), in CSS pixels.
 const PRINT_PAGE_HEIGHT_PX = 257 / 25.4 * 96;
-const PRINT_RANGE_MAX_HEADINGS = 200;
+const PRINT_RANGE_MAX_HEADINGS = 1000;
 const PRINT_SECTION_SEARCH_BACK_PAGES = 64;
 
 // The Reader's pages for the draft, when they show its current revision.

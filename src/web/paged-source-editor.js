@@ -10,8 +10,9 @@
   const MAX_EDIT_BUFFER_CHARS = 4 * 1024 * 1024;
   const SELECTION_CONTEXT_CHARS = 64 * 1024;
   const VERIFY_CHUNK_CHARS = 256 * 1024;
-  const DEFAULT_HISTORY_BYTES = 16 * 1024 * 1024;
-  const DEFAULT_HISTORY_REVISIONS = 128;
+  // Undo keeps this much removed and inserted text, over this many steps.
+  const DEFAULT_HISTORY_BYTES = 256 * 1024 * 1024;
+  const DEFAULT_HISTORY_REVISIONS = 10_000;
 
   function assertOffset(value, name) {
     if (!Number.isSafeInteger(value) || value < 0) throw new RangeError(`${name} must be a non-negative safe integer`);

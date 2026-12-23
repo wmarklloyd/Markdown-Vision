@@ -60,6 +60,10 @@ constexpr UINT_PTR kDocumentOpenTimer = 1;
 constexpr UINT_PTR kDocumentReadTimer = 2;
 constexpr UINT_PTR kDocumentSaveTimer = 3;
 constexpr size_t kMaximumSaveChunkBytes = 256 * 1024;
+// A picture, and the pictures staged for the next save together. A picture
+// reaches the host as base64 text in one message.
+constexpr size_t kMaximumImageBytes = 256 * 1024 * 1024;
+constexpr size_t kMaximumStagedImageBytes = size_t{1024} * 1024 * 1024;
 // A batched read returns up to 4 MiB of raw bytes through a WebView2 shared
 // buffer, instead of one base64 JSON message per 256 KiB.
 constexpr size_t kDocumentReadChunkBytes = 256 * 1024;
@@ -226,7 +230,7 @@ bool HasBytes(const std::string& bytes, std::initializer_list<unsigned char> sig
 }
 
 bool IsValidStagedImage(const std::wstring& name, const std::string& bytes) {
-    if (!IsManagedImageName(name) || bytes.empty() || bytes.size() > 25 * 1024 * 1024) return false;
+    if (!IsManagedImageName(name) || bytes.empty() || bytes.size() > kMaximumImageBytes) return false;
     const auto extension = name.substr(name.rfind(L'.') + 1);
     if (extension == L"png") return HasBytes(bytes, {0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a});
     if (extension == L"jpg") return HasBytes(bytes, {0xff, 0xd8, 0xff});
@@ -272,7 +276,7 @@ std::optional<std::string> ReadManagedImage(const std::wstring& documentPath, co
     const auto file = std::filesystem::canonical(candidate, error);
     if (error || !IsPathWithin(file, assets)) return std::nullopt;
     const auto size = std::filesystem::file_size(file, error);
-    if (error || size > 25 * 1024 * 1024) return std::nullopt;
+    if (error || size > kMaximumImageBytes) return std::nullopt;
     std::string bytes;
     if (!ReadFileBytes(file.wstring(), bytes) || !IsValidStagedImage(name, bytes)) return std::nullopt;
     return bytes;
@@ -1946,14 +1950,14 @@ bool WriteManagedImage(const std::wstring& documentPath, const std::wstring& nam
         const auto existingPath = std::filesystem::canonical(imagePath, error);
         if (error || !IsPathWithin(existingPath, folder)) return false;
         const auto size = std::filesystem::file_size(existingPath, error);
-        if (error || size > 25 * 1024 * 1024) return false;
+        if (error || size > kMaximumImageBytes) return false;
         std::ifstream existingFile(existingPath, std::ios::binary);
         if (!existingFile) return false;
         std::string existing;
         char buffer[16384];
         while (existingFile.read(buffer, sizeof(buffer)) || existingFile.gcount()) {
             existing.append(buffer, static_cast<size_t>(existingFile.gcount()));
-            if (existing.size() > 25 * 1024 * 1024) return false;
+            if (existing.size() > kMaximumImageBytes) return false;
         }
         return existingFile.eof() && !existingFile.bad() && existing == bytes;
     }
@@ -2743,7 +2747,7 @@ void HandleMessage(ICoreWebView2WebMessageReceivedEventArgs* args) {
         if (!IsManagedImageName(name)) { Resolve(id, L"false"); return; }
         const auto encoded = message.substr(split + 1);
         DWORD size = 0;
-        if (encoded.size() > 35000000 || !CryptStringToBinaryW(encoded.c_str(), 0, CRYPT_STRING_BASE64, nullptr, &size, nullptr, nullptr) || !size || size > 25 * 1024 * 1024) { Resolve(id, L"false"); return; }
+        if (encoded.size() > kMaximumImageBytes / 3 * 4 + 8 || !CryptStringToBinaryW(encoded.c_str(), 0, CRYPT_STRING_BASE64, nullptr, &size, nullptr, nullptr) || !size || size > kMaximumImageBytes) { Resolve(id, L"false"); return; }
         std::string bytes(size, '\0');
         if (!CryptStringToBinaryW(encoded.c_str(), 0, CRYPT_STRING_BASE64, reinterpret_cast<BYTE*>(bytes.data()), &size, nullptr, nullptr)
             || !IsValidStagedImage(name, bytes)) { Resolve(id, L"false"); return; }
@@ -2751,7 +2755,7 @@ void HandleMessage(ICoreWebView2WebMessageReceivedEventArgs* args) {
         if (found != g_stagedImages.end()) { Resolve(id, found->second == bytes ? L"true" : L"false"); return; }
         size_t stagedBytes = 0;
         for (const auto& entry : g_stagedImages) stagedBytes += entry.second.size();
-        if (stagedBytes + bytes.size() > 100 * 1024 * 1024) { Resolve(id, L"false"); return; }
+        if (stagedBytes + bytes.size() > kMaximumStagedImageBytes) { Resolve(id, L"false"); return; }
         g_stagedImages.emplace_back(name, std::move(bytes));
         Resolve(id, L"true");
     } else if (method == L"update.architecture") {

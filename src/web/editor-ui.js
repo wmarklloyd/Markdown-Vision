@@ -2189,33 +2189,26 @@
     }
   }
 
+  // The largest picture that was tested to reach the hosts and to decode. The
+  // hosts check the same number of bytes.
+  const maxPictureBytes = 256 * 1024 * 1024;
+  const maxPicturePixels = 16_000 * 16_000;
+
   function createManagedImageReferenceCollector() {
     const current = new Map();
     let carry = '';
-    let overflow = false;
     return {
       push(text) {
         const scan = carry + text;
         for (const match of scan.matchAll(managedImagePattern)) {
           const key = match[1].toLowerCase();
-          if (!current.has(key)) {
-            if (current.size >= 10000) overflow = true;
-            else current.set(key, match[1]);
-          }
+          if (!current.has(key)) current.set(key, match[1]);
         }
         carry = scan.slice(-96);
       },
-      current: () => {
-        if (overflow) throw new Error('Too many managed image references to save safely.');
-        return [...current.values()];
-      },
-      all: () => {
-        if (overflow) throw new Error('Too many managed image references to save safely.');
-        const all = new Map([...current.values(), ...editedImages]
-          .map((name) => [name.toLowerCase(), name]));
-        if (all.size > 10000) throw new Error('Too many managed image references to save safely.');
-        return [...all.values()];
-      },
+      current: () => [...current.values()],
+      all: () => [...new Map([...current.values(), ...editedImages]
+        .map((name) => [name.toLowerCase(), name])).values()],
     };
   }
 
@@ -8989,7 +8982,7 @@
 
   // Copy and Cut of a selection larger than the text box, which holds only part
   // of it. A string can hold no more than this.
-  const maxClipboardChars = 128 * 1024 * 1024;
+  const maxClipboardChars = 511 * 1024 * 1024;
   function copyStoredSelection(cut) {
     const editor = pagedEditor;
     const selection = pagedDocumentSelection;
@@ -9658,7 +9651,7 @@
       if (!target.isConnected || !preview.contains(target) || target.closest('pre,code')
           || (!cell?.hasAttribute('data-direct-table-cell') && protectedEditTarget(target))) return;
     } else if (!acceptablePictureRange(range)) return;
-    if (!file.size || file.size > 25 * 1024 * 1024) { pictureError(); return; }
+    if (!file.size || file.size > maxPictureBytes) { pictureError(); return; }
     const sourceSnapshot = source.value;
     const previewSnapshot = preview.innerHTML;
     const pictureContextCurrent = () => generation === documentGeneration && source.value === sourceSnapshot
@@ -9691,7 +9684,7 @@
         }), new Promise((_, reject) => {
           validationTimeout = setTimeout(() => reject(new Error('Picture decoding timed out.')), 15000);
         })]);
-        if (!probe.naturalWidth || !probe.naturalHeight || probe.naturalWidth * probe.naturalHeight > 50_000_000) {
+        if (!probe.naturalWidth || !probe.naturalHeight || probe.naturalWidth * probe.naturalHeight > maxPicturePixels) {
           throw new Error('Invalid image dimensions.');
         }
       } finally {
