@@ -146,7 +146,57 @@ async function checkLongVisual(window, log = console.log) {
     document.execCommand('insertText', false, 'arboryx ');
     await wait(800);
     return { edited: await search('arboryx') };`));
-  Object.assign(result, found, far, edited);
+  // The Markdown side is scrolled until it loads another part, with the caret
+  // still in Visual: what is typed then goes in at a caret, or nowhere. It
+  // once replaced 32 KB somewhere else in the document.
+  const split = await timed('split view edits', () => evaluate(`(async () => {
+    const wait = (ms) => new Promise((done) => setTimeout(done, ms));
+    const until = async (test) => { for (let i = 0; i < 250; i += 1) { if (await test()) return true; await wait(20); } return false; };
+    const reader = window.markdownVisionReader, source = document.querySelector('#markdownSource'), preview = document.querySelector('#editorPreview');
+    const text = async () => {
+      const store = reader.getDocument().documentStore;
+      let all = '';
+      for (let at = 0; at < store.length; at += 200000) {
+        const part = await store.readTextRange(at, Math.min(store.length, at + 200000));
+        all += typeof part === 'string' ? part : part.text;
+      }
+      return all;
+    };
+    const change = (before, after) => {
+      let from = 0, kept = 0;
+      while (from < before.length && before[from] === after[from]) from += 1;
+      while (kept < before.length - from && kept < after.length - from && before.at(-1 - kept) === after.at(-1 - kept)) kept += 1;
+      return { removed: before.length - from - kept, added: after.slice(from, after.length - kept) };
+    };
+    const place = (paragraph) => {
+      (paragraph.closest('[contenteditable="true"]') || preview).focus();
+      window.getSelection().collapse(document.createTreeWalker(paragraph, NodeFilter.SHOW_TEXT).nextNode(), 6);
+    };
+    const paragraph = () => {
+      const box = preview.getBoundingClientRect();
+      return [...preview.querySelectorAll('p')].find((node) => /^Plain/.test(node.textContent) && node.getBoundingClientRect().top >= box.top);
+    };
+    document.querySelector('.editor-views [data-view="split"]').click();
+    preview.scrollTop = 0;
+    await wait(500);
+    place(paragraph());
+    const before = await text(), window0 = source.value;
+    for (let i = 0; i < 3; i += 1) { source.scrollTop = source.scrollHeight; await wait(400); }
+    const swapped = await until(() => source.value !== window0);
+    await wait(300);
+    const inStep = source.value.includes(paragraph()?.textContent.match(/paragraph \\d+/)[0]);
+    document.execCommand('insertText', false, 'QQ');
+    await wait(500);
+    const stray = change(before, await text());
+    place(paragraph());
+    const middle = await text();
+    document.execCommand('insertText', false, 'ZZ');
+    await wait(500);
+    const typed = change(middle, await text());
+    document.querySelector('.editor-views [data-view="visual"]').click();
+    return { swapped, inStep, stray, typed };
+  })()`));
+  Object.assign(result, found, far, edited, { split });
   log('Long Visual view: ' + JSON.stringify(result));
   assert.equal(result.bar, true, 'no section bar: the document scrolls');
   assert.ok(result.down.steady && result.down.to > result.down.from + 100, `scrolls down steadily: ${JSON.stringify(result.down)}`);
@@ -163,6 +213,9 @@ async function checkLongVisual(window, log = console.log) {
   assert.equal(result.far, '1 1', 'a match far into the document is found');
   assert.ok(result.farSelected?.shown && result.farSelected.block.startsWith('Plain arboryx text in pa'), `and shown: ${JSON.stringify(result.farSelected)}`);
   assert.equal(result.edited, '1 10 001', 'Find counts an edit');
+  assert.ok(split.swapped && split.inStep, `Visual follows when the Markdown side loads another part: ${JSON.stringify(split)}`);
+  assert.ok(split.stray.removed === 0 && ['', 'QQ'].includes(split.stray.added), `typing after that replaces nothing: ${JSON.stringify(split.stray)}`);
+  assert.deepEqual(split.typed, { removed: 0, added: 'ZZ' }, 'an edit made then goes in where the caret is');
 }
 
 module.exports = { checkLongVisual };

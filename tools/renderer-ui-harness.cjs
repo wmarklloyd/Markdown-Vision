@@ -8097,7 +8097,7 @@ async function run() {
           href: output.querySelector('a')?.getAttribute('href'),
           codeSegments: pages.length,
           codeTail: pages.at(-1)?.textContent.slice(-32) || '',
-          codeWraps: pages.every((page) => page.closest('pre')?.classList.contains('large-code-wrap')),
+          codeWraps: pages.every((page) => getComputedStyle(page.firstElementChild).whiteSpace === 'pre-wrap'),
           codeTerminalNewline: pages.at(-1)?.closest('pre')?.dataset.codeTerminalNewline === 'true',
           longParagraph: [...output.querySelectorAll('p')].map((paragraph) => paragraph.textContent)
             .find((text) => text.includes('MV-PRINT-OVERSIZED-FIRST')) || '',
