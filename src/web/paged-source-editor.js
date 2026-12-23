@@ -273,18 +273,22 @@
       return [...this.undoStack, ...this.redoStack].some(entry => entry.replacedRange);
     }
 
-    async open(offset = 0) {
+    // Input is compared with this editor's window, so the window may change
+    // only if the text box is going to show it. A caller that can lose
+    // interest while the text loads says so with isCurrent: when that is no
+    // longer true, the window stays as it was and the request fails.
+    async open(offset = 0, { isCurrent } = {}) {
       const requestId = ++this._windowRequestId;
       await this._queue;
       await this.store.ready;
-      return this._open(offset, requestId);
+      return this._open(offset, requestId, isCurrent);
     }
 
-    async openSelection(anchor, focus, direction = anchor <= focus ? 'forward' : 'backward') {
+    async openSelection(anchor, focus, direction = anchor <= focus ? 'forward' : 'backward', { isCurrent } = {}) {
       const requestId = ++this._windowRequestId;
       await this._queue;
       await this.store.ready;
-      return this._openSelection(anchor, focus, direction, requestId);
+      return this._openSelection(anchor, focus, direction, requestId, isCurrent);
     }
 
     _assertCurrentWindowRequest(requestId, revision) {
@@ -292,7 +296,7 @@
       if (this.store.revision !== revision) throw new Error('The document changed while loading the source window');
     }
 
-    async _open(offset = 0, requestId = ++this._windowRequestId) {
+    async _open(offset = 0, requestId = ++this._windowRequestId, isCurrent) {
       assertOffset(offset, 'offset');
       const revision = this.store.revision;
       const length = this.store.length;
@@ -300,10 +304,10 @@
       let start = Math.max(0, Math.min(length - this.windowChars, offset - Math.floor(this.windowChars / 2)));
       let end = Math.min(length, start + this.windowChars);
 
-      return this._loadWindow(start, end, offset, offset, 'none', requestId, revision);
+      return this._loadWindow(start, end, offset, offset, 'none', requestId, revision, isCurrent);
     }
 
-    async _openSelection(anchor, focus, direction, requestId = ++this._windowRequestId) {
+    async _openSelection(anchor, focus, direction, requestId = ++this._windowRequestId, isCurrent) {
       const revision = this.store.revision;
       assertOffset(anchor, 'anchor');
       assertOffset(focus, 'focus');
@@ -327,10 +331,10 @@
       let end = Math.min(this.store.length, start + targetLength);
       if (start > rangeStart) start = rangeStart;
       if (end < rangeEnd) end = rangeEnd;
-      return this._loadWindow(start, end, anchor, focus, direction, requestId, revision);
+      return this._loadWindow(start, end, anchor, focus, direction, requestId, revision, isCurrent);
     }
 
-    async _loadWindow(start, end, anchor, focus, direction, requestId, revision) {
+    async _loadWindow(start, end, anchor, focus, direction, requestId, revision, isCurrent) {
       // A textarea may begin or end between the UTF-16 halves of a supplementary
       // character. Probe one code unit on each edge and widen the window safely.
       if (start > 0) {
@@ -345,6 +349,7 @@
       }
       const text = await this.store.readTextRange(start, end, { maxChars: MAX_WINDOW_CHARS + 2 });
       this._assertCurrentWindowRequest(requestId, revision);
+      if (isCurrent && !isCurrent()) throw new Error('The source window request was superseded');
       this.text = text;
       this._windowStale = false;
       this.start = start;
@@ -487,7 +492,10 @@
     // editing window. The history entry keeps the original revision alive.
     replaceSourceRange(start, end, text, options = {}) {
       if (typeof text !== 'string') return Promise.reject(new TypeError('Replacement must be text'));
-      return this._replaceSourceRange(start, end, { text, length: text.length }, options);
+      // The document's lines end in LF here, as a text box's do; saving puts
+      // the file's own line endings back. Pasted text may have others.
+      const inserted = text.replace(/\r\n?/g, '\n');
+      return this._replaceSourceRange(start, end, { text: inserted, length: inserted.length }, options);
     }
 
     replaceSourceRangeFromChunks(start, end, chunks, length, options = {}) {

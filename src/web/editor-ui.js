@@ -1138,10 +1138,11 @@
     const editor = pagedEditor;
     if (!editor) return false;
     const sequence = ++pagedRepageSequence;
+    const isCurrent = () => sequence === pagedRepageSequence && editor === pagedEditor && active;
     try {
       await editor.drain();
-      const state = await editor.open(offset);
-      if (sequence !== pagedRepageSequence || editor !== pagedEditor || !active) return false;
+      const state = await editor.open(offset, { isCurrent });
+      if (!isCurrent()) return false;
       source.value = state.text;
       source.setSelectionRange(state.selectionStart, state.selectionEnd, 'none');
       updateStandaloneJsonColors();
@@ -1728,8 +1729,9 @@
     const generation = documentGeneration;
     try {
       await editor.drain();
-      const state = await editor.open(documentOffset);
-      if (generation !== documentGeneration || editor !== pagedEditor) return;
+      const isCurrent = () => generation === documentGeneration && editor === pagedEditor;
+      const state = await editor.open(documentOffset, { isCurrent });
+      if (!isCurrent()) return;
       source.value = state.text;
       source.setSelectionRange(state.selectionStart, state.selectionEnd);
       sourceRevision += 1;
@@ -1891,8 +1893,9 @@
           || (editor.end < total && editor.end - target < margin))) {
         await editor.drain();
         if (editor !== pagedEditor || !active) return false;
-        const state = await editor.open(target);
-        if (editor !== pagedEditor || !active) return false;
+        const isCurrent = () => editor === pagedEditor && active;
+        const state = await editor.open(target, { isCurrent });
+        if (!isCurrent()) return false;
         source.value = state.text;
         source.setSelectionRange(state.selectionStart, state.selectionEnd);
         sourceRevision += 1;
@@ -4746,7 +4749,7 @@
     const changedWindow = found.start < editor.start || found.start >= editor.end;
     let windowState;
     try {
-      windowState = await editor.open(found.start);
+      windowState = await editor.open(found.start, { isCurrent });
     } catch (error) {
       if (!isCurrent() || String(error?.message || error).includes('superseded')) return;
       throw error;
@@ -4869,7 +4872,13 @@
     if (start < editor.start || end > editor.end) {
       await editor.drain();
       if (!isCurrent()) return;
-      const windowState = await editor.open(start);
+      let windowState;
+      try {
+        windowState = await editor.open(start, { isCurrent });
+      } catch (error) {
+        if (!isCurrent() || String(error?.message || error).includes('superseded')) return;
+        throw error;
+      }
       if (!isCurrent()) return;
       source.value = windowState.text;
       source.setSelectionRange(windowState.selectionStart, windowState.selectionEnd);
@@ -5931,12 +5940,32 @@
     }
   }
 
+  // What is typed is stored as the difference between the text box and the
+  // window the editor holds. If they were not the same before an edit, the
+  // edit would overwrite text elsewhere: shows the editor's window instead.
+  // Returns whether it had to.
+  function putBackEditorText() {
+    const editor = pagedEditor;
+    if (!editor || !active || pagedInputPending || pagedInputError || pagedFormatController || source.value === editor.text) return false;
+    // A text box turns other line endings into LF; that is the same text.
+    if (editor.text.includes('\r') && source.value === editor.text.replace(/\r\n?/g, '\n')) return false;
+    console.error('The source text was not the part the editor holds; it was loaded again');
+    const caret = Math.min(source.selectionStart, editor.text.length);
+    source.value = editor.text;
+    source.setSelectionRange(caret, caret, 'none');
+    updateStandaloneJsonColors();
+    sourceRevision += 1;
+    visualSectionIndex = null;
+    updateCursor();
+    return true;
+  }
+
   function syncVisualDraft() {
     if (!active || !preview.isContentEditable) return false;
     clearTimeout(previewTimer);
     // What is shown replaces its part of the source text. If that text is no
     // longer the one it was drawn from, it would overwrite something else.
-    if (source.value !== previewSource) {
+    if (putBackEditorText() || source.value !== previewSource) {
       console.error('Visual view was out of step with the source; it was drawn again');
       if (visualScope) visualScope = visualScopeAround(Math.min(visualScope.start, source.value.length));
       previewSource = null;
@@ -6999,9 +7028,9 @@
       if (!isCurrent()) return false;
       const base = editor.start;
       const { selectionStart, selectionEnd, selectionDirection } = source;
-      const windowState = selectionStart === selectionEnd ? await editor.open(base + selectionStart)
-        : selectionDirection === 'backward' ? await editor.openSelection(base + selectionEnd, base + selectionStart, 'backward')
-          : await editor.openSelection(base + selectionStart, base + selectionEnd, 'forward');
+      const windowState = selectionStart === selectionEnd ? await editor.open(base + selectionStart, { isCurrent })
+        : selectionDirection === 'backward' ? await editor.openSelection(base + selectionEnd, base + selectionStart, 'backward', { isCurrent })
+          : await editor.openSelection(base + selectionStart, base + selectionEnd, 'forward', { isCurrent });
       if (!isCurrent()) return false;
       // The caret may have moved while the text loaded.
       const moved = { start: base + source.selectionStart, end: base + source.selectionEnd, direction: source.selectionDirection };
@@ -7147,7 +7176,7 @@
       const line = sourceLineAt(source.scrollTop);
       const shown = line.top - source.scrollTop;
       const caret = base + source.selectionStart;
-      const windowState = await editor.open(base + line.index);
+      const windowState = await editor.open(base + line.index, { isCurrent });
       if (!isCurrent() || editor.start !== windowState.start) return false;
       const keepCaret = caret >= windowState.start && caret <= windowState.end;
       const local = base + line.index - windowState.start;
@@ -7292,7 +7321,7 @@
         : moveCaret ? { start: offset, end: offset, direction: 'none' }
           : pagedDocumentSelection || { start: base + source.selectionStart, end: base + source.selectionEnd,
             direction: source.selectionDirection };
-      const windowState = await editor.open(offset);
+      const windowState = await editor.open(offset, { isCurrent });
       if (!isCurrent() || editor.start !== windowState.start) return false;
       const moveVisual = visualMovesWithWindow(base);
       source.value = windowState.text;
@@ -7401,12 +7430,12 @@
     pagedSelectionExpanding = true;
     void (async () => {
       try {
+        const isCurrent = () => sequence === pagedSelectionExpansionSequence && generation === documentGeneration
+          && editor === pagedEditor && active;
         await editor.drain();
-        if (sequence !== pagedSelectionExpansionSequence || generation !== documentGeneration
-            || editor !== pagedEditor || !active) return;
-        const state = await editor.openSelection(anchor, focus, direction);
-        if (sequence !== pagedSelectionExpansionSequence || generation !== documentGeneration
-            || editor !== pagedEditor || !active) return;
+        if (!isCurrent()) return;
+        const state = await editor.openSelection(anchor, focus, direction, { isCurrent });
+        if (!isCurrent()) return;
         if (state.start === previousStart && state.end === previousEnd) return;
         source.value = state.text;
         source.setSelectionRange(state.selectionStart, state.selectionEnd, state.selectionDirection);
@@ -10059,7 +10088,12 @@
   // One input-method composition is one undo step.
   let sourceComposition = 0;
   source.addEventListener('compositionstart', () => { sourceComposition += 1; });
+  source.addEventListener('compositionstart', putBackEditorText);
   source.addEventListener('beforeinput', (event) => {
+    if (event.cancelable && putBackEditorText()) {
+      event.preventDefault();
+      return;
+    }
     if (pagedDocumentSelection && (event.inputType === 'historyUndo' || event.inputType === 'historyRedo')) {
       pagedDocumentSelection = null;
     }
