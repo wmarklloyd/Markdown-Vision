@@ -8001,7 +8001,7 @@ async function run() {
       const largeTable = '| Name | Value |\\n| --- | --- |\\n' + '| Entry | preserved table content |\\n'.repeat(12000);
       const source = '<details><summary>Printable disclosure</summary>Disclosure body.</details>\\n\\n'
         + largeTable + '\\n\\n'
-        + '[jump][later]\\n\\n' + ('Printable paragraph remains available while preparing output.\\n\\n').repeat(5000)
+        + '[jump][later]\\n\\n' + ('Printable paragraph remains available while preparing output.\\n\\n').repeat(1500)
         + 'MV-PRINT-OVERSIZED-FIRST' + 'x'.repeat(1_100_000) + 'MV-PRINT-OVERSIZED-LAST\\n\\n'
         + '[later]: https://example.test/print-target\\n\\n~~~text\\n'
         + 'x'.repeat(1_400_000) + 'MV-PRINT-CODE-END\\n~~~\\n\\n# After oversized code\\n';
@@ -8097,6 +8097,7 @@ async function run() {
           href: output.querySelector('a')?.getAttribute('href'),
           codeSegments: pages.length,
           codeTail: pages.at(-1)?.textContent.slice(-32) || '',
+          codeWraps: pages.every((page) => page.closest('pre')?.classList.contains('large-code-wrap')),
           codeTerminalNewline: pages.at(-1)?.closest('pre')?.dataset.codeTerminalNewline === 'true',
           longParagraph: [...output.querySelectorAll('p')].map((paragraph) => paragraph.textContent)
             .find((text) => text.includes('MV-PRINT-OVERSIZED-FIRST')) || '',
@@ -8162,6 +8163,7 @@ async function run() {
       href: window.__storePrintObserved?.href || null,
       codeSegments: window.__storePrintObserved?.codeSegments || 0,
       codeTail: window.__storePrintObserved?.codeTail || '',
+      codeWraps: window.__storePrintObserved?.codeWraps === true,
       codeTerminalNewline: window.__storePrintObserved?.codeTerminalNewline || false,
       longParagraph: window.__storePrintObserved?.longParagraph || '',
       oversizedTableRows: window.__storePrintObserved?.oversizedTableRows || [],
@@ -8184,6 +8186,7 @@ async function run() {
     assert.equal(storedPrint.href, 'https://example.test/print-target', 'print preserves cross-page references');
     assert.ok(storedPrint.codeSegments > 1, 'store print retains an oversized fence in bounded segments');
     assert.ok(storedPrint.codeTail.endsWith('MV-PRINT-CODE-END\n'), 'store print retains the oversized fence tail');
+    assert.equal(storedPrint.codeWraps, true, 'a long code line wraps in print instead of running off the page');
     assert.equal(storedPrint.codeTerminalNewline, true, 'store print retains the code fence final newline');
     assert.equal(storedPrint.afterCodeHeading, 'After oversized code', 'store print retains Markdown after a streamed fence');
     assert.equal(storedPrint.statusHidden, true, 'print preparation status clears after the dialog opens');

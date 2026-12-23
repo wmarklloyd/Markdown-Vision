@@ -565,21 +565,13 @@
     }
   }
 
-  function clearStandaloneJsonColors() {
-    for (const kind of jsonColorKinds) CSS.highlights?.delete(`json-source-${kind}`);
-  }
-
-  function paintStandaloneJsonColors() {
-    if (!window.CSS?.highlights || typeof Highlight !== 'function') return;
-    const node = standaloneJsonMirror.firstChild;
-    if (standaloneJsonMirror.hidden || !(node instanceof Text)) { clearStandaloneJsonColors(); return; }
-    const box = standaloneJsonMirror.getBoundingClientRect();
+  // The part of a laid-out text whose lines show between two heights on
+  // screen: lines run downward, so few characters are measured.
+  function textBetween(node, top, bottom) {
     const range = document.createRange();
-    const length = node.data.length;
-    // The first character whose line passes the given test: lines run downward.
     const firstWhere = (test) => {
       let low = 0;
-      let high = length;
+      let high = node.length;
       while (low < high) {
         const middle = (low + high) >> 1;
         range.setStart(node, middle);
@@ -589,19 +581,34 @@
       }
       return low;
     };
-    const from = firstWhere((rect) => rect.bottom > box.top);
-    const to = firstWhere((rect) => rect.top >= box.bottom);
+    return { from: firstWhere((rect) => rect.bottom > top), to: firstWhere((rect) => rect.top >= bottom) };
+  }
+
+  function clearStandaloneJsonColors() {
+    for (const kind of jsonColorKinds) CSS.highlights?.delete(`json-source-${kind}`);
+  }
+
+  function paintStandaloneJsonColors() {
+    if (!window.CSS?.highlights || typeof Highlight !== 'function') return;
+    const node = standaloneJsonMirror.firstChild;
+    if (standaloneJsonMirror.hidden || !(node instanceof Text)) { clearStandaloneJsonColors(); return; }
+    const box = standaloneJsonMirror.getBoundingClientRect();
+    const { from, to } = textBetween(node, box.top, box.bottom);
     const found = Object.fromEntries(jsonColorKinds.map((kind) => [kind, []]));
     window.MarkdownVisionJson.colorSpans(node.data, from, to, (start, end, kind) => {
       found[kind].push(new StaticRange({ startContainer: node, startOffset: Math.max(start, from),
         endContainer: node, endOffset: Math.min(end, to) }));
-    });
+    }, pagedEditor?.start > 0); // A window may start partway along a line, inside a string.
     for (const kind of jsonColorKinds) CSS.highlights.set(`json-source-${kind}`, new Highlight(...found[kind]));
   }
 
   function scheduleStandaloneJsonPaint() {
     if (jsonColorFrame) return;
-    jsonColorFrame = requestAnimationFrame(() => { jsonColorFrame = 0; paintStandaloneJsonColors(); });
+    jsonColorFrame = requestAnimationFrame(() => {
+      jsonColorFrame = 0;
+      paintStandaloneJsonColors();
+      if (jsonField === source) paintJsonIssues(source, jsonState(source).result?.issues);
+    });
   }
   source.addEventListener('scroll', () => {
     if (!standaloneJsonMirror.hidden) {
@@ -609,7 +616,6 @@
       scheduleStandaloneJsonPaint();
     }
     schedulePagedScrollRepage();
-    if (jsonField === source) paintJsonIssues(source, jsonState(source).result?.issues);
   }, { passive: true });
   if (typeof ResizeObserver === 'function') new ResizeObserver(updateStandaloneJsonColors).observe(source);
 
@@ -742,23 +748,29 @@
     return { line, column: offset - lineStart + 1 };
   }
 
+  // Marks the issues on screen: text that is not JSON has thousands of others.
   function paintJsonIssues(field, issues = []) {
     jsonErrorOverlay.replaceChildren();
     if (!field?.isConnected || field !== jsonField || !issues.length) return;
-    withTextareaLayout(field, (text, origin) => {
+    // text is laid out as in the field, this far from where the field shows it.
+    const draw = (text, across, down) => {
       const bounds = field.getBoundingClientRect();
       const clip = (field === source ? source : preview).getBoundingClientRect();
+      const range = document.createRange();
+      const { from, to } = textBetween(text, Math.max(bounds.top, clip.top) - down, Math.min(bounds.bottom, clip.bottom) - down);
       for (const issue of issues) {
-        const range = document.createRange();
-        range.setStart(text, Math.min(issue.start, text.length));
-        range.setEnd(text, Math.min(Math.max(issue.end, issue.start), text.length));
+        if (issue.end < from) continue;
+        if (issue.start > to) break;
+        const start = Math.max(issue.start, from);
+        range.setStart(text, Math.min(start, text.length));
+        range.setEnd(text, Math.min(Math.max(start, Math.min(issue.end, to)), text.length));
         const rects = [...range.getClientRects()];
         if (!rects.length) rects.push(range.getBoundingClientRect());
         for (const rect of rects) {
-          const left = Math.max(bounds.left, clip.left, bounds.left + rect.left - origin.left - field.scrollLeft);
-          const top = Math.max(bounds.top, clip.top, bounds.top + rect.top - origin.top - field.scrollTop);
-          const right = Math.min(bounds.right, clip.right, bounds.left + rect.right - origin.left - field.scrollLeft);
-          const bottom = Math.min(bounds.bottom, clip.bottom, bounds.top + rect.bottom - origin.top - field.scrollTop);
+          const left = Math.max(bounds.left, clip.left, rect.left + across);
+          const top = Math.max(bounds.top, clip.top, rect.top + down);
+          const right = Math.min(bounds.right, clip.right, rect.right + across);
+          const bottom = Math.min(bounds.bottom, clip.bottom, rect.bottom + down);
           if (right < left || bottom <= top) continue;
           const mark = document.createElement('span');
           mark.className = issue.kind === 'duplicate' ? 'json-duplicate-issue' : 'json-syntax-issue';
@@ -768,6 +780,18 @@
           jsonErrorOverlay.append(mark);
         }
       }
+    };
+    // The color layer already has the source's text laid out in place.
+    const colored = standaloneJsonMirror.firstChild;
+    if (field === source && colored instanceof Text && standaloneJsonMirror.getClientRects().length
+        && standaloneJsonColorsSource === source.value) {
+      scrollStandaloneJsonColors();
+      draw(colored, 0, 0);
+      return;
+    }
+    withTextareaLayout(field, (text, origin) => {
+      const bounds = field.getBoundingClientRect();
+      draw(text, bounds.left - origin.left - field.scrollLeft, bounds.top - origin.top - field.scrollTop);
     });
   }
 
@@ -841,6 +865,12 @@
       } catch (error) {
         if (!current()) return;
         console.error('Could not check the JSON document:', error);
+        if (error instanceof RangeError) {
+          // Longer than the engine can hold: checking again would end the same.
+          run.result = { limited: true, issues: [] };
+          if (jsonField === source) showJsonResult(source);
+          return;
+        }
         // The next change or window move tries again.
         wholeJsonCheck = null;
         return;
@@ -879,20 +909,21 @@
       documentIssues = run.result.issues;
       state.result = { ...run.result, issues: windowJsonIssues(documentIssues), documentIssues };
     } else state.result = analyzeJson(field.value);
-    const { error, duplicate, issues = [] } = state.result;
+    const { error, duplicate, limited, issues = [] } = state.result;
     const allIssues = documentIssues || issues;
     if (state.issueIndex >= allIssues.length) state.issueIndex = 0;
     const currentIssue = allIssues[state.issueIndex];
     const location = !currentIssue ? {} : documentIssues ? { line: currentIssue.line, column: currentIssue.column }
       : jsonLocation(field.value, currentIssue.start);
-    const message = currentIssue?.kind === 'duplicate' ? interfaceText('Duplicate JSON key at line {line}, column {column}.', location)
+    const message = limited ? interfaceText('JSON block is too large to check.')
+      : currentIssue?.kind === 'duplicate' ? interfaceText('Duplicate JSON key at line {line}, column {column}.', location)
       : currentIssue ? interfaceText('Invalid JSON at line {line}, column {column}.', location)
       : interfaceText('Valid JSON');
     if (state.status.textContent !== message) state.status.textContent = message;
     setInterfaceLanguage(state.status);
-    state.status.dataset.state = error !== undefined ? 'error' : duplicate !== undefined ? 'warning' : 'valid';
+    state.status.dataset.state = error !== undefined ? 'error' : duplicate !== undefined || limited ? 'warning' : 'valid';
     state.jump.disabled = allIssues.length === 0;
-    state.format.disabled = error !== undefined;
+    state.format.disabled = limited || error !== undefined;
     if (jsonField === field) paintJsonIssues(field, issues);
   }
 
@@ -984,7 +1015,7 @@
         left: bounds.left - origin.left, right: bounds.right - origin.left };
     });
     centerFieldMatch(field, { rects: [rect] });
-    state.issueIndex = (state.issueIndex + 1) % issues.length;
+    state.issueIndex = (state.issueIndex + 1) % (documentIssues || issues).length;
     scheduleCounterpart();
   }
 
@@ -2074,6 +2105,9 @@
     if (!Number.isFinite(sourceStart)) return null;
     if (viewportTop < bounds.top) return sourceStart;
     const text = segment.firstChild?.data ?? segment.textContent;
+    if (code.closest('.large-code-wrap') && segment.firstChild instanceof Text) {
+      return sourceStart + textBetween(segment.firstChild, viewportTop, viewportTop).from;
+    }
     const lineHeight = Number.parseFloat(getComputedStyle(code.closest('pre')).lineHeight) || 28;
     const targetLine = Math.max(0, Math.floor((viewportTop - bounds.top) / lineHeight));
     let lineStart = 0;
@@ -4071,6 +4105,9 @@
   function measureSourcePosition(offset) {
     return withTextareaLayout(source, (text, origin) => {
       const range = document.createRange();
+      // After the last character, and on the line a final break begins, there
+      // is nothing to measure: an invisible character stands there.
+      if (offset >= text.length) text.appendData('\u200b');
       range.setStart(text, offset);
       range.setEnd(text, Math.min(offset + 1, text.length));
       const character = range.getBoundingClientRect();
@@ -6691,17 +6728,6 @@
     };
   }
 
-  function sourceLineAtOffset(text, offset) {
-    let line = 0;
-    let searchFrom = 0;
-    let newline;
-    while ((newline = text.indexOf('\n', searchFrom)) >= 0 && newline < offset) {
-      line += 1;
-      searchFrom = newline + 1;
-    }
-    return line;
-  }
-
   function restoreReaderPosition(position) {
     if (!position) return;
     const startPosition = position.start || position;
@@ -6713,9 +6739,9 @@
       const end = sourceOffsetForLargeReaderEndpoint(endPosition, output) - pageBase;
       source.setSelectionRange(start, end, position.backward ? 'backward' : 'forward');
       source.focus();
-      const line = sourceLineAtOffset(source.value, start);
+      // Lines wrap, so the caret's row is measured, not counted.
       const lineHeight = Number.parseFloat(getComputedStyle(source).lineHeight) || 20;
-      source.scrollTop = Math.max(0, (line - 3) * lineHeight);
+      source.scrollTop = Math.max(0, measureSourcePosition(start).top - 3 * lineHeight);
       updateCursor();
       return;
     }

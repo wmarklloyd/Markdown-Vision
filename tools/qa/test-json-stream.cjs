@@ -76,6 +76,66 @@ for (const text of cases) {
   }
 }
 
+// A long value is read in parts, not joined to every piece that adds to it.
+// Here every value over 2 characters is long: valid text gives the same result
+// at every pair of cuts, and invalid text is still invalid.
+const longCases = [...cases, '{"a\\u0041":"x\\\\\\"y\\u00e9z","b":["long value, with: {marks}"],"c":"\\\\"}', '["abcdef\\q", 1]', '"abc" "defgh"',
+  '["ab\ncd"]', '{"key" "value"}', '{"k":"v" "key":1}', '["\\u00zz--"]'];
+for (const text of longCases) {
+  const whole = plain(json.analyze(text, '  ', [2, Math.floor(text.length / 2), text.length]));
+  for (let first = 0; first <= text.length; first += 1) {
+    for (let second = first; second <= text.length; second += 1) {
+      const pieces = [];
+      const analyzer = new json.JsonAnalyzer({ indent: '  ', selection: [2, Math.floor(text.length / 2), text.length],
+        onPiece: (piece) => pieces.push(piece), longStringChars: 2 });
+      analyzer.push(text.slice(0, first));
+      analyzer.push(text.slice(first, second));
+      analyzer.push(text.slice(second));
+      const result = analyzer.finish(text.length);
+      const label = `long values: ${JSON.stringify(text)} cut at ${first} and ${second}`;
+      assert.equal(result.error === undefined, validJson(text), label);
+      if (whole.formatted === undefined) assert.equal(result.error, whole.error, label);
+      else {
+        assert.equal(pieces.join(''), whole.formatted, label);
+        assert.equal(result.formattedLength, whole.formatted.length, label);
+        assert.deepEqual(plain(result.selection), whole.selection, label);
+      }
+    }
+  }
+}
+// A 100 MB value takes time in proportion to it, and may be longer than a
+// string can be: nothing holds it.
+{
+  const part = 'QUJD'.repeat(256 * 1024);
+  const begun = performance.now();
+  const long = new json.JsonAnalyzer();
+  long.push('{"blob": "');
+  for (let count = 0; count < 100; count += 1) {
+    long.push(part);
+    assert.ok(long.carry.length < 16, 'a long value is not kept');
+  }
+  long.push('", "next": tru}');
+  const found = long.finish();
+  assert.equal(found.issues.length, 2, 'the word, and the brace where a value should be');
+  assert.equal(found.error, 10 + 100 * part.length + 11);
+  assert.ok(performance.now() - begun < 20_000, 'a long value takes too long');
+}
+
+// An object may have any number of properties: past 100,000 their hashes are
+// kept. Names that differ stay different, and a repeated one is found.
+{
+  const many = new json.JsonAnalyzer();
+  const names = 1_200_000;
+  many.push('{"first": 0');
+  for (let from = 0; from < names; from += 50_000) {
+    many.push(Array.from({ length: 50_000 }, (_, index) => `,"id_${from + index}":1`).join(''));
+  }
+  many.push(',"id_\\u0035":2,"id_1199999":3,"first":4,"other":5}');
+  const found = many.finish();
+  assert.equal(found.error, undefined);
+  assert.equal(found.issues.length, 3, 'repeated names among many');
+}
+
 // No depth limit.
 const depth = 200_000;
 const deep = '['.repeat(depth) + ']'.repeat(depth);

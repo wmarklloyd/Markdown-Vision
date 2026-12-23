@@ -619,6 +619,10 @@ kbd { background: var(--surface); border: 1px solid var(--faint); border-radius:
   display: block; box-sizing: border-box; width: 100%; max-width: 100%; min-width: 0;
   white-space: pre; content-visibility: auto; contain-intrinsic-size: auto 28px;
 }
+.markdown-body pre.large-code-fragment.large-code-wrap { max-block-size: none; overflow: visible; }
+.markdown-body pre.large-code-wrap > code.large-code-streamed > .large-code-segment {
+  white-space: pre-wrap; overflow-wrap: anywhere;
+}
 .markdown-body pre .code-block-controls {
   position: sticky; left: 0; z-index: 1; display: flex; justify-content: flex-end; gap: 6px;
   width: 100%; margin: -4px 0 8px; direction: ltr;

@@ -61,11 +61,113 @@
     return -1;
   }
 
+  // Reads on inside a string from cursor, which is not in an escape. end: past
+  // the closing quote, or -1; next: how far it was read, before an escape that
+  // the text cuts; bad: the first invalid character, or -1.
+  function readString(text, cursor) {
+    let bad = -1;
+    while (cursor < text.length) {
+      const code = text.charCodeAt(cursor);
+      if (code === 34) return { end: cursor + 1, next: cursor + 1, bad };
+      if (code === 92) {
+        if (cursor + 1 >= text.length) break;
+        const escape = text.charCodeAt(cursor + 1);
+        if (escape === 117) {
+          let digits = 0;
+          while (digits < 4 && cursor + 2 + digits < text.length && /[0-9a-f]/i.test(text[cursor + 2 + digits])) digits += 1;
+          if (digits < 4) {
+            if (cursor + 2 + digits >= text.length) break;
+            if (bad < 0) bad = cursor + 2 + digits;
+          }
+          cursor += 2 + digits;
+          continue;
+        }
+        if (bad < 0 && !'"\\/bfnrt'.includes(text[cursor + 1])) bad = cursor + 1;
+        cursor += 2;
+        continue;
+      }
+      if (code < 32 && bad < 0) bad = cursor;
+      cursor += 1;
+    }
+    return { end: -1, next: cursor, bad };
+  }
+
+  // The property names of one object. A Set holds at most 16.7 million, and
+  // at that size takes most of a gigabyte, so an object with many names keeps
+  // 64-bit hashes of them instead: 8 bytes each. Two of 70 million different
+  // names, the most a gigabyte holds, share a hash about once in 7,500 such
+  // documents, and would then show as a duplicate.
+  const MAX_NAMES_IN_SET = 100_000;
+  const NAME_TABLES = 256;
+  class PropertyNames {
+    constructor() { this.names = new Set(); this.tables = null; }
+
+    // Adds the name in a string token; false if the object has it already.
+    add(token) {
+      if (!this.tables) {
+        const { size } = this.names;
+        this.names.add(JSON.parse(token));
+        if (this.names.size === size) return false;
+        if (size >= MAX_NAMES_IN_SET) {
+          this.tables = Array.from({ length: NAME_TABLES }, () => ({ slots: new Uint32Array(1024), used: 0 }));
+          for (const name of this.names) this._addHash(name);
+          this.names = null;
+        }
+        return true;
+      }
+      return this._addHash(token.includes('\\') ? JSON.parse(token) : token.slice(1, -1));
+    }
+
+    _addHash(name) {
+      let high = 0xdeadbeef;
+      let low = 0x41c6ce57;
+      for (let index = 0; index < name.length; index += 1) {
+        const code = name.charCodeAt(index);
+        high = Math.imul(high ^ code, 2654435761);
+        low = Math.imul(low ^ code, 1597334677);
+      }
+      high = Math.imul(high ^ (high >>> 16), 2246822507) ^ Math.imul(low ^ (low >>> 13), 3266489909);
+      low = Math.imul(low ^ (low >>> 16), 2246822507) ^ Math.imul(high ^ (high >>> 13), 3266489909);
+      high >>>= 0;
+      low >>>= 0;
+      if (!high && !low) low = 1; // two zeros mark a free slot
+      const table = this.tables[high % NAME_TABLES];
+      if (!this._place(table.slots, high, low)) return false;
+      table.used += 1;
+      if (table.used * 2 * 4 > table.slots.length * 3) {
+        const old = table.slots;
+        table.slots = new Uint32Array(old.length * 2);
+        for (let slot = 0; slot < old.length; slot += 2) {
+          if (old[slot] || old[slot + 1]) this._place(table.slots, old[slot], old[slot + 1]);
+        }
+      }
+      return true;
+    }
+
+    _place(slots, high, low) {
+      const mask = slots.length - 1;
+      for (let slot = (low * 2) & mask; ; slot = (slot + 2) & mask) {
+        if (slots[slot] === high && slots[slot + 1] === low) return false;
+        if (slots[slot] || slots[slot + 1]) continue;
+        slots[slot] = high;
+        slots[slot + 1] = low;
+        return true;
+      }
+    }
+  }
+
+  // A value of more characters than this is read and written in parts. A
+  // string can hold about 512 million characters, and joining a long one to
+  // every piece that adds to it takes time that grows with its square.
+  const LONG_STRING_CHARS = 1024 * 1024;
+
   class JsonAnalyzer {
     // indent: formatting unit, or '' to only check. onPiece receives the
     // formatted text in order. selection: offsets to map into the formatted
     // text.
-    constructor({ indent = '', onPiece = null, selection = [] } = {}) {
+    constructor({ indent = '', onPiece = null, selection = [], longStringChars = LONG_STRING_CHARS } = {}) {
+      this.longStringChars = longStringChars;
+      this.longString = null; // where a value being read in parts began, and whether it is invalid
       this.indent = indent;
       this.onPiece = onPiece;
       this.selection = selection;
@@ -148,18 +250,64 @@
         issueLimitReached: syntax.length >= MAX_ISSUES || this.duplicateIssues.length >= MAX_ISSUES };
     }
 
+    // Whether a string here is a value, not a property's name.
+    _expectsValue() {
+      const frame = this.stack[this.stack.length - 1];
+      return !frame.keys || frame.next === 'value' || frame.next === 'colon';
+    }
+
+    _mapSelection(start, end, before = 0) {
+      const { selection, mappedSelection } = this;
+      while (mappedSelection.length < selection.length && selection[mappedSelection.length] <= end) {
+        mappedSelection.push(this.formattedLength + before + Math.max(0, selection[mappedSelection.length] - start));
+      }
+    }
+
+    // Goes on with a value read in parts; returns how far.
+    _continueString(text, from, base) {
+      const scan = readString(text, from);
+      const to = scan.next;
+      if (scan.bad >= 0 && !this.longString.bad) {
+        this.longString.bad = true;
+        this._countLines(text, from, scan.bad, base);
+        this._addIssue(this.syntaxIssues, base + scan.bad, base + scan.bad + 1, 'syntax');
+        this._countLines(text, scan.bad, to, base);
+      } else this._countLines(text, from, to, base);
+      if (this.indent) {
+        this._mapSelection(base + from, base + to);
+        this._emit(text.slice(from, to));
+      }
+      if (scan.end >= 0) this.longString = null;
+      return to;
+    }
+
     // Reads the tokens in text, whose first character is at this.consumed. A
     // token that could go on in the next piece waits for it unless final.
     _run(text, final) {
       const base = this.consumed;
-      let offset = 0;
-      while (offset < text.length) {
+      let offset = this.longString ? this._continueString(text, 0, base) : 0;
+      // The rest is less than an escape, or, at the end, a string left open.
+      while (offset < text.length && !this.longString) {
         const start = offset;
         let token;
         if (text.charCodeAt(start) === 34) {
           const resume = start === 0 && this.stringScan;
           const scan = quotedEnd(text, resume ? resume.cursor : start + 1, resume ? resume.escaped : false);
           if (scan.end < 0 && !final) {
+            if (text.length - start > this.longStringChars && this._expectsValue()) {
+              // The opening quote stands for the value; its text follows in parts.
+              this.stringScan = null;
+              this.longString = { start: base + start, location: this._location(base + start), bad: false };
+              if (this._token('"', base + start, base + start + 1)) {
+                this.longString = null;
+                this.trailing = base + start;
+                this.consumed = base + text.length;
+                this.carry = '';
+                return;
+              }
+              offset = this._continueString(text, start + 1, base);
+              break;
+            }
             this.stringScan = { cursor: text.length - start, escaped: scan.escaped };
             break;
           }
@@ -210,6 +358,12 @@
           return;
         }
       }
+      if (final && this.longString) {
+        const { start, location, bad } = this.longString;
+        if (!bad) this.syntaxIssues.push({ start, end: start + 1, kind: 'syntax', ...location });
+        this.longString = null;
+        offset = text.length;
+      }
       this.consumed = base + offset;
       this.carry = text.slice(offset);
     }
@@ -239,9 +393,7 @@
             if (kind === '}' && frame.next === 'firstKey') {
               closeFrame(frame);
             } else if (kind === '"') {
-              const key = JSON.parse(token);
-              if (frame.keys.has(key)) this._addIssue(this.duplicateIssues, start, end, 'duplicate');
-              else frame.keys.add(key);
+              if (!frame.keys.add(token)) this._addIssue(this.duplicateIssues, start, end, 'duplicate');
               frame.next = 'colon';
             } else {
               this._addIssue(this.syntaxIssues, start, end, 'syntax');
@@ -264,7 +416,7 @@
               closeFrame(frame);
             } else if (isValue) {
               frame.next = frame.close ? 'separator' : 'end';
-              if (kind === '{') stack.push({ close: '}', next: 'firstKey', keys: new Set(), start, location: this._location(start) });
+              if (kind === '{') stack.push({ close: '}', next: 'firstKey', keys: new PropertyNames(), start, location: this._location(start) });
               if (kind === '[') stack.push({ close: ']', next: 'firstValue', start, location: this._location(start) });
             } else {
               this._addIssue(this.syntaxIssues, start, end, 'syntax');
@@ -299,11 +451,7 @@
         if ((closesToken && !afterOpen) || this.previous === ',' || (afterOpen && !closesToken)) {
           spacing = '\n' + this.indent.repeat(depth);
         } else if (this.previous === ':') spacing = ' ';
-        const selection = this.selection;
-        while (this.mappedSelection.length < selection.length && selection[this.mappedSelection.length] <= end) {
-          this.mappedSelection.push(this.formattedLength + spacing.length
-            + Math.max(0, selection[this.mappedSelection.length] - start));
-        }
+        this._mapSelection(start, end, spacing.length);
         this._emit(spacing);
         this._emit(token);
         this.previous = kind;
