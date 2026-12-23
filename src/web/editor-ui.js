@@ -92,6 +92,74 @@
   let pagedInputHistoryStart = null;
   let pagedInputContextOverride = null;
   let pagedInputPending = false;
+
+  // Chromium needs up to seconds to set a long selection that ends where a
+  // line ends, and for each frame with it. All of a long text is therefore
+  // shown as selected up to the letter before, and never set whole; whatever
+  // uses the selection asks here how far it goes.
+  const slowSelectionChars = 20_000;
+  let shownSelection = null;
+  const sourceAllSelected = () => !!shownSelection && source.selectionStart === 0
+    && source.selectionEnd === shownSelection.end && source.value.length === shownSelection.length;
+  const sourceSelectionEnd = () => sourceAllSelected() ? source.value.length : source.selectionEnd;
+  const sourceFocusOffset = () => source.selectionDirection === 'backward' ? source.selectionStart : sourceSelectionEnd();
+  function selectAllSource() {
+    const text = source.value;
+    let end = text.length;
+    if (end >= slowSelectionChars) while (end > 0 && (end === text.length || text[end] === '\n')) end -= 1;
+    end ||= text.length;
+    shownSelection = end < text.length ? { end, length: text.length } : null;
+    source.setSelectionRange(0, end, 'forward');
+  }
+  function selectRestored(start, end) {
+    if (start === 0 && end === source.value.length && end >= slowSelectionChars) selectAllSource();
+    else source.setSelectionRange(start, end);
+  }
+  // Sets it whole all the same, for what works on the text box itself.
+  function wholeShownSelection() {
+    if (!sourceAllSelected()) return;
+    shownSelection = null;
+    source.setSelectionRange(0, source.value.length, 'forward');
+    requestAnimationFrame(() => {
+      if (source.value.length >= slowSelectionChars && source.selectionStart === 0
+          && source.selectionEnd === source.value.length) selectAllSource();
+    });
+  }
+  // The browser is about to replace the selection. It replaces one letter
+  // instead of all of them, and the edit stored is the same.
+  function standInForSelection() {
+    if (!sourceAllSelected() || pagedDocumentSelection) return;
+    const text = source.value;
+    source.value = ' ';
+    source.setSelectionRange(0, 1);
+    let edited = false;
+    const seen = () => { edited = true; };
+    source.addEventListener('input', seen, { capture: true, once: true });
+    setTimeout(() => {
+      source.removeEventListener('input', seen, true);
+      if (edited || source.value !== ' ') return;
+      source.value = text; // nothing came of it
+      selectAllSource();
+    });
+  }
+  source.addEventListener('keydown', (event) => {
+    if (!sourceAllSelected() || event.isComposing) return;
+    if (['ArrowRight', 'ArrowDown', 'End', 'PageDown'].includes(event.key) && !pagedDocumentSelection) {
+      // It ends at the end of the text already.
+      if (event.shiftKey) { event.preventDefault(); event.stopImmediatePropagation(); }
+      else source.setSelectionRange(source.value.length, source.value.length);
+    } else if (event.shiftKey && /^(?:Arrow|Home$|PageUp$)/.test(event.key)) wholeShownSelection();
+  }, true);
+  source.addEventListener('dragstart', () => { if (!sourcePress?.beyond) wholeShownSelection(); }, true);
+  for (const type of ['copy', 'cut']) {
+    source.addEventListener(type, (event) => {
+      if (!sourceAllSelected() || pagedDocumentSelection || !event.clipboardData) return;
+      event.preventDefault();
+      const text = source.value;
+      event.clipboardData.setData('text/plain', /Win/.test(navigator.platform) ? text.replace(/\n/g, '\r\n') : text);
+      if (type === 'cut' && !source.readOnly) applySourceRangeEdit(0, text.length, '', { start: 0, end: 0, direction: 'none' });
+    });
+  }
   let pagedFormatController = null;
   let pagedInputPromise = Promise.resolve();
   let pagedInputError = false;
@@ -536,14 +604,30 @@
 
   function updateStandaloneJsonColors() {
     if (!active || !/\.json$/i.test(fileName)) return;
-    standaloneJsonMirror.style.width = `${source.clientWidth}px`;
+    layOutStandaloneJsonColors();
+    scrollStandaloneJsonColors();
+    paintStandaloneJsonColors();
+  }
+
+  function layOutStandaloneJsonColors() {
+    const width = `${source.clientWidth}px`;
+    if (standaloneJsonMirror.style.width !== width) standaloneJsonMirror.style.width = width;
     const value = source.value;
     if (value !== standaloneJsonColorsSource) {
       standaloneJsonColorsSource = value;
       setStandaloneJsonText(value.endsWith('\n') ? value + ' ' : value);
     }
-    scrollStandaloneJsonColors();
-    paintStandaloneJsonColors();
+  }
+
+  // The color layer already has the text box's text laid out: a second layout
+  // to measure it takes a tenth of a second for a large part of a file.
+  function standaloneJsonLayout() {
+    const text = standaloneJsonMirror.firstChild;
+    if (!active || !(text instanceof Text) || !standaloneJsonMirror.getClientRects().length) return null;
+    layOutStandaloneJsonColors();
+    const box = standaloneJsonMirror.getBoundingClientRect();
+    return { text: standaloneJsonMirror.firstChild, origin: { top: box.top - standaloneJsonMirror.scrollTop,
+      left: box.left - standaloneJsonMirror.scrollLeft } };
   }
 
   // Changes only the edited span, so the layout of the rest is kept.
@@ -616,8 +700,11 @@
       scheduleStandaloneJsonPaint();
     }
     schedulePagedScrollRepage();
+    scheduleDocumentScroll();
   }, { passive: true });
-  if (typeof ResizeObserver === 'function') new ResizeObserver(updateStandaloneJsonColors).observe(source);
+  if (typeof ResizeObserver === 'function') {
+    new ResizeObserver(() => { updateStandaloneJsonColors(); scheduleDocumentScroll(); }).observe(source);
+  }
 
   const codeColorTimers = new WeakMap();
   // Coloring a long block takes long enough to delay typing: it shows plain
@@ -700,6 +787,8 @@
   }
 
   function insertJsonNewline(field) {
+    if (field === source && putBackEditorText()) return;
+    if (field === source) standInForSelection();
     const { value, selectionStart: start, selectionEnd: end } = field;
     const lineStart = value.lastIndexOf('\n', start - 1) + 1;
     const before = value.slice(lineStart, start);
@@ -781,14 +870,6 @@
         }
       }
     };
-    // The color layer already has the source's text laid out in place.
-    const colored = standaloneJsonMirror.firstChild;
-    if (field === source && colored instanceof Text && standaloneJsonMirror.getClientRects().length
-        && standaloneJsonColorsSource === source.value) {
-      scrollStandaloneJsonColors();
-      draw(colored, 0, 0);
-      return;
-    }
     withTextareaLayout(field, (text, origin) => {
       const bounds = field.getBoundingClientRect();
       draw(text, bounds.left - origin.left - field.scrollLeft, bounds.top - origin.top - field.scrollTop);
@@ -1023,6 +1104,7 @@
     if (!field || !(preview.contains(field) || (field === source && /\.json$/i.test(fileName)))) return;
     if (jsonFieldIsPartial(field)) { void formatWholeJsonDocument(); return; }
     const state = jsonState(field);
+    if (field === source && putBackEditorText()) return;
     const unit = jsonIndentUnit(field.value);
     const direction = field.selectionDirection;
     let result;
@@ -1127,10 +1209,11 @@
     const editor = pagedEditor;
     if (!editor) return false;
     const sequence = ++pagedRepageSequence;
+    const isCurrent = () => sequence === pagedRepageSequence && editor === pagedEditor && active;
     try {
       await editor.drain();
-      const state = await editor.open(offset);
-      if (sequence !== pagedRepageSequence || editor !== pagedEditor || !active) return false;
+      const state = await editor.open(offset, { isCurrent });
+      if (!isCurrent()) return false;
       source.value = state.text;
       source.setSelectionRange(state.selectionStart, state.selectionEnd, 'none');
       updateStandaloneJsonColors();
@@ -1717,10 +1800,11 @@
     const generation = documentGeneration;
     try {
       await editor.drain();
-      const state = await editor.open(documentOffset);
-      if (generation !== documentGeneration || editor !== pagedEditor) return;
+      const isCurrent = () => generation === documentGeneration && editor === pagedEditor;
+      const state = await editor.open(documentOffset, { isCurrent });
+      if (!isCurrent()) return;
       source.value = state.text;
-      source.setSelectionRange(state.selectionStart, state.selectionEnd);
+      selectRestored(state.selectionStart, state.selectionEnd);
       sourceRevision += 1;
       visualSectionIndex = null;
       visualScope = largeVisualScope({
@@ -1880,12 +1964,14 @@
           || (editor.end < total && editor.end - target < margin))) {
         await editor.drain();
         if (editor !== pagedEditor || !active) return false;
-        const state = await editor.open(target);
-        if (editor !== pagedEditor || !active) return false;
+        const isCurrent = () => editor === pagedEditor && active;
+        const state = await editor.open(target, { isCurrent });
+        if (!isCurrent()) return false;
         source.value = state.text;
-        source.setSelectionRange(state.selectionStart, state.selectionEnd);
+        selectRestored(state.selectionStart, state.selectionEnd);
         sourceRevision += 1;
         visualSectionIndex = null;
+        scheduleDocumentScroll();
       }
       const pageBase = editor ? editor.start : 0;
       const next = visualScopeAround(target - pageBase);
@@ -2104,19 +2190,7 @@
     const sourceStart = Number(segment.dataset.sourceStart);
     if (!Number.isFinite(sourceStart)) return null;
     if (viewportTop < bounds.top) return sourceStart;
-    const text = segment.firstChild?.data ?? segment.textContent;
-    if (code.closest('.large-code-wrap') && segment.firstChild instanceof Text) {
-      return sourceStart + textBetween(segment.firstChild, viewportTop, viewportTop).from;
-    }
-    const lineHeight = Number.parseFloat(getComputedStyle(code.closest('pre')).lineHeight) || 28;
-    const targetLine = Math.max(0, Math.floor((viewportTop - bounds.top) / lineHeight));
-    let lineStart = 0;
-    for (let line = 0; line < targetLine; line += 1) {
-      const newline = text.indexOf('\n', lineStart);
-      if (newline < 0) break;
-      lineStart = newline + 1;
-    }
-    return sourceStart + lineStart;
+    return sourceStart + (segment.firstChild instanceof Text ? textBetween(segment.firstChild, viewportTop, viewportTop).from : 0);
   }
 
   function largeReaderViewportOffset() {
@@ -3787,6 +3861,10 @@
   }
 
   function replaceVisualAcross(range, insertion = '') {
+    if (visualWholeSelected()) {
+      void replaceVisualWholeSelection(insertion);
+      return;
+    }
     range = range.cloneRange();
     separateVisualHosts();
     if (!syncVisualDraft()) return;
@@ -4076,6 +4154,8 @@
   }
 
   function withTextareaLayout(field, measure) {
+    const laidOut = field === source ? standaloneJsonLayout() : null;
+    if (laidOut) return measure(laidOut.text, laidOut.origin);
     // A textarea's wrapped lines are unavailable as DOM nodes. Measure the same text at its current width.
     const layout = getComputedStyle(field);
     const mirror = document.createElement('div');
@@ -4105,13 +4185,15 @@
   function measureSourcePosition(offset) {
     return withTextareaLayout(source, (text, origin) => {
       const range = document.createRange();
-      // After the last character, and on the line a final break begins, there
-      // is nothing to measure: an invisible character stands there.
-      if (offset >= text.length) text.appendData('\u200b');
-      range.setStart(text, offset);
-      range.setEnd(text, Math.min(offset + 1, text.length));
+      // After the last character there is nothing to measure but its end. On
+      // the line that a final break begins, a space stands (the color layer
+      // has one there already).
+      if (offset >= text.length && text.data.endsWith('\n')) text.appendData(' ');
+      const after = offset >= text.length && offset > 0;
+      range.setStart(text, after ? text.length - 1 : offset);
+      range.setEnd(text, after ? text.length : Math.min(offset + 1, text.length));
       const character = range.getBoundingClientRect();
-      return { top: character.top - origin.top, left: character.left - origin.left };
+      return { top: character.top - origin.top, left: (after ? character.right : character.left) - origin.left };
     });
   }
 
@@ -4742,19 +4824,24 @@
     const changedWindow = found.start < editor.start || found.start >= editor.end;
     let windowState;
     try {
-      windowState = await editor.open(found.start);
+      windowState = await editor.open(found.start, { isCurrent });
     } catch (error) {
       if (!isCurrent() || String(error?.message || error).includes('superseded')) return;
       throw error;
     }
     if (!isCurrent()) return;
+    // The text takes the focus with the match only if it had it: what is
+    // typed in the search box, and Enter there, must not go into the document.
+    const focused = document.activeElement;
+    const searching = !!focused && focused !== document.body && focused !== source && !preview.contains(focused);
     source.value = windowState.text;
     const localStart = found.start - editor.start;
     const localEnd = found.end - editor.start;
     source.setSelectionRange(localStart, localEnd);
     const shouldCenter = center || changedWindow;
     const view = panes.dataset.view;
-    if (view === 'source') source.focus({ preventScroll: !shouldCenter });
+    if (view === 'source' && !searching) source.focus({ preventScroll: !shouldCenter });
+    if (searching && shouldCenter) source.scrollTop = measureSourcePosition(localStart).top - source.clientHeight / 2;
     searchDraft = source.value;
     const localMatches = occurrences(source.value, state.query).map((hit) => ({
       source: { start: hit.start, end: hit.end }, order: editor.start + hit.start,
@@ -4772,11 +4859,21 @@
       searchMatches = addVisualSearchMatches(state.query, localMatches);
       searchIndex = Math.max(0, searchMatches.findIndex((match) => match.order === found.start));
       editingSurface = preview;
-      restoreReaderPosition({
-        start: { sourceOffset: found.start }, end: { sourceOffset: found.end },
-      });
-      if (shouldCenter && searchMatches[searchIndex]?.visual?.range) centerVisualMatch(searchMatches[searchIndex].visual.range);
+      if (!searching) {
+        restoreReaderPosition({
+          start: { sourceOffset: found.start }, end: { sourceOffset: found.end },
+        });
+      }
+      const shown = searchMatches[searchIndex]?.visual;
+      if (shown?.range) {
+        if (shouldCenter || searching) centerVisualMatch(shown.range);
+      } else if (searching) {
+        searchFields = measureSearchFields();
+        if (shown?.field) centerFieldMatch(shown.field, shown);
+        else visualBlockNodeAt(localStart, true)?.scrollIntoView({ block: 'center', inline: 'nearest' });
+      }
     }
+    scheduleSearchPaint(true);
     if (view === 'source' && shouldCenter) centerFieldMatch(source, { start: localStart, end: localEnd });
     updateCursor();
   }
@@ -4865,7 +4962,13 @@
     if (start < editor.start || end > editor.end) {
       await editor.drain();
       if (!isCurrent()) return;
-      const windowState = await editor.open(start);
+      let windowState;
+      try {
+        windowState = await editor.open(start, { isCurrent });
+      } catch (error) {
+        if (!isCurrent() || String(error?.message || error).includes('superseded')) return;
+        throw error;
+      }
       if (!isCurrent()) return;
       source.value = windowState.text;
       source.setSelectionRange(windowState.selectionStart, windowState.selectionEnd);
@@ -5049,6 +5152,9 @@
   // history, as Markdown edits.
   function storeVisualEdit(selectionStart, selectionEnd, direction = 'forward') {
     source.setSelectionRange(selectionStart, selectionEnd, direction);
+    // An edit made in Visual has its own place, also when the Markdown side
+    // still has a selection that goes past its window.
+    pagedDocumentSelection = null;
     pagedVisualInputDispatch = true;
     try { source.dispatchEvent(new Event('input', { bubbles: true })); }
     finally { pagedVisualInputDispatch = false; }
@@ -5069,10 +5175,15 @@
     if (!editor || !pagedDocumentSelection?.whole || pagedDocumentSelection.revision === editor.revision) return;
     pagedDocumentSelection = { ...pagedDocumentSelection, end: editor.length, revision: editor.revision };
     editor.setSelection(0, editor.length, 'forward');
-    source.setSelectionRange(0, source.value.length, 'forward');
+    selectAllSource();
   }
 
   function applyVisualPatch(start, end, text) {
+    if (visualWholeSelected()) return; // replaced as a whole or not at all
+    if (putBackEditorText()) {
+      redrawVisualOutOfStep();
+      return;
+    }
     if (source.value.slice(start, end) === text) return;
     const top = preview.scrollTop;
     const nextSource = source.value.slice(0, start) + text + source.value.slice(end);
@@ -5927,9 +6038,48 @@
     }
   }
 
+  // What is typed is stored as the difference between the text box and the
+  // window the editor holds. If they were not the same before an edit, the
+  // edit would overwrite text elsewhere: shows the editor's window instead.
+  // Returns whether it had to.
+  function putBackEditorText() {
+    const editor = pagedEditor;
+    if (!editor || !active || pagedInputPending || pagedInputError || pagedFormatController || source.value === editor.text) return false;
+    // A text box turns other line endings into LF; that is the same text.
+    if (editor.text.includes('\r') && source.value === editor.text.replace(/\r\n?/g, '\n')) return false;
+    console.error('The source text was not the part the editor holds; it was loaded again');
+    const caret = Math.min(source.selectionStart, editor.text.length);
+    source.value = editor.text;
+    source.setSelectionRange(caret, caret, 'none');
+    updateStandaloneJsonColors();
+    sourceRevision += 1;
+    visualSectionIndex = null;
+    updateCursor();
+    return true;
+  }
+
+  function redrawVisualOutOfStep() {
+    console.error('Visual view was out of step with the source; it was drawn again');
+    if (visualScope) visualScope = visualScopeAround(Math.min(visualScope.start, source.value.length));
+    previewSource = null;
+    visualSectionIndex = null;
+    updatePreview();
+    if (preview.contains(document.activeElement)) {
+      // The caret's place is gone; typing must not go on somewhere else.
+      window.getSelection().removeAllRanges();
+      document.activeElement.blur();
+    }
+  }
+
   function syncVisualDraft() {
     if (!active || !preview.isContentEditable) return false;
     clearTimeout(previewTimer);
+    // What is shown replaces its part of the source text. If that text is no
+    // longer the one it was drawn from, it would overwrite something else.
+    if (putBackEditorText() || source.value !== previewSource) {
+      redrawVisualOutOfStep();
+      return false;
+    }
     const joined = visualHostsJoined;
     separateVisualHosts();
     if (joined && !window.getSelection().isCollapsed) joinVisualHosts();
@@ -5974,9 +6124,10 @@
   }
 
   function updateCursor() {
+    scheduleDocumentScroll();
     if (pagedEditor) {
       const editor = pagedEditor;
-      const localFocus = source.selectionDirection === 'backward' ? source.selectionStart : source.selectionEnd;
+      const localFocus = sourceFocusOffset();
       if (pagedInputPending || pagedInputError) {
         const offset = editor.start + localFocus;
         $('#editorCursor').textContent = interfaceText('Markdown source') + ': ' + offset.toLocaleString();
@@ -5987,8 +6138,7 @@
       const store = editor.store;
       $('#editorCursor').textContent = interfaceText('Markdown source') + ': ' + offset.toLocaleString();
       void store.offsetToLineColumn(offset).then(({ line, column }) => {
-        const focus = source.selectionDirection === 'backward' ? source.selectionStart : source.selectionEnd;
-        if (generation !== documentGeneration || editor !== pagedEditor || focus !== offset - editor.start) return;
+        if (generation !== documentGeneration || editor !== pagedEditor || sourceFocusOffset() !== offset - editor.start) return;
         $('#editorCursor').textContent = window.markdownVisionReader.cursorLabel(line + 1, column + 1);
       }).catch(() => {});
       return;
@@ -6017,7 +6167,7 @@
     }
     if (view !== 'source' && panes.dataset.view === 'source') {
       const pageBase = pagedEditor ? pagedEditor.start : 0;
-      sourcePosition = { start: { sourceOffset: pageBase + source.selectionStart }, end: { sourceOffset: pageBase + source.selectionEnd },
+      sourcePosition = { start: { sourceOffset: pageBase + source.selectionStart }, end: { sourceOffset: pageBase + sourceSelectionEnd() },
         backward: source.selectionDirection === 'backward' };
       visualScope = largeVisualScope(sourcePosition);
       previewSource = null;
@@ -6041,6 +6191,7 @@
     window.markdownVisionReader.refreshEditorSearch({ preserve: true });
     if (isSplit(view)) scheduleCounterpart();
     else clearCounterpart();
+    scheduleDocumentScroll();
     if (leavesVisual && active && pagedEditor) {
       pagedEditor.windowChars = pagedWindowChars(pagedEditor.store, view);
       if (pagedEditor.text.length > pagedEditor.windowChars * 2) void reloadPagedWindow();
@@ -6928,21 +7079,7 @@
       sourceMaterialized = true;
       setActive(true);
       if (hasRange && !keepReaderRange) {
-        if (supportsPagedDocumentSelection(editor)) {
-          pagedDocumentSelection = { start: Math.min(anchor, focus), end: Math.max(anchor, focus),
-            direction, revision: editor.revision };
-          editor.setSelection(anchor, focus, direction);
-          source.setSelectionRange(Math.max(0, pagedDocumentSelection.start - editor.start),
-            Math.min(source.value.length, pagedDocumentSelection.end - editor.start), direction);
-          updateTools();
-          restrictionAnnouncement.textContent = interfaceText(
-            'The selection extends beyond the visible source. Typing replaces the entire selection.'
-          );
-        } else {
-          restrictionAnnouncement.textContent = interfaceText(
-            'This selection is too large to edit in the current bounded source window. Reduce the selection and try again.'
-          );
-        }
+        selectBeyondWindow(editor, { start: Math.min(anchor, focus), end: Math.max(anchor, focus), direction });
       }
     } catch (error) {
       console.error('Could not open the editor:', error);
@@ -6997,9 +7134,9 @@
       if (!isCurrent()) return false;
       const base = editor.start;
       const { selectionStart, selectionEnd, selectionDirection } = source;
-      const windowState = selectionStart === selectionEnd ? await editor.open(base + selectionStart)
-        : selectionDirection === 'backward' ? await editor.openSelection(base + selectionEnd, base + selectionStart, 'backward')
-          : await editor.openSelection(base + selectionStart, base + selectionEnd, 'forward');
+      const windowState = selectionStart === selectionEnd ? await editor.open(base + selectionStart, { isCurrent })
+        : selectionDirection === 'backward' ? await editor.openSelection(base + selectionEnd, base + selectionStart, 'backward', { isCurrent })
+          : await editor.openSelection(base + selectionStart, base + selectionEnd, 'forward', { isCurrent });
       if (!isCurrent()) return false;
       // The caret may have moved while the text loaded.
       const moved = { start: base + source.selectionStart, end: base + source.selectionEnd, direction: source.selectionDirection };
@@ -7008,15 +7145,19 @@
       const end = inWindow ? moved.end - windowState.start : windowState.selectionEnd;
       // The caret's line stays where it is on screen.
       const showing = panes.dataset.view !== 'visual';
+      // Visual takes the focus only if it had it, not from the Markdown side.
+      const inVisual = panes.dataset.view === 'visual' || preview.contains(document.activeElement);
+      const moveVisual = inVisual ? null : visualMovesWithWindow(base);
       const top = showing ? measureSourcePosition(source.selectionStart).top - source.scrollTop : 0;
       source.value = windowState.text;
       source.setSelectionRange(start, end, inWindow ? moved.direction : windowState.selectionDirection);
+      if (showing) source.scrollTop = measureSourcePosition(start).top - top;
       updateStandaloneJsonColors();
       if (jsonField === source) showJsonResult(source);
-      if (showing) source.scrollTop = measureSourcePosition(start).top - top;
       sourceRevision += 1;
       visualSectionIndex = null;
-      if (panes.dataset.view !== 'source') {
+      if (moveVisual) moveVisual(windowState.start + start);
+      else {
         editingSurface = source;
         positionInEditor(null);
         const position = readerPosition;
@@ -7084,6 +7225,49 @@
       || (editor.start > 0 && source.scrollTop <= reach);
   }
 
+  // Split view: the Visual side writes into the source window, so it has to
+  // go along when scrolling the Markdown side loads another window. Called
+  // before the text is replaced, with the offset the last window began at;
+  // the result is called after it, with the offset now shown.
+  function visualMovesWithWindow(base) {
+    if (!isSplit(panes.dataset.view)) return () => {};
+    const focused = preview.contains(document.activeElement);
+    const position = focused ? visualSelectionPosition(window.getSelection()) : null;
+    const scope = visualScope;
+    return (offset) => {
+      const editor = pagedEditor;
+      const moved = base - editor.start;
+      for (const end of position ? [position.start, position.end] : []) {
+        if (Number.isSafeInteger(end.sourceOffset)) end.sourceOffset += moved;
+      }
+      // It keeps its part unless that is now so near the window's edge that
+      // Visual view would load a window of its own.
+      const margin = visualSourceLimit * 2;
+      const keeps = scope && (scope.start + moved >= margin || (editor.start === 0 && scope.start + moved >= 0))
+        && (scope.end + moved <= source.value.length - margin
+          || (editor.end >= editor.length && scope.end + moved <= source.value.length));
+      const scroll = preview.scrollTop;
+      const local = Math.max(0, Math.min(source.value.length, offset - editor.start));
+      visualScope = visualShowsWholeDocument() ? null
+        : keeps ? { start: scope.start + moved, end: scope.end + moved } : visualScopeAround(local);
+      previewSource = null;
+      updatePreview();
+      const caret = position && visualScope && sourceOffsetForLargeReaderEndpoint(position.start) - editor.start >= visualScope.start
+        && sourceOffsetForLargeReaderEndpoint(position.end) - editor.start <= visualScope.end;
+      if (caret) restoreReaderPosition(position);
+      else if (focused) {
+        // Typing must not go on at a place the caret never was.
+        window.getSelection().removeAllRanges();
+        preview.blur();
+      }
+      if (keeps) preview.scrollTop = scroll;
+      else {
+        const node = visualBlockNodeAt(local, true);
+        if (node) preview.scrollTop += node.getBoundingClientRect().top - preview.getBoundingClientRect().top;
+      }
+    };
+  }
+
   async function reloadPagedWindowAtScroll() {
     const editor = pagedEditor;
     if (!editor) return false;
@@ -7092,7 +7276,7 @@
     pagedSelectionExpansionSequence += 1;
     const generation = documentGeneration;
     const isCurrent = () => sequence === pagedRepageSequence && generation === documentGeneration
-      && editor === pagedEditor && active && panes.dataset.view !== 'visual'
+      && editor === pagedEditor && active && panes.dataset.view !== 'visual' && !visualComposing
       && source.selectionStart === source.selectionEnd;
     try {
       await editor.drain();
@@ -7102,18 +7286,20 @@
       const line = sourceLineAt(source.scrollTop);
       const shown = line.top - source.scrollTop;
       const caret = base + source.selectionStart;
-      const windowState = await editor.open(base + line.index);
+      const windowState = await editor.open(base + line.index, { isCurrent });
       if (!isCurrent() || editor.start !== windowState.start) return false;
       const keepCaret = caret >= windowState.start && caret <= windowState.end;
       const local = base + line.index - windowState.start;
+      const moveVisual = visualMovesWithWindow(base);
       source.value = windowState.text;
       const caretAt = keepCaret ? caret - windowState.start : local;
       source.setSelectionRange(caretAt, caretAt, 'none');
+      source.scrollTop = measureSourcePosition(local).top - shown;
       updateStandaloneJsonColors();
       if (jsonField === source) showJsonResult(source);
-      source.scrollTop = measureSourcePosition(local).top - shown;
       sourceRevision += 1;
       visualSectionIndex = null;
+      moveVisual(base + line.index);
       updateCursor();
       return true;
     } catch {
@@ -7122,6 +7308,202 @@
       pagedScrollLoading = false;
     }
   }
+
+  // The text box's own scrollbar covers only its window, so another one
+  // stands for the whole document. Moving it far shows the text at that part
+  // of the document; a small step scrolls the text box as far.
+  const documentScroll = $('#sourceDocumentScroll');
+  // Taller elements lose precision or are cut off by the web views.
+  const maxDocumentScrollHeight = 8_000_000;
+  let documentScrollFrame = null;
+  let documentScrollTop = 0; // where the bar was last seen or put
+  let documentScrollMoved = -Infinity;
+  let documentScrollSize = null;
+  let documentScrollTarget = null;
+  let documentScrollLoading = false;
+
+  function scheduleDocumentScroll() {
+    documentScrollFrame ??= requestAnimationFrame(() => { documentScrollFrame = null; syncDocumentScroll(); });
+  }
+
+  // How many characters show at once, by the window's average.
+  const shownChars = (editor) => Math.min(editor.text.length,
+    Math.round(editor.text.length * source.clientHeight / Math.max(1, source.scrollHeight)));
+
+  function syncDocumentScroll() {
+    const editor = active && panes.dataset.view !== 'visual' ? pagedEditor : null;
+    if (editor && pagedInputPending) return; // its end is known once the edit is stored
+    const partial = !!editor && (editor.start > 0 || editor.end < editor.length);
+    if (documentScroll.hidden === partial) {
+      documentScroll.hidden = !partial;
+      $('#standaloneSourceField').classList.toggle('has-document-scroll', partial);
+      documentScrollSize = null;
+    }
+    if (!partial || !source.clientHeight) return;
+    // The bar being dragged is not moved from under the pointer.
+    if (documentScrollLoading || performance.now() - documentScrollMoved < 250) {
+      setTimeout(scheduleDocumentScroll, 250);
+      return;
+    }
+    const { clientHeight, clientWidth, scrollHeight, scrollTop } = source;
+    // Windows differ in how tall their text is; the bar keeps its size.
+    if (!documentScrollSize || documentScrollSize.editor !== editor || documentScrollSize.clientHeight !== clientHeight
+        || documentScrollSize.clientWidth !== clientWidth
+        || Math.abs(documentScrollSize.length - editor.length) > editor.length / 100) {
+      documentScrollSize = { editor, clientHeight, clientWidth, length: editor.length };
+      documentScroll.firstElementChild.style.height = `${Math.round(Math.max(clientHeight * 2,
+        Math.min(maxDocumentScrollHeight, scrollHeight * editor.length / Math.max(1, editor.text.length))))}px`;
+    }
+    const range = documentScroll.scrollHeight - documentScroll.clientHeight;
+    const first = editor.start + editor.text.length * scrollTop / Math.max(1, scrollHeight);
+    const atEnd = editor.end >= editor.length && scrollTop + clientHeight >= scrollHeight - 1;
+    documentScroll.scrollTop = atEnd ? range
+      : Math.min(1, first / Math.max(1, editor.length - shownChars(editor))) * range;
+    documentScrollTop = documentScroll.scrollTop;
+  }
+
+  documentScroll.addEventListener('scroll', () => {
+    const top = documentScroll.scrollTop;
+    const step = top - documentScrollTop;
+    if (Math.abs(step) < 1 || !pagedEditor) return;
+    documentScrollTop = top;
+    documentScrollMoved = performance.now();
+    const range = documentScroll.scrollHeight - documentScroll.clientHeight;
+    const fraction = top <= 0 ? 0 : top >= range - 1 ? 1 : top / range;
+    if (Math.abs(step) <= source.clientHeight && fraction > 0 && fraction < 1 && !documentScrollLoading) {
+      const before = source.scrollTop;
+      source.scrollTop += step;
+      if (source.scrollTop !== before) return;
+    }
+    void showDocumentPart(fraction);
+  }, { passive: true });
+  // Like any scrollbar it leaves the focus in the text; browsers still let it
+  // be dragged.
+  documentScroll.addEventListener('mousedown', (event) => event.preventDefault());
+  documentScroll.addEventListener('wheel', (event) => {
+    if (event.ctrlKey) return;
+    event.preventDefault();
+    source.scrollTop += event.deltaY * (event.deltaMode === 1 ? 24 : event.deltaMode === 2 ? source.clientHeight : 1);
+  }, { passive: false });
+
+  // Shows the text this far through the document, from 0 to 1. While one part
+  // loads only the last one asked for waits.
+  async function showDocumentPart(fraction) {
+    documentScrollTarget = fraction;
+    if (documentScrollLoading) return;
+    documentScrollLoading = true;
+    try {
+      while (documentScrollTarget !== null) {
+        const wanted = documentScrollTarget;
+        documentScrollTarget = null;
+        await storePendingEdits();
+        const editor = pagedEditor;
+        if (!active || !editor || panes.dataset.view === 'visual') return;
+        const shown = shownChars(editor);
+        const offset = Math.round(wanted * Math.max(0, editor.length - shown));
+        if (offset >= editor.start && offset + shown <= editor.end) {
+          source.scrollTop = wanted === 1 ? source.scrollHeight
+            : (offset - editor.start) / Math.max(1, editor.text.length) * source.scrollHeight;
+        } else if (!await showPagedText(wanted === 1 ? editor.length : offset, wanted === 1 ? 'end' : 'top')) return;
+      }
+    } finally {
+      documentScrollLoading = false;
+      scheduleDocumentScroll();
+    }
+  }
+
+  // Loads the window around an offset and shows it at the top of the text
+  // box, or the document's end at its bottom. A caret or selection the window
+  // holds stays, and so does one that covers more than a window; another
+  // caret moves to the offset. With an anchor, selects from there to it.
+  async function showPagedText(offset, edge, { moveCaret = false, anchor = null } = {}) {
+    const editor = pagedEditor;
+    if (!editor) return false;
+    pagedScrollLoading = true;
+    const sequence = ++pagedRepageSequence;
+    pagedSelectionExpansionSequence += 1;
+    const generation = documentGeneration;
+    const isCurrent = () => sequence === pagedRepageSequence && generation === documentGeneration
+      && editor === pagedEditor && active && !pagedInputPending && !visualComposing;
+    try {
+      await editor.drain();
+      if (!isCurrent()) return false;
+      const base = editor.start;
+      const direction = anchor > offset ? 'backward' : 'forward';
+      const kept = anchor !== null ? { start: Math.min(anchor, offset), end: Math.max(anchor, offset), direction }
+        : moveCaret ? { start: offset, end: offset, direction: 'none' }
+          : pagedDocumentSelection || { start: base + source.selectionStart, end: base + source.selectionEnd,
+            direction: source.selectionDirection };
+      const windowState = await editor.open(offset, { isCurrent });
+      if (!isCurrent() || editor.start !== windowState.start) return false;
+      const moveVisual = visualMovesWithWindow(base);
+      source.value = windowState.text;
+      const inWindow = kept.start >= windowState.start && kept.end <= windowState.end;
+      if (inWindow) {
+        if (anchor !== null || moveCaret) pagedDocumentSelection = null;
+        source.setSelectionRange(kept.start - windowState.start, kept.end - windowState.start, kept.direction);
+      } else if (kept === pagedDocumentSelection || anchor !== null) {
+        selectBeyondWindow(editor, kept);
+      } else {
+        source.setSelectionRange(offset - windowState.start, offset - windowState.start, 'none');
+      }
+      source.scrollTop = edge === 'end' ? source.scrollHeight
+        : offset === 0 ? 0 : measureSourcePosition(offset - windowState.start).top;
+      updateStandaloneJsonColors();
+      if (jsonField === source) showJsonResult(source);
+      sourceRevision += 1;
+      visualSectionIndex = null;
+      moveVisual(offset);
+      capturePagedSelection();
+      updateCursor();
+      updateTools();
+      return true;
+    } catch {
+      return false; // The window shown stays usable when a read fails.
+    } finally {
+      pagedScrollLoading = false;
+      scheduleDocumentScroll();
+    }
+  }
+
+  // Selects a range of the document that its window does not hold.
+  function selectBeyondWindow(editor, { start, end, direction, whole }) {
+    const within = (offset) => Math.max(0, Math.min(source.value.length, offset - editor.start));
+    if (!supportsPagedDocumentSelection(editor)) {
+      restrictionAnnouncement.textContent = interfaceText(
+        'This selection is too large to edit in the current bounded source window. Reduce the selection and try again.'
+      );
+      return;
+    }
+    pagedDocumentSelection = { start, end, direction, revision: editor.revision, ...(whole ? { whole } : {}) };
+    editor.setSelection(direction === 'backward' ? end : start, direction === 'backward' ? start : end, direction);
+    source.setSelectionRange(within(start), within(end), direction);
+    updateTools();
+    restrictionAnnouncement.textContent = interfaceText(
+      'The selection extends beyond the visible source. Typing replaces the entire selection.'
+    );
+  }
+
+  // Ctrl+Home and Ctrl+End (Command and an arrow on a Mac) go to the ends of
+  // the document, not of the window; with Shift they select up to there.
+  source.addEventListener('keydown', (event) => {
+    const mac = /Mac/.test(navigator.platform);
+    const toEnd = event.key === (mac ? 'ArrowDown' : 'End');
+    if (!(toEnd || event.key === (mac ? 'ArrowUp' : 'Home')) || event.altKey || event.isComposing
+        || !(mac ? event.metaKey && !event.ctrlKey : event.ctrlKey && !event.metaKey)) return;
+    const editor = pagedEditor;
+    if (!editor || (toEnd ? editor.end >= editor.length : editor.start === 0)) return;
+    event.preventDefault();
+    event.stopImmediatePropagation();
+    const backward = source.selectionDirection === 'backward';
+    const anchor = !event.shiftKey ? null
+      : pagedDocumentSelection ? (pagedDocumentSelection.direction === 'backward' ? pagedDocumentSelection.end : pagedDocumentSelection.start)
+        : editor.start + (backward ? source.selectionEnd : source.selectionStart);
+    void storePendingEdits().then(() => {
+      if (editor !== pagedEditor) return;
+      return showPagedText(toEnd ? editor.length : 0, toEnd ? 'end' : 'top', { moveCaret: true, anchor });
+    });
+  });
 
   // Visual view opens once its window holds the whole sections it shows.
   async function showView(view) {
@@ -7137,11 +7519,48 @@
     selectView(view);
   }
 
+  // The browser keeps a selection that is pressed on until the button is let
+  // go, and only then puts the caret there. Until that is settled it is not
+  // taken for a selection made up to the window's edge.
+  let sourcePress = null;
+  const pressedSelectionStays = () => !!sourcePress && sourcePress.start !== sourcePress.end
+    && source.selectionStart === sourcePress.start && source.selectionEnd === sourcePress.end;
+  source.addEventListener('mousedown', (event) => {
+    const beyond = pagedDocumentSelection;
+    const press = { start: source.selectionStart, end: source.selectionEnd, beyond };
+    if (event.button === 2 || (event.ctrlKey && /Mac/.test(navigator.platform))) {
+      // The menu acts on the selection, unless opening it moved the caret.
+      setTimeout(() => {
+        if (beyond && pagedDocumentSelection === beyond
+            && (source.selectionStart !== press.start || source.selectionEnd !== press.end)) pagedDocumentSelection = null;
+      });
+      return;
+    }
+    sourcePress = press;
+    pagedDocumentSelection = null;
+  });
+  // Only the part in the window would be dragged.
+  source.addEventListener('dragstart', (event) => { if (sourcePress?.beyond) event.preventDefault(); });
+  window.addEventListener('mouseup', (event) => {
+    if (!sourcePress && event.target !== source) return;
+    setTimeout(() => {
+      const beyond = pressedSelectionStays() ? sourcePress.beyond : null;
+      sourcePress = null;
+      if (beyond && !pagedDocumentSelection && beyond.revision === pagedEditor?.revision) pagedDocumentSelection = beyond;
+      capturePagedSelection();
+      if (document.activeElement === source) updateCursor();
+      updateTools();
+      schedulePagedRepage();
+      schedulePagedSelectionExpansion();
+    });
+  });
+
   function schedulePagedSelectionExpansion() {
     const editor = pagedEditor;
     // Select All already covers the document past the window.
     if (!active || !editor || pagedInputPending || pagedInputError || pagedDocumentSelection
-        || pagedSelectionExpanding || pagedSearchNavigations || source.selectionStart === source.selectionEnd) return;
+        || pagedSelectionExpanding || pagedSearchNavigations || pressedSelectionStays()
+        || source.selectionStart === source.selectionEnd) return;
     const direction = source.selectionDirection === 'backward' ? 'backward' : 'forward';
     const anchorLocal = direction === 'backward' ? source.selectionEnd : source.selectionStart;
     const focusLocal = direction === 'backward' ? source.selectionStart : source.selectionEnd;
@@ -7158,20 +7577,30 @@
     const previousEnd = editor.end;
     const sequence = ++pagedSelectionExpansionSequence;
     const generation = documentGeneration;
+    const { selectionStart, selectionEnd } = source;
+    // A selection given up or changed meanwhile does not come back.
+    const changed = () => source.selectionStart !== selectionStart || source.selectionEnd !== selectionEnd;
+    let abandoned = false;
     pagedSelectionExpanding = true;
     void (async () => {
       try {
+        const isCurrent = () => {
+          if (sequence !== pagedSelectionExpansionSequence || generation !== documentGeneration
+              || editor !== pagedEditor || !active) return false;
+          abandoned = changed() || pressedSelectionStays();
+          return !abandoned;
+        };
         await editor.drain();
-        if (sequence !== pagedSelectionExpansionSequence || generation !== documentGeneration
-            || editor !== pagedEditor || !active) return;
-        const state = await editor.openSelection(anchor, focus, direction);
-        if (sequence !== pagedSelectionExpansionSequence || generation !== documentGeneration
-            || editor !== pagedEditor || !active) return;
+        if (!isCurrent()) return;
+        const state = await editor.openSelection(anchor, focus, direction, { isCurrent });
+        if (!isCurrent()) return;
         if (state.start === previousStart && state.end === previousEnd) return;
         source.value = state.text;
         source.setSelectionRange(state.selectionStart, state.selectionEnd, state.selectionDirection);
         editor.setSelection(anchor, focus, direction);
         sourceRevision += 1;
+        visualSectionIndex = null;
+        showVisualBesideSource();
         updateCursor();
         updateTools();
       } catch (error) {
@@ -7185,6 +7614,7 @@
         // the editing budget or a backing range read fails.
       } finally {
         pagedSelectionExpanding = false;
+        if (abandoned) schedulePagedSelectionExpansion();
       }
     })();
   }
@@ -7193,6 +7623,10 @@
     const editor = pagedEditor;
     if (!editor) return;
     if (pagedDocumentSelection) return;
+    if (sourceAllSelected()) {
+      editor.setSelection(editor.start, Math.min(editor.start + source.value.length, editor.length), 'forward');
+      return;
+    }
     const collapsed = source.selectionStart === source.selectionEnd;
     const direction = collapsed ? 'none'
       : source.selectionDirection === 'backward' ? 'backward' : 'forward';
@@ -7241,9 +7675,9 @@
         const visualAnchor = direction === 'backward' ? visualPosition?.end?.sourceOffset : visualPosition?.start?.sourceOffset;
         const visualFocus = direction === 'backward' ? visualPosition?.start?.sourceOffset : visualPosition?.end?.sourceOffset;
         const anchorLocal = visualAnchor !== undefined
-          ? visualAnchor : pagedEditor.start + (direction === 'backward' ? source.selectionEnd : source.selectionStart);
+          ? visualAnchor : pagedEditor.start + (direction === 'backward' ? sourceSelectionEnd() : source.selectionStart);
         const focusLocal = visualFocus !== undefined
-          ? visualFocus : pagedEditor.start + (direction === 'backward' ? source.selectionStart : source.selectionEnd);
+          ? visualFocus : pagedEditor.start + (direction === 'backward' ? source.selectionStart : sourceSelectionEnd());
         const anchor = savedSelection
           ? (savedSelection.direction === 'backward' ? savedSelection.end : savedSelection.start) : anchorLocal;
         const focus = savedSelection
@@ -7414,6 +7848,7 @@
   }
 
   function applySourceRangeEdit(start, end, text, selection = null, inputType = 'insertText') {
+    if (putBackEditorText()) return;
     const changed = source.value.slice(start, end) !== text;
     if (changed) source.setRangeText(text, start, end, 'preserve');
     if (selection) source.setSelectionRange(selection.start, selection.end, selection.direction || 'none');
@@ -8252,8 +8687,11 @@
     preview.innerHTML = rebaseSnapshotHtml(snapshot.html, snapshot.imageBase);
     const markdown = replaceVisualSource(snapshot.markdown);
     resizeVisualScope(markdown);
+    const stored = source.value === markdown;
     source.value = markdown;
     previewSource = source.value;
+    // What was undone here may be in the document already.
+    if (!stored && pagedEditor) storeVisualEdit(source.selectionStart, source.selectionEnd);
     visualScope = snapshot.scope ? { ...snapshot.scope } : null;
     const nodes = new Map([...preview.children].map((node) => [node.dataset.visualBlock, node]));
     visualBlocks = new Map([...snapshot.blocks].flatMap(([id, block]) => {
@@ -8887,7 +9325,7 @@
       pagedInputSequence += 1;
       pagedInputPending = false;
       source.value = state.text;
-      source.setSelectionRange(state.selectionStart, state.selectionEnd);
+      selectRestored(state.selectionStart, state.selectionEnd);
       renewWholeDocumentSelection();
       if (preserveVisual) {
         visualSectionIndex = null;
@@ -8900,7 +9338,7 @@
         updatePreview();
         restoreReaderPosition(position);
         if (!document.activeElement.matches('.visual-code-editor')) focusVisualSelection();
-      }
+      } else showVisualBesideSource();
       updateDirty();
       updateTools();
       updateCursor();
@@ -8985,7 +9423,10 @@
       if (selection.visual) {
         pagedDocumentSelection = { start: plan.start, end, visual: true, direction: 'forward',
           revision: result.revision };
-      } else scheduleCounterpart(80);
+      } else {
+        showVisualBesideSource();
+        scheduleCounterpart(80);
+      }
     } catch (error) {
       if (editor !== pagedEditor || error?.name === 'AbortError') return;
       console.error('Could not format the selection:', error);
@@ -9079,7 +9520,7 @@
       event.stopImmediatePropagation();
       void selectWholeDocumentInVisual();
     } else if (pagedDocumentSelection?.visual
-        && ['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown', 'Home', 'End', 'PageUp', 'PageDown', 'Escape'].includes(event.key)) {
+        && ['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown', 'Home', 'End', 'PageUp', 'PageDown'].includes(event.key)) {
       pagedDocumentSelection = null;
       updateTools();
     }
@@ -9128,6 +9569,23 @@
     updateTools();
   }
 
+  // Split view: Undo, or an edit made in the store, changes the Markdown side
+  // without an input event. Visual then shows the text around its caret.
+  function showVisualBesideSource() {
+    if (!isSplit(panes.dataset.view)) return;
+    clearTimeout(previewTimer);
+    previewTimer = setTimeout(() => {
+      if (!active || !isSplit(panes.dataset.view) || source.value === previewSource) return;
+      previewSource = null;
+      visualSectionIndex = null;
+      const local = source.selectionDirection === 'backward' ? source.selectionStart : source.selectionEnd;
+      visualScope = visualShowsWholeDocument() ? null : visualScopeAround(local);
+      updatePreview();
+      const node = visualScope && visualBlockNodeAt(local, true);
+      if (node) preview.scrollTop += node.getBoundingClientRect().top - preview.getBoundingClientRect().top;
+    }, 180);
+  }
+
   // Shows the part of the document around a place in it.
   function redrawVisualAfterStoredEdit(place) {
     if (editingSurface !== preview) return;
@@ -9147,14 +9605,10 @@
   async function replaceVisualWholeSelection(insertion) {
     const editor = pagedEditor, selection = visualWholeSelected();
     if (!editor || !selection || pagedInputPending || saving || selection.revision !== editor.revision) return;
-    pagedDocumentSelection = null;
-    const result = await editor.replaceSourceRange(selection.start, selection.end, insertion);
-    if (editor !== pagedEditor) return;
-    source.value = result.window.text;
-    source.setSelectionRange(result.window.selectionStart, result.window.selectionEnd);
-    sourceRevision += 1;
-    updateDirty(true);
-    redrawVisualAfterStoredEdit(result.window.start + result.window.selectionEnd);
+    replaceStoredSelection(editor, selection, insertion, (shown) => {
+      redrawVisualAfterStoredEdit(shown.start + shown.selectionEnd);
+      if (editingSurface === preview) placeSourceCaret(shown.selectionEnd, 0, shown.text.slice(0, shown.selectionEnd));
+    });
   }
 
   // These go after the selection, so it collapses to its end.
@@ -9187,6 +9641,9 @@
 
   function runCommand(command) {
     if (pagedFormatController) return;
+    if (command !== 'undo' && command !== 'redo') wholeShownSelection();
+    // Its places are counted in the text box, also where it edits the store.
+    if (editingSurface === source && putBackEditorText()) return;
     if (pagedDocumentSelection) {
       if (command === 'undo' || command === 'redo') pagedDocumentSelection = null;
       else {
@@ -9420,7 +9877,8 @@
     const across = currentVisualRange();
     if (crossesVisualRegions(across) && (event.key.length === 1 || ['Backspace', 'Delete', 'Enter'].includes(event.key))) {
       event.preventDefault();
-      replaceVisualAcross(across, event.key.length === 1 ? event.key : '');
+      replaceVisualAcross(across, event.key.length === 1 ? event.key
+        : event.key === 'Enter' && visualWholeSelected() ? '\n' : '');
       return;
     }
     const activatingControl = ['Enter', ' '].includes(event.key) && eventTarget.matches('td[data-visual-edit],th[data-visual-edit],img[tabindex]');
@@ -9436,6 +9894,11 @@
       if (!active || editDialog.open || (!preview.contains(event.target) && event.target !== document.body)) return;
       if (event.target.matches('[data-editable-list-link],[data-direct-table-cell]')) return;
       if (event.target.matches('.visual-code-editor')) return;
+      if (visualWholeSelected()) {
+        // The document is taken from the store, not from what is shown.
+        if (!preview.contains(event.target)) event.preventDefault();
+        return;
+      }
       const across = currentVisualRange();
       if (crossesVisualRegions(across)) {
         event.preventDefault();
@@ -9728,6 +10191,12 @@
           || (target ? !target.isConnected : !acceptablePictureRange(range))) {
         return;
       }
+      // What a failed insertion puts back belongs to the part shown now.
+      if (putBackEditorText() || source.value !== previewSource) {
+        redrawVisualOutOfStep();
+        pictureError();
+        return;
+      }
       window.markdownVisionReader.stageImagePreview(path, file);
       if (target) {
         range = document.createRange();
@@ -9792,22 +10261,55 @@
     button.addEventListener('click', () => { void showView(button.dataset.view); });
   });
   function applyPagedDocumentReplacement(editor, selection, insertion) {
+    replaceStoredSelection(editor, selection, insertion, () => {
+      showVisualBesideSource();
+      scheduleCounterpart(80);
+    });
+  }
+
+  // What is typed while a selection is being replaced in the store goes after
+  // the text that replaces it.
+  let storedReplacement = null;
+  window.addEventListener('keydown', (event) => {
+    if (!storedReplacement || !active || event.isComposing || event.metaKey
+        || ((event.ctrlKey || event.altKey) && !event.getModifierState('AltGraph'))
+        || !(event.key.length === 1 || ['Enter', 'Backspace', 'Delete'].includes(event.key))) return;
+    const inVisual = preview.contains(event.target);
+    if (!inVisual && event.target !== source && event.target !== document.body) return;
+    event.preventDefault();
+    event.stopImmediatePropagation();
+    if (event.key.length === 1) storedReplacement.text += event.key;
+    else if (event.key === 'Enter') storedReplacement.text += inVisual ? '\n\n' : '\n';
+    else if (event.key === 'Backspace') storedReplacement.text = storedReplacement.text.replace(/[^]$/u, '');
+  }, true);
+
+  function replaceStoredSelection(editor, selection, insertion, show) {
+    const replacement = storedReplacement = { text: insertion.replace(/\r\n?/g, '\n') };
     pagedInputPending = true;
     source.readOnly = true;
-    void editor.replaceSourceRange(selection.start, selection.end, insertion).then(result => {
-      if (editor !== pagedEditor) return;
+    void (async () => {
+      let result;
+      let end = selection.end;
+      for (let stored = null; stored !== replacement.text;) {
+        stored = replacement.text;
+        result = await editor.replaceSourceRange(selection.start, end, stored);
+        if (editor !== pagedEditor) return;
+        end = selection.start + stored.length;
+      }
+      storedReplacement = null;
       pagedDocumentSelection = null;
       source.value = result.window.text;
       source.setSelectionRange(result.window.selectionStart, result.window.selectionEnd);
       sourceRevision += 1;
       updateDirty(true);
-      scheduleCounterpart(80);
-    }).catch(() => {
+      show(result.window);
+    })().catch(() => {
       if (editor !== pagedEditor) return;
       pagedInputError = true;
       saveError.textContent = interfaceText('Could not save the draft. Your edits are still open.');
       saveError.hidden = false;
     }).finally(() => {
+      if (storedReplacement === replacement) storedReplacement = null;
       if (editor !== pagedEditor) return;
       pagedInputPending = false;
       source.readOnly = pagedInputError;
@@ -9819,7 +10321,12 @@
   // One input-method composition is one undo step.
   let sourceComposition = 0;
   source.addEventListener('compositionstart', () => { sourceComposition += 1; });
+  source.addEventListener('compositionstart', () => { if (!putBackEditorText()) standInForSelection(); });
   source.addEventListener('beforeinput', (event) => {
+    if (event.cancelable && putBackEditorText()) {
+      event.preventDefault();
+      return;
+    }
     if (pagedDocumentSelection && (event.inputType === 'historyUndo' || event.inputType === 'historyRedo')) {
       pagedDocumentSelection = null;
     }
@@ -9854,11 +10361,11 @@
       const insertion = event.data ?? event.dataTransfer?.getData('text/plain');
       const maxBuffer = window.MarkdownVisionPagedSourceEditor.MAX_EDIT_BUFFER_CHARS;
       if (typeof insertion === 'string'
-          && source.value.length - (source.selectionEnd - source.selectionStart) + insertion.length > maxBuffer) {
+          && source.value.length - (sourceSelectionEnd() - source.selectionStart) + insertion.length > maxBuffer) {
         event.preventDefault();
         applyPagedDocumentReplacement(pagedEditor, {
           start: pagedEditor.start + source.selectionStart,
-          end: pagedEditor.start + source.selectionEnd,
+          end: pagedEditor.start + sourceSelectionEnd(),
         }, insertion);
         return;
       }
@@ -9876,9 +10383,20 @@
             : event.inputType === 'insertCompositionText' ? `composition:${sourceComposition}` : null;
       pagedInputHistoryStart = pagedInputHistoryGroup
         ? Math.min(pagedEditor.length, pagedEditor.start + source.selectionStart) : null;
+      // A drop goes in where it lands and replaces nothing.
+      if (!/^insertFromDrop$|^deleteByDrag$/.test(event.inputType)) standInForSelection();
     }
   });
   source.addEventListener('input', (event) => {
+    if (!event.isComposing && source.value.includes('\r')) {
+      // Inserted text may bring line endings that a text box's own do not have.
+      const text = source.value;
+      const lf = (part) => part.replace(/\r\n?/g, '\n');
+      const { selectionStart, selectionEnd, selectionDirection, scrollTop } = source;
+      source.value = lf(text);
+      source.setSelectionRange(lf(text.slice(0, selectionStart)).length, lf(text.slice(0, selectionEnd)).length, selectionDirection);
+      source.scrollTop = scrollTop;
+    }
     if (pagedDocumentSelection && pagedEditor && !pagedInputPending) {
       source.value = pagedEditor.text;
       source.setSelectionRange(Math.max(0, pagedDocumentSelection.start - pagedEditor.start),
@@ -10254,7 +10772,6 @@
     if (target) showRestriction(target);
     else editDirectListItem(event.target);
   });
-  source.addEventListener('mousedown', () => { pagedDocumentSelection = null; });
   for (const eventType of ['copy', 'cut']) {
     source.addEventListener(eventType, event => {
       if (!pagedDocumentSelection) return;
@@ -10276,11 +10793,8 @@
     capturePagedSelection();
     updateTools();
     schedulePagedSelectionExpansion();
-  });
-  source.addEventListener('mouseup', () => {
-    capturePagedSelection();
-    updateTools();
-    schedulePagedSelectionExpansion();
+    if (source.value.length >= slowSelectionChars && source.selectionStart === 0 && source.selectionEnd === source.value.length
+        && (pagedDocumentSelection?.whole || (pagedEditor && pagedEditor.start === 0 && pagedEditor.end >= pagedEditor.length))) selectAllSource();
   });
   source.addEventListener('keydown', (event) => {
     if (pagedEditor && !event.altKey && (event.ctrlKey || event.metaKey)
@@ -10291,14 +10805,21 @@
         direction: 'forward', revision: pagedEditor.revision };
       pagedSelectionExpansionSequence += 1;
       pagedEditor.setSelection(0, pagedEditor.length, 'forward');
-      source.setSelectionRange(0, source.value.length, 'forward');
+      selectAllSource();
       restrictionAnnouncement.textContent = interfaceText(
         'The selection extends beyond the visible source. Typing replaces the entire selection.'
       );
       updateTools();
       return;
     }
-    if (pagedDocumentSelection && (['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown', 'Home', 'End', 'PageUp', 'PageDown', 'Escape'].includes(event.key)
+    if (pagedEditor && !event.altKey && (event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'a'
+        && !pagedDocumentSelection && source.value.length >= slowSelectionChars) {
+      event.preventDefault();
+      selectAllSource();
+      return;
+    }
+    // Escape leaves the text box's selection as it is, so it stays whole.
+    if (pagedDocumentSelection && (['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown', 'Home', 'End', 'PageUp', 'PageDown'].includes(event.key)
         || ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'a'))) {
       pagedDocumentSelection = null;
     }
@@ -10325,7 +10846,7 @@
       }
       if (event.shiftKey || moved === null) return;
       event.preventDefault();
-      const start = source.selectionStart, end = source.selectionEnd;
+      const start = source.selectionStart, end = sourceSelectionEnd();
       applySourceRangeEdit(start, end, '  ', { start: start + 2, end: start + 2, direction: 'none' });
     } else if (event.key === 'Enter' && source.selectionStart === source.selectionEnd) {
       const lineStart = source.value.lastIndexOf('\n', source.selectionStart - 1) + 1;

@@ -131,6 +131,54 @@ module.exports = async function checkFormatParity(evaluate, log) {
         undo: document.querySelector('[data-command="undo"]').disabled, view: document.querySelector('#editorPanes').dataset.view,
         readOnly: source.readOnly, saveError: document.querySelector('#editorSaveError')?.hidden === false }));
     });
+    // The same with a code block in the section shown, where a key goes another
+    // way, and after Escape, which leaves the selection as it is.
+    const beside = [...preview.querySelectorAll('p')][5].textContent + '\\n';
+    await __act(document.querySelector('.editor-views [data-view="source"]').click());
+    await wait('the Markdown view', () => source.offsetParent && !source.readOnly && source.value.includes(beside));
+    await new Promise((resolve) => setTimeout(resolve, 300));
+    source.focus();
+    // Undo brought the whole selection back; an arrow key gives it up.
+    await __act(source.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowLeft', bubbles: true, cancelable: true })));
+    source.setSelectionRange(source.value.indexOf(beside), source.value.indexOf(beside));
+    const code = '\x60\x60\x60js\\nlet a = 1;\\n\x60\x60\x60\\n\\n';
+    document.execCommand('insertText', false, code);
+    await wait('the code block', () => store.length === text.length + code.length && !source.readOnly, 10000).catch((error) => {
+      throw new Error(error.message + ' ' + JSON.stringify({ length: store.length, of: text.length, code: code.length,
+        focus: document.activeElement?.id, start: source.value.slice(0, 40), readOnly: source.readOnly }));
+    });
+    const press = (target, key) => __act(target.dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true })));
+    const replaced = async (label, act) => {
+      await act();
+      outcomes[label] = await wait(label, () => store.length === 1, 10000).then(() => 'ok', () => 'left ' + store.length);
+      if (store.length === text.length + code.length) return;
+      await wait('the edit', () => !source.readOnly);
+      await __act(document.querySelector('[data-command="undo"]').click());
+      await wait('undo of ' + label, () => store.length === text.length + code.length);
+    };
+    await __act(document.querySelector('.editor-views [data-view="visual"]').click());
+    await wait('the code block in Visual', () => preview.offsetParent && preview.querySelector('.visual-protected-block'), 10000).catch((error) => {
+      throw new Error(error.message + ' ' + JSON.stringify({ outcomes, source: source.value.slice(0, 60), at: source.selectionStart, length: store.length,
+        view: document.querySelector('#editorPanes').dataset.view, shown: preview.innerHTML.slice(0, 500) }));
+    });
+    await visualAll();
+    await replaced('visual typing over a code block', () => press(preview, 'x'));
+    await wait('the code block again', () => preview.querySelector('.visual-protected-block'));
+    await visualAll();
+    await press(preview, 'Escape');
+    await replaced('visual typing after Escape', () => press(preview, 'x'));
+    await wait('the code block once more', () => preview.querySelector('.visual-protected-block'));
+    await visualAll();
+    await new Promise((resolve) => setTimeout(resolve, 500));
+    outcomes['nothing left behind'] = await whole() === text.replace(beside, () => code + beside) ? 'ok' : 'length ' + store.length + ' of ' + (code.length + text.length);
+    await __act(document.querySelector('.editor-views [data-view="source"]').click());
+    await wait('the Markdown view again', () => source.offsetParent && !source.readOnly);
+    source.focus();
+    await __act(source.dispatchEvent(new KeyboardEvent('keydown', { key: 'a', ctrlKey: true, bubbles: true, cancelable: true })));
+    await press(source, 'Escape');
+    source.dispatchEvent(new KeyboardEvent('keyup', { key: 'Escape', bubbles: true }));
+    await replaced('source typing after Escape', () => source.dispatchEvent(new InputEvent('beforeinput',
+      { inputType: 'insertText', data: 'x', bubbles: true, cancelable: true })));
     return { length: text.length, shown, outcomes };
   })()`);
   log(`Formatting a ${result.length}-character selection (${result.shown} in the text box): ${JSON.stringify(result.outcomes)}`);

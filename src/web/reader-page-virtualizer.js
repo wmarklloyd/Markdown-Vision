@@ -154,22 +154,15 @@
     const averageCharactersPerLine = Math.max(24, width / (fontSize * 0.54));
     const elementCount = section.getElementsByTagName('*').length;
     const textLength = sourceLength > 0 ? sourceLength : section.textContent.length;
-    let estimatedHeight;
-    if (section.classList.contains('large-code-page')) {
-      const pre = section.querySelector('pre.large-code-fragment');
-      const maxBlockSize = Number.parseFloat(view?.getComputedStyle(pre || section).maxBlockSize) || 1200;
-      estimatedHeight = Math.min(maxBlockSize, 1200) + fontSize * 1.2;
-    } else {
-      const blockCount = section.querySelectorAll(BLOCK_SELECTOR).length;
-      const imageCount = section.getElementsByTagName('img').length;
-      let codeLineBreaks = 0;
-      for (const code of section.querySelectorAll('pre > code')) {
-        const text = code.textContent;
-        for (let index = text.indexOf('\n'); index >= 0; index = text.indexOf('\n', index + 1)) codeLineBreaks += 1;
-      }
-      const visualLines = Math.max(1, codeLineBreaks + blockCount, Math.ceil(textLength / averageCharactersPerLine));
-      estimatedHeight = visualLines * lineHeight + blockCount * fontSize * 0.55 + imageCount * fontSize * 8;
+    const blockCount = section.querySelectorAll(BLOCK_SELECTOR).length;
+    const imageCount = section.getElementsByTagName('img').length;
+    let codeLineBreaks = 0;
+    for (const code of section.querySelectorAll('pre > code')) {
+      const text = code.textContent;
+      for (let index = text.indexOf('\n'); index >= 0; index = text.indexOf('\n', index + 1)) codeLineBreaks += 1;
     }
+    const visualLines = Math.max(1, codeLineBreaks + blockCount, Math.ceil(textLength / averageCharactersPerLine));
+    const estimatedHeight = visualLines * lineHeight + blockCount * fontSize * 0.55 + imageCount * fontSize * 8;
     return {
       estimatedResidentBytes: Math.max(elementCount * 200 + textLength * 2, sourceLength * 2),
       estimatedHeight: Math.max(lineHeight * 2, estimatedHeight),

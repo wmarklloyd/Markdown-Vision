@@ -8,6 +8,8 @@
 //   a one-line file of --bytes characters: opening without a freeze, wrapping,
 //     the file's end, the editor opening at the Reader's place, the colors of
 //     windows that start inside a string, typing;
+//   a formatted file (750,000 characters, or --bytes past 100 MB): one move of
+//     the scrollbar, and Ctrl+End, reach its end in the Reader and the editor;
 //   up to 100 MB also: a file whose errors are far apart (Go to JSON issue
 //     visits each) and one with errors everywhere (scrolling stays quick).
 'use strict';
@@ -136,7 +138,7 @@ async function withFile(file, script) {
 
 const readerSteps = `
   const pre = $('pre.large-code-fragment');
-  const out = { wraps: pre.classList.contains('large-code-wrap') && pre.scrollWidth <= pre.clientWidth + 1 };
+  const out = { wraps: pre.scrollWidth <= pre.clientWidth + 1 };
   for (let turn = 0; turn < 30; turn += 1) {
     shell.scrollTop = shell.scrollHeight; await wait(300);
     const last = [...document.querySelectorAll('.large-code-segment')].at(-1);
@@ -170,6 +172,54 @@ const readerSteps = `
     typed.push(performance.now() - begun); await wait(300);
   }
   typed.sort((a, b) => a - b); out.typingMedianMs = Math.round(typed[12]); out.typingP95Ms = Math.round(typed[22]);
+  return out;`;
+
+const formattedSteps = `
+  const lastRow = LAST_ROW;
+  const out = { innerScrollers: 0 };
+  shell.scrollTop = shell.scrollHeight; await wait(1500);
+  const last = () => [...document.querySelectorAll('.large-code-segment')].at(-1);
+  // In a file past 8 million pixels, a run of pages is laid out at a time.
+  for (let turn = 0; turn < 20 && !(last()?.textContent.endsWith(']\\n') && last().getBoundingClientRect().bottom <= innerHeight + 40); turn += 1) {
+    out.readerExtraMoves = turn + 1; shell.scrollTop = shell.scrollHeight; await wait(300);
+  }
+  out.readerAtEnd = last().textContent.endsWith(']\\n') && last().getBoundingClientRect().bottom <= innerHeight + 40;
+  out.innerScrollers = [...document.querySelectorAll('pre.large-code-fragment')].filter((pre) => pre.scrollHeight > pre.clientHeight + 1
+    && getComputedStyle(pre).overflowY !== 'visible').length;
+  shell.scrollTop = 0; await wait(1500);
+  await edit();
+  const field = editor(); const bar = $('#sourceDocumentScroll');
+  field.focus(); field.setSelectionRange(0, 0); await wait(300);
+  const long = []; new PerformanceObserver((list) => long.push(...list.getEntries())).observe({ type: 'longtask' });
+  const atEnd = () => field.value.endsWith(']\\n') && field.scrollTop + field.clientHeight >= field.scrollHeight - 2;
+  const topRow = () => { const box = field.getBoundingClientRect(); const at = document.caretPositionFromPoint(box.left + 60, box.top + 5 * 24);
+    return at?.offsetNode === field ? rowNear(field.value, at.offset) : null; };
+  const press = (key, shiftKey = false) => field.dispatchEvent(new KeyboardEvent('keydown', { key, ctrlKey: true, shiftKey, bubbles: true, cancelable: true }));
+  const timed = async (act, done) => { const begun = performance.now(); act(); while (!done() && performance.now() - begun < 8000) await frame(); return done() ? Math.round(performance.now() - begun) : null; };
+  out.ctrlEndMs = await timed(() => press('End'), () => atEnd() && field.selectionStart === field.value.length);
+  await wait(800);
+  out.ctrlHomeMs = await timed(() => press('Home'), () => field.value.startsWith('[') && field.scrollTop === 0 && field.selectionStart === 0);
+  await wait(800);
+  press('End', true); await wait(1500);
+  out.shiftEndSelects = atEnd() && field.selectionStart === 0 && field.selectionEnd === field.value.length;
+  press('Home'); await wait(1500);
+  if (bar && !bar.hidden) {
+    out.barAtTop = bar.scrollTop === 0;
+    out.barEndMs = await timed(() => { bar.scrollTop = bar.scrollHeight; }, atEnd);
+    await wait(1000);
+    out.barStaysAtEnd = atEnd() && bar.scrollTop + bar.clientHeight >= bar.scrollHeight - 2;
+    // Dragged through the document: the text follows, and rests where the bar does.
+    out.dragged = [];
+    for (const part of [0.75, 0.5, 0.25]) {
+      for (let step = 0; step < 6; step += 1) { bar.scrollTop = (part + 0.2 - step * 0.04) * (bar.scrollHeight - bar.clientHeight); await wait(40); }
+      await wait(1800);
+      out.dragged.push([part, Number((topRow() / lastRow).toFixed(3)), Number((bar.scrollTop / (bar.scrollHeight - bar.clientHeight)).toFixed(3))]);
+    }
+    // A small step moves the text as far.
+    const before = field.scrollTop; bar.scrollTop += 200; await wait(600); out.smallStep = Math.round(field.scrollTop - before);
+    out.barTopMs = await timed(() => { bar.scrollTop = 0; }, () => field.value.startsWith('[') && field.scrollTop === 0);
+  }
+  out.longestSwapMs = Math.round(Math.max(0, ...long.map((entry) => entry.duration)));
   return out;`;
 
 const farSteps = `
@@ -209,6 +259,23 @@ async function main() {
   expect(Math.abs(reader.readerRow - reader.editorRow) <= 20, `the Reader showed row ${reader.readerRow}, the editor opened at ${reader.editorRow}`);
   expect(reader.wrongWindows === 0, `${reader.wrongWindows} of ${reader.windows} editor windows are colored wrong`);
   if (bytes <= 100_000_000) expect(reader.typingP95Ms <= 100, `typing took ${reader.typingP95Ms} ms (p95)`);
+  const formattedSize = bytes <= 100_000_000 ? 750_000 : bytes;
+  const formattedFile = fixture('formatted', formattedSize, (index) => JSON.stringify(row(index), null, 2).replace(/\n/g, '\n  '), lines);
+  const tail = Buffer.alloc(4096);
+  const input = fs.openSync(formattedFile, 'r');
+  fs.readSync(input, tail, 0, 4096, fs.fstatSync(input).size - 4096);
+  fs.closeSync(input);
+  const lastRow = Number([...tail.toString().matchAll(/R(\d{8})/g)].at(-1)[1]);
+  const formatted = checks.formatted = await withFile(formattedFile, formattedSteps.replace('LAST_ROW', lastRow));
+  console.log('formatted:', JSON.stringify(formatted));
+  expect(formatted.readerAtEnd && formatted.innerScrollers === 0, 'the scrollbar does not reach the end of a formatted file in the Reader');
+  if (bytes <= 100_000_000) expect(!formatted.readerExtraMoves, 'one move of the scrollbar stops before the end in the Reader');
+  expect(formatted.ctrlEndMs !== null && formatted.ctrlHomeMs !== null, 'Ctrl+End or Ctrl+Home does not reach the end of the file');
+  expect(formatted.shiftEndSelects, 'Ctrl+Shift+End does not select to the end of the file');
+  expect(formatted.barEndMs > 0 && formatted.barTopMs > 0 && formatted.barAtTop && formatted.barStaysAtEnd, 'the editor scrollbar does not cover the file');
+  expect((formatted.dragged || []).every(([part, text, bar]) => Math.abs(text - part) < 0.02 && Math.abs(bar - part) < 0.02),
+    `the editor scrollbar and text disagree: ${JSON.stringify(formatted.dragged)}`);
+  expect(formatted.smallStep === 200, `a 200 pixel step of the editor scrollbar moved the text ${formatted.smallStep} pixels`);
   if (bytes <= 100_000_000) {
     const broken = [2000, 9000, 16000, 23000];
     const far = checks.farErrors = await withFile(fixture('far-errors', 3_000_000, (index) => {

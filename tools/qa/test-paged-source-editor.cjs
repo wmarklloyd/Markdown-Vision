@@ -784,6 +784,23 @@ async function main() {
   assert.equal(typedEditor.start, typedWindow.start);
   assert.equal(await typedStore.readTextRange(0, typedStore.length, { maxChars: typedStore.length }),
     `${typedSource.slice(0, typedWindow.start)}typed${typedSource.slice(typedWindow.start)}`);
+
+  // A window its caller no longer wants when it has loaded is not taken:
+  // the text box still shows the last one, and input is compared with it.
+  const beforeDropped = await typedStore.readTextRange(0, typedStore.length, { maxChars: typedStore.length });
+  const shown = await typedEditor.open(0);
+  await assert.rejects(typedEditor.open(typedStore.length, { isCurrent: () => false }), /superseded/);
+  await assert.rejects(typedEditor.openSelection(typedStore.length - 5, typedStore.length, 'forward', { isCurrent: () => false }), /superseded/);
+  assert.deepEqual([typedEditor.start, typedEditor.text === shown.text], [shown.start, true], 'the window stays');
+  await typedEditor.applyInput(`kept${shown.text}`);
+  assert.equal(await typedStore.readTextRange(0, typedStore.length, { maxChars: typedStore.length }), `kept${beforeDropped}`,
+    'input after a dropped window changes only what was typed');
+  assert.ok((await typedEditor.open(typedStore.length, { isCurrent: () => true })).start > 0, 'a wanted window is taken');
+  // Pasted line endings become the document's, or saving would double them.
+  const pasted = await typedEditor.replaceSourceRange(0, typedStore.length, 'one\r\ntwo\rthree');
+  assert.equal(pasted.window.text, 'one\ntwo\nthree');
+  assert.equal(pasted.window.selectionEnd, pasted.window.text.length, 'the caret is after the pasted text');
+  assert.equal(await typedStore.readTextRange(0, typedStore.length, { maxChars: 100 }), 'one\ntwo\nthree');
   await typedStore.dispose();
 
   process.stdout.write('Paged source editor checks passed.\n');

@@ -2694,21 +2694,6 @@ function addCodeCopyButtons(container) {
   });
 }
 
-// Its height before it is laid out, from its lines.
-function sizeStreamedCodeSegment(pre) {
-  const segment = pre.querySelector('.large-code-segment');
-  const text = segment?.textContent || '';
-  let lineBreaks = 0;
-  for (let index = 0; index < text.length; index += 1) {
-    if (text.charCodeAt(index) === 10) lineBreaks += 1;
-  }
-  const lineCount = Math.max(1, lineBreaks + (text.endsWith('\n') ? 0 : 1));
-  const lineHeight = Number.parseFloat(getComputedStyle(pre).lineHeight) || 28;
-  const height = pre.classList.contains('large-code-wrap') ? estimatedWrappedCodeHeight(text.length)
-    : Math.max(1, lineCount) * lineHeight;
-  if (segment) segment.style.containIntrinsicSize = `auto ${height}px`;
-}
-
 const streamedCodeSourceReaders = new WeakMap();
 
 function addStreamedCodeCopyControl(pre, section) {
@@ -2978,15 +2963,18 @@ function markdownSectionHeightMetrics() {
 // height is this until it is drawn. The code font is .82em and about 0.6 of
 // its size wide, in rows 1.55 of it high, inside 1.15em of padding.
 // Measuring lays out the page: a caller with many pieces measures once.
-function wrappedCodeMetrics() {
+function codePieceMetrics() {
   const fontSize = Number.parseFloat(getComputedStyle(elements.markdownOutput).fontSize) || 18;
   const width = Math.max(fontSize * 12, elements.markdownOutput.clientWidth || 800) - fontSize * 2.3;
   return { least: fontSize * 2, perRow: Math.max(20, Math.floor(width / (fontSize * 0.82 * 0.6))),
-    rowHeight: fontSize * 0.82 * 1.55 * 0.97 };
+    lineHeight: fontSize * 0.82 * 1.55 };
 }
 
-function estimatedWrappedCodeHeight(chars, metrics = wrappedCodeMetrics()) {
-  return Math.max(metrics.least, Math.floor(chars / metrics.perRow * metrics.rowHeight));
+// The height of a piece of a long code block before it is laid out. Lines
+// wrap, and break at spaces: slightly fewer rows than perRow gives.
+function estimatedCodePieceHeight(part, metrics = codePieceMetrics()) {
+  return Math.ceil(Math.max(metrics.least, part.lines * metrics.lineHeight,
+    part.bodyLength / metrics.perRow * metrics.lineHeight * 0.97));
 }
 
 function estimatedMarkdownSectionHeight(sourceChars, metrics) {
@@ -3050,7 +3038,6 @@ function markReaderPart(section, page, block, readRange = null) {
 const JSON_READER_KINDS = ['key', 'string', 'number', 'literal', 'comment'];
 const readerJsonOnScreen = new Set();
 const readerJsonMidLine = new WeakSet();
-const readerJsonLines = new WeakMap();
 let readerJsonObserver = null;
 let readerJsonResizes = null;
 let readerJsonFrame = 0;
@@ -3062,16 +3049,8 @@ function collectVisibleJson(segment, found) {
   if (!(node instanceof Text) || !box) return;
   const top = Math.max(0, box.top);
   const bottom = Math.min(window.innerHeight, box.bottom);
-  const left = Math.max(0, box.left);
-  const right = Math.min(window.innerWidth, box.right);
-  if (bottom <= top || right <= left) return;
+  if (bottom <= top) return;
   const text = node.data;
-  let lines = readerJsonLines.get(node);
-  if (!lines) {
-    lines = [0];
-    for (let at = text.indexOf('\n'); at >= 0 && at + 1 < text.length; at = text.indexOf('\n', at + 1)) lines.push(at + 1);
-    readerJsonLines.set(node, lines);
-  }
   const range = document.createRange();
   const rectAt = (offset) => {
     range.setStart(node, offset);
@@ -3087,27 +3066,13 @@ function collectVisibleJson(segment, found) {
     }
     return low;
   };
-  const midLine = readerJsonMidLine.has(segment);
-  const color = (from, to) => window.MarkdownVisionJson.colorSpans(text, from, to, (start, end, kind) => {
+  // Wrapped text runs down the box in rows, whatever its lines.
+  const from = firstWhere(0, text.length, (offset) => rectAt(offset).bottom > top);
+  const to = firstWhere(from, text.length, (offset) => rectAt(offset).top >= bottom);
+  window.MarkdownVisionJson.colorSpans(text, from, to, (start, end, kind) => {
     found[kind].push(new StaticRange({ startContainer: node, startOffset: Math.max(start, from),
       endContainer: node, endOffset: Math.min(end, to) }));
-  }, midLine);
-  // Wrapped text runs down the box in rows, whatever its lines.
-  if (segment.closest('pre').classList.contains('large-code-wrap')) {
-    const from = firstWhere(0, text.length, (offset) => rectAt(offset).bottom > top);
-    color(from, firstWhere(from, text.length, (offset) => rectAt(offset).top >= bottom));
-    return;
-  }
-  for (let line = firstWhere(0, lines.length, (index) => rectAt(lines[index]).bottom > top);
-    line < lines.length && rectAt(lines[line]).top < bottom; line += 1) {
-    let from = lines[line];
-    let to = line + 1 < lines.length ? lines[line + 1] : text.length;
-    if (to - from > 200) {
-      from = firstWhere(from, to, (offset) => rectAt(offset).right > left);
-      to = firstWhere(from, to, (offset) => rectAt(offset).left >= right);
-    }
-    color(from, to);
-  }
+  }, readerJsonMidLine.has(segment));
 }
 
 function paintReaderJson() {
@@ -3159,12 +3124,26 @@ function prepareReaderPart(page, part, section, sourceStart) {
       Object.assign(segment.dataset, { sourceStart: start, sourceEnd: start + part.bodyLength,
         visibleStart: part.visibleStart, visibleEnd: part.visibleStart + part.bodyLength });
     }
-    // A piece with a long line wraps, and is read by scrolling the page.
-    if (part.longLines) pre.classList.add('large-code-wrap');
-    sizeStreamedCodeSegment(pre);
+    if (segment) segment.style.containIntrinsicSize = `auto ${estimatedCodePieceHeight(part)}px`;
     if (segment && window.markdownVisionCode.normalize(part.info) === 'json') watchJsonSegment(segment, part.midLine === true);
     if (part.first) addStreamedCodeCopyControl(pre, section);
   }
+}
+
+// Pages have an estimated height until they are laid out. The Reader scrolled
+// to the end of a document stays there when the last page turns out taller.
+if (typeof ResizeObserver === 'function') {
+  const { readerShell: shell, markdownOutput: output } = elements;
+  let sectionsAtEnd = null;
+  shell.addEventListener('scroll', () => {
+    const atEnd = shell.scrollTop > 0 && shell.scrollTop + shell.clientHeight >= shell.scrollHeight - 2;
+    sectionsAtEnd = atEnd ? output.childElementCount : null;
+  }, { passive: true });
+  new ResizeObserver(() => {
+    // Not when it was closed for the editor, or more of the document arrived.
+    if (!output.clientHeight || sectionsAtEnd !== output.childElementCount) sectionsAtEnd = null;
+    else shell.scrollTop = shell.scrollHeight;
+  }).observe(output);
 }
 
 function createReaderPageVirtualizer(store, revision, renderOptions, renderPages, references, sharedStorage) {
@@ -3941,18 +3920,14 @@ function renderLargeMarkdown(renderOptions) {
       collectedContext.references || {}, { open: indexedPages.openStorage, dispose: () => indexedPages.dispose() });
     if (!readerPageVirtualizer?.enabled) throw new Error('This web view cannot show paged documents');
     const metrics = markdownSectionHeightMetrics();
-    const codeMetrics = wrappedCodeMetrics();
+    const codeMetrics = codePieceMetrics();
     const block = {};
     for (const page of indexedPages.pages) {
       const section = readerPageSection(page);
       elements.markdownOutput.append(section);
       markReaderPart(section, page, block, readRenderSourceRange);
-      let estimatedHeight = estimatedMarkdownSectionHeight(page.end - page.start, metrics);
-      // A wrapped piece is as tall as its text; another scrolls in its own box.
-      if (section.classList.contains('large-code-page')) {
-        estimatedHeight = page.part.longLines ? estimatedWrappedCodeHeight(page.part.bodyLength, codeMetrics)
-          : Math.min(estimatedHeight, 1200);
-      }
+      const estimatedHeight = section.classList.contains('large-code-page') ? estimatedCodePieceHeight(page.part, codeMetrics)
+        : estimatedMarkdownSectionHeight(page.end - page.start, metrics);
       section.style.containIntrinsicSize = `auto ${estimatedHeight}px`;
       if (!readerPageVirtualizer.registerDeferred(section, { anchors: page.anchors, accessibility: page.accessibility,
         estimatedHeight })) throw new Error('A Reader page could not be registered');
