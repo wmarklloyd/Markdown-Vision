@@ -524,7 +524,7 @@
       .map((match) => ({ text: match[0], at: start + match.index }));
     const left = words(before);
     const right = words(after);
-    if (!left.length || !right.length || left.length * right.length > 400000) return kept;
+    if (!left.length || !right.length || left.length * right.length > 16_000_000) return kept;
     const width = right.length + 1;
     const table = new Uint32Array((left.length + 1) * width);
     for (let i = left.length - 1; i >= 0; i -= 1) {
