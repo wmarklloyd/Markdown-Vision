@@ -215,6 +215,11 @@ body.is-editing :is(.search-panel, .settings, .about-panel) { top: 74px; max-hei
 #standaloneJsonColors::highlight(json-source-number) { color: var(--syntax-number); }
 #standaloneJsonColors::highlight(json-source-literal) { color: var(--syntax-keyword); }
 #standaloneJsonColors::highlight(json-source-comment) { color: var(--syntax-comment); }
+::highlight(json-reader-key) { color: var(--syntax-key); }
+::highlight(json-reader-string) { color: var(--syntax-string); }
+::highlight(json-reader-number) { color: var(--syntax-number); }
+::highlight(json-reader-literal) { color: var(--syntax-keyword); }
+::highlight(json-reader-comment) { color: var(--syntax-comment); }
 .standalone-source-field.json-editing textarea { position: relative; color: transparent; caret-color: var(--text); }
 .standalone-source-field.json-editing textarea::selection { color: transparent; background: #6aabff70; }
 @media (forced-colors: active) { .standalone-source-field.json-editing textarea { color: CanvasText; } #standaloneJsonColors { display: none; } }

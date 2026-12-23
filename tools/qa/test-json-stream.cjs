@@ -115,4 +115,25 @@ const middle = sample.indexOf('d: e') + 1;
 assert.deepEqual(colored(sample, middle, middle + 1), [['"d: e"', 'string']], 'a span starting inside a string');
 assert.deepEqual(colored('["open\n"x"]', 0, 11), [['"open', 'string'], ['"x"', 'string']], 'an unclosed string ends at its line');
 
+// A piece cut partway along a line may start inside a string: the colors must
+// match those of the whole line, at nearly every cut.
+const mixed = JSON.stringify(Array.from({ length: 40 }, (_, i) => ({ id: i, name: `item ${i}: a, b`, note: 'see "x" [y] {z}',
+  sep: ',', tail: 'ends:', ok: i % 2 === 0, blob: 'QUJDREVG'.repeat(8) })));
+const kindsOf = (text, midLine) => {
+  const kinds = new Array(text.length).fill('');
+  json.colorSpans(text, 0, text.length, (start, end, kind) => kinds.fill(kind === 'key' ? 'string' : kind, start, end), midLine);
+  return kinds;
+};
+const wholeKinds = kindsOf(mixed, false);
+let wrong = 0;
+let cuts = 0;
+for (let cut = 1; cut < mixed.length - 300; cut += 1) {
+  const piece = kindsOf(mixed.slice(cut, cut + 600), true);
+  cuts += 1;
+  // Past the first few tokens the colors must have settled.
+  if (piece.slice(100, 300).join() !== wholeKinds.slice(cut + 100, cut + 300).join()) wrong += 1;
+}
+assert.equal(wrong, 0, `${wrong} of ${cuts} cuts were colored wrong`);
+assert.deepEqual(colored('plain words', 0, 11), []);
+
 console.log(`JSON checker: ${cases.length} cases at every cut, depth ${depth}, ${(line.length / 1e6).toFixed(1)} MB line in ${Math.round(elapsed)} ms pass`);

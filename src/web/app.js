@@ -3008,6 +3008,100 @@ function markReaderPart(section, page, block, readRange = null) {
   }
 }
 
+// A JSON block too long for one page is shown in pieces of plain text. The
+// characters on screen are colored with the CSS highlight API, which adds no
+// elements, so there is no size limit. A one-line file is many pieces of one
+// long row each, all on screen together: only what shows of each is colored.
+const JSON_READER_KINDS = ['key', 'string', 'number', 'literal', 'comment'];
+const readerJsonOnScreen = new Set();
+const readerJsonMidLine = new WeakSet();
+const readerJsonLines = new WeakMap();
+let readerJsonObserver = null;
+let readerJsonResizes = null;
+let readerJsonFrame = 0;
+
+// The ranges of the colored parts of a piece that show in its box.
+function collectVisibleJson(segment, found) {
+  const node = segment.firstChild;
+  const box = segment.closest('pre')?.getBoundingClientRect();
+  if (!(node instanceof Text) || !box) return;
+  const top = Math.max(0, box.top);
+  const bottom = Math.min(window.innerHeight, box.bottom);
+  const left = Math.max(0, box.left);
+  const right = Math.min(window.innerWidth, box.right);
+  if (bottom <= top || right <= left) return;
+  const text = node.data;
+  let lines = readerJsonLines.get(node);
+  if (!lines) {
+    lines = [0];
+    for (let at = text.indexOf('\n'); at >= 0 && at + 1 < text.length; at = text.indexOf('\n', at + 1)) lines.push(at + 1);
+    readerJsonLines.set(node, lines);
+  }
+  const range = document.createRange();
+  const rectAt = (offset) => {
+    range.setStart(node, offset);
+    range.setEnd(node, offset + 1);
+    return range.getBoundingClientRect();
+  };
+  // The first of low..high that passes the test, which all after it pass too.
+  const firstWhere = (low, high, test) => {
+    while (low < high) {
+      const middle = (low + high) >> 1;
+      if (test(middle)) high = middle;
+      else low = middle + 1;
+    }
+    return low;
+  };
+  const midLine = readerJsonMidLine.has(segment);
+  for (let line = firstWhere(0, lines.length, (index) => rectAt(lines[index]).bottom > top);
+    line < lines.length && rectAt(lines[line]).top < bottom; line += 1) {
+    let from = lines[line];
+    let to = line + 1 < lines.length ? lines[line + 1] : text.length;
+    if (to - from > 200) {
+      from = firstWhere(from, to, (offset) => rectAt(offset).right > left);
+      to = firstWhere(from, to, (offset) => rectAt(offset).left >= right);
+    }
+    window.MarkdownVisionJson.colorSpans(text, from, to, (start, end, kind) => {
+      found[kind].push(new StaticRange({ startContainer: node, startOffset: Math.max(start, from),
+        endContainer: node, endOffset: Math.min(end, to) }));
+    }, midLine);
+  }
+}
+
+function paintReaderJson() {
+  readerJsonFrame = 0;
+  const found = Object.fromEntries(JSON_READER_KINDS.map((kind) => [kind, []]));
+  for (const segment of readerJsonOnScreen) {
+    if (segment.isConnected) collectVisibleJson(segment, found);
+    else readerJsonOnScreen.delete(segment);
+  }
+  for (const kind of JSON_READER_KINDS) CSS.highlights.set(`json-reader-${kind}`, new Highlight(...found[kind]));
+}
+
+function scheduleReaderJsonPaint() {
+  readerJsonFrame ||= requestAnimationFrame(paintReaderJson);
+}
+
+function watchJsonSegment(segment, midLine) {
+  if (!window.CSS?.highlights || typeof Highlight !== 'function' || typeof IntersectionObserver !== 'function') return;
+  if (midLine) readerJsonMidLine.add(segment);
+  if (!readerJsonObserver) {
+    readerJsonObserver = new IntersectionObserver((entries) => {
+      for (const { target, isIntersecting } of entries) {
+        if (isIntersecting) readerJsonOnScreen.add(target);
+        else readerJsonOnScreen.delete(target);
+      }
+      scheduleReaderJsonPaint();
+    });
+    readerJsonResizes = new ResizeObserver(scheduleReaderJsonPaint);
+    // Scrolling the page, or one piece sideways, changes what shows.
+    document.addEventListener('scroll', () => { if (readerJsonOnScreen.size) scheduleReaderJsonPaint(); },
+      { capture: true, passive: true });
+  }
+  readerJsonObserver.observe(segment);
+  readerJsonResizes.observe(segment);
+}
+
 // Completes a page that is a piece of a longer block (see parsePage in
 // markdown-scan-index.js): the sides of a code or list item that go on in the
 // next page stay open.
@@ -3024,6 +3118,7 @@ function prepareReaderPart(page, part, section, sourceStart) {
         visibleStart: part.visibleStart, visibleEnd: part.visibleStart + part.bodyLength });
     }
     sizeStreamedCodeSegment(pre);
+    if (segment && window.markdownVisionCode.normalize(part.info) === 'json') watchJsonSegment(segment, part.midLine === true);
     if (part.first) addStreamedCodeCopyControl(pre, section);
   }
 }

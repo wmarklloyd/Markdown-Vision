@@ -325,18 +325,50 @@
     return { duplicate, issues, formatted: pieces.join(''), selection: result.selection };
   }
 
+  // How many characters of a piece's first line cannot be where they are, if it
+  // starts inside a string or outside one. Only the first part is read.
+  function strayCharacters(text, inString) {
+    const newline = text.indexOf('\n');
+    const end = Math.min(newline < 0 ? text.length : newline, 4096);
+    const outside = /[\s{}\[\]:,0-9+\-.eE]+|true|false|null/y;
+    let stray = 0;
+    let index = 0;
+    let closed = false;
+    while (index < end) {
+      const character = text.charCodeAt(index);
+      if (inString) {
+        if (character === 92) index += 1;
+        else if (character === 34) { inString = false; closed = true; }
+        index += 1;
+        continue;
+      }
+      if (character === 34) { inString = true; closed = false; index += 1; continue; }
+      // Only punctuation may follow a string.
+      if (closed && !' \t\r,:}]'.includes(text[index])) stray += 1;
+      if (character !== 32 && character !== 9) closed = false;
+      outside.lastIndex = index;
+      if (outside.test(text)) index = outside.lastIndex;
+      else { stray += 1; index += 1; }
+    }
+    return stray;
+  }
+
   // Calls emit(start, end, kind) for each colored part of the JSON between from
   // and to: 'key', 'string', 'number', 'literal' or 'comment'. It reads from the
-  // start of from's line, where it cannot be inside a string.
-  function colorSpans(text, from, to, emit) {
+  // start of from's line, where it cannot be inside a string. midLine says the
+  // text itself is a piece that starts partway along a line, possibly inside one.
+  function colorSpans(text, from, to, emit, midLine = false) {
     const number = /-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?/y;
     const literal = /true|false|null/y;
     let index = from > 0 ? text.lastIndexOf('\n', from - 1) + 1 : 0;
+    // The rest of a string the piece starts in is read as one that opens before it.
+    let open = midLine && index === 0 && strayCharacters(text, true) < strayCharacters(text, false);
     while (index < to) {
-      const character = text.charCodeAt(index);
-      let end = index + 1;
+      const character = open ? 34 : text.charCodeAt(index);
+      let end = open ? index : index + 1;
       let kind = null;
       if (character === 34) {
+        open = false;
         while (end < text.length) {
           const next = text.charCodeAt(end);
           if (next === 10) break;
