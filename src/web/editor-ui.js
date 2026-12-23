@@ -92,6 +92,74 @@
   let pagedInputHistoryStart = null;
   let pagedInputContextOverride = null;
   let pagedInputPending = false;
+
+  // Chromium needs up to seconds to set a long selection that ends where a
+  // line ends, and for each frame with it. All of a long text is therefore
+  // shown as selected up to the letter before, and never set whole; whatever
+  // uses the selection asks here how far it goes.
+  const slowSelectionChars = 20_000;
+  let shownSelection = null;
+  const sourceAllSelected = () => !!shownSelection && source.selectionStart === 0
+    && source.selectionEnd === shownSelection.end && source.value.length === shownSelection.length;
+  const sourceSelectionEnd = () => sourceAllSelected() ? source.value.length : source.selectionEnd;
+  const sourceFocusOffset = () => source.selectionDirection === 'backward' ? source.selectionStart : sourceSelectionEnd();
+  function selectAllSource() {
+    const text = source.value;
+    let end = text.length;
+    if (end >= slowSelectionChars) while (end > 0 && (end === text.length || text[end] === '\n')) end -= 1;
+    end ||= text.length;
+    shownSelection = end < text.length ? { end, length: text.length } : null;
+    source.setSelectionRange(0, end, 'forward');
+  }
+  function selectRestored(start, end) {
+    if (start === 0 && end === source.value.length && end >= slowSelectionChars) selectAllSource();
+    else source.setSelectionRange(start, end);
+  }
+  // Sets it whole all the same, for what works on the text box itself.
+  function wholeShownSelection() {
+    if (!sourceAllSelected()) return;
+    shownSelection = null;
+    source.setSelectionRange(0, source.value.length, 'forward');
+    requestAnimationFrame(() => {
+      if (source.value.length >= slowSelectionChars && source.selectionStart === 0
+          && source.selectionEnd === source.value.length) selectAllSource();
+    });
+  }
+  // The browser is about to replace the selection. It replaces one letter
+  // instead of all of them, and the edit stored is the same.
+  function standInForSelection() {
+    if (!sourceAllSelected() || pagedDocumentSelection) return;
+    const text = source.value;
+    source.value = ' ';
+    source.setSelectionRange(0, 1);
+    let edited = false;
+    const seen = () => { edited = true; };
+    source.addEventListener('input', seen, { capture: true, once: true });
+    setTimeout(() => {
+      source.removeEventListener('input', seen, true);
+      if (edited || source.value !== ' ') return;
+      source.value = text; // nothing came of it
+      selectAllSource();
+    });
+  }
+  source.addEventListener('keydown', (event) => {
+    if (!sourceAllSelected() || event.isComposing) return;
+    if (['ArrowRight', 'ArrowDown', 'End', 'PageDown'].includes(event.key) && !pagedDocumentSelection) {
+      // It ends at the end of the text already.
+      if (event.shiftKey) { event.preventDefault(); event.stopImmediatePropagation(); }
+      else source.setSelectionRange(source.value.length, source.value.length);
+    } else if (event.shiftKey && /^(?:Arrow|Home$|PageUp$)/.test(event.key)) wholeShownSelection();
+  }, true);
+  source.addEventListener('dragstart', () => { if (!sourcePress?.beyond) wholeShownSelection(); }, true);
+  for (const type of ['copy', 'cut']) {
+    source.addEventListener(type, (event) => {
+      if (!sourceAllSelected() || pagedDocumentSelection || !event.clipboardData) return;
+      event.preventDefault();
+      const text = source.value;
+      event.clipboardData.setData('text/plain', /Win/.test(navigator.platform) ? text.replace(/\n/g, '\r\n') : text);
+      if (type === 'cut' && !source.readOnly) applySourceRangeEdit(0, text.length, '', { start: 0, end: 0, direction: 'none' });
+    });
+  }
   let pagedFormatController = null;
   let pagedInputPromise = Promise.resolve();
   let pagedInputError = false;
@@ -720,6 +788,7 @@
 
   function insertJsonNewline(field) {
     if (field === source && putBackEditorText()) return;
+    if (field === source) standInForSelection();
     const { value, selectionStart: start, selectionEnd: end } = field;
     const lineStart = value.lastIndexOf('\n', start - 1) + 1;
     const before = value.slice(lineStart, start);
@@ -1735,7 +1804,7 @@
       const state = await editor.open(documentOffset, { isCurrent });
       if (!isCurrent()) return;
       source.value = state.text;
-      source.setSelectionRange(state.selectionStart, state.selectionEnd);
+      selectRestored(state.selectionStart, state.selectionEnd);
       sourceRevision += 1;
       visualSectionIndex = null;
       visualScope = largeVisualScope({
@@ -1899,7 +1968,7 @@
         const state = await editor.open(target, { isCurrent });
         if (!isCurrent()) return false;
         source.value = state.text;
-        source.setSelectionRange(state.selectionStart, state.selectionEnd);
+        selectRestored(state.selectionStart, state.selectionEnd);
         sourceRevision += 1;
         visualSectionIndex = null;
         scheduleDocumentScroll();
@@ -5106,7 +5175,7 @@
     if (!editor || !pagedDocumentSelection?.whole || pagedDocumentSelection.revision === editor.revision) return;
     pagedDocumentSelection = { ...pagedDocumentSelection, end: editor.length, revision: editor.revision };
     editor.setSelection(0, editor.length, 'forward');
-    source.setSelectionRange(0, source.value.length, 'forward');
+    selectAllSource();
   }
 
   function applyVisualPatch(start, end, text) {
@@ -6058,7 +6127,7 @@
     scheduleDocumentScroll();
     if (pagedEditor) {
       const editor = pagedEditor;
-      const localFocus = source.selectionDirection === 'backward' ? source.selectionStart : source.selectionEnd;
+      const localFocus = sourceFocusOffset();
       if (pagedInputPending || pagedInputError) {
         const offset = editor.start + localFocus;
         $('#editorCursor').textContent = interfaceText('Markdown source') + ': ' + offset.toLocaleString();
@@ -6069,8 +6138,7 @@
       const store = editor.store;
       $('#editorCursor').textContent = interfaceText('Markdown source') + ': ' + offset.toLocaleString();
       void store.offsetToLineColumn(offset).then(({ line, column }) => {
-        const focus = source.selectionDirection === 'backward' ? source.selectionStart : source.selectionEnd;
-        if (generation !== documentGeneration || editor !== pagedEditor || focus !== offset - editor.start) return;
+        if (generation !== documentGeneration || editor !== pagedEditor || sourceFocusOffset() !== offset - editor.start) return;
         $('#editorCursor').textContent = window.markdownVisionReader.cursorLabel(line + 1, column + 1);
       }).catch(() => {});
       return;
@@ -6099,7 +6167,7 @@
     }
     if (view !== 'source' && panes.dataset.view === 'source') {
       const pageBase = pagedEditor ? pagedEditor.start : 0;
-      sourcePosition = { start: { sourceOffset: pageBase + source.selectionStart }, end: { sourceOffset: pageBase + source.selectionEnd },
+      sourcePosition = { start: { sourceOffset: pageBase + source.selectionStart }, end: { sourceOffset: pageBase + sourceSelectionEnd() },
         backward: source.selectionDirection === 'backward' };
       visualScope = largeVisualScope(sourcePosition);
       previewSource = null;
@@ -7555,6 +7623,10 @@
     const editor = pagedEditor;
     if (!editor) return;
     if (pagedDocumentSelection) return;
+    if (sourceAllSelected()) {
+      editor.setSelection(editor.start, Math.min(editor.start + source.value.length, editor.length), 'forward');
+      return;
+    }
     const collapsed = source.selectionStart === source.selectionEnd;
     const direction = collapsed ? 'none'
       : source.selectionDirection === 'backward' ? 'backward' : 'forward';
@@ -7603,9 +7675,9 @@
         const visualAnchor = direction === 'backward' ? visualPosition?.end?.sourceOffset : visualPosition?.start?.sourceOffset;
         const visualFocus = direction === 'backward' ? visualPosition?.start?.sourceOffset : visualPosition?.end?.sourceOffset;
         const anchorLocal = visualAnchor !== undefined
-          ? visualAnchor : pagedEditor.start + (direction === 'backward' ? source.selectionEnd : source.selectionStart);
+          ? visualAnchor : pagedEditor.start + (direction === 'backward' ? sourceSelectionEnd() : source.selectionStart);
         const focusLocal = visualFocus !== undefined
-          ? visualFocus : pagedEditor.start + (direction === 'backward' ? source.selectionStart : source.selectionEnd);
+          ? visualFocus : pagedEditor.start + (direction === 'backward' ? source.selectionStart : sourceSelectionEnd());
         const anchor = savedSelection
           ? (savedSelection.direction === 'backward' ? savedSelection.end : savedSelection.start) : anchorLocal;
         const focus = savedSelection
@@ -9253,7 +9325,7 @@
       pagedInputSequence += 1;
       pagedInputPending = false;
       source.value = state.text;
-      source.setSelectionRange(state.selectionStart, state.selectionEnd);
+      selectRestored(state.selectionStart, state.selectionEnd);
       renewWholeDocumentSelection();
       if (preserveVisual) {
         visualSectionIndex = null;
@@ -9533,14 +9605,10 @@
   async function replaceVisualWholeSelection(insertion) {
     const editor = pagedEditor, selection = visualWholeSelected();
     if (!editor || !selection || pagedInputPending || saving || selection.revision !== editor.revision) return;
-    pagedDocumentSelection = null;
-    const result = await editor.replaceSourceRange(selection.start, selection.end, insertion);
-    if (editor !== pagedEditor) return;
-    source.value = result.window.text;
-    source.setSelectionRange(result.window.selectionStart, result.window.selectionEnd);
-    sourceRevision += 1;
-    updateDirty(true);
-    redrawVisualAfterStoredEdit(result.window.start + result.window.selectionEnd);
+    replaceStoredSelection(editor, selection, insertion, (shown) => {
+      redrawVisualAfterStoredEdit(shown.start + shown.selectionEnd);
+      if (editingSurface === preview) placeSourceCaret(shown.selectionEnd, 0, shown.text.slice(0, shown.selectionEnd));
+    });
   }
 
   // These go after the selection, so it collapses to its end.
@@ -9573,6 +9641,7 @@
 
   function runCommand(command) {
     if (pagedFormatController) return;
+    if (command !== 'undo' && command !== 'redo') wholeShownSelection();
     // Its places are counted in the text box, also where it edits the store.
     if (editingSurface === source && putBackEditorText()) return;
     if (pagedDocumentSelection) {
@@ -10192,23 +10261,55 @@
     button.addEventListener('click', () => { void showView(button.dataset.view); });
   });
   function applyPagedDocumentReplacement(editor, selection, insertion) {
+    replaceStoredSelection(editor, selection, insertion, () => {
+      showVisualBesideSource();
+      scheduleCounterpart(80);
+    });
+  }
+
+  // What is typed while a selection is being replaced in the store goes after
+  // the text that replaces it.
+  let storedReplacement = null;
+  window.addEventListener('keydown', (event) => {
+    if (!storedReplacement || !active || event.isComposing || event.metaKey
+        || ((event.ctrlKey || event.altKey) && !event.getModifierState('AltGraph'))
+        || !(event.key.length === 1 || ['Enter', 'Backspace', 'Delete'].includes(event.key))) return;
+    const inVisual = preview.contains(event.target);
+    if (!inVisual && event.target !== source && event.target !== document.body) return;
+    event.preventDefault();
+    event.stopImmediatePropagation();
+    if (event.key.length === 1) storedReplacement.text += event.key;
+    else if (event.key === 'Enter') storedReplacement.text += inVisual ? '\n\n' : '\n';
+    else if (event.key === 'Backspace') storedReplacement.text = storedReplacement.text.replace(/[^]$/u, '');
+  }, true);
+
+  function replaceStoredSelection(editor, selection, insertion, show) {
+    const replacement = storedReplacement = { text: insertion.replace(/\r\n?/g, '\n') };
     pagedInputPending = true;
     source.readOnly = true;
-    void editor.replaceSourceRange(selection.start, selection.end, insertion).then(result => {
-      if (editor !== pagedEditor) return;
+    void (async () => {
+      let result;
+      let end = selection.end;
+      for (let stored = null; stored !== replacement.text;) {
+        stored = replacement.text;
+        result = await editor.replaceSourceRange(selection.start, end, stored);
+        if (editor !== pagedEditor) return;
+        end = selection.start + stored.length;
+      }
+      storedReplacement = null;
       pagedDocumentSelection = null;
       source.value = result.window.text;
       source.setSelectionRange(result.window.selectionStart, result.window.selectionEnd);
       sourceRevision += 1;
       updateDirty(true);
-      showVisualBesideSource();
-      scheduleCounterpart(80);
-    }).catch(() => {
+      show(result.window);
+    })().catch(() => {
       if (editor !== pagedEditor) return;
       pagedInputError = true;
       saveError.textContent = interfaceText('Could not save the draft. Your edits are still open.');
       saveError.hidden = false;
     }).finally(() => {
+      if (storedReplacement === replacement) storedReplacement = null;
       if (editor !== pagedEditor) return;
       pagedInputPending = false;
       source.readOnly = pagedInputError;
@@ -10220,7 +10321,7 @@
   // One input-method composition is one undo step.
   let sourceComposition = 0;
   source.addEventListener('compositionstart', () => { sourceComposition += 1; });
-  source.addEventListener('compositionstart', putBackEditorText);
+  source.addEventListener('compositionstart', () => { if (!putBackEditorText()) standInForSelection(); });
   source.addEventListener('beforeinput', (event) => {
     if (event.cancelable && putBackEditorText()) {
       event.preventDefault();
@@ -10260,11 +10361,11 @@
       const insertion = event.data ?? event.dataTransfer?.getData('text/plain');
       const maxBuffer = window.MarkdownVisionPagedSourceEditor.MAX_EDIT_BUFFER_CHARS;
       if (typeof insertion === 'string'
-          && source.value.length - (source.selectionEnd - source.selectionStart) + insertion.length > maxBuffer) {
+          && source.value.length - (sourceSelectionEnd() - source.selectionStart) + insertion.length > maxBuffer) {
         event.preventDefault();
         applyPagedDocumentReplacement(pagedEditor, {
           start: pagedEditor.start + source.selectionStart,
-          end: pagedEditor.start + source.selectionEnd,
+          end: pagedEditor.start + sourceSelectionEnd(),
         }, insertion);
         return;
       }
@@ -10282,6 +10383,8 @@
             : event.inputType === 'insertCompositionText' ? `composition:${sourceComposition}` : null;
       pagedInputHistoryStart = pagedInputHistoryGroup
         ? Math.min(pagedEditor.length, pagedEditor.start + source.selectionStart) : null;
+      // A drop goes in where it lands and replaces nothing.
+      if (!/^insertFromDrop$|^deleteByDrag$/.test(event.inputType)) standInForSelection();
     }
   });
   source.addEventListener('input', (event) => {
@@ -10690,6 +10793,8 @@
     capturePagedSelection();
     updateTools();
     schedulePagedSelectionExpansion();
+    if (source.value.length >= slowSelectionChars && source.selectionStart === 0 && source.selectionEnd === source.value.length
+        && (pagedDocumentSelection?.whole || (pagedEditor && pagedEditor.start === 0 && pagedEditor.end >= pagedEditor.length))) selectAllSource();
   });
   source.addEventListener('keydown', (event) => {
     if (pagedEditor && !event.altKey && (event.ctrlKey || event.metaKey)
@@ -10700,11 +10805,17 @@
         direction: 'forward', revision: pagedEditor.revision };
       pagedSelectionExpansionSequence += 1;
       pagedEditor.setSelection(0, pagedEditor.length, 'forward');
-      source.setSelectionRange(0, source.value.length, 'forward');
+      selectAllSource();
       restrictionAnnouncement.textContent = interfaceText(
         'The selection extends beyond the visible source. Typing replaces the entire selection.'
       );
       updateTools();
+      return;
+    }
+    if (pagedEditor && !event.altKey && (event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'a'
+        && !pagedDocumentSelection && source.value.length >= slowSelectionChars) {
+      event.preventDefault();
+      selectAllSource();
       return;
     }
     // Escape leaves the text box's selection as it is, so it stays whole.
@@ -10735,7 +10846,7 @@
       }
       if (event.shiftKey || moved === null) return;
       event.preventDefault();
-      const start = source.selectionStart, end = source.selectionEnd;
+      const start = source.selectionStart, end = sourceSelectionEnd();
       applySourceRangeEdit(start, end, '  ', { start: start + 2, end: start + 2, direction: 'none' });
     } else if (event.key === 'Enter' && source.selectionStart === source.selectionEnd) {
       const lineStart = source.value.lastIndexOf('\n', source.selectionStart - 1) + 1;

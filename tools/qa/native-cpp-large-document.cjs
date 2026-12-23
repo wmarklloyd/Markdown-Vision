@@ -427,7 +427,7 @@ async function runEditStep({ evaluate, command, sample, stopIfHidden, result, fi
     const edited = await formattingReady('!button.disabled');
     if (!Number.isFinite(edited?.ms)) return fail('formatting is not available after a structural edit');
     await key('a', 'KeyA', 65);
-    const selected = await formattingReady('source.selectionStart === 0 && source.selectionEnd === source.value.length && !button.disabled');
+    const selected = await formattingReady('source.selectionStart === 0 && /^.?\\n*$/.test(source.value.slice(source.selectionEnd)) && !button.disabled');
     if (!Number.isFinite(selected?.ms)) return fail('formatting is not available for Select All');
     result.checks.formatting = { afterEditMs: edited.ms, selectAllMs: selected.ms, wholeInWindow: selected.whole };
     await key('ArrowRight', 'ArrowRight', 39, 0);

@@ -11,6 +11,7 @@ const assert = require('node:assert/strict');
 module.exports = async function checkEditorHandoffs(evaluate, log) {
   for (const paragraphs of [12_000, 280_000]) await checkDocument(evaluate, log, paragraphs);
   await checkToolbar(evaluate, log);
+  await checkSelectAll(evaluate, log);
   await require('./editor-format-parity-check.cjs')(evaluate, log);
   await require('./editor-reference-link-check.cjs')(evaluate, log);
   await require('./table-columns-check.cjs')(evaluate, log);
@@ -18,6 +19,72 @@ module.exports = async function checkEditorHandoffs(evaluate, log) {
   await require('./long-visual-check.cjs').checkLongVisual({ webContents: { executeJavaScript: evaluate } }, log);
   await require('./visual-after-edits-check.cjs')(evaluate, log);
 };
+
+// Select All in a document the editing window holds whole. With many lines, a
+// selection that ends at a line's end stopped the app for up to 20 seconds, so
+// the text box shows a little less than what is selected.
+async function checkSelectAll(evaluate, log) {
+  const result = await evaluate(`(async () => {
+    const wait = window.__handoffWait, reader = window.markdownVisionReader;
+    const toggle = document.querySelector('#editorToggle'), source = document.querySelector('#markdownSource');
+    if (document.body.classList.contains('is-editing')) await __act(toggle.click());
+    const text = Array.from({ length: 9000 }, (_, index) => 'short line ' + index).join('\\n') + '\\n';
+    const bytes = new TextEncoder().encode(text), id = 'handoff-select-all';
+    await window.__desktopFixture.emitOpen({ name: 'lines.md', documentId: id, fileSession: { id, byteLength: bytes.length,
+      chunkBytes: 256 * 1024, async closeSession() {}, async readRange(offset) { return bytes.slice(offset, offset + 256 * 1024); } } });
+    await wait('the lines', () => reader.getDocument()?.documentId === id && !reader.isOpeningDocument() && !reader.isLargeDocumentRendering());
+    const store = reader.getDocument().documentStore;
+    const whole = async () => { const part = await store.readTextRange(0, store.length); return typeof part === 'string' ? part : part.text; };
+    await __act(toggle.click());
+    await wait('the editor', () => document.body.classList.contains('is-editing') && !toggle.disabled);
+    await __act(document.querySelector('.editor-views [data-view="source"]').click());
+    await wait('all of it in the text box', () => source.offsetParent && source.value === text);
+    const frame = () => new Promise((resolve) => requestAnimationFrame(() => setTimeout(resolve)));
+    const all = async () => {
+      source.focus();
+      source.setSelectionRange(5, 5);
+      const started = performance.now();
+      source.dispatchEvent(new KeyboardEvent('keydown', { key: 'a', ctrlKey: true, bubbles: true, cancelable: true }));
+      await frame(); await frame();
+      return Math.round(performance.now() - started);
+    };
+    const result = { ms: [], did: {} };
+    const clipboard = (type) => {
+      const data = new DataTransfer();
+      source.dispatchEvent(new ClipboardEvent(type, { bubbles: true, cancelable: true, clipboardData: data }));
+      return data.getData('text/plain').split('\\r\\n').join('\\n') === text;
+    };
+    const input = (inputType, data, command) => {
+      source.dispatchEvent(new InputEvent('beforeinput', { inputType, data, bubbles: true, cancelable: true }));
+      document.execCommand(command, false, data);
+    };
+    const acts = {
+      typing: ['Z', () => input('insertText', 'Z', 'insertText')],
+      deleting: ['', () => input('deleteContentBackward', null, 'delete')],
+      cutting: ['', () => { result.cut = clipboard('cut'); }],
+      tab: ['  ', () => source.dispatchEvent(new KeyboardEvent('keydown', { key: 'Tab', bubbles: true, cancelable: true }))],
+    };
+    for (const [name, [expected, act]] of Object.entries(acts)) {
+      result.ms.push(await all());
+      result.copied = clipboard('copy') && result.copied !== false;
+      act();
+      await wait(name, () => !reader.isEditingDocumentBusy());
+      result.did[name] = await whole() === expected && source.value === expected;
+      await __act(document.querySelector('[data-command="undo"]').click());
+      await wait('undo of ' + name, () => !reader.isEditingDocumentBusy() && store.length === text.length);
+      result.did['undo of ' + name] = await whole() === text && source.value === text;
+    }
+    // An input that brings nothing leaves the text and the selection.
+    await all();
+    source.dispatchEvent(new InputEvent('beforeinput', { inputType: 'insertText', data: 'Z', bubbles: true, cancelable: true }));
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    result.did.nothing = source.value === text && await whole() === text;
+    return result; })()`);
+  const shown = JSON.stringify(result);
+  log('Select All in a document of many lines: ' + shown);
+  assert.ok(Math.max(...result.ms) < 400, 'Select All does not stop the app: ' + shown);
+  assert.ok(result.cut && result.copied && Object.values(result.did).every(Boolean), 'and works on all of the text: ' + shown);
+}
 
 // The toolbar follows the selection in Visual view. With thousands of blocks
 // shown, each change of it once took seconds.
@@ -192,7 +259,8 @@ async function checkDocument(evaluate, log, PARAGRAPHS) {
     const settled = (label) => wait(label, () => !reader.isEditingDocumentBusy());
     const key = (name) => source.dispatchEvent(new KeyboardEvent('keydown', { key: name, code: 'Key' + name.toUpperCase(), ctrlKey: true, bubbles: true, cancelable: true }));
     const type = (value) => { source.focus(); source.setSelectionRange(0, 0); document.execCommand('insertText', false, value); };
-    const whole = () => source.selectionStart === 0 && source.selectionEnd === source.value.length;
+    // The text box shows it up to the letter before the last line's end.
+    const whole = () => source.selectionStart === 0 && /^.?\\n*$/.test(source.value.slice(source.selectionEnd));
     const result = { windowed: source.value.length < store.length };
     source.focus();
 
