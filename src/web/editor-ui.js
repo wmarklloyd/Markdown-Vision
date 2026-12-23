@@ -613,7 +613,20 @@
   }, { passive: true });
   if (typeof ResizeObserver === 'function') new ResizeObserver(updateStandaloneJsonColors).observe(source);
 
+  const codeColorTimers = new WeakMap();
+  // Coloring a long block takes long enough to delay typing: it shows plain
+  // while it changes and is colored after a pause.
   function updateCodeColors(field) {
+    clearTimeout(codeColorTimers.get(field));
+    if (field.value.length <= 16000) {
+      paintCodeColors(field);
+      return;
+    }
+    field.parentElement?.classList.remove('has-code-colors');
+    codeColorTimers.set(field, setTimeout(() => { if (field.isConnected) paintCodeColors(field); }, 400));
+  }
+
+  function paintCodeColors(field) {
     const wrapper = field.parentElement;
     const info = field.dataset.codeLanguage;
     if (!wrapper || field.classList.contains('code-composing')) return;
