@@ -17,6 +17,7 @@ If you edited a long document in one of these versions, check it for missing, re
 
 - The Markdown editor's scrollbar now covers the whole document, and Ctrl+Home and Ctrl+End (Command+Up and Command+Down on a Mac) go to its ends.
 - Selecting everything in a file with many lines no longer stops the app for several seconds.
+- The Arboryx and Arboryx Mono fonts are updated to version 3.101.
 
 ## Known issue
 
