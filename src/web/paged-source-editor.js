@@ -228,6 +228,16 @@
     return getContext(documentStart + start, documentStart + end, revision)?.safe === true;
   }
 
+  // An edit made in a part of the document that the editor no longer holds.
+  // Nothing was changed; edit says what it would have been.
+  class StaleEditError extends Error {
+    constructor(message, edit = null) {
+      super(message);
+      this.name = 'StaleEditError';
+      this.edit = edit;
+    }
+  }
+
   class PagedSourceEditor {
     constructor(store, options = {}) {
       if (!store || typeof store.readTextRange !== 'function' || typeof store.replaceRange !== 'function'
@@ -258,6 +268,9 @@
       this.selectionFocus = 0;
       this.selectionDirection = 'none';
       this.revision = store.revision;
+      // Which window this is, and its text as last stored. Two windows can hold
+      // the same text; an edit names the one it was made in.
+      this.loaded = { start: 0, text: '', revision: store.revision };
       this._windowStale = false;
       this._queue = Promise.resolve();
       this._windowRequestId = 0;
@@ -358,12 +371,14 @@
       this.selectionFocus = focus;
       this.selectionDirection = direction;
       this.revision = revision;
+      this.loaded = { start, text, revision };
       const selectionStart = Math.min(anchor, focus) - this.start;
       const selectionEnd = Math.max(anchor, focus) - this.start;
       return {
         start: this.start,
         end: this.end,
         text: this.text,
+        loaded: this.loaded,
         revision: this.revision,
         selectionStart,
         selectionEnd,
@@ -394,17 +409,24 @@
       this.selectionDirection = direction;
     }
 
+    // options.loaded is the window the text was typed in, as a loaded window's
+    // state gives it; without it, the one held when this is called.
     applyInput(nextText, options = {}) {
       if (typeof nextText !== 'string') return Promise.reject(new TypeError('Editor input must be text'));
       if (nextText.length > MAX_EDIT_BUFFER_CHARS) {
         return Promise.reject(new RangeError(`One editing window cannot exceed ${MAX_EDIT_BUFFER_CHARS} characters`));
       }
       const target = nextText;
+      const loaded = options.loaded || this.loaded;
       // The text belongs to the window it was typed in, so a window still
       // loading must not take its place.
       this._windowRequestId += 1;
       const operation = this._queue.then(async () => {
-        if (this._windowStale) throw new Error('The source window must be reloaded before editing');
+        if (loaded !== this.loaded || this._windowStale) {
+          const { start, end, text } = boundedDiff(loaded.text, target);
+          throw new StaleEditError('The source window must be reloaded before editing',
+            { start: loaded.start + start, end: loaded.start + end, text, revision: loaded.revision });
+        }
         if (this.store.revision !== this.revision) throw new Error('The document changed outside this editing window');
         const diff = boundedDiff(this.text, target);
         if (diff.start === diff.end && diff.text.length === 0) return { revision: this.revision, length: this.store.length };
@@ -449,6 +471,8 @@
         this.text = target;
         this.end = this.start + target.length;
         this.revision = result.revision;
+        loaded.text = target;
+        loaded.revision = result.revision;
         try {
           this.onEdit?.({ previousRevision, revision: result.revision, start: historyPatch.start,
             removedText: historyPatch.removedText, insertedText: historyPatch.insertedText,
@@ -490,6 +514,7 @@
 
     // Replace a document range without retaining its removed text in the
     // editing window. The history entry keeps the original revision alive.
+    // With options.baseRevision, only if the document is still that one.
     replaceSourceRange(start, end, text, options = {}) {
       if (typeof text !== 'string') return Promise.reject(new TypeError('Replacement must be text'));
       // The document's lines end in LF here, as a text box's do; saving puts
@@ -511,6 +536,9 @@
       assertOffset(end, 'selection end');
       const operation = this._queue.then(async () => {
         if (this._windowStale || this.store.revision !== this.revision) throw new Error('The editing window is stale');
+        if (options.baseRevision !== undefined && options.baseRevision !== this.revision) {
+          throw new StaleEditError('The document changed before this edit could be applied');
+        }
         if (start > end || end > this.store.length) throw new RangeError('The selection is outside the document');
         if (start === end && replacement.length === 0) {
           if (replacement.chunks) {
@@ -1006,10 +1034,11 @@
       }
       this.store = store;
       this.revision = store.revision;
+      this.loaded.revision = store.revision;
       return previous;
     }
   }
 
-  return { PagedSourceEditor, DEFAULT_WINDOW_CHARS, MAX_WINDOW_CHARS, MAX_EDIT_BUFFER_CHARS, DEFAULT_HISTORY_BYTES, boundedDiff,
+  return { PagedSourceEditor, StaleEditError, DEFAULT_WINDOW_CHARS, MAX_WINDOW_CHARS, MAX_EDIT_BUFFER_CHARS, DEFAULT_HISTORY_BYTES, boundedDiff,
     markdownContextEdit };
 });

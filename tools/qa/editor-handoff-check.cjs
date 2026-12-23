@@ -12,6 +12,8 @@ module.exports = async function checkEditorHandoffs(evaluate, log) {
   for (const paragraphs of [12_000, 280_000]) await checkDocument(evaluate, log, paragraphs);
   await checkToolbar(evaluate, log);
   await checkSelectAll(evaluate, log);
+  await checkTypingDuringUndo(evaluate, log);
+  await checkTypingAfterVisualUndo(evaluate, log);
   await require('./editor-format-parity-check.cjs')(evaluate, log);
   await require('./editor-reference-link-check.cjs')(evaluate, log);
   await require('./table-columns-check.cjs')(evaluate, log);
@@ -19,6 +21,117 @@ module.exports = async function checkEditorHandoffs(evaluate, log) {
   await require('./long-visual-check.cjs').checkLongVisual({ webContents: { executeJavaScript: evaluate } }, log);
   await require('./visual-after-edits-check.cjs')(evaluate, log);
 };
+
+// Undo can go to another part of the document. What is typed while it does was
+// once compared with that part, and replaced all of it.
+async function checkTypingDuringUndo(evaluate, log) {
+  const results = [];
+  for (const view of ['source', 'visual', 'split']) for (const by of ['keys', 'paste']) {
+    results.push(await evaluate(`(async () => {
+    const wait = window.__handoffWait, reader = window.markdownVisionReader;
+    const toggle = document.querySelector('#editorToggle'), source = document.querySelector('#markdownSource'), preview = document.querySelector('#editorPreview');
+    if (document.body.classList.contains('is-editing')) await __act(toggle.click());
+    const text = Array.from({ length: 30000 }, (_, index) => 'Paragraph ' + index + ' has some words.').join('\\n\\n') + '\\n';
+    const bytes = new TextEncoder().encode(text), id = 'handoff-undo-${view}-${by}';
+    await window.__desktopFixture.emitOpen({ name: 'undo.md', documentId: id, fileSession: { id, byteLength: bytes.length,
+      chunkBytes: 256 * 1024, async closeSession() {}, async readRange(offset) { return bytes.slice(offset, offset + 256 * 1024); } } });
+    await wait('the paragraphs', () => reader.getDocument()?.documentId === id && !reader.isOpeningDocument() && !reader.isLargeDocumentRendering());
+    const store = reader.getDocument().documentStore;
+    const whole = async () => { let all = ''; for (let at = 0; at < store.length; at += 200000) all += await store.readTextRange(at, Math.min(store.length, at + 200000)); return all; };
+    const settled = async (label) => { await new Promise((resolve) => setTimeout(resolve, 60)); await wait(label, () => !reader.isEditingDocumentBusy()); };
+    await __act(toggle.click());
+    await wait('the editor', () => document.body.classList.contains('is-editing') && !toggle.disabled && source.value.length > 1000);
+    await __act(document.querySelector('.editor-views [data-view="source"]').click());
+    await wait('the Markdown view', () => source.offsetParent !== null);
+    const key = (target, name, ctrlKey = false) => target.dispatchEvent(new KeyboardEvent('keydown', { key: name, ctrlKey, bubbles: true, cancelable: true }));
+    source.focus();
+    if (!source.value.startsWith('Paragraph 0 ')) key(source, 'Home', true);
+    await wait('the start', () => source.value.startsWith('Paragraph 0 '));
+    source.setSelectionRange(0, 0);
+    document.execCommand('insertText', false, 'J');
+    await settled('the edit');
+    const edited = await whole();
+    key(source, 'End', true);
+    await wait('the end', () => source.value.endsWith('Paragraph 29999 has some words.\\n'));
+    if ('${view}' !== 'source') {
+      await __act(document.querySelector('.editor-views [data-view="${view}"]').click());
+      await wait('Visual', () => preview.isContentEditable && preview.childElementCount > 5 && preview.textContent.includes('Paragraph 29999'));
+    }
+    const target = '${view}' === 'visual' ? preview : source;
+    if (target === preview) {
+      const range = document.createRange(); range.selectNodeContents(preview.lastElementChild); range.collapse(false);
+      preview.focus(); getSelection().removeAllRanges(); getSelection().addRange(range);
+    } else source.focus();
+    const Store = Object.getPrototypeOf(store), checkout = Store.checkoutRevision;
+    Store.checkoutRevision = async function (...args) { const done = await checkout.apply(this, args); await new Promise((resolve) => setTimeout(resolve, 120)); return done; };
+    const result = { view: '${view}', by: '${by}', edited: edited === 'J' + text };
+    try {
+      key(target, 'z', true);
+      // Undo is at work from here on.
+      await new Promise((resolve) => setTimeout(resolve, 40));
+      result.busy = reader.isEditingDocumentBusy();
+      if ('${by}' === 'keys') {
+        result.held = ['x', 'y', 'Backspace', 'z'].every((name) => !key(target, name));
+      } else {
+        target.dispatchEvent(new InputEvent('beforeinput', { inputType: 'insertText', data: 'xz', bubbles: true, cancelable: true }));
+        document.execCommand('insertText', false, 'xz');
+      }
+      // What saving, printing and closing wait for takes in Undo and the typing.
+      result.waited = await reader.waitForPendingEdits() && (await whole()).length === text.length + 2;
+    } finally { Store.checkoutRevision = checkout; }
+    await settled('the typing');
+    const now = await whole();
+    let at = 0; while (now[at] === text[at]) at += 1;
+    result.now = { length: now.length - text.length, at, kept: now.slice(0, at) + now.slice(at + 2) === text, typed: now.slice(at, at + 2) };
+    result.shown = store.length === now.length && now.includes(source.value) && source.value.includes('xz');
+    for (let tries = 0; tries < 4 && await whole() !== text; tries += 1) { key(document.activeElement, 'z', true); await settled('undoing it'); }
+    result.undone = await whole() === text;
+    return result; })()`));
+  }
+  const shown = JSON.stringify(results);
+  log('Typing while Undo goes to another part: ' + shown);
+  for (const result of results) {
+    assert.ok(result.edited && result.held !== false && result.now.kept && result.now.length === 2 && result.now.typed === 'xz' && result.now.at < 200,
+      'typing right after Undo goes in where Undo went, and changes nothing else: ' + shown);
+    assert.ok(result.busy && result.waited, 'saving, printing and closing wait for both: ' + shown);
+    assert.ok(result.shown && result.undone, 'it is shown, and can be undone: ' + shown);
+  }
+}
+
+// Undo in Visual once left the full stop before the caret selected, and the
+// next letter replaced it.
+async function checkTypingAfterVisualUndo(evaluate, log) {
+  const results = await evaluate(`(async () => {
+    const wait = window.__handoffWait, reader = window.markdownVisionReader;
+    const toggle = document.querySelector('#editorToggle'), preview = document.querySelector('#editorPreview');
+    if (document.body.classList.contains('is-editing')) await __act(toggle.click());
+    const text = 'Before it.\\n\\nThis is a line of the usual length for a document like this.\\n\\nAfter it.\\n';
+    await reader.showDocument(text, 'visual-undo.md');
+    await __act(toggle.click());
+    await wait('the editor', () => document.body.classList.contains('is-editing') && !toggle.disabled);
+    await __act(document.querySelector('.editor-views [data-view="visual"]').click());
+    await wait('Visual', () => preview.isContentEditable && preview.childElementCount === 3);
+    const store = reader.getDocument().documentStore;
+    const settled = async () => { await new Promise((resolve) => setTimeout(resolve, 60)); await wait('the edit', () => !reader.isEditingDocumentBusy()); };
+    const undo = async () => { document.activeElement.dispatchEvent(new KeyboardEvent('keydown', { key: 'z', ctrlKey: true, bubbles: true, cancelable: true })); await settled(); };
+    const results = [];
+    for (const typed of ['x', '?', 'word']) {
+      const range = document.createRange(); range.selectNodeContents(preview.children[1]); range.collapse(false);
+      preview.focus(); getSelection().removeAllRanges(); getSelection().addRange(range);
+      document.execCommand('insertText', false, typed); await settled();
+      await undo();
+      const result = { typed, undone: await store.readTextRange(0, store.length) === text, selected: getSelection().toString() };
+      document.execCommand('insertText', false, 'y'); await settled();
+      result.right = await store.readTextRange(0, store.length) === text.replace('like this.', 'like this.y');
+      results.push(result);
+      await undo();
+    }
+    return results; })()`);
+  const shown = JSON.stringify(results);
+  log('Typing after Undo in Visual: ' + shown);
+  assert.ok(results.every((result) => result.undone && !result.selected && result.right),
+    'after Undo in Visual there is a caret, and typing replaces nothing: ' + shown);
+}
 
 // Select All in a document the editing window holds whole. With many lines, a
 // selection that ends at a line's end stopped the app for up to 20 seconds, so

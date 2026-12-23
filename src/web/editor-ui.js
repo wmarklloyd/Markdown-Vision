@@ -93,6 +93,16 @@
   let pagedInputContextOverride = null;
   let pagedInputPending = false;
 
+  // The editor's window whose text is in the text box, and the one Visual was
+  // drawn from. What is typed is stored only if the editor still holds it.
+  let shownWindow = null;
+  let previewWindow = null;
+  let latestPagedInput = null;
+  function showEditorText(state) {
+    source.value = state.text;
+    shownWindow = state.loaded;
+  }
+
   // Chromium needs up to seconds to set a long selection that ends where a
   // line ends, and for each frame with it. All of a long text is therefore
   // shown as selected up to the letter before, and never set whole; whatever
@@ -1175,17 +1185,18 @@
         writer.finish(length);
         if (held) yield pieces.join('');
       };
-      await editor.replaceSourceRangeFromChunks(0, length, chunks(), counted.formattedLength, { signal: controller.signal });
+      await editor.replaceSourceRangeFromChunks(0, length, chunks(), counted.formattedLength,
+        { signal: controller.signal, baseRevision: revision });
       if (editor !== pagedEditor) return;
       const state = await editor.open(Math.min(formattedCaret, editor.length));
       if (editor !== pagedEditor) return;
-      source.value = state.text;
+      showEditorText(state);
       source.setSelectionRange(state.selectionStart, state.selectionEnd, 'none');
       updateStandaloneJsonColors();
       sourceRevision += 1;
       updateDirty(true);
     } catch (error) {
-      if (editor !== pagedEditor || error?.name === 'AbortError') return;
+      if (editor !== pagedEditor || ['AbortError', 'StaleEditError'].includes(error?.name)) return;
       console.error('Could not format the JSON document:', error);
       pagedInputError = true;
       saveError.textContent = interfaceText('Could not save the draft. Your edits are still open.');
@@ -1214,7 +1225,7 @@
       await editor.drain();
       const state = await editor.open(offset, { isCurrent });
       if (!isCurrent()) return false;
-      source.value = state.text;
+      showEditorText(state);
       source.setSelectionRange(state.selectionStart, state.selectionEnd, 'none');
       updateStandaloneJsonColors();
       sourceRevision += 1;
@@ -1803,7 +1814,7 @@
       const isCurrent = () => generation === documentGeneration && editor === pagedEditor;
       const state = await editor.open(documentOffset, { isCurrent });
       if (!isCurrent()) return;
-      source.value = state.text;
+      showEditorText(state);
       selectRestored(state.selectionStart, state.selectionEnd);
       sourceRevision += 1;
       visualSectionIndex = null;
@@ -1967,7 +1978,7 @@
         const isCurrent = () => editor === pagedEditor && active;
         const state = await editor.open(target, { isCurrent });
         if (!isCurrent()) return false;
-        source.value = state.text;
+        showEditorText(state);
         selectRestored(state.selectionStart, state.selectionEnd);
         sourceRevision += 1;
         visualSectionIndex = null;
@@ -2544,6 +2555,7 @@
       await pagedActivationDone;
       if (generation !== documentGeneration) return;
     }
+    if (historySteps) await storePendingEdits();
     if (!active || saving || pictureBusy || (!saveAs && !dirty && documentId) || !canSaveCurrentDocument()) return;
     await savePagedStore(saveAs || !documentId || typeof getPagedSaveHost()?.beginSave !== 'function');
   }
@@ -2604,9 +2616,11 @@
     }).join('');
   }
 
+  const previewIsCurrent = () => previewWindow === shownWindow && source.value === previewSource;
+
   function updatePreview() {
     clearTimeout(previewTimer);
-    if (!active || panes.dataset.view === 'source' || source.value === previewSource) return;
+    if (!active || panes.dataset.view === 'source' || previewIsCurrent()) return;
     selectJsonField(null);
     hideRestriction();
     const nextSource = source.value;
@@ -2644,6 +2658,7 @@
     const documentReferences = scoped || !wholeDocument ? referencesForVisualSource(nextSource) : null;
     previewReferences = documentReferences && { source: nextSource, json: JSON.stringify(documentReferences) };
     previewSource = nextSource;
+    previewWindow = shownWindow;
     preview.dataset.visualSourceStart = String(scope.start);
     preview.dataset.visualSourceEnd = String(scope.end);
     preview.dataset.visualSourceLength = String(renderSource.length);
@@ -4086,7 +4101,7 @@
     const node = target.closest('[data-visual-block]');
     const id = node?.dataset.visualBlock;
     const span = visualRanges.get(id);
-    if (node?.parentElement !== preview || !span || source.value !== previewSource) return null;
+    if (node?.parentElement !== preview || !span || !previewIsCurrent()) return null;
     return { ...span, node, text: source.value.slice(span.start, span.end) };
   }
 
@@ -4524,7 +4539,7 @@
 
   function synchronizeCounterpart() {
     clearCounterpart();
-    if (!active || !isSplit(panes.dataset.view) || source.value !== previewSource) return;
+    if (!active || !isSplit(panes.dataset.view) || !previewIsCurrent()) return;
     const focused = document.activeElement;
     const fromSource = focused === source;
     const field = focused?.matches('.visual-code-editor') ? focused : null;
@@ -4834,7 +4849,7 @@
     // typed in the search box, and Enter there, must not go into the document.
     const focused = document.activeElement;
     const searching = !!focused && focused !== document.body && focused !== source && !preview.contains(focused);
-    source.value = windowState.text;
+    showEditorText(windowState);
     const localStart = found.start - editor.start;
     const localEnd = found.end - editor.start;
     source.setSelectionRange(localStart, localEnd);
@@ -4970,7 +4985,7 @@
         throw error;
       }
       if (!isCurrent()) return;
-      source.value = windowState.text;
+      showEditorText(windowState);
       source.setSelectionRange(windowState.selectionStart, windowState.selectionEnd);
       sourceRevision += 1;
       visualSectionIndex = null;
@@ -5160,9 +5175,24 @@
     finally { pagedVisualInputDispatch = false; }
   }
 
+  // Undo or Redo at work, with what was typed meanwhile, and edits that are
+  // being put in again: the document is about to change.
+  let historySteps = 0;
+  let heldTyping = [];
+  let staleInputs = 0;
+  const editsUnderWay = () => historySteps > 0 || staleInputs > 0 || pagedInputPending;
+
   // Resolves once no edit is on its way into the store. A command given just
   // after an edit waits for it here.
   async function storePendingEdits() {
+    while (active && editsUnderWay()) {
+      await storeTypedEdits();
+      if (editsUnderWay()) await new Promise((resolve) => setTimeout(resolve, 4));
+    }
+  }
+
+  // The same without waiting for Undo, for Undo itself.
+  async function storeTypedEdits() {
     while (active && pagedInputPending) {
       await pagedInputPromise?.catch(() => {});
       if (pagedInputPending) await new Promise((resolve) => setTimeout(resolve, 4));
@@ -6044,12 +6074,14 @@
   // Returns whether it had to.
   function putBackEditorText() {
     const editor = pagedEditor;
-    if (!editor || !active || pagedInputPending || pagedInputError || pagedFormatController || source.value === editor.text) return false;
+    if (!editor || !active || pagedInputPending || pagedInputError || pagedFormatController) return false;
+    const same = shownWindow === editor.loaded;
+    if (same && source.value === editor.text) return false;
     // A text box turns other line endings into LF; that is the same text.
-    if (editor.text.includes('\r') && source.value === editor.text.replace(/\r\n?/g, '\n')) return false;
+    if (same && editor.text.includes('\r') && source.value === editor.text.replace(/\r\n?/g, '\n')) return false;
     console.error('The source text was not the part the editor holds; it was loaded again');
     const caret = Math.min(source.selectionStart, editor.text.length);
-    source.value = editor.text;
+    showEditorText(editor);
     source.setSelectionRange(caret, caret, 'none');
     updateStandaloneJsonColors();
     sourceRevision += 1;
@@ -6076,7 +6108,7 @@
     clearTimeout(previewTimer);
     // What is shown replaces its part of the source text. If that text is no
     // longer the one it was drawn from, it would overwrite something else.
-    if (putBackEditorText() || source.value !== previewSource) {
+    if (putBackEditorText() || !previewIsCurrent()) {
       redrawVisualOutOfStep();
       return false;
     }
@@ -6119,6 +6151,7 @@
       }
     }
     previewSource = source.value;
+    previewWindow = shownWindow;
     updateDirty();
     return true;
   }
@@ -6921,8 +6954,12 @@
       first.field.scrollIntoView({ block: 'center', inline: 'nearest' });
       return;
     }
-    const start = largeVisualEndpointForSourceOffset(startOffset);
-    const end = largeVisualEndpointForSourceOffset(endOffset, true);
+    // A caret is one place. Found as the start and as the end of a selection,
+    // it could be two, with text selected between them.
+    const caret = startOffset === endOffset;
+    const end = largeVisualEndpointForSourceOffset(endOffset,
+      !caret || ![...visualRanges.values()].some((range) => range.start === endOffset - pointBase));
+    const start = caret ? end : largeVisualEndpointForSourceOffset(startOffset);
     if (!start || !end) return;
     const startVisual = visualBlocks.get(String(start.blockIndex));
     const endVisual = visualBlocks.get(String(end.blockIndex));
@@ -6939,7 +6976,7 @@
       codeField.scrollIntoView({ block: 'center', inline: 'nearest' });
       return;
     }
-    const [startNode, mappedStartOffset] = visiblePointAtTextOffset(startRoot, start.within);
+    const [startNode, mappedStartOffset] = visiblePointAtTextOffset(startRoot, start.within, caret);
     const [endNode, mappedEndOffset] = visiblePointAtTextOffset(endRoot, end.within, true);
     preview.focus({ preventScroll: true });
     const selection = window.getSelection();
@@ -7073,7 +7110,7 @@
         return;
       }
       pagedEditor = editor;
-      source.value = windowState.text;
+      showEditorText(windowState);
       source.setSelectionRange(windowState.selectionStart, windowState.selectionEnd,
         windowState.selectionDirection || 'none');
       sourceMaterialized = true;
@@ -7149,7 +7186,7 @@
       const inVisual = panes.dataset.view === 'visual' || preview.contains(document.activeElement);
       const moveVisual = inVisual ? null : visualMovesWithWindow(base);
       const top = showing ? measureSourcePosition(source.selectionStart).top - source.scrollTop : 0;
-      source.value = windowState.text;
+      showEditorText(windowState);
       source.setSelectionRange(start, end, inWindow ? moved.direction : windowState.selectionDirection);
       if (showing) source.scrollTop = measureSourcePosition(start).top - top;
       updateStandaloneJsonColors();
@@ -7291,7 +7328,7 @@
       const keepCaret = caret >= windowState.start && caret <= windowState.end;
       const local = base + line.index - windowState.start;
       const moveVisual = visualMovesWithWindow(base);
-      source.value = windowState.text;
+      showEditorText(windowState);
       const caretAt = keepCaret ? caret - windowState.start : local;
       source.setSelectionRange(caretAt, caretAt, 'none');
       source.scrollTop = measureSourcePosition(local).top - shown;
@@ -7437,7 +7474,7 @@
       const windowState = await editor.open(offset, { isCurrent });
       if (!isCurrent() || editor.start !== windowState.start) return false;
       const moveVisual = visualMovesWithWindow(base);
-      source.value = windowState.text;
+      showEditorText(windowState);
       const inWindow = kept.start >= windowState.start && kept.end <= windowState.end;
       if (inWindow) {
         if (anchor !== null || moveCaret) pagedDocumentSelection = null;
@@ -7595,7 +7632,7 @@
         const state = await editor.openSelection(anchor, focus, direction, { isCurrent });
         if (!isCurrent()) return;
         if (state.start === previousStart && state.end === previousEnd) return;
-        source.value = state.text;
+        showEditorText(state);
         source.setSelectionRange(state.selectionStart, state.selectionEnd, state.selectionDirection);
         editor.setSelection(anchor, focus, direction);
         sourceRevision += 1;
@@ -7760,6 +7797,7 @@
       pagedEditor = null;
       source.readOnly = false;
       source.value = '';
+      shownWindow = latestPagedInput = null;
       sourceMaterialized = false;
       updateDirty();
     }
@@ -8690,6 +8728,7 @@
     const stored = source.value === markdown;
     source.value = markdown;
     previewSource = source.value;
+    previewWindow = shownWindow;
     // What was undone here may be in the document already.
     if (!stored && pagedEditor) storeVisualEdit(source.selectionStart, source.selectionEnd);
     visualScope = snapshot.scope ? { ...snapshot.scope } : null;
@@ -9286,11 +9325,88 @@
     $('#editorCursor').hidden = editingSurface === preview;
   }
 
+  // What is typed while Undo or Redo is at work is meant for the text it
+  // leaves, which can be another part of the document. It waits for that.
   async function stepPagedHistory(command) {
     if (!pagedEditor || saving || pagedInputError) return;
+    if (heldTyping.length) {
+      // The last thing done is the typing that waits.
+      if (command === 'undo') heldTyping = [];
+      return;
+    }
     const editor = pagedEditor;
+    historySteps += 1;
+    try { await takePagedHistoryStep(editor, command); }
+    finally {
+      historySteps -= 1;
+      if (!historySteps) {
+        const held = heldTyping;
+        heldTyping = [];
+        if (editor === pagedEditor && active && !pagedInputError) typeHeld(held);
+        updateDirty();
+      }
+    }
+  }
+
+  // Types what was held, as the browser would have.
+  function typeHeld(held) {
+    for (const { key, text } of held) {
+      const target = document.activeElement;
+      const inVisual = preview.contains(target);
+      if (!inVisual && target !== source) {
+        if (editingSurface !== source) return;
+        source.focus();
+      }
+      if (storedReplacement) {
+        addToStoredReplacement(text ?? key, inVisual);
+        continue;
+      }
+      const [inputType, command, data] = key === 'Backspace' ? ['deleteContentBackward', 'delete', null]
+        : key === 'Delete' ? ['deleteContentForward', 'forwardDelete', null]
+          : key === 'Enter' ? inVisual ? ['insertParagraph', 'insertParagraph', null] : ['insertLineBreak', 'insertText', '\n']
+            : ['insertText', 'insertText', text ?? key];
+      const event = new InputEvent('beforeinput', { inputType, data: inputType === 'insertText' ? data : null, bubbles: true, cancelable: true });
+      if (target.dispatchEvent(event)) document.execCommand(command, false, data);
+    }
+  }
+
+  // An edit was refused because the editor holds another part of the document
+  // than the one it was made in. If the document is the same, it goes where
+  // it was made; otherwise what was typed goes in at the caret.
+  async function putInStaleInput(editor, edit) {
+    console.error('An edit was made in a part of the document no longer held; it was put in again');
+    if (!historySteps) {
+      staleInputs += 1;
+      try { await storeTypedEdits(); } finally { staleInputs -= 1; }
+    }
+    if (editor !== pagedEditor || !active) return;
+    if (historySteps) {
+      if (edit.text) heldTyping.push({ text: edit.text });
+      return;
+    }
+    putBackEditorText();
+    const inVisual = editingSurface === preview && panes.dataset.view !== 'source';
+    if (shownWindow === editor.loaded && !pagedInputError) {
+      const same = edit.revision === editor.revision && edit.start >= editor.start && edit.end <= editor.end;
+      const start = same ? edit.start - editor.start : sourceFocusOffset();
+      const caret = start + edit.text.length;
+      pagedDocumentSelection = null;
+      if (same || edit.text) {
+        applySourceRangeEdit(start, same ? edit.end - editor.start : start, edit.text, { start: caret, end: caret });
+      }
+      if (inVisual) {
+        redrawVisualAfterStoredEdit(editor.start + caret);
+        placeSourceCaret(caret, 0, source.value.slice(0, caret));
+      } else showVisualBesideSource();
+    }
+    updateDirty();
+    updateTools();
+    updateCursor();
+  }
+
+  async function takePagedHistoryStep(editor, command) {
     // An edit still being stored is the first one to undo.
-    await storePendingEdits();
+    await storeTypedEdits();
     if (editor !== pagedEditor || saving || pagedInputError) return;
     const preserveVisual = editingSurface === preview && panes.dataset.view !== 'source';
     if (!preserveVisual) source.focus();
@@ -9312,7 +9428,7 @@
         if (editor !== pagedEditor) return;
         pagedInputSequence += 1;
         pagedInputPending = false;
-        source.value = state.text;
+        showEditorText(state);
         pagedDocumentSelection = { ...change, visual: true, direction: 'forward', revision: editor.revision };
         editor.setSelection(change.start, change.end, 'forward');
         source.setSelectionRange(Math.max(0, change.start - editor.start),
@@ -9324,7 +9440,7 @@
       }
       pagedInputSequence += 1;
       pagedInputPending = false;
-      source.value = state.text;
+      showEditorText(state);
       selectRestored(state.selectionStart, state.selectionEnd);
       renewWholeDocumentSelection();
       if (preserveVisual) {
@@ -9399,7 +9515,7 @@
       controller.signal.throwIfAborted();
       if (editor !== pagedEditor || editor.revision !== selection.revision) return;
       const result = await editor.replaceSourceRangeFromChunks(plan.start, plan.end, plan.chunks(), plan.length,
-        { signal: controller.signal });
+        { signal: controller.signal, baseRevision: selection.revision });
       if (editor !== pagedEditor) return;
       const end = plan.start + plan.length;
       const anchor = selection.direction === 'backward' ? end : plan.start;
@@ -9411,7 +9527,7 @@
         state = await editor.open(place);
         if (editor !== pagedEditor) return;
       }
-      source.value = state.text;
+      showEditorText(state);
       const shown = plan.start >= editor.start && end <= editor.end;
       pagedDocumentSelection = shown ? null
         : { start: plan.start, end, direction: selection.direction, revision: result.revision };
@@ -9428,7 +9544,7 @@
         scheduleCounterpart(80);
       }
     } catch (error) {
-      if (editor !== pagedEditor || error?.name === 'AbortError') return;
+      if (editor !== pagedEditor || ['AbortError', 'StaleEditError'].includes(error?.name)) return;
       console.error('Could not format the selection:', error);
       pagedInputError = true;
       saveError.textContent = interfaceText('Could not save the draft. Your edits are still open.');
@@ -9575,7 +9691,7 @@
     if (!isSplit(panes.dataset.view)) return;
     clearTimeout(previewTimer);
     previewTimer = setTimeout(() => {
-      if (!active || !isSplit(panes.dataset.view) || source.value === previewSource) return;
+      if (!active || !isSplit(panes.dataset.view) || previewIsCurrent()) return;
       previewSource = null;
       visualSectionIndex = null;
       const local = source.selectionDirection === 'backward' ? source.selectionStart : source.selectionEnd;
@@ -9614,16 +9730,16 @@
   // These go after the selection, so it collapses to its end.
   async function insertAfterStoredSelection(command) {
     const editor = pagedEditor;
-    const end = pagedDocumentSelection.end;
+    const { end, revision } = pagedDocumentSelection;
     if (editingSurface === preview) {
       if (pagedInputPending || saving) return;
       const media = command === 'video' ? askForVideo() : null;
       const text = command === 'table' ? askForTable() : command === 'video' ? media && videoMarkup(media) : '---';
       if (!text) return;
       pagedDocumentSelection = null;
-      const result = await editor.replaceSourceRange(end, end, '\n\n' + text + '\n');
+      const result = await editor.replaceSourceRange(end, end, '\n\n' + text + '\n', { baseRevision: revision });
       if (editor !== pagedEditor) return;
-      source.value = result.window.text;
+      showEditorText(result.window);
       source.setSelectionRange(result.window.selectionStart, result.window.selectionEnd);
       sourceRevision += 1;
       updateDirty(true);
@@ -9633,7 +9749,7 @@
     pagedDocumentSelection = null;
     const state = await editor.open(end);
     if (editor !== pagedEditor) return;
-    source.value = state.text;
+    showEditorText(state);
     source.setSelectionRange(end - editor.start, end - editor.start);
     sourceRevision += 1;
     runCommand(command);
@@ -9641,6 +9757,11 @@
 
   function runCommand(command) {
     if (pagedFormatController) return;
+    if (historySteps && command !== 'undo' && command !== 'redo') {
+      const editor = pagedEditor;
+      void storePendingEdits().then(() => { if (editor === pagedEditor && active && !saving) runCommand(command); });
+      return;
+    }
     if (command !== 'undo' && command !== 'redo') wholeShownSelection();
     // Its places are counted in the text box, also where it edits the store.
     if (editingSurface === source && putBackEditorText()) return;
@@ -9924,7 +10045,7 @@
   let leavingEditor = false;
   toggle.addEventListener('click', async () => {
     if (leavingEditor) return;
-    if (active && pagedInputPending) {
+    if (active && editsUnderWay()) {
       const generation = documentGeneration;
       leavingEditor = true;
       try { await storePendingEdits(); } finally { leavingEditor = false; }
@@ -9934,6 +10055,7 @@
   });
   async function requestCloseConfirmation() {
     if (saving || window.markdownVisionReader.isPrintBusy?.()) return false;
+    if (historySteps) await storePendingEdits();
     if (!dirty) return true;
     if (closeConfirmation) return closeConfirmation;
     if (closeDialog.open || newFileDialog.open || editDialog.open) return false;
@@ -10006,7 +10128,7 @@
     if (!active || !pagedEditor) return null;
     try { return pagedEditor.toDocumentOffset(source.selectionStart); } catch { return null; }
   };
-  window.markdownVisionReader.isEditingDocumentBusy = () => active && (saving || pagedInputPending || pagedInputError);
+  window.markdownVisionReader.isEditingDocumentBusy = () => active && (saving || editsUnderWay() || pagedInputError);
   window.markdownVisionReader.waitForPendingEdits = async () => {
     if (!active) return true;
     if (saving) return false;
@@ -10192,7 +10314,7 @@
         return;
       }
       // What a failed insertion puts back belongs to the part shown now.
-      if (putBackEditorText() || source.value !== previewSource) {
+      if (putBackEditorText() || !previewIsCurrent()) {
         redrawVisualOutOfStep();
         pictureError();
         return;
@@ -10271,17 +10393,22 @@
   // the text that replaces it.
   let storedReplacement = null;
   window.addEventListener('keydown', (event) => {
-    if (!storedReplacement || !active || event.isComposing || event.metaKey
+    if (!(storedReplacement || historySteps) || !active || event.isComposing || event.metaKey
         || ((event.ctrlKey || event.altKey) && !event.getModifierState('AltGraph'))
         || !(event.key.length === 1 || ['Enter', 'Backspace', 'Delete'].includes(event.key))) return;
     const inVisual = preview.contains(event.target);
     if (!inVisual && event.target !== source && event.target !== document.body) return;
     event.preventDefault();
     event.stopImmediatePropagation();
-    if (event.key.length === 1) storedReplacement.text += event.key;
-    else if (event.key === 'Enter') storedReplacement.text += inVisual ? '\n\n' : '\n';
-    else if (event.key === 'Backspace') storedReplacement.text = storedReplacement.text.replace(/[^]$/u, '');
+    if (storedReplacement) addToStoredReplacement(event.key, inVisual);
+    else heldTyping.push({ key: event.key });
   }, true);
+
+  function addToStoredReplacement(key, inVisual) {
+    if (key === 'Enter') storedReplacement.text += inVisual ? '\n\n' : '\n';
+    else if (key === 'Backspace') storedReplacement.text = storedReplacement.text.replace(/[^]$/u, '');
+    else if (key !== 'Delete') storedReplacement.text += key;
+  }
 
   function replaceStoredSelection(editor, selection, insertion, show) {
     const replacement = storedReplacement = { text: insertion.replace(/\r\n?/g, '\n') };
@@ -10289,22 +10416,27 @@
     source.readOnly = true;
     void (async () => {
       let result;
-      let end = selection.end;
+      let { end, revision } = selection;
       for (let stored = null; stored !== replacement.text;) {
         stored = replacement.text;
-        result = await editor.replaceSourceRange(selection.start, end, stored);
+        result = await editor.replaceSourceRange(selection.start, end, stored, { baseRevision: revision });
+        revision = result.revision;
         if (editor !== pagedEditor) return;
         end = selection.start + stored.length;
       }
       storedReplacement = null;
       pagedDocumentSelection = null;
-      source.value = result.window.text;
+      showEditorText(result.window);
       source.setSelectionRange(result.window.selectionStart, result.window.selectionEnd);
       sourceRevision += 1;
       updateDirty(true);
       show(result.window);
-    })().catch(() => {
+    })().catch((error) => {
       if (editor !== pagedEditor) return;
+      if (error?.name === 'StaleEditError') {
+        void putInStaleInput(editor, { text: replacement.text });
+        return;
+      }
       pagedInputError = true;
       saveError.textContent = interfaceText('Could not save the draft. Your edits are still open.');
       saveError.hidden = false;
@@ -10366,6 +10498,7 @@
         applyPagedDocumentReplacement(pagedEditor, {
           start: pagedEditor.start + source.selectionStart,
           end: pagedEditor.start + sourceSelectionEnd(),
+          revision: pagedEditor.revision,
         }, insertion);
         return;
       }
@@ -10398,7 +10531,7 @@
       source.scrollTop = scrollTop;
     }
     if (pagedDocumentSelection && pagedEditor && !pagedInputPending) {
-      source.value = pagedEditor.text;
+      showEditorText(pagedEditor);
       source.setSelectionRange(Math.max(0, pagedDocumentSelection.start - pagedEditor.start),
         Math.min(source.value.length, pagedDocumentSelection.end - pagedEditor.start),
         pagedDocumentSelection.direction);
@@ -10415,12 +10548,14 @@
       const target = source.value;
       const historyOptions = { historyGroup: pagedInputHistoryGroup, historyStart: pagedInputHistoryStart,
         historyCaret: pagedEditor.start + source.selectionStart,
-        contextEditOverride: pagedInputContextOverride };
+        contextEditOverride: pagedInputContextOverride, loaded: shownWindow };
       pagedInputContextOverride = null;
       pagedInputHistoryGroup = null;
       pagedInputHistoryStart = null;
       pagedInputPending = true;
-      const applyPromise = pagedEditor.applyInput(target, historyOptions);
+      const editor = pagedEditor;
+      const input = latestPagedInput = { loaded: shownWindow };
+      const applyPromise = editor.applyInput(target, historyOptions);
       pagedInputPromise = applyPromise;
       void applyPromise.then(() => {
         if (sequence !== pagedInputSequence) return;
@@ -10437,7 +10572,13 @@
         updateTools();
         updateCursor();
         schedulePagedRepage();
-      }).catch(() => {
+      }).catch((error) => {
+        if (error?.name === 'StaleEditError') {
+          if (sequence === pagedInputSequence) pagedInputPending = false;
+          // The last input in a window has all that was typed there.
+          if (input === latestPagedInput || input.loaded !== latestPagedInput?.loaded) void putInStaleInput(editor, error.edit);
+          return;
+        }
         if (sequence !== pagedInputSequence) return;
         pagedInputPending = false;
         pagedInputError = true;
@@ -10891,6 +11032,8 @@
     source.readOnly = false;
     pagedInputPending = false;
     pagedInputError = false;
+    shownWindow = latestPagedInput = null;
+    heldTyping = [];
     pagedInputSequence += 1;
     editorStats.textContent = '';
     editedImages.clear();

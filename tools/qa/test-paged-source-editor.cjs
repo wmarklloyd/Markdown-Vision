@@ -20,7 +20,65 @@ async function wholeText(store) {
   return parts.join('');
 }
 
+// An edit is stored in the window it was made in, or not at all. The text of
+// two windows can be the same, so that is not what tells them apart.
+async function checkEditsKeepTheirWindow() {
+  const text = 'same words here\n'.repeat(1024);
+  const open = async () => {
+    const store = OpenDocumentStore.open(sourceSession(text));
+    await store.ready;
+    return { store, editor: new PagedSourceEditor(store, { windowChars: 1024 }) };
+  };
+  const stale = (start, end, inserted) => (error) => {
+    assert.equal(error.name, 'StaleEditError');
+    assert.deepEqual([error.edit.start, error.edit.end, error.edit.text], [start, end, inserted]);
+    return true;
+  };
+  {
+    const { store, editor } = await open();
+    const first = await editor.open(0);
+    const second = await editor.open(8192);
+    assert.equal(first.text, second.text);
+    assert.notEqual(first.start, second.start);
+    assert.notEqual(first.loaded, second.loaded);
+    await assert.rejects(editor.applyInput('X' + first.text, { loaded: first.loaded }), stale(0, 0, 'X'));
+    assert.equal(await wholeText(store), text, 'a stale edit changes nothing');
+    assert.equal(editor.canUndo, false);
+    await editor.applyInput('X' + second.text, { loaded: second.loaded });
+    await editor.applyInput('XY' + second.text, { loaded: second.loaded });
+    assert.equal(await wholeText(store), text.slice(0, second.start) + 'XY' + text.slice(second.start));
+    await editor.dispose();
+  }
+  {
+    // Undo goes to another part; what was typed before that was shown was
+    // typed in this one. It may come with the window it was typed in or not.
+    for (const named of [true, false]) {
+      const { store, editor } = await open();
+      const first = await editor.open(0);
+      await editor.applyInput('J' + first.text, { loaded: first.loaded });
+      const last = await editor.open(store.length);
+      const undone = editor.undo(store.length);
+      const typed = editor.applyInput(last.text + 'x', named ? { loaded: last.loaded } : {});
+      const [state] = await Promise.all([undone, assert.rejects(typed, stale(text.length + 1, text.length + 1, 'x'))]);
+      assert.equal(state.start, 0);
+      assert.equal(await wholeText(store), text, 'typing right after Undo overwrites nothing');
+      await editor.dispose();
+    }
+  }
+  {
+    const { store, editor } = await open();
+    const { revision, loaded, text: shown } = await editor.open(0);
+    await editor.applyInput('J' + shown, { loaded });
+    await assert.rejects(editor.replaceSourceRange(0, 4, 'Z', { baseRevision: revision }), { name: 'StaleEditError' });
+    assert.equal(await wholeText(store), 'J' + text, 'a range of an earlier document changes nothing');
+    await editor.replaceSourceRange(0, 5, 'Z', { baseRevision: editor.revision });
+    assert.equal(await wholeText(store), 'Z' + text.slice(4));
+    await editor.dispose();
+  }
+}
+
 async function main() {
+  await checkEditsKeepTheirWindow();
   {
     const store = OpenDocumentStore.open(sourceSession('alpha'));
     await store.ready;
