@@ -213,25 +213,45 @@ async function checkLongVisual(window, log = console.log) {
     await wait(500);
     const whileLoading = { loading, kept: selected.length === 4, ...change(chosen, await text()) };
     // A text box that is not what the editor holds is put right, not stored.
+    // As a key does it: execCommand alone sends no beforeinput event.
+    const type = (data) => {
+      if (source.dispatchEvent(new InputEvent('beforeinput', { inputType: 'insertText', data, bubbles: true, cancelable: true }))) {
+        document.execCommand('insertText', false, data);
+      }
+    };
+    const spoil = () => { source.value = 'x'.repeat(1000) + source.value.slice(3000); source.setSelectionRange(10, 14); };
     const whole = await text();
-    source.value = 'x'.repeat(1000) + source.value.slice(3000);
-    source.setSelectionRange(10, 10);
-    document.execCommand('insertText', false, '@');
+    spoil();
+    type('@');
+    await wait(500);
+    spoil();
+    document.querySelector('[data-command="bold"]').click();
     await wait(500);
     const outOfStep = change(whole, await text());
-    document.execCommand('insertText', false, '@');
+    type('@');
     await wait(500);
     const again = change(whole, await text());
-    // Windows line endings pasted over Select All; typing goes on after it.
+    // Windows line endings put in as text; typing goes on after it. (Over
+    // Select All: test-paged-source-editor.cjs, as this page's store has none.)
     source.focus();
-    source.dispatchEvent(new KeyboardEvent('keydown', { key: 'a', ctrlKey: true, bubbles: true, cancelable: true }));
-    document.execCommand('insertText', false, 'one\\r\\ntwo');
+    const words = source.value.indexOf('\\nPlain', source.value.length >> 1) + 1;
+    source.setSelectionRange(words, words + 4);
+    const plain = await text();
+    type('one\\r\\ntwo');
     await wait(500);
-    document.execCommand('insertText', false, '@');
+    type('@');
     await wait(500);
-    const pasted = await text();
+    const pasted = change(plain, await text());
+    // Split view: Undo on the Markdown side shows on the Visual side.
+    document.querySelector('.editor-views [data-view="split"]').click();
+    await wait(300);
+    source.focus();
+    type('beside');
+    const typedShown = await until(() => preview.textContent.includes('two@beside'));
+    source.dispatchEvent(new InputEvent('beforeinput', { inputType: 'historyUndo', bubbles: true, cancelable: true }));
+    const undoShown = await until(() => preview.textContent.includes('two@') && !preview.textContent.includes('beside'));
     document.querySelector('.editor-views [data-view="visual"]').click();
-    return { swapped, inStep, stray, typed, whileLoading, outOfStep, again, pasted };
+    return { swapped, inStep, stray, typed, whileLoading, outOfStep, again, pasted, typedShown, undoShown };
   })()`));
   Object.assign(result, found, far, edited, { split });
   log('Long Visual view: ' + JSON.stringify(result));
@@ -256,7 +276,8 @@ async function checkLongVisual(window, log = console.log) {
   assert.deepEqual(split.whileLoading, { loading: true, kept: true, removed: 4, added: '@@@@@@' }, 'typing over text selected while a part loads replaces that text only');
   assert.deepEqual(split.outOfStep, { removed: 0, added: '' }, 'a text box out of step with the document stores nothing');
   assert.deepEqual(split.again, { removed: 0, added: '@' }, 'and typing goes on after that');
-  assert.equal(split.pasted, 'one\ntwo@', 'pasted Windows line endings become the document\'s, and typing goes on');
+  assert.deepEqual(split.pasted, { removed: 4, added: 'one\ntwo@' }, 'pasted Windows line endings become the document\'s, and typing goes on');
+  assert.deepEqual([split.typedShown, split.undoShown], [true, true], 'Visual shows typing and Undo from the Markdown side');
 }
 
 module.exports = { checkLongVisual };

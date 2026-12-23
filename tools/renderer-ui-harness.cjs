@@ -459,6 +459,7 @@ async function checkSourceListIndentIsScoped(window) {
     const prefix = 'intro ' + 'x'.repeat(2 * 1024 * 1024) + '\\n\\n';
     const list = '- [ ] Parent\\n- [x] Child\\n  - [ ] Grandchild\\n- [ ] Last';
     source.value = prefix + list + '\\n\\nAfter';
+    await __act(source.dispatchEvent(new Event('input', { bubbles: true })));
     stage('prefix-assignment-end ' + source.value.length);
     const originalRenderBlocks = reader.renderBlocks;
     const parsedLengths = [];
@@ -468,7 +469,7 @@ async function checkSourceListIndentIsScoped(window) {
     };
     let handled = false;
     try {
-      const caret = prefix.length + list.indexOf('Child') + 3;
+      const caret = source.value.indexOf(list) + list.indexOf('Child') + 3;
       source.focus(); source.setSelectionRange(caret, caret);
       stage('tab-dispatch-start ' + caret);
       handled = !(await __act(source.dispatchEvent(new KeyboardEvent('keydown', { key: 'Tab', bubbles: true, cancelable: true }))));
@@ -476,7 +477,7 @@ async function checkSourceListIndentIsScoped(window) {
     } finally {
       reader.renderBlocks = originalRenderBlocks;
     }
-    const edited = source.value.slice(prefix.length, source.value.indexOf('\\n\\nAfter'));
+    const edited = source.value.slice(source.value.indexOf('- [ ] Parent'), source.value.indexOf('\\n\\nAfter'));
     const maximumParsedLength = Math.max(0, ...parsedLengths);
     const fence = String.fromCharCode(96).repeat(3);
     await __act(reader.showDocument(fence + 'md\\n- first\\n- second\\n' + fence, 'fenced-list.md'));
@@ -3120,6 +3121,7 @@ async function checkLocalizedInterface(window, indexFile) {
       const source = document.querySelector('#markdownSource');
       source.focus();
       source.value = 'read the docs';
+      await __act(source.dispatchEvent(new Event('input', { bubbles: true })));
       source.setSelectionRange(0, source.value.length);
       await __act(document.querySelector('#editorTools [data-command="link"]').click());
       const dialog = document.querySelector('#visualEditDialog');

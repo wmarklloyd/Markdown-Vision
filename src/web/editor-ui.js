@@ -719,6 +719,7 @@
   }
 
   function insertJsonNewline(field) {
+    if (field === source && putBackEditorText()) return;
     const { value, selectionStart: start, selectionEnd: end } = field;
     const lineStart = value.lastIndexOf('\n', start - 1) + 1;
     const before = value.slice(lineStart, start);
@@ -1034,6 +1035,7 @@
     if (!field || !(preview.contains(field) || (field === source && /\.json$/i.test(fileName)))) return;
     if (jsonFieldIsPartial(field)) { void formatWholeJsonDocument(); return; }
     const state = jsonState(field);
+    if (field === source && putBackEditorText()) return;
     const unit = jsonIndentUnit(field.value);
     const direction = field.selectionDirection;
     let result;
@@ -5086,6 +5088,10 @@
   }
 
   function applyVisualPatch(start, end, text) {
+    if (putBackEditorText()) {
+      redrawVisualOutOfStep();
+      return;
+    }
     if (source.value.slice(start, end) === text) return;
     const top = preview.scrollTop;
     const nextSource = source.value.slice(0, start) + text + source.value.slice(end);
@@ -5960,17 +5966,26 @@
     return true;
   }
 
+  function redrawVisualOutOfStep() {
+    console.error('Visual view was out of step with the source; it was drawn again');
+    if (visualScope) visualScope = visualScopeAround(Math.min(visualScope.start, source.value.length));
+    previewSource = null;
+    visualSectionIndex = null;
+    updatePreview();
+    if (preview.contains(document.activeElement)) {
+      // The caret's place is gone; typing must not go on somewhere else.
+      window.getSelection().removeAllRanges();
+      document.activeElement.blur();
+    }
+  }
+
   function syncVisualDraft() {
     if (!active || !preview.isContentEditable) return false;
     clearTimeout(previewTimer);
     // What is shown replaces its part of the source text. If that text is no
     // longer the one it was drawn from, it would overwrite something else.
     if (putBackEditorText() || source.value !== previewSource) {
-      console.error('Visual view was out of step with the source; it was drawn again');
-      if (visualScope) visualScope = visualScopeAround(Math.min(visualScope.start, source.value.length));
-      previewSource = null;
-      visualSectionIndex = null;
-      updatePreview();
+      redrawVisualOutOfStep();
       return false;
     }
     const joined = visualHostsJoined;
@@ -7441,6 +7456,8 @@
         source.setSelectionRange(state.selectionStart, state.selectionEnd, state.selectionDirection);
         editor.setSelection(anchor, focus, direction);
         sourceRevision += 1;
+        visualSectionIndex = null;
+        showVisualBesideSource();
         updateCursor();
         updateTools();
       } catch (error) {
@@ -7683,6 +7700,7 @@
   }
 
   function applySourceRangeEdit(start, end, text, selection = null, inputType = 'insertText') {
+    if (putBackEditorText()) return;
     const changed = source.value.slice(start, end) !== text;
     if (changed) source.setRangeText(text, start, end, 'preserve');
     if (selection) source.setSelectionRange(selection.start, selection.end, selection.direction || 'none');
@@ -8521,8 +8539,11 @@
     preview.innerHTML = rebaseSnapshotHtml(snapshot.html, snapshot.imageBase);
     const markdown = replaceVisualSource(snapshot.markdown);
     resizeVisualScope(markdown);
+    const stored = source.value === markdown;
     source.value = markdown;
     previewSource = source.value;
+    // What was undone here may be in the document already.
+    if (!stored && pagedEditor) storeVisualEdit(source.selectionStart, source.selectionEnd);
     visualScope = snapshot.scope ? { ...snapshot.scope } : null;
     const nodes = new Map([...preview.children].map((node) => [node.dataset.visualBlock, node]));
     visualBlocks = new Map([...snapshot.blocks].flatMap(([id, block]) => {
@@ -9169,7 +9190,7 @@
         updatePreview();
         restoreReaderPosition(position);
         if (!document.activeElement.matches('.visual-code-editor')) focusVisualSelection();
-      }
+      } else showVisualBesideSource();
       updateDirty();
       updateTools();
       updateCursor();
@@ -9254,7 +9275,10 @@
       if (selection.visual) {
         pagedDocumentSelection = { start: plan.start, end, visual: true, direction: 'forward',
           revision: result.revision };
-      } else scheduleCounterpart(80);
+      } else {
+        showVisualBesideSource();
+        scheduleCounterpart(80);
+      }
     } catch (error) {
       if (editor !== pagedEditor || error?.name === 'AbortError') return;
       console.error('Could not format the selection:', error);
@@ -9397,6 +9421,23 @@
     updateTools();
   }
 
+  // Split view: Undo, or an edit made in the store, changes the Markdown side
+  // without an input event. Visual then shows the text around its caret.
+  function showVisualBesideSource() {
+    if (!isSplit(panes.dataset.view)) return;
+    clearTimeout(previewTimer);
+    previewTimer = setTimeout(() => {
+      if (!active || !isSplit(panes.dataset.view) || source.value === previewSource) return;
+      previewSource = null;
+      visualSectionIndex = null;
+      const local = source.selectionDirection === 'backward' ? source.selectionStart : source.selectionEnd;
+      visualScope = visualShowsWholeDocument() ? null : visualScopeAround(local);
+      updatePreview();
+      const node = visualScope && visualBlockNodeAt(local, true);
+      if (node) preview.scrollTop += node.getBoundingClientRect().top - preview.getBoundingClientRect().top;
+    }, 180);
+  }
+
   // Shows the part of the document around a place in it.
   function redrawVisualAfterStoredEdit(place) {
     if (editingSurface !== preview) return;
@@ -9456,6 +9497,8 @@
 
   function runCommand(command) {
     if (pagedFormatController) return;
+    // Its places are counted in the text box, also where it edits the store.
+    if (editingSurface === source && putBackEditorText()) return;
     if (pagedDocumentSelection) {
       if (command === 'undo' || command === 'redo') pagedDocumentSelection = null;
       else {
@@ -9997,6 +10040,12 @@
           || (target ? !target.isConnected : !acceptablePictureRange(range))) {
         return;
       }
+      // What a failed insertion puts back belongs to the part shown now.
+      if (putBackEditorText() || source.value !== previewSource) {
+        redrawVisualOutOfStep();
+        pictureError();
+        return;
+      }
       window.markdownVisionReader.stageImagePreview(path, file);
       if (target) {
         range = document.createRange();
@@ -10070,6 +10119,7 @@
       source.setSelectionRange(result.window.selectionStart, result.window.selectionEnd);
       sourceRevision += 1;
       updateDirty(true);
+      showVisualBesideSource();
       scheduleCounterpart(80);
     }).catch(() => {
       if (editor !== pagedEditor) return;
@@ -10153,6 +10203,15 @@
     }
   });
   source.addEventListener('input', (event) => {
+    if (!event.isComposing && source.value.includes('\r')) {
+      // Inserted text may bring line endings that a text box's own do not have.
+      const text = source.value;
+      const lf = (part) => part.replace(/\r\n?/g, '\n');
+      const { selectionStart, selectionEnd, selectionDirection, scrollTop } = source;
+      source.value = lf(text);
+      source.setSelectionRange(lf(text.slice(0, selectionStart)).length, lf(text.slice(0, selectionEnd)).length, selectionDirection);
+      source.scrollTop = scrollTop;
+    }
     if (pagedDocumentSelection && pagedEditor && !pagedInputPending) {
       source.value = pagedEditor.text;
       source.setSelectionRange(Math.max(0, pagedDocumentSelection.start - pagedEditor.start),
