@@ -56,6 +56,16 @@ app.whenReady().then(async () => {
   assert((await evaluate(`document.querySelector('#markdownSource').value`)).startsWith('```plaintext\n'));
   assert.equal(await evaluate(`document.querySelector('#editorPreview .code-field').classList.contains('has-code-colors')`), false);
   await evaluate(`document.querySelector('#editorToggle').click()`);
+  // The closed control names the detected language before anything is pressed.
+  const shown = (root) => evaluate(`document.querySelector('${root} .code-language-select').selectedOptions[0].text`);
+  await evaluate(`window.markdownVisionReader.showDocument(${JSON.stringify('```\ndef hello(name):\n    return name\n```')}, 'detected.md')`);
+  assert.equal(await shown('#markdownOutput'), 'Automatic (Python)');
+  await evaluate(`document.querySelector('#editorToggle').click(); document.querySelector('.editor-views [data-view="visual"]').click()`);
+  assert.equal(await shown('#editorPreview'), 'Automatic (Python)');
+  await evaluate(`(() => { const code = document.querySelector('#editorPreview pre code'); document.querySelector('#editorPreview').focus(); getSelection().selectAllChildren(code); document.execCommand('insertText', false, 'const total = (a) => a;'); })()`);
+  await new Promise((resolve) => setTimeout(resolve, 800));
+  assert.equal(await shown('#editorPreview'), 'Automatic (JavaScript)');
+  await evaluate(`document.querySelector('#editorToggle').click()`);
   await evaluate(`window.markdownVisionReader.showDocument(${JSON.stringify('~~~js title="sample"\r\nconst x = 42;\r\n~~~')}, 'metadata.md')`);
   await evaluate(`document.querySelector('#editorToggle').click(); document.querySelector('.editor-views [data-view="visual"]').click()`);
   await evaluate(`(() => { const menu = document.querySelector('#editorPreview .code-language-select'); menu.value = ''; menu.dispatchEvent(new Event('change', {bubbles:true})); })()`);

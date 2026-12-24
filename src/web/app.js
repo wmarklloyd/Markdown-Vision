@@ -2616,6 +2616,27 @@ function containWideTables(container, fitting = {}) {
   if (fitting) window.MarkdownVisionTableColumns?.fit(container, fitting);
 }
 
+// "Automatic", followed by the language detected in the block's current code.
+// The Visual editor's code can change, so only a block not being edited can use
+// the language found when the page was rendered. A named block records none.
+function automaticLanguageLabel(pre) {
+  const field = pre.querySelector('.visual-code-editor');
+  const editable = field || pre.closest('.editor-preview-content');
+  const detected = (!editable && pre.dataset.codeDetected) || window.markdownVisionCode.detect(
+    field?.value ?? pre.querySelector(':scope > code')?.textContent ?? '');
+  const name = window.markdownVisionCode.languages.find(([value]) => value === detected)?.[1];
+  return interfaceText('Automatic') + (name ? ` (${name})` : '');
+}
+
+function refreshCodeLanguageLabel(element) {
+  const pre = element?.closest('pre');
+  const select = pre?.querySelector(':scope > .code-block-controls > .code-language-select');
+  if (select?.value !== '') return;
+  const option = select.selectedOptions[0];
+  const label = automaticLanguageLabel(pre);
+  if (option.text !== label) option.text = label;
+}
+
 function addCodeCopyButtons(container) {
   container.querySelectorAll('pre:not(.large-code-fragment, .large-source-block-fragment)').forEach((pre) => {
     if (pre.querySelector(':scope > .code-copy-button')) return;
@@ -2632,10 +2653,10 @@ function addCodeCopyButtons(container) {
     const info = pre.dataset.codeInfo ?? field?.dataset.codeLanguage ?? '';
     const normalized = window.markdownVisionCode.normalize(info);
     // A page can hold thousands of code blocks, so each starts with only its
-    // current language. The full list, and detection for the Automatic label,
-    // load when the reader focuses or presses the control.
+    // current language. The full list loads when the reader focuses or presses
+    // the control.
     const languageLabel = (value) => value === ''
-      ? interfaceText('Automatic') : value === 'plaintext' ? interfaceText('No language')
+      ? automaticLanguageLabel(pre) : value === 'plaintext' ? interfaceText('No language')
         : window.markdownVisionCode.languages.find(([name]) => name === value)?.[1] ?? info;
     select.add(new Option(languageLabel(normalized), normalized, true, true));
     let populated = false;
@@ -2643,11 +2664,7 @@ function addCodeCopyButtons(container) {
       if (populated) return;
       populated = true;
       const current = select.value;
-      const codeText = pre.dataset.codeDetected === undefined
-        ? (field?.value ?? pre.querySelector(':scope > code')?.textContent ?? '') : '';
-      const detected = pre.dataset.codeDetected ?? window.markdownVisionCode.detect(codeText);
-      const detectedLabel = window.markdownVisionCode.languages.find(([name]) => name === detected)?.[1];
-      const choices = [['', interfaceText('Automatic') + (detectedLabel ? ` (${detectedLabel})` : '')],
+      const choices = [['', automaticLanguageLabel(pre)],
         ['plaintext', interfaceText('No language')], ...window.markdownVisionCode.languages];
       if (normalized && !choices.some(([value]) => value === normalized)) choices.push([normalized, info]);
       const options = choices.map(([value, label]) => new Option(label, value, value === normalized, value === current));
@@ -5226,6 +5243,7 @@ window.markdownVisionReader = {
   syncPictureSourcesToTheme,
   containWideTables,
   addCodeCopyButtons,
+  refreshCodeLanguageLabel,
   showDocument
 };
 
