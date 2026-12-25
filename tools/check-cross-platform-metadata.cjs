@@ -9,10 +9,13 @@ const electronBuilderConfig = JSON.parse(read('tools/electron-builder.json'));
 const tauri = JSON.parse(read('native-tauri/tauri.conf.json'));
 const cargo = read('native-tauri/Cargo.toml');
 const winResource = read('native-cpp/MarkdownVision.rc');
+const pageVersion = /<span id="installedVersion" data-version="([^"]+)">Version ([^<]+)<\/span>/.exec(read('src/web/index.html'));
 const versions = [
   ['package.json', electron.version],
   ['tauri.conf.json', tauri.version],
   ['Cargo.toml', /^version\s*=\s*"([^"]+)"/m.exec(cargo)?.[1]],
+  ['src/web/index.html data-version', pageVersion?.[1]],
+  ['src/web/index.html label', pageVersion?.[2]],
   ['MarkdownVision.rc', /^ FILEVERSION\s+([\d,]+)/m.exec(winResource)?.[1]?.split(',').slice(0, 3).join('.')],
 ];
 for (const [source, version] of versions) assert.ok(version, `Version is missing from ${source}`);
