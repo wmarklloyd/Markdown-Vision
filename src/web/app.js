@@ -2676,7 +2676,7 @@ function addCodeCopyButtons(container) {
     select.addEventListener('keydown', populateLanguages);
     select.addEventListener('markdownvision:populate-languages', populateLanguages);
     select.addEventListener('change', () => {
-      if (pre.closest('.editor-preview-content') && field) {
+      if (pre.closest('.editor-preview-content')) {
         pre.dispatchEvent(new CustomEvent('markdownvision:codelanguage', { bubbles: true, detail: { language: select.value } }));
         return;
       }
