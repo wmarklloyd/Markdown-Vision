@@ -75,4 +75,8 @@ assert.ok(tauri.bundle.linux.deb.depends.includes('xdg-utils'), 'Linux default-b
 for (const required of ['webkit2gtk4.1', 'gtk3', 'zenity', 'xdg-utils', 'fontconfig', 'curl', 'polkit', 'dnf']) {
   assert.ok(tauri.bundle.linux.rpm.depends.includes(required), `Linux RPM runtime dependency is missing: ${required}`);
 }
-console.log(`Metadata checks passed: version ${versions[0][1]}, Electron runtime packaging, product identity, Markdown and JSON associations, and DEB/RPM dialog dependencies.`);
+const archDepends = /^depends=\(([^)]*)\)/m.exec(read('native-tauri/arch/PKGBUILD'))?.[1] ?? '';
+for (const required of ['webkit2gtk-4.1', 'gtk3', 'zenity', 'xdg-utils', 'fontconfig', 'curl', 'polkit']) {
+  assert.ok(archDepends.includes(`'${required}'`), `Arch Linux runtime dependency is missing: ${required}`);
+}
+console.log(`Metadata checks passed: version ${versions[0][1]}, Electron runtime packaging, product identity, Markdown and JSON associations, and DEB/RPM/Arch dependencies.`);

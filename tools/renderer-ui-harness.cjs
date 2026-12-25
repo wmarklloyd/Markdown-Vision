@@ -8491,6 +8491,23 @@ async function run() {
       void checkForUpdates();`);
     await waitFor(window, `document.querySelector('#updateLink').href.endsWith('/releases/download/v${newerVersion}/Markdown-Vision-${newerVersion}-fedora-x86_64.rpm')
       && document.querySelector('#updateLink').textContent === 'Upgrade Markdown Vision'`, 'verified Fedora update from the fallback feed');
+    await evaluate(window, `window.desktop.getPlatformInfo = async () => ({ platform: 'linux', architecture: 'x86_64', distribution: 'arch' });
+      window.fetch = async (url) => url.includes('api.github.com')
+      ? { ok: false, status: 403 }
+      : { ok: true, json: async () => ({ version: '${newerVersion}', assets: {
+        'Markdown-Vision-${newerVersion}-ubuntu-x86_64.deb': 'a'.repeat(64),
+        'Markdown-Vision-${newerVersion}-fedora-x86_64.rpm': 'b'.repeat(64),
+        'Markdown-Vision-${newerVersion}-arch-x86_64.pkg.tar.zst': 'c'.repeat(64) } }) };
+      void checkForUpdates();`);
+    await waitFor(window, `document.querySelector('#updateLink').href.endsWith('/releases/download/v${newerVersion}/Markdown-Vision-${newerVersion}-arch-x86_64.pkg.tar.zst')
+      && document.querySelector('#updateLink').textContent === 'Upgrade Markdown Vision' && linuxUpdate?.digest === 'c'.repeat(64)`, 'Arch Linux in-app package upgrade');
+    await evaluate(window, `window.fetch = async () => ({ ok: true, json: async () => [{ tag_name: 'v${newerVersion}', assets: [
+        {name: 'Markdown-Vision-${newerVersion}-ubuntu-x86_64.deb', browser_download_url: 'https://example.com/update.deb', digest: 'sha256:' + 'a'.repeat(64)},
+        {name: 'Markdown-Vision-${newerVersion}-ubuntu-x86_64.AppImage', browser_download_url: 'https://example.com/update.AppImage', digest: 'sha256:' + 'b'.repeat(64)}] }] });
+      void checkForUpdates();`);
+    await waitFor(window, `document.querySelector('#latestVersion').textContent === 'Latest compatible version: ${installedVersion}'
+      && document.querySelector('#updateLink').hidden`, 'no Ubuntu package offered on Arch Linux');
+    await evaluate(window, `window.desktop.getPlatformInfo = async () => ({ platform: 'linux', architecture: 'x86_64', distribution: 'fedora' }); void 0;`);
     await evaluate(window, `document.querySelector('#installedVersion').dataset.version = '2.8.99'; window.fetch = async () => ({ ok: true, json: async () => [{ tag_name: 'v2.9.0', assets: [{name: 'Markdown-Vision-2.9.0-fedora-x86_64.rpm', browser_download_url: 'https://example.com/2.9.0.rpm', digest: 'sha256:' + 'b'.repeat(64)}] }] }); document.querySelector('.about-menu').open = false; document.querySelector('.about-menu').open = true;`);
     await waitFor(window, 'document.querySelector("#latestVersion").textContent === "Latest compatible version: 2.9.0" && !document.querySelector("#updateLink").hidden', 'minor version upgrade 2.8 to 2.9');
     await evaluate(window, `document.querySelector('#installedVersion').dataset.version = '2.10.0'; document.querySelector('.about-menu').open = false; document.querySelector('.about-menu').open = true;`);

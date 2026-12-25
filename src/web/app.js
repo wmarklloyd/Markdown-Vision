@@ -6751,15 +6751,24 @@ function versionParts(value) {
   return match ? match.slice(1).map(Number) : null;
 }
 
-function findLinuxUpdateAsset(assets, architecture, isFedora) {
+const linuxPackagePatterns = { deb: /\.deb$/i, rpm: /\.rpm$/i, pacman: /-arch-[^-]+\.pkg\.tar\.zst$/i };
+
+function linuxPackageFormat(distribution) {
+  // The desktop host reports systems built on Arch Linux as 'arch'.
+  if (distribution === 'arch') return 'pacman';
+  return ['fedora', 'rhel', 'centos', 'rocky', 'almalinux'].includes(distribution) ? 'rpm' : 'deb';
+}
+
+function findLinuxUpdateAsset(assets, architecture, format) {
+  const isFedora = format === 'rpm';
   const compatible = (assets || []).filter((item) => {
     const name = item.name.toLowerCase();
     return name.includes(`-${architecture}.`) && (isFedora
       ? name.includes('fedora') || !name.includes('ubuntu')
       : !name.includes('fedora'));
   });
-  if (isFedora) return compatible.find((item) => /\.rpm$/i.test(item.name));
-  return compatible.find((item) => /\.deb$/i.test(item.name))
+  if (format !== 'deb') return compatible.find((item) => linuxPackagePatterns[format].test(item.name));
+  return compatible.find((item) => linuxPackagePatterns.deb.test(item.name))
     || (architecture === 'x86_64' ? compatible.find((item) => /\.appimage$/i.test(item.name)) : undefined);
 }
 
@@ -6851,13 +6860,13 @@ async function checkForUpdates() {
     const architecture = platform.architecture === 'x86_64' ? 'x86_64'
       : platform.architecture === 'aarch64' ? 'aarch64' : null;
     if (!architecture) throw new Error('Unsupported architecture');
-    const isFedora = ['fedora', 'rhel', 'centos', 'rocky', 'almalinux'].includes(platform.distribution);
+    const packageFormat = linuxPackageFormat(platform.distribution);
     const candidates = releases.map((release) => ({
       release,
       version: versionParts(release.tag_name || ''),
       asset: platform.platform === 'macos'
         ? release.assets?.find((item) => /\.dmg$/i.test(item.name))
-        : findLinuxUpdateAsset(release.assets, architecture, isFedora),
+        : findLinuxUpdateAsset(release.assets, architecture, packageFormat),
     })).filter(({ version, asset, release }) => {
       if (!version || !asset || release.draft || release.prerelease) return false;
       const difference = version.findIndex((part, index) => part !== installed[index]);
@@ -6877,7 +6886,7 @@ async function checkForUpdates() {
     latestLabel.textContent = interfaceText('Latest compatible version: {version}', { version: candidate.version.join('.') });
     updateLink.href = candidate.asset.browser_download_url;
     const digest = /^sha256:([0-9a-f]{64})$/i.exec(candidate.asset.digest || '');
-    if (platform.platform === 'linux' && (isFedora ? /\.rpm$/i : /\.deb$/i).test(candidate.asset.name)
+    if (platform.platform === 'linux' && linuxPackagePatterns[packageFormat].test(candidate.asset.name)
         && digest && window.desktop?.installLinuxUpdate) {
       linuxUpdate = { version: candidate.version.join('.'), digest: digest[1] };
     }

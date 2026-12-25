@@ -40,8 +40,8 @@ fn install(version: &str, digest: &str) -> Result<(), String> {
         _ => return Err("This architecture is not supported.".into()),
     };
     let os_release = std::fs::read_to_string("/etc/os-release").map_err(|_| "Could not identify the Linux distribution.")?;
-    let distribution = os_release.lines().find_map(|line| line.strip_prefix("ID="))
-        .map(|id| id.trim_matches('"').to_ascii_lowercase()).unwrap_or_default();
+    let distribution = linux_distribution(&os_release);
+    if distribution == "arch" { return install_arch(version, digest, arch.0); }
     let rpm = matches!(distribution.as_str(), "fedora" | "rhel" | "centos" | "rocky" | "almalinux");
     if rpm {
         let installed = Command::new("rpm").args(["-q", "--qf", "%{VERSION}\\n%{ARCH}\\n", "markdown-vision"])
@@ -69,18 +69,8 @@ fn install(version: &str, digest: &str) -> Result<(), String> {
             return Err("This update is not newer than the installed package.".into());
         }
     }
-    let dir = tempfile::tempdir().map_err(|_| "Could not create a temporary download folder.")?;
     let (distribution_name, extension) = if rpm { ("fedora", "rpm") } else { ("ubuntu", "deb") };
-    let package = dir.path().join(format!("markdown-vision-update.{extension}"));
-    let url = format!("https://github.com/wmarklloyd/Markdown-Vision/releases/download/v{version}/Markdown-Vision-{version}-{distribution_name}-{}.{extension}", arch.0);
-    let downloaded = Command::new("curl").args(["--fail", "--silent", "--show-error", "--location", "--proto", "=https", "--proto-redir", "=https", "--max-time", "300", "--output"])
-        .arg(&package).arg(url).status().map_err(|_| "Could not start the download.")?;
-    if !downloaded.success() { return Err("The update could not be downloaded.".into()); }
-    let hash = Command::new("sha256sum").arg(&package).output().map_err(|_| "Could not verify the update.")?;
-    if !hash.status.success() || String::from_utf8_lossy(&hash.stdout).split_whitespace().next()
-        .map(|actual| !actual.eq_ignore_ascii_case(digest)).unwrap_or(true) {
-        return Err("The downloaded update failed verification.".into());
-    }
+    let (_dir, package) = download(version, digest, distribution_name, arch.0, extension)?;
     if rpm {
         let output = Command::new("rpm").args(["-qp", "--qf", "%{NAME}\\n%{VERSION}\\n%{ARCH}\\n"])
             .arg(&package).output().map_err(|_| "Could not inspect the update package.")?;
@@ -111,6 +101,70 @@ fn install(version: &str, digest: &str) -> Result<(), String> {
     Ok(())
 }
 
+// Returns the folder too, because the package is deleted with it.
+#[cfg(target_os = "linux")]
+fn download(version: &str, digest: &str, distribution: &str, arch: &str, extension: &str) -> Result<(tempfile::TempDir, std::path::PathBuf), String> {
+    use std::process::Command;
+    let dir = tempfile::tempdir().map_err(|_| "Could not create a temporary download folder.")?;
+    let package = dir.path().join(format!("markdown-vision-update.{extension}"));
+    let url = format!("https://github.com/wmarklloyd/Markdown-Vision/releases/download/v{version}/Markdown-Vision-{version}-{distribution}-{arch}.{extension}");
+    let downloaded = Command::new("curl").args(["--fail", "--silent", "--show-error", "--location", "--proto", "=https", "--proto-redir", "=https", "--max-time", "300", "--output"])
+        .arg(&package).arg(url).status().map_err(|_| "Could not start the download.")?;
+    if !downloaded.success() { return Err("The update could not be downloaded.".into()); }
+    let hash = Command::new("sha256sum").arg(&package).output().map_err(|_| "Could not verify the update.")?;
+    if !hash.status.success() || String::from_utf8_lossy(&hash.stdout).split_whitespace().next()
+        .map(|actual| !actual.eq_ignore_ascii_case(digest)).unwrap_or(true) {
+        return Err("The downloaded update failed verification.".into());
+    }
+    Ok((dir, package))
+}
+
+#[cfg(target_os = "linux")]
+fn install_arch(version: &str, digest: &str, arch: &str) -> Result<(), String> {
+    use std::process::Command;
+    // Arch Linux itself, and the package built for it, are x86_64 only.
+    if arch != "x86_64" { return Err("This architecture is not supported.".into()); }
+    let installed_version = || Command::new("pacman").args(["-Q", "markdown-vision"]).output().ok()
+        .filter(|output| output.status.success())
+        .and_then(|output| pacman_version(&String::from_utf8_lossy(&output.stdout)));
+    let current = installed_version().ok_or("Could not determine the installed version.")?;
+    if !is_newer_version(version, &current) {
+        return Err("This update is not newer than the installed package.".into());
+    }
+    let (_dir, package) = download(version, digest, "arch", arch, "pkg.tar.zst")?;
+    let output = Command::new("pacman").arg("-Qp").arg(&package)
+        .output().map_err(|_| "Could not inspect the update package.")?;
+    if !output.status.success() || pacman_version(&String::from_utf8_lossy(&output.stdout)).as_deref() != Some(version) {
+        return Err("The downloaded package has unexpected metadata.".into());
+    }
+    let status = Command::new("pkexec").args(["/usr/bin/pacman", "-U", "--noconfirm", "--"])
+        .arg(&package).status().map_err(|_| "Could not start the system installer.")?;
+    if !status.success() { return Err("Installation was cancelled or failed. Please try again.".into()); }
+    if installed_version().as_deref() != Some(version) {
+        return Err("The installer did not update Markdown Vision to the expected version.".into());
+    }
+    Ok(())
+}
+
+/// Reads "markdown-vision 3.0.7-1", as pacman prints it, without the package release.
+#[cfg(target_os = "linux")]
+fn pacman_version(line: &str) -> Option<String> {
+    let mut words = line.split_whitespace();
+    if words.next() != Some("markdown-vision") { return None; }
+    let version = words.next()?;
+    Some(version.rsplit_once('-').map_or(version, |(version, _)| version).to_owned())
+}
+
+/// The distribution named in /etc/os-release. Systems built on Arch Linux, such
+/// as EndeavourOS and Manjaro, use its packages and are reported as "arch".
+#[cfg(target_os = "linux")]
+pub fn linux_distribution(os_release: &str) -> String {
+    let value = |key: &str| os_release.lines().find_map(|line| line.strip_prefix(key))
+        .map(|value| value.trim().trim_matches(|c| c == '"' || c == '\'').to_ascii_lowercase()).unwrap_or_default();
+    let id = value("ID=");
+    if id == "arch" || value("ID_LIKE=").split_whitespace().any(|like| like == "arch") { "arch".into() } else { id }
+}
+
 #[cfg(target_os = "linux")]
 fn is_newer_version(candidate: &str, current: &str) -> bool {
     fn parts(value: &str) -> Option<[u64; 3]> {
@@ -122,7 +176,27 @@ fn is_newer_version(candidate: &str, current: &str) -> bool {
 
 #[cfg(all(test, target_os = "linux"))]
 mod tests {
-    use super::is_newer_version;
+    use super::{is_newer_version, linux_distribution, pacman_version};
+
+    #[test]
+    fn recognizes_arch_linux_and_systems_built_on_it() {
+        assert_eq!(linux_distribution("NAME=\"Arch Linux\"\nID=arch\nBUILD_ID=rolling\n"), "arch");
+        assert_eq!(linux_distribution("NAME=EndeavourOS\nID=\"endeavouros\"\nID_LIKE=\"arch\"\n"), "arch");
+        assert_eq!(linux_distribution("ID='cachyos'\nID_LIKE='arch'\n"), "arch");
+        assert_eq!(linux_distribution("ID=ubuntu\nID_LIKE=debian\n"), "ubuntu");
+        assert_eq!(linux_distribution("NAME=\"Fedora Linux\"\nVERSION_ID=44\nID=fedora\n"), "fedora");
+        assert_eq!(linux_distribution("ID=example\nID_LIKE=\"archaic other\"\n"), "example");
+        assert_eq!(linux_distribution(""), "");
+    }
+
+    #[test]
+    fn reads_the_version_pacman_prints() {
+        assert_eq!(pacman_version("markdown-vision 3.0.7-1\n").as_deref(), Some("3.0.7"));
+        assert_eq!(pacman_version("markdown-vision 3.0.7-12\n").as_deref(), Some("3.0.7"));
+        assert_eq!(pacman_version("another-package 3.0.7-1\n"), None);
+        assert_eq!(pacman_version(""), None);
+    }
+
     #[test]
     fn compares_rpm_versions_numerically_and_rejects_invalid_versions() {
         assert!(is_newer_version("2.8.23", "2.8.22"));

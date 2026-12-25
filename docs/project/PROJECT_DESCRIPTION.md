@@ -7,7 +7,7 @@ Markdown Vision is a reading-first desktop application for Markdown and plain-te
 | Shipping host | Platforms | Source |
 | --- | --- | --- |
 | Win32 C++ with WebView2 | Windows x64 and ARM64 (installer and portable ZIP) | `native-cpp/` |
-| Tauri | Ubuntu and Fedora (DEB, RPM, AppImage), macOS universal DMG | `native-tauri/` |
+| Tauri | Ubuntu, Fedora and Arch Linux (DEB, RPM, AppImage, pacman), macOS universal DMG | `native-tauri/` |
 
 Electron (`src/electron/`) and the WPF host (`native-windows/`) are development hosts. They produce no release artifacts.
 
@@ -108,6 +108,6 @@ NSIS reads the architecture-specific 3.0.5 build directories and includes the co
 | `node tools/qa/<suite>.cjs` | Core component suites, listed in `.github/workflows/core-engine-check.yml` |
 | `npm run qa:native-build` then `npm run qa:native-100mb` / `qa:native-1gb` | The shipping Windows host against the 100 MB responsive and 1 GB working standards |
 
-CI (`core-engine-check.yml`) runs the asset check, component suites and oracle, builds the x64 Windows host, runs its document-session self-test and opens a small document in it. Linux and macOS packages are built and checked by `linux-build.yml`, `fedora-build.yml` and `macos-build.yml`.
+CI (`core-engine-check.yml`) runs the asset check, component suites and oracle, builds the x64 Windows host, runs its document-session self-test and opens a small document in it. Linux and macOS packages are built and checked by `linux-build.yml`, `fedora-build.yml`, `arch-build.yml` and `macos-build.yml`.
 
 Latest native results are recorded in the plan's status table. Installer upgrade behavior and the Explorer Preview Pane are outside automated verification.
