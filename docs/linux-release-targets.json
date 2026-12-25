@@ -1,7 +1,7 @@
 {
   "schemaVersion": 1,
   "versionSource": "native-tauri/tauri.conf.json",
-  "buildBaselines": { "ubuntu": "ubuntu-24.04", "fedora": "fedora-44" },
+  "buildBaselines": { "ubuntu": "ubuntu-24.04", "fedora": "fedora-44", "arch": "arch-rolling" },
   "architectures": ["x86_64", "aarch64"],
   "bundles": [
     {
@@ -42,6 +42,16 @@
       "outputDirectory": "native-tauri/target/release/bundle/appimage",
       "fileSuffix": ".AppImage",
       "githubAssetName": "Markdown-Vision-{version}-fedora-{architecture}.AppImage",
+      "state": "build-validation"
+    },
+    {
+      "format": "pacman",
+      "distribution": "arch",
+      "architectures": ["x86_64"],
+      "tauriTarget": "deb",
+      "outputDirectory": "native-tauri/target/release/bundle/pacman",
+      "fileSuffix": ".pkg.tar.zst",
+      "githubAssetName": "Markdown-Vision-{version}-arch-{architecture}.pkg.tar.zst",
       "state": "build-validation"
     }
   ],

@@ -633,7 +633,7 @@ kbd { background: var(--surface); border: 1px solid var(--faint); border-radius:
   width: 100%; margin: -4px 0 8px; direction: ltr;
 }
 .markdown-body pre .code-language-select {
-  max-width: 160px; min-width: 105px; height: 32px; padding: 3px 6px;
+  max-width: 240px; min-width: 105px; height: 32px; padding: 3px 6px;
   border: 1px solid var(--faint); border-radius: 5px; background: var(--surface);
   color: var(--text); font: 12px var(--interface-font);
 }

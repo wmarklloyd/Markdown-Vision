@@ -2616,6 +2616,27 @@ function containWideTables(container, fitting = {}) {
   if (fitting) window.MarkdownVisionTableColumns?.fit(container, fitting);
 }
 
+// "Automatic", followed by the language detected in the block's current code.
+// The Visual editor's code can change, so only a block not being edited can use
+// the language found when the page was rendered. A named block records none.
+function automaticLanguageLabel(pre) {
+  const field = pre.querySelector('.visual-code-editor');
+  const editable = field || pre.closest('.editor-preview-content');
+  const detected = (!editable && pre.dataset.codeDetected) || window.markdownVisionCode.detect(
+    field?.value ?? pre.querySelector(':scope > code')?.textContent ?? '');
+  const name = window.markdownVisionCode.languages.find(([value]) => value === detected)?.[1];
+  return interfaceText('Automatic') + (name ? ` (${name})` : '');
+}
+
+function refreshCodeLanguageLabel(element) {
+  const pre = element?.closest('pre');
+  const select = pre?.querySelector(':scope > .code-block-controls > .code-language-select');
+  if (select?.value !== '') return;
+  const option = select.selectedOptions[0];
+  const label = automaticLanguageLabel(pre);
+  if (option.text !== label) option.text = label;
+}
+
 function addCodeCopyButtons(container) {
   container.querySelectorAll('pre:not(.large-code-fragment, .large-source-block-fragment)').forEach((pre) => {
     if (pre.querySelector(':scope > .code-copy-button')) return;
@@ -2632,10 +2653,10 @@ function addCodeCopyButtons(container) {
     const info = pre.dataset.codeInfo ?? field?.dataset.codeLanguage ?? '';
     const normalized = window.markdownVisionCode.normalize(info);
     // A page can hold thousands of code blocks, so each starts with only its
-    // current language. The full list, and detection for the Automatic label,
-    // load when the reader focuses or presses the control.
+    // current language. The full list loads when the reader focuses or presses
+    // the control.
     const languageLabel = (value) => value === ''
-      ? interfaceText('Automatic') : value === 'plaintext' ? interfaceText('No language')
+      ? automaticLanguageLabel(pre) : value === 'plaintext' ? interfaceText('No language')
         : window.markdownVisionCode.languages.find(([name]) => name === value)?.[1] ?? info;
     select.add(new Option(languageLabel(normalized), normalized, true, true));
     let populated = false;
@@ -2643,11 +2664,7 @@ function addCodeCopyButtons(container) {
       if (populated) return;
       populated = true;
       const current = select.value;
-      const codeText = pre.dataset.codeDetected === undefined
-        ? (field?.value ?? pre.querySelector(':scope > code')?.textContent ?? '') : '';
-      const detected = pre.dataset.codeDetected ?? window.markdownVisionCode.detect(codeText);
-      const detectedLabel = window.markdownVisionCode.languages.find(([name]) => name === detected)?.[1];
-      const choices = [['', interfaceText('Automatic') + (detectedLabel ? ` (${detectedLabel})` : '')],
+      const choices = [['', automaticLanguageLabel(pre)],
         ['plaintext', interfaceText('No language')], ...window.markdownVisionCode.languages];
       if (normalized && !choices.some(([value]) => value === normalized)) choices.push([normalized, info]);
       const options = choices.map(([value, label]) => new Option(label, value, value === normalized, value === current));
@@ -2659,7 +2676,7 @@ function addCodeCopyButtons(container) {
     select.addEventListener('keydown', populateLanguages);
     select.addEventListener('markdownvision:populate-languages', populateLanguages);
     select.addEventListener('change', () => {
-      if (pre.closest('.editor-preview-content') && field) {
+      if (pre.closest('.editor-preview-content')) {
         pre.dispatchEvent(new CustomEvent('markdownvision:codelanguage', { bubbles: true, detail: { language: select.value } }));
         return;
       }
@@ -5226,6 +5243,7 @@ window.markdownVisionReader = {
   syncPictureSourcesToTheme,
   containWideTables,
   addCodeCopyButtons,
+  refreshCodeLanguageLabel,
   showDocument
 };
 
@@ -6733,15 +6751,24 @@ function versionParts(value) {
   return match ? match.slice(1).map(Number) : null;
 }
 
-function findLinuxUpdateAsset(assets, architecture, isFedora) {
+const linuxPackagePatterns = { deb: /\.deb$/i, rpm: /\.rpm$/i, pacman: /-arch-[^-]+\.pkg\.tar\.zst$/i };
+
+function linuxPackageFormat(distribution) {
+  // The desktop host reports systems built on Arch Linux as 'arch'.
+  if (distribution === 'arch') return 'pacman';
+  return ['fedora', 'rhel', 'centos', 'rocky', 'almalinux'].includes(distribution) ? 'rpm' : 'deb';
+}
+
+function findLinuxUpdateAsset(assets, architecture, format) {
+  const isFedora = format === 'rpm';
   const compatible = (assets || []).filter((item) => {
     const name = item.name.toLowerCase();
     return name.includes(`-${architecture}.`) && (isFedora
       ? name.includes('fedora') || !name.includes('ubuntu')
       : !name.includes('fedora'));
   });
-  if (isFedora) return compatible.find((item) => /\.rpm$/i.test(item.name));
-  return compatible.find((item) => /\.deb$/i.test(item.name))
+  if (format !== 'deb') return compatible.find((item) => linuxPackagePatterns[format].test(item.name));
+  return compatible.find((item) => linuxPackagePatterns.deb.test(item.name))
     || (architecture === 'x86_64' ? compatible.find((item) => /\.appimage$/i.test(item.name)) : undefined);
 }
 
@@ -6833,13 +6860,13 @@ async function checkForUpdates() {
     const architecture = platform.architecture === 'x86_64' ? 'x86_64'
       : platform.architecture === 'aarch64' ? 'aarch64' : null;
     if (!architecture) throw new Error('Unsupported architecture');
-    const isFedora = ['fedora', 'rhel', 'centos', 'rocky', 'almalinux'].includes(platform.distribution);
+    const packageFormat = linuxPackageFormat(platform.distribution);
     const candidates = releases.map((release) => ({
       release,
       version: versionParts(release.tag_name || ''),
       asset: platform.platform === 'macos'
         ? release.assets?.find((item) => /\.dmg$/i.test(item.name))
-        : findLinuxUpdateAsset(release.assets, architecture, isFedora),
+        : findLinuxUpdateAsset(release.assets, architecture, packageFormat),
     })).filter(({ version, asset, release }) => {
       if (!version || !asset || release.draft || release.prerelease) return false;
       const difference = version.findIndex((part, index) => part !== installed[index]);
@@ -6859,7 +6886,7 @@ async function checkForUpdates() {
     latestLabel.textContent = interfaceText('Latest compatible version: {version}', { version: candidate.version.join('.') });
     updateLink.href = candidate.asset.browser_download_url;
     const digest = /^sha256:([0-9a-f]{64})$/i.exec(candidate.asset.digest || '');
-    if (platform.platform === 'linux' && (isFedora ? /\.rpm$/i : /\.deb$/i).test(candidate.asset.name)
+    if (platform.platform === 'linux' && linuxPackagePatterns[packageFormat].test(candidate.asset.name)
         && digest && window.desktop?.installLinuxUpdate) {
       linuxUpdate = { version: candidate.version.join('.'), digest: digest[1] };
     }

@@ -733,6 +733,7 @@
     const wrapper = field.parentElement;
     const info = field.dataset.codeLanguage;
     if (!wrapper || field.classList.contains('code-composing')) return;
+    window.markdownVisionReader.refreshCodeLanguageLabel(field);
     const highlighted = window.markdownVisionReader.highlightCode(field.value, info);
     let mirror = codeMirrors.get(field);
     if (highlighted === null) {
@@ -5225,6 +5226,17 @@
     preview.focus();
     updateDirty();
   }
+
+  // Code without a named language is typed into directly: its Automatic label
+  // follows after a pause.
+  let codeLabelTimer = 0;
+  preview.addEventListener('input', () => {
+    const node = getSelection()?.anchorNode;
+    const element = node?.nodeType === Node.ELEMENT_NODE ? node : node?.parentElement;
+    if (!preview.contains(element) || !element.closest('pre')) return;
+    clearTimeout(codeLabelTimer);
+    codeLabelTimer = setTimeout(() => window.markdownVisionReader.refreshCodeLanguageLabel(element), 400);
+  });
 
   preview.addEventListener('markdownvision:codelanguage', (event) => {
     const span = displayedBlock(event.target);
