@@ -602,6 +602,52 @@ function renderPlanets(string $earth, bool $includePluto): void {
 Hello, world!
 ```
 
+## Directory tree
+
+```tree
+MarkdownVision/
+├── README.md
+├── LICENSE
+├── package.json
+├── release-feed.json
+├── src/
+│   ├── web/                  # the interface every build shares
+│   │   ├── index.html
+│   │   ├── app.js
+│   │   ├── code-highlighting.js
+│   │   ├── styles.css
+│   │   ├── fonts/
+│   │   └── vendor/
+│   └── electron/
+│       ├── main.cjs
+│       └── preload.cjs
+├── native-cpp/               # Windows host
+│   ├── MarkdownVision.cpp
+│   ├── WebViewHost.cpp
+│   ├── PdfJoin.h
+│   ├── MarkdownVision.ico
+│   └── build.bat
+├── native-tauri/             # macOS and Linux host
+│   ├── Cargo.toml
+│   ├── tauri.conf.json
+│   ├── bridge.js
+│   ├── src/
+│   │   ├── main.rs
+│   │   └── updater.rs
+│   └── icons/
+├── tools/
+│   ├── stage-tauri.cjs
+│   ├── build-arch-package.sh
+│   └── qa/
+├── tests/
+│   └── fixtures/
+├── docs/
+│   ├── LOCALIZATION.md
+│   ├── desktop-bridge-contract.md
+│   └── markdown-vision-reading.png
+└── dist/                     # build output, git-ignored
+```
+
 ## Explicitly uncolored text
 
 ```plaintext

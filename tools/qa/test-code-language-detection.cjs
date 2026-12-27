@@ -79,6 +79,8 @@ const SAMPLES = {
 
 // Common unlabeled blocks beyond the examples fixture.
 const MORE = [
+  ['tree', 'src/\n├── web/\n│   ├── app.js\n│   └── styles.css\n└── README.md\n'],
+  ['tree', '.\n|-- core\n|   `-- alpha.go\n`-- LICENSE\n'],
   ['json', '{\n  // the home planet\n  "earth": "Earth",\n  "pluto": false,\n}\n'],
   ['json', '{"planet": "Earth", "order": 3}\n{"planet": "Mars", "order": 4}\n'],
   ['ini', '[[planets]]\nname = "Earth"\norder = 3\n\n[[planets]]\nname = "Mars"\norder = 4\n'],
@@ -100,7 +102,6 @@ const PLAIN = [
   'Note: Earth is the third planet; Mars is the fourth (and red).\n',
   '- Mercury is closest to the Sun.\n- Venus is the hottest planet.\n- Earth has one moon.\n',
   '2026-12-22 08:01:02 INFO Server started on port 8080\n2026-12-22 08:01:05 WARN Slow request: /api/planets (812 ms)\n',
-  'src/\n├── web/\n│   ├── app.js\n│   └── styles.css\n└── README.md\n',
   'planet,order,moons\nMercury,1,0\nVenus,2,0\nEarth,3,1\n',
   'The page worker emits the footnote footer at the end of the render pass, so the local copy does not need to do it.\n',
   'Counting the editor matches in a worker was tried: select the text from the page, then measure it again.\n',
@@ -115,6 +116,104 @@ function checkSamples() {
   for (const [language, text] of MORE) assert.equal(code.detect(text), language, `more: ${text.slice(0, 40)}`);
   for (const text of PLAIN) assert.equal(code.detect(text), '', `plain text detected as code: ${text.slice(0, 50)}`);
   assert.equal(code.highlight(PLAIN.at(-1), ''), null);
+}
+
+// Each folder's color follows from what the tree says about it, and the colored
+// text reads back exactly as written.
+function checkTrees() {
+  const classesOf = (tree) => {
+    const html = code.highlight(tree, 'tree');
+    const plain = html.replace(/<[^>]*>/g, '').replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&amp;/g, '&');
+    assert.equal(plain, tree, 'tree text is unchanged');
+    return new Map(Array.from(html.matchAll(/<span class="tree-(?!branch|note)([^"]*)">([^<]*)<\/span>/g),
+      ([, classes, name]) => [name, classes.replaceAll('tree-', '')]));
+  };
+  const found = classesOf([
+    'app/', '├── src/', '│   ├── main.ts', '│   └── cart.ts', '├── public/', '│   ├── logo.svg', '│   └── README.md',
+    '├── docs/', '├── kiln/', '├── mix/', '│   ├── a.py', '│   └── b.csv', '├── shots/', '│   ├── one.png',
+    '│   ├── two.png', '│   └── ...', '├── art/          # icons', '├── node_modules/', '│   └── index.js',
+    '├── out/          # generated', '└── thing', ''
+  ].join('\r\n'));
+  const expected = {
+    'app/': 'root folder', 'src/': 'code folder', 'main.ts': 'code', 'public/': 'img folder guess', 'docs/': 'doc folder guess',
+    'kiln/': 'unknown folder', 'mix/': 'mixed folder', 'shots/': 'img folder guess', 'art/': 'img folder guess',
+    'node_modules/': 'gen folder', 'index.js': 'gen', 'out/': 'gen folder', thing: 'unknown'
+  };
+  for (const [name, classes] of Object.entries(expected)) assert.equal(found.get(name), classes, `tree: ${name}`);
+  assert.equal(code.highlight('a <b> & c/\n└── x.md', 'tree').includes('<b>'), false, 'names are escaped');
+  assert.equal(code.normalize('dirtree'), 'tree');
+  const deep = Array.from({ length: 500 }, (_, i) => `${'│   '.repeat(i % 100)}├── d${i}/`).join('\n');
+  const before = performance.now();
+  assert.ok(deep.length < 128 * 1024 && code.highlight(deep, 'tree'));
+  assert.ok(performance.now() - before < 2000, 'a large, deep tree is colored quickly');
+  const huge = 'root/\n' + Array.from({ length: 200000 }, (_, i) => `├── file${i}.js`).join('\n');
+  assert.ok(huge.length > 3 * 1024 * 1024);
+  assert.equal(code.detect(huge), 'tree');
+  assert.equal(code.highlight(huge, ''), null, 'a large tree is not marked up as a whole');
+  assert.equal(code.isLargeTree(huge, ''), true);
+  assert.equal(code.isLargeTree(huge, 'plaintext'), false);
+  assert.equal(code.isLargeTree(huge.slice(0, 100 * 1024), 'tree'), false);
+  // Styled by parts, a tree looks the same as when marked up.
+  const painted = (text, chunk, pieceLines) => {
+    const index = code.treeIndex();
+    for (let from = 0; from < text.length; from += chunk) index.add(text.slice(from, from + chunk));
+    const tree = index.end();
+    const lines = text.split('\n');
+    const runs = [];
+    let offset = 0;
+    for (let first = 0; first < lines.length; first += pieceLines) {
+      const piece = lines.slice(first, first + pieceLines).join('\n') + (first + pieceLines < lines.length ? '\n' : '');
+      tree.runs(piece, first, false, (start, end, classes) => runs.push(`${offset + start}-${offset + end} ${classes}`));
+      offset += piece.length;
+    }
+    return runs.sort();
+  };
+  const marked = (text) => {
+    const runs = [];
+    let offset = 0;
+    for (const [, classes, content, between] of code.highlight(text, 'tree')
+      .matchAll(/<span class="([^"]*)">([^<]*)<\/span>|([^<]+)/g)) {
+      const piece = content ?? between;
+      // A carriage return is not styled.
+      const length = piece.endsWith('\r') ? piece.length - 1 : piece.length;
+      if (classes && length) runs.push(`${offset}-${offset + length} ${classes}`);
+      offset += piece.length;
+    }
+    assert.equal(offset, text.length);
+    return runs.sort();
+  };
+  const sample = ['', '│', 'app/', '├── src/', '│   └── main.ts   # entry', '├── docs', '│   ├── a.md', '│   └── …',
+    '├── node_modules/', '│   ├── pkg/', '│   │   └── index.js', '│   └── x.js', '├── out   # generated',
+    '│   └── y.py', '├── kiln/', '│', '└── thing', ''];
+  for (const text of [sample.join('\n'), sample.join('\r\n')]) {
+    for (const [chunk, pieceLines] of [[1e9, 1e9], [7, 3], [1, 1]]) {
+      assert.deepEqual(painted(text, chunk, pieceLines), marked(text), 'the two ways of styling agree');
+    }
+  }
+  // The output of Windows tree, with its own branches and unbranched files.
+  for (const [bar, tee, end] of [['|', '+---', '\\---'], ['¦', '+---', '\\---'], ['\uFFFD', '+---', '\\---'], ['ª', '+---', '\\---'], ['│', '├───', '└───']]) {
+    const listing = ['Folder PATH listing for volume Windows', 'Volume serial number is 1234-ABCD', 'C:.',
+      `${bar}   notes #2.md`, `${bar}`, `${tee}Disc #1`, `${bar}   ${end}node_modules`, `${bar}           index.js`,
+      `${tee}src`, `${bar}       main.ts`, `${bar}       util.ts`, `${end}alpha`, `    ${end}beta`, `            a.py`,
+      '            b.py', ''].join('\r\n');
+    assert.equal(code.detect(listing), 'tree', `Windows tree with ${tee}`);
+    const roles = Object.fromEntries([...code.highlight(listing, 'tree').matchAll(/<span class="tree-(?!branch|note)([^"]*)">([^<]*)<\/span>/g)]
+      .map(([, classes, name]) => [name, classes.replace(/tree-/g, '')]));
+    assert.deepEqual(roles, { 'C:.': 'root folder', 'notes #2.md': 'doc', 'Disc #1': 'unknown folder', node_modules: 'gen folder',
+      'index.js': 'gen', src: 'code folder', 'main.ts': 'code', 'util.ts': 'code', alpha: 'code folder', beta: 'code folder',
+      'a.py': 'code', 'b.py': 'code' });
+    for (const [chunk, pieceLines] of [[1e9, 1e9], [7, 3], [1, 1]]) {
+      assert.deepEqual(painted(listing, chunk, pieceLines), marked(listing), 'Windows tree: the two ways of styling agree');
+    }
+  }
+  assert.equal(code.detect('Folder PATH listing\r\nVolume serial number is 1234-ABCD\r\nC:.\r\n    a.txt\r\n    b.txt\r\n'), 'tree');
+  assert.equal(code.detect('steps:\n    first one\n    second one\n    third one\n'), '');
+
+  let last = null;
+  const index = code.treeIndex();
+  index.add(huge);
+  index.end().runs('└── file199999.js', 199999, false, (start, end, kind) => { last = kind; });
+  assert.equal(last, 'tree-code', 'a large tree is still styled, by lines');
 }
 
 function checkJsonLimit() {
@@ -155,6 +254,7 @@ function checkLongLineWrap() {
 
 checkExamples();
 checkSamples();
+checkTrees();
 checkJsonLimit();
 checkSizes();
 checkLongLineWrap();

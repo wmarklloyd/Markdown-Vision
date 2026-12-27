@@ -481,6 +481,7 @@ Each JSON array contains the language name, the language label, the restart noti
 | `save_markdown_file_813f90` | Save Markdown file | `native-cpp/WebViewHost.cpp:280` | Title shown in the native Windows Save dialog. Keep the label concise and use the locale's established term for Markdown. |
 | `this_document_is_no_longer_open_reopen_the_file_or_use_be1bdc` | This document is no longer open. Reopen the file or use Save As. | `native-cpp/WebViewHost.cpp:363` | Save As refers to the translated command from the file menu or editor toolbar. |
 | `use_save_as_to_create_a_utf_8_copy_of_this_file_a71be2` | Use Save As to create a UTF-8 copy of this file. | `native-cpp/WebViewHost.cpp:365` | Save As refers to the translated command from the file menu or editor toolbar. |
+| `text_encoding_f6726c` | Text encoding | `src/web/app.js:6583` | Label of the list that chooses the character set a text file is read with. Set names such as UTF-8 and CP437 are not translated. |
 | `this_file_uses_mixed_line_endings_use_save_as_to_create_20186e` | This file uses mixed line endings. Use Save As to create a copy with consistent line endings. | `native-cpp/WebViewHost.cpp:367` | Save As refers to the translated command from the file menu or editor toolbar. |
 | `windows_could_not_open_the_save_as_dialog_702a77` | Windows could not open the Save As dialog. | `native-cpp/WebViewHost.cpp:373` | Save As refers to the translated command from the file menu or editor toolbar. |
 | `the_draft_could_not_be_encoded_as_utf_8_a38015` | The draft could not be encoded as UTF-8. | `native-cpp/WebViewHost.cpp:380` | Save error when the edited text cannot be represented in the UTF-8 file format. Preserve UTF-8. |
@@ -875,6 +876,7 @@ Arabic
 | `save_markdown_file_813f90` | احفظ ملف Markdown |
 | `this_document_is_no_longer_open_reopen_the_file_or_use_be1bdc` | هذه الوثيقة لم تعد مفتوحة. أعد فتح الملف أو استخدم حفظ باسم. |
 | `use_save_as_to_create_a_utf_8_copy_of_this_file_a71be2` | استخدم "حفظ باسم" لإنشاء نسخة UTF-8 من هذا الملف. |
+| `text_encoding_f6726c` | ترميز النص |
 | `this_file_uses_mixed_line_endings_use_save_as_to_create_20186e` | يستخدم هذا الملف نهايات أسطر مختلفة. استخدم «حفظ باسم» لإنشاء نسخة ذات نهايات أسطر موحّدة. |
 | `windows_could_not_open_the_save_as_dialog_702a77` | تعذر على Windows فتح مربع الحوار "حفظ باسم". |
 | `the_draft_could_not_be_encoded_as_utf_8_a38015` | لا يمكن ترميز المسودة كـ UTF-8. |
@@ -1265,6 +1267,7 @@ Chinese (Simplified)
 | `save_markdown_file_813f90` | 保存 Markdown 文件 |
 | `this_document_is_no_longer_open_reopen_the_file_or_use_be1bdc` | 此文档已关闭。请重新打开文件或使用“另存为”。 |
 | `use_save_as_to_create_a_utf_8_copy_of_this_file_a71be2` | 使用“另存为”创建此文件的 UTF-8 副本。 |
+| `text_encoding_f6726c` | 文本编码 |
 | `this_file_uses_mixed_line_endings_use_save_as_to_create_20186e` | 该文件使用混合行结尾。使用“另存为”创建行结尾一致的副本。 |
 | `windows_could_not_open_the_save_as_dialog_702a77` | Windows 无法打开“另存为”对话框。 |
 | `the_draft_could_not_be_encoded_as_utf_8_a38015` | 草稿无法编码为 UTF-8。 |
@@ -1655,6 +1658,7 @@ Chinese (Traditional)
 | `save_markdown_file_813f90` | 儲存 Markdown 檔案 |
 | `this_document_is_no_longer_open_reopen_the_file_or_use_be1bdc` | 這份文件已關閉。請重新開啟檔案或使用「另存新檔」。 |
 | `use_save_as_to_create_a_utf_8_copy_of_this_file_a71be2` | 請使用「另存新檔」建立此檔案的 UTF-8 副本。 |
+| `text_encoding_f6726c` | 文字編碼 |
 | `this_file_uses_mixed_line_endings_use_save_as_to_create_20186e` | 此檔案混用了不同的換行字元。請使用「另存新檔」建立換行格式一致的副本。 |
 | `windows_could_not_open_the_save_as_dialog_702a77` | Windows 無法開啟「另存新檔」對話方塊。 |
 | `the_draft_could_not_be_encoded_as_utf_8_a38015` | 草稿無法編碼為 UTF-8。 |
@@ -2045,6 +2049,7 @@ Czech
 | `save_markdown_file_813f90` | Uložte soubor Markdown |
 | `this_document_is_no_longer_open_reopen_the_file_or_use_be1bdc` | Tento dokument již není otevřen. Znovu otevřete soubor nebo použijte Uložit jako. |
 | `use_save_as_to_create_a_utf_8_copy_of_this_file_a71be2` | Pomocí „Uložit jako“ vytvořte kopii tohoto souboru v kódování UTF-8. |
+| `text_encoding_f6726c` | Kódování textu |
 | `this_file_uses_mixed_line_endings_use_save_as_to_create_20186e` | Tento soubor používá různé typy konců řádků. Pomocí „Uložit jako“ vytvořte kopii s jednotnými konci řádků. |
 | `windows_could_not_open_the_save_as_dialog_702a77` | Windows nemohl otevřít dialogové okno Uložit jako. |
 | `the_draft_could_not_be_encoded_as_utf_8_a38015` | Návrh nelze zakódovat jako UTF-8. |
@@ -2435,6 +2440,7 @@ Dutch
 | `save_markdown_file_813f90` | Markdown-bestand opslaan |
 | `this_document_is_no_longer_open_reopen_the_file_or_use_be1bdc` | Dit document is niet langer geopend. Open het bestand opnieuw of gebruik Opslaan als. |
 | `use_save_as_to_create_a_utf_8_copy_of_this_file_a71be2` | Gebruik Opslaan als om een UTF-8-kopie van dit bestand te maken. |
+| `text_encoding_f6726c` | Tekstcodering |
 | `this_file_uses_mixed_line_endings_use_save_as_to_create_20186e` | Dit bestand gebruikt gemengde regeleinden. Gebruik Opslaan als om een kopie met consistente regeleinden te maken. |
 | `windows_could_not_open_the_save_as_dialog_702a77` | Windows kan het dialoogvenster Opslaan als niet openen. |
 | `the_draft_could_not_be_encoded_as_utf_8_a38015` | Het concept kan niet worden gecodeerd als UTF-8. |
@@ -2825,6 +2831,7 @@ French
 | `save_markdown_file_813f90` | Enregistrer le fichier Markdown |
 | `this_document_is_no_longer_open_reopen_the_file_or_use_be1bdc` | Ce document n’est plus ouvert. Rouvrez le fichier ou utilisez « Enregistrer sous ». |
 | `use_save_as_to_create_a_utf_8_copy_of_this_file_a71be2` | Utilisez « Enregistrer sous » pour créer une copie UTF-8 de ce fichier. |
+| `text_encoding_f6726c` | Encodage du texte |
 | `this_file_uses_mixed_line_endings_use_save_as_to_create_20186e` | Ce fichier utilise différentes fins de ligne. Utilisez « Enregistrer sous » pour créer une copie avec des fins de ligne uniformes. |
 | `windows_could_not_open_the_save_as_dialog_702a77` | Windows n’a pas pu ouvrir la boîte de dialogue « Enregistrer sous ». |
 | `the_draft_could_not_be_encoded_as_utf_8_a38015` | Le brouillon n’a pas pu être codé sous la forme UTF-8. |
@@ -3215,6 +3222,7 @@ German
 | `save_markdown_file_813f90` | Markdown-Datei speichern |
 | `this_document_is_no_longer_open_reopen_the_file_or_use_be1bdc` | Dieses Dokument ist nicht mehr geöffnet. Öffnen Sie die Datei erneut oder verwenden Sie „Speichern unter“. |
 | `use_save_as_to_create_a_utf_8_copy_of_this_file_a71be2` | Verwenden Sie „Speichern unter“, um eine UTF-8-Kopie dieser Datei zu erstellen. |
+| `text_encoding_f6726c` | Textkodierung |
 | `this_file_uses_mixed_line_endings_use_save_as_to_create_20186e` | Diese Datei verwendet gemischte Zeilenenden. Verwenden Sie „Speichern unter“, um eine Kopie mit konsistenten Zeilenenden zu erstellen. |
 | `windows_could_not_open_the_save_as_dialog_702a77` | Windows konnte das Dialogfeld „Speichern unter“ nicht öffnen. |
 | `the_draft_could_not_be_encoded_as_utf_8_a38015` | Der Entwurf konnte nicht als UTF-8 codiert werden. |
@@ -3605,6 +3613,7 @@ Hindi
 | `save_markdown_file_813f90` | Markdown फ़ाइल सहेजें |
 | `this_document_is_no_longer_open_reopen_the_file_or_use_be1bdc` | यह दस्तावेज़ अब खुला नहीं है. फ़ाइल को दोबारा खोलें या इस रूप में सहेजें का उपयोग करें। |
 | `use_save_as_to_create_a_utf_8_copy_of_this_file_a71be2` | इस फ़ाइल की UTF-8 प्रतिलिपि बनाने के लिए “इस रूप में सहेजें” का उपयोग करें। |
+| `text_encoding_f6726c` | टेक्स्ट एन्कोडिंग |
 | `this_file_uses_mixed_line_endings_use_save_as_to_create_20186e` | इस फ़ाइल में पंक्तियों के अंत के अलग-अलग प्रारूप हैं। एक समान प्रारूप वाली प्रति बनाने के लिए “इस रूप में सहेजें” का उपयोग करें। |
 | `windows_could_not_open_the_save_as_dialog_702a77` | Windows इस रूप में सहेजें संवाद नहीं खोल सका। |
 | `the_draft_could_not_be_encoded_as_utf_8_a38015` | ड्राफ्ट को UTF-8 के रूप में एन्कोड नहीं किया जा सका। |
@@ -3995,6 +4004,7 @@ Indonesian
 | `save_markdown_file_813f90` | Simpan berkas Markdown |
 | `this_document_is_no_longer_open_reopen_the_file_or_use_be1bdc` | Dokumen ini tidak lagi terbuka. Buka kembali file atau gunakan Simpan Sebagai. |
 | `use_save_as_to_create_a_utf_8_copy_of_this_file_a71be2` | Gunakan “Simpan sebagai” untuk membuat salinan UTF-8 dari berkas ini. |
+| `text_encoding_f6726c` | Pengodean teks |
 | `this_file_uses_mixed_line_endings_use_save_as_to_create_20186e` | Berkas ini menggunakan akhiran baris yang berbeda-beda. Gunakan “Simpan sebagai” untuk membuat salinan dengan akhiran baris yang konsisten. |
 | `windows_could_not_open_the_save_as_dialog_702a77` | Windows tidak dapat membuka dialog Simpan Sebagai. |
 | `the_draft_could_not_be_encoded_as_utf_8_a38015` | Draf tidak dapat dikodekan sebagai UTF-8. |
@@ -4385,6 +4395,7 @@ Italian
 | `save_markdown_file_813f90` | Salva il file Markdown |
 | `this_document_is_no_longer_open_reopen_the_file_or_use_be1bdc` | Questo documento non è più aperto. Riapri il file o utilizza «Salva con nome». |
 | `use_save_as_to_create_a_utf_8_copy_of_this_file_a71be2` | Utilizza «Salva con nome» per creare una copia UTF-8 di questo file. |
+| `text_encoding_f6726c` | Codifica del testo |
 | `this_file_uses_mixed_line_endings_use_save_as_to_create_20186e` | Questo file utilizza terminazioni di riga miste. Utilizza «Salva con nome» per creare una copia con terminazioni di riga coerenti. |
 | `windows_could_not_open_the_save_as_dialog_702a77` | Windows non è riuscito ad aprire la finestra di dialogo «Salva con nome». |
 | `the_draft_could_not_be_encoded_as_utf_8_a38015` | Non è stato possibile codificare la bozza come UTF-8. |
@@ -4775,6 +4786,7 @@ Japanese
 | `save_markdown_file_813f90` | Markdown ファイルを保存 |
 | `this_document_is_no_longer_open_reopen_the_file_or_use_be1bdc` | この文書はすでに閉じられています。ファイルを開き直すか、「名前を付けて保存」を使用してください。 |
 | `use_save_as_to_create_a_utf_8_copy_of_this_file_a71be2` | 「名前を付けて保存」を使用して、このファイルの UTF-8 形式のコピーを作成してください。 |
+| `text_encoding_f6726c` | 文字コード |
 | `this_file_uses_mixed_line_endings_use_save_as_to_create_20186e` | このファイルには複数の改行コードが混在しています。「名前を付けて保存」を使用して、改行コードを統一したコピーを作成してください。 |
 | `windows_could_not_open_the_save_as_dialog_702a77` | Windows は [名前を付けて保存] ダイアログを開けませんでした。 |
 | `the_draft_could_not_be_encoded_as_utf_8_a38015` | ドラフトを UTF-8 としてエンコードできませんでした。 |
@@ -5165,6 +5177,7 @@ Korean
 | `save_markdown_file_813f90` | Markdown 파일 저장 |
 | `this_document_is_no_longer_open_reopen_the_file_or_use_be1bdc` | 이 문서는 더 이상 열려 있지 않습니다. 파일을 다시 열거나 ‘다른 이름으로 저장’을 사용하세요. |
 | `use_save_as_to_create_a_utf_8_copy_of_this_file_a71be2` | ‘다른 이름으로 저장’을 사용하여 이 파일의 UTF-8 복사본을 만드세요. |
+| `text_encoding_f6726c` | 텍스트 인코딩 |
 | `this_file_uses_mixed_line_endings_use_save_as_to_create_20186e` | 이 파일에는 서로 다른 줄바꿈 형식이 섞여 있습니다. 줄바꿈 형식이 통일된 복사본을 만들려면 ‘다른 이름으로 저장’을 사용하세요. |
 | `windows_could_not_open_the_save_as_dialog_702a77` | Windows가 ‘다른 이름으로 저장’ 대화 상자를 열 수 없습니다. |
 | `the_draft_could_not_be_encoded_as_utf_8_a38015` | 초안을 UTF-8로 인코딩할 수 없습니다. |
@@ -5555,6 +5568,7 @@ Polish
 | `save_markdown_file_813f90` | Zapisz plik Markdown |
 | `this_document_is_no_longer_open_reopen_the_file_or_use_be1bdc` | Ten dokument nie jest już otwarty. Otwórz ponownie plik lub użyj opcji Zapisz jako. |
 | `use_save_as_to_create_a_utf_8_copy_of_this_file_a71be2` | Użyj opcji „Zapisz jako”, aby utworzyć kopię tego pliku w kodowaniu UTF-8. |
+| `text_encoding_f6726c` | Kodowanie tekstu |
 | `this_file_uses_mixed_line_endings_use_save_as_to_create_20186e` | W tym pliku zastosowano mieszane zakończenia linii. Użyj opcji „Zapisz jako”, aby utworzyć kopię ze spójnymi zakończeniami linii. |
 | `windows_could_not_open_the_save_as_dialog_702a77` | Windows nie mógł otworzyć okna dialogowego „Zapisz jako”. |
 | `the_draft_could_not_be_encoded_as_utf_8_a38015` | Wersja robocza nie mogła zostać zakodowana jako UTF-8. |
@@ -5945,6 +5959,7 @@ Portuguese (Brazil)
 | `save_markdown_file_813f90` | Salvar arquivo Markdown |
 | `this_document_is_no_longer_open_reopen_the_file_or_use_be1bdc` | Este documento não está mais aberto. Abra novamente o arquivo ou use “Salvar como”. |
 | `use_save_as_to_create_a_utf_8_copy_of_this_file_a71be2` | Use “Salvar como” para criar uma cópia deste arquivo com codificação UTF-8. |
+| `text_encoding_f6726c` | Codificação de texto |
 | `this_file_uses_mixed_line_endings_use_save_as_to_create_20186e` | Este arquivo usa finais de linha diferentes. Use “Salvar como” para criar uma cópia com finais de linha uniformes. |
 | `windows_could_not_open_the_save_as_dialog_702a77` | Windows não pôde abrir a caixa de diálogo “Salvar como”. |
 | `the_draft_could_not_be_encoded_as_utf_8_a38015` | O rascunho não pôde ser codificado como UTF-8. |
@@ -6335,6 +6350,7 @@ Russian
 | `save_markdown_file_813f90` | Сохранить файл Markdown |
 | `this_document_is_no_longer_open_reopen_the_file_or_use_be1bdc` | Этот документ больше не открыт. Откройте файл повторно или используйте «Сохранить как». |
 | `use_save_as_to_create_a_utf_8_copy_of_this_file_a71be2` | Используйте «Сохранить как», чтобы создать копию этого файла в кодировке UTF-8. |
+| `text_encoding_f6726c` | Кодировка текста |
 | `this_file_uses_mixed_line_endings_use_save_as_to_create_20186e` | В этом файле используются смешанные окончания строк. Используйте «Сохранить как», чтобы создать копию с одинаковыми окончаниями строк. |
 | `windows_could_not_open_the_save_as_dialog_702a77` | Windows не удалось открыть диалоговое окно «Сохранить как». |
 | `the_draft_could_not_be_encoded_as_utf_8_a38015` | Черновик не удалось закодировать как UTF-8. |
@@ -6725,6 +6741,7 @@ Spanish
 | `save_markdown_file_813f90` | Guardar archivo Markdown |
 | `this_document_is_no_longer_open_reopen_the_file_or_use_be1bdc` | Este documento ya no está abierto. Vuelva a abrir el archivo o utilice «Guardar como». |
 | `use_save_as_to_create_a_utf_8_copy_of_this_file_a71be2` | Utilice «Guardar como» para crear una copia UTF-8 de este archivo. |
+| `text_encoding_f6726c` | Codificación de texto |
 | `this_file_uses_mixed_line_endings_use_save_as_to_create_20186e` | Este archivo utiliza distintos finales de línea. Utilice «Guardar como» para crear una copia con finales de línea uniformes. |
 | `windows_could_not_open_the_save_as_dialog_702a77` | Windows no pudo abrir el cuadro de diálogo «Guardar como». |
 | `the_draft_could_not_be_encoded_as_utf_8_a38015` | El borrador no se pudo codificar como UTF-8. |
@@ -7115,6 +7132,7 @@ Swedish
 | `save_markdown_file_813f90` | Spara filen Markdown |
 | `this_document_is_no_longer_open_reopen_the_file_or_use_be1bdc` | Detta dokument är inte längre öppet. Öppna filen igen eller använd Spara som. |
 | `use_save_as_to_create_a_utf_8_copy_of_this_file_a71be2` | Använd ”Spara som” för att skapa en UTF-8-kopia av filen. |
+| `text_encoding_f6726c` | Textkodning |
 | `this_file_uses_mixed_line_endings_use_save_as_to_create_20186e` | Den här filen använder blandade radändelser. Använd Spara som för att skapa en kopia med konsekventa radslut. |
 | `windows_could_not_open_the_save_as_dialog_702a77` | Windows kunde inte öppna dialogrutan Spara som. |
 | `the_draft_could_not_be_encoded_as_utf_8_a38015` | Utkastet kunde inte kodas som UTF-8. |
@@ -7505,6 +7523,7 @@ Thai
 | `save_markdown_file_813f90` | บันทึกไฟล์ Markdown |
 | `this_document_is_no_longer_open_reopen_the_file_or_use_be1bdc` | เอกสารนี้ไม่ได้เปิดอีกต่อไป เปิดไฟล์อีกครั้งหรือใช้บันทึกเป็น |
 | `use_save_as_to_create_a_utf_8_copy_of_this_file_a71be2` | ใช้บันทึกเป็นเพื่อสร้างสำเนา UTF-8 ของไฟล์นี้ |
+| `text_encoding_f6726c` | การเข้ารหัสข้อความ |
 | `this_file_uses_mixed_line_endings_use_save_as_to_create_20186e` | ไฟล์นี้ใช้การลงท้ายบรรทัดแบบผสม ใช้บันทึกเป็นเพื่อสร้างสำเนาที่มีการลงท้ายบรรทัดที่สอดคล้องกัน |
 | `windows_could_not_open_the_save_as_dialog_702a77` | Windows ไม่สามารถเปิดกล่องโต้ตอบบันทึกเป็นได้ |
 | `the_draft_could_not_be_encoded_as_utf_8_a38015` | ไม่สามารถเข้ารหัสแบบร่างเป็น UTF-8 ได้ |
@@ -7895,6 +7914,7 @@ Turkish
 | `save_markdown_file_813f90` | Markdown dosyasını kaydet |
 | `this_document_is_no_longer_open_reopen_the_file_or_use_be1bdc` | Bu belge artık açık değil. Dosyayı yeniden açın veya Farklı Kaydet'i kullanın. |
 | `use_save_as_to_create_a_utf_8_copy_of_this_file_a71be2` | Bu dosyanın UTF-8 kopyasını oluşturmak için Farklı Kaydet'i kullanın. |
+| `text_encoding_f6726c` | Metin kodlaması |
 | `this_file_uses_mixed_line_endings_use_save_as_to_create_20186e` | Bu dosya karışık satır sonları kullanıyor. Tutarlı satır sonlarına sahip bir kopya oluşturmak için Farklı Kaydet'i kullanın. |
 | `windows_could_not_open_the_save_as_dialog_702a77` | Windows Farklı Kaydet iletişim kutusunu açamadı. |
 | `the_draft_could_not_be_encoded_as_utf_8_a38015` | Taslak UTF-8 olarak kodlanamadı. |
@@ -8285,6 +8305,7 @@ Ukrainian
 | `save_markdown_file_813f90` | Зберегти файл Markdown |
 | `this_document_is_no_longer_open_reopen_the_file_or_use_be1bdc` | Цей документ більше не відкритий. Повторно відкрийте файл або скористайтеся командою «Зберегти як». |
 | `use_save_as_to_create_a_utf_8_copy_of_this_file_a71be2` | Скористайтеся командою «Зберегти як», щоб створити копію цього файлу в кодуванні UTF-8. |
+| `text_encoding_f6726c` | Кодування тексту |
 | `this_file_uses_mixed_line_endings_use_save_as_to_create_20186e` | Цей файл використовує змішані закінчення рядків. Використовуйте «Зберегти як», щоб створити копію з узгодженими закінченнями рядків. |
 | `windows_could_not_open_the_save_as_dialog_702a77` | Windows не вдалося відкрити діалогове вікно «Зберегти як». |
 | `the_draft_could_not_be_encoded_as_utf_8_a38015` | Чернетку не вдалося закодувати як UTF-8. |
@@ -8675,6 +8696,7 @@ Vietnamese
 | `save_markdown_file_813f90` | Lưu tệp Markdown |
 | `this_document_is_no_longer_open_reopen_the_file_or_use_be1bdc` | Tài liệu này không còn mở nữa. Mở lại tệp hoặc sử dụng Lưu dưới dạng. |
 | `use_save_as_to_create_a_utf_8_copy_of_this_file_a71be2` | Sử dụng Lưu dưới dạng để tạo bản sao UTF-8 của tệp này. |
+| `text_encoding_f6726c` | Mã hóa văn bản |
 | `this_file_uses_mixed_line_endings_use_save_as_to_create_20186e` | Tệp này dùng nhiều kiểu xuống dòng. Chọn “Lưu dưới dạng” để tạo bản sao dùng cùng một kiểu xuống dòng. |
 | `windows_could_not_open_the_save_as_dialog_702a77` | Windows không thể mở hộp thoại Lưu dưới dạng. |
 | `the_draft_could_not_be_encoded_as_utf_8_a38015` | Không thể mã hóa bản nháp thành UTF-8. |

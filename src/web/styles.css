@@ -127,6 +127,8 @@ button:focus-visible, select:focus-visible, textarea:focus-visible, input:focus-
 body.is-editing .topbar { height: 82px; padding-left: 12px; }
 .toolbar { display: flex; align-items: center; min-width: 0; max-width: 100%; }
 .toolbar > button { flex: none; }
+.encoding-select { flex: none; max-width: 130px; margin-inline-start: 4px; padding: 4px 6px; border: 1px solid var(--faint); border-radius: 6px; background: var(--surface); color: var(--text); font: inherit; font-size: 13px; }
+.encoding-select[hidden] { display: none; }
 .toolbar > button:not(.editor-toggle) { margin-inline-start: 4px; }
 .about-menu { flex: none; margin-inline-start: 4px; }
 .about-menu summary { list-style: none; font-size: 20px; }
@@ -602,6 +604,24 @@ kbd { background: var(--surface); border: 1px solid var(--faint); border-radius:
 .code-color-mirror::part(hljs-addition), .code-color-mirror::part(hljs-selector-class),
 .code-color-mirror::part(hljs-selector-id), .code-color-mirror::part(hljs-symbol) { color: var(--syntax-number); }
 .syntax-code .hljs-deletion, .code-color-mirror::part(hljs-deletion) { color: var(--syntax-string); }
+/* Directory trees. A folder whose color is a guess has a dashed underline, and
+   one the tree says nothing about keeps the text color. */
+:root { --tree-branch: #8b949e; --tree-root: #ff7b72; --tree-mixed: #79b8ff; --tree-code: #7ee787; --tree-doc: #e3b341; --tree-data: #d2a8ff; --tree-font: #56d4dd; --tree-img: #ff9bce; --tree-gen: #9da5af; }
+[data-theme="light"] { --tree-branch: #6b6358; --tree-root: #a81f14; --tree-mixed: #1d4ed8; --tree-code: #11692f; --tree-doc: #835000; --tree-data: #7e22ce; --tree-font: #0b5f75; --tree-img: #a8104f; --tree-gen: #5c554b; }
+.syntax-code .tree-branch, .code-color-mirror::part(tree-branch) { color: var(--tree-branch); }
+.syntax-code .tree-note, .code-color-mirror::part(tree-note) { color: var(--syntax-comment); }
+.syntax-code .tree-root, .code-color-mirror::part(tree-root) { color: var(--tree-root); }
+.syntax-code .tree-mixed, .code-color-mirror::part(tree-mixed) { color: var(--tree-mixed); }
+.syntax-code .tree-code, .code-color-mirror::part(tree-code) { color: var(--tree-code); }
+.syntax-code .tree-doc, .code-color-mirror::part(tree-doc) { color: var(--tree-doc); }
+.syntax-code .tree-data, .code-color-mirror::part(tree-data) { color: var(--tree-data); }
+.syntax-code .tree-font, .code-color-mirror::part(tree-font) { color: var(--tree-font); }
+.syntax-code .tree-img, .code-color-mirror::part(tree-img) { color: var(--tree-img); }
+.syntax-code .tree-gen, .code-color-mirror::part(tree-gen) { color: var(--tree-gen); font-style: italic; }
+.syntax-code :is(.tree-folder, .tree-root), .code-color-mirror::part(tree-folder), .code-color-mirror::part(tree-root) { font-weight: 700; }
+.syntax-code .tree-guess, .code-color-mirror::part(tree-guess) { text-decoration: underline dashed 1px; text-underline-offset: 3px; }
+/* A large tree is drawn over its own text, which is hidden under it (see app.js). */
+@media screen { ::highlight(tree-hidden) { color: transparent; } }
 .markdown-body pre { padding: 1.15em; background: var(--code-bg); border-radius: 7px; overflow-x: auto; line-height: 1.55; font-family: var(--reader-mono-font, ui-monospace, SFMono-Regular, Consolas, monospace); }
 .markdown-body pre { padding-block-end: max(16px, 1.15em); }
 .markdown-body pre code { padding: 0; background: none; }

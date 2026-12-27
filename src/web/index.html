@@ -54,6 +54,8 @@
         </button>
         <input id="fileInput" type="file" accept=".md,.markdown,.mdown,.mkd,.json,text/markdown,text/plain,application/json" hidden />
 
+        <select class="encoding-select" id="encodingSelect" hidden></select>
+
         <button class="icon-button" id="printButton" type="button" title="Print (Ctrl+P)" aria-label="Print document" disabled>
           <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 9V3h12v6M6 17H4a2 2 0 0 1-2-2v-4a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2v4a2 2 0 0 1-2 2h-2M6 14h12v7H6zM17 12h2"/></svg>
         </button>
@@ -76,7 +78,7 @@
             <strong>Markdown Vision</strong>
             <span>© 2026 Mark Lloyd</span>
             <a href="https://www.gnu.org/licenses/gpl-3.0.html" target="_blank" rel="noopener noreferrer">GNU GPLv3 license</a>
-            <span id="installedVersion" data-version="3.0.8">Version 3.0.8</span>
+            <span id="installedVersion" data-version="3.0.9">Version 3.0.9</span>
             <span id="latestVersion" aria-live="polite">Latest version: checking…</span>
             <a id="updateLink" class="update-link" href="https://github.com/wmarklloyd/Markdown-Vision/releases/latest" target="_blank" rel="noopener noreferrer" hidden>Update</a>
             <button id="retryUpdateCheck" class="update-link" type="button" hidden>Check for updates</button>

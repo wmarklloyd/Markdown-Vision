@@ -3227,6 +3227,9 @@ void InitializeWebView() {
                             wchar_t language[64]{};
                             const auto length = GetEnvironmentVariableW(L"MARKDOWN_VISION_LANGUAGE", language, ARRAYSIZE(language));
                             std::wstring script(bridge);
+                            // The PC's own character sets, for files that are not UTF-8.
+                            script += L"window.markdownVisionCodePages = { ansi: " + std::to_wstring(GetACP())
+                                + L", oem: " + std::to_wstring(GetOEMCP()) + L" };";
                             if (length > 0 && length < ARRAYSIZE(language)) {
                                 script += L"window.__markdownVisionLanguageOverride = " + JsonString(language) + L";";
                             }

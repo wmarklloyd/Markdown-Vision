@@ -310,9 +310,181 @@
     return new Uint8Array(0);
   }
 
-  function utf8IsValid(bytes, decoder) {
-    try { decoder.decode(bytes, { stream: true }); return true; }
-    catch { return false; }
+  // Files are UTF-8, UTF-16 (marked, or plain to see), or else Windows-1252: what
+  // Western-language Windows programs write and what the web assumes for
+  // unlabelled text. Bytes 0x80-0x9F are listed; every other byte is the code
+  // point of its own number. The five it leaves unassigned keep their number
+  // too, so all 256 bytes are different characters and saving loses none.
+  const WINDOWS_1252 = Uint16Array.from({ length: 256 }, (_, byte) => byte);
+  WINDOWS_1252.set([0x20ac, 0x81, 0x201a, 0x192, 0x201e, 0x2026, 0x2020, 0x2021, 0x2c6, 0x2030, 0x160, 0x2039,
+    0x152, 0x8d, 0x17d, 0x8f, 0x90, 0x2018, 0x2019, 0x201c, 0x201d, 0x2022, 0x2013, 0x2014, 0x2dc, 0x2122, 0x161,
+    0x203a, 0x153, 0x9d, 0x17e, 0x178], 0x80);
+  const strictUtf8Decoder = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true });
+  const utf16Decoder = new TextDecoder('utf-16le', { ignoreBOM: true });
+
+  // Windows keeps an "ANSI" set for programs with windows and an "OEM" set for
+  // the command prompt. Which two depends on the PC's language.
+  const CODE_PAGES = Object.freeze({ 437: 'cp437', 850: 'cp850', 852: 'cp852', 866: 'cp866', 874: 'windows-874',
+    932: 'shift_jis', 936: 'gbk', 949: 'euc-kr', 950: 'big5', 1250: 'windows-1250', 1251: 'windows-1251',
+    1252: 'windows-1252', 1253: 'windows-1253', 1254: 'windows-1254', 1255: 'windows-1255', 1256: 'windows-1256',
+    1257: 'windows-1257', 1258: 'windows-1258' });
+  const OEM_HIGH = {
+    cp437: '00c700fc00e900e200e400e000e500e700ea00eb00e800ef00ee00ec00c400c500c900e600c600f400f600f200fb00f900ff00d600dc00a200a300a520a7019200e100ed00f300fa00f100d100aa00ba00bf231000ac00bd00bc00a100ab00bb259125922593250225242561256225562555256325512557255d255c255b251025142534252c251c2500253c255e255f255a25542569256625602550256c25672568256425652559255825522553256b256a2518250c25882584258c2590258003b100df039303c003a303c300b503c403a6039803a903b4221e03c603b52229226100b1226522642320232100f7224800b0221900b7221a207f00b225a000a0',
+    cp850: '00c700fc00e900e200e400e000e500e700ea00eb00e800ef00ee00ec00c400c500c900e600c600f400f600f200fb00f900ff00d600dc00f800a300d800d7019200e100ed00f300fa00f100d100aa00ba00bf00ae00ac00bd00bc00a100ab00bb2591259225932502252400c100c200c000a9256325512557255d00a200a5251025142534252c251c2500253c00e300c3255a25542569256625602550256c00a400f000d000ca00cb00c8013100cd00ce00cf2518250c2588258400a600cc258000d300df00d400d200f500d500b500fe00de00da00db00d900fd00dd00af00b400ad00b1201700be00b600a700f700b800b000a800b700b900b300b225a000a0',
+    cp852: '00c700fc00e900e200e4016f010700e7014200eb0150015100ee017900c4010600c90139013a00f400f6013d013e015a015b00d600dc01640165014100d7010d00e100ed00f300fa01040105017d017e0118011900ac017a010c015f00ab00bb2591259225932502252400c100c2011a015e256325512557255d017b017c251025142534252c251c2500253c01020103255a25542569256625602550256c00a401110110010e00cb010f014700cd00ce011b2518250c258825840162016e258000d300df00d401430144014801600161015400da0155017000fd00dd016300b400ad02dd02db02c702d800a700f700b800b000a802d901710158015925a000a0',
+  };
+  const DOUBLE_BYTE = new Set(['shift_jis', 'gbk', 'big5', 'euc-kr']);
+  const CHARSETS = Object.freeze(['utf-8', ...Object.values(CODE_PAGES)]);
+  const singleByteTables = new Map([['windows-1252', WINDOWS_1252]]);
+
+  // The character of each byte in a one-byte set.
+  function singleByteTable(charset) {
+    let table = singleByteTables.get(charset);
+    if (table) return table;
+    table = Uint16Array.from({ length: 256 }, (_, byte) => byte);
+    const high = OEM_HIGH[charset]
+      ? String.fromCharCode(...OEM_HIGH[charset].match(/.{4}/g).map((code) => Number.parseInt(code, 16)))
+      : new TextDecoder(charset === 'cp866' ? 'ibm866' : charset).decode(Uint8Array.from({ length: 128 }, (_, at) => at + 128));
+    for (let at = 0; at < 128; at += 1) table[128 + at] = high.charCodeAt(at);
+    singleByteTables.set(charset, table);
+    return table;
+  }
+
+  function decodeSingleByte(charset, bytes) {
+    const table = singleByteTable(charset);
+    const units = new Uint16Array(bytes.length);
+    for (let at = 0; at < bytes.length; at += 1) units[at] = table[bytes[at]];
+    return utf16Decoder.decode(units);
+  }
+
+  // A double-byte character may begin in one run and end in the next. A run
+  // begins on a character, so its characters are counted from there.
+  function pendingDoubleByte(charset, bytes) {
+    for (let at = 0; at < bytes.length;) {
+      const lead = bytes[at];
+      const single = lead < 0x81 || lead === 0xff
+        || (charset === 'shift_jis' && ((lead >= 0xa0 && lead <= 0xdf) || lead >= 0xfd));
+      let length = single ? 1 : 2;
+      // gbk has four-byte characters too, told by a digit in second place.
+      if (!single && charset === 'gbk' && bytes[at + 1] >= 0x30 && bytes[at + 1] <= 0x39) length = 4;
+      if (at + length > bytes.length) return bytes.slice(at);
+      at += length;
+    }
+    return new Uint8Array(0);
+  }
+
+  // Windows PowerShell saving the output of tree reads tree's bytes, written in
+  // the ANSI set, as the OEM set. The upright bars then arrive as another
+  // letter, or names hold characters tree could not have written. Gives what
+  // puts each character back, or null for text that was not misread.
+  function misreadTree(text, { ansi, oem }) {
+    if (!OEM_HIGH[oem] && oem !== 'cp866') return null;
+    if (DOUBLE_BYTE.has(ansi) || !/^Folder PATH listing\b/.test(text) || !/\+---|\\---/.test(text)) return null;
+    const written = singleByteTable(ansi);
+    const read = singleByteTable(oem);
+    const back = new Map();
+    for (let byte = 128; byte < 256; byte += 1) {
+      back.set(String.fromCharCode(read[byte]), String.fromCharCode(written[byte]));
+    }
+    const possible = new Set(Array.from(written.subarray(128), (code) => String.fromCharCode(code)));
+    const bar = String.fromCharCode(read[0xa6]);
+    const wrong = text.includes(`\n${bar}   `)
+      || (text.match(/[^\x00-\x7f]/g) || []).some((character) => back.has(character) && !possible.has(character));
+    return wrong ? back : null;
+  }
+
+  const putBack = (text, back) => text.replace(/[^\x00-\x7f]/g, (character) => back.get(character) ?? character);
+
+  // A listing by the command prompt's dir is written in its own set.
+  const DIR_LISTING = /^ (?:Volume in drive [A-Z] |Directory of [A-Z]:\\)/m;
+
+  // UTF-8 in which a byte outside any valid sequence is its Windows-1252
+  // character. Counts those bytes and the valid multi-byte sequences.
+  function decodeDamagedUtf8(bytes) {
+    const units = new Uint16Array(bytes.length);
+    let length = 0;
+    let sequences = 0;
+    let strays = 0;
+    for (let at = 0; at < bytes.length;) {
+      const lead = bytes[at];
+      if (lead < 0x80) { units[length++] = lead; at += 1; continue; }
+      const needed = expectedUtf8Length(lead);
+      let valid = needed > 0 && at + needed <= bytes.length
+        && bytes[at + 1] >= (lead === 0xe0 ? 0xa0 : lead === 0xf0 ? 0x90 : 0x80)
+        && bytes[at + 1] <= (lead === 0xed ? 0x9f : lead === 0xf4 ? 0x8f : 0xbf);
+      for (let next = 2; valid && next < needed; next += 1) valid = (bytes[at + next] & 0xc0) === 0x80;
+      if (!valid) { units[length++] = WINDOWS_1252[lead]; strays += 1; at += 1; continue; }
+      let code = lead & (0x7f >> needed);
+      for (let next = 1; next < needed; next += 1) code = (code << 6) | (bytes[at + next] & 0x3f);
+      if (code > 0xffff) {
+        units[length++] = 0xd800 | ((code - 0x10000) >> 10);
+        units[length++] = 0xdc00 | (code & 0x3ff);
+      } else units[length++] = code;
+      sequences += 1;
+      at += needed;
+    }
+    return { text: utf16Decoder.decode(units.subarray(0, length)), sequences, strays };
+  }
+
+  // The text of bytes that end on a character boundary. A charset not yet
+  // known is read as UTF-8, which damaged bytes show by a count of strays.
+  function decodeText(charset, bytes) {
+    if (charset === 'utf-16le') return { text: utf16Decoder.decode(bytes) };
+    if (charset === 'utf-16be') {
+      const swapped = bytes.slice();
+      for (let at = 0; at + 1 < swapped.length; at += 2) {
+        swapped[at] = bytes[at + 1];
+        swapped[at + 1] = bytes[at];
+      }
+      return { text: utf16Decoder.decode(swapped) };
+    }
+    if (DOUBLE_BYTE.has(charset)) return { text: new TextDecoder(charset).decode(bytes) };
+    if (charset && charset !== 'utf-8') return { text: decodeSingleByte(charset, bytes) };
+    try { return { text: strictUtf8Decoder.decode(bytes) }; }
+    catch { return decodeDamagedUtf8(bytes); }
+  }
+
+  // The charset a byte order mark names, or null.
+  function markedCharset([first, second, third]) {
+    if (first === 0xff && second === 0xfe) return 'utf-16le';
+    if (first === 0xfe && second === 0xff) return 'utf-16be';
+    return first === 0xef && second === 0xbb && third === 0xbf ? 'utf-8' : null;
+  }
+
+  // UTF-16 written without a mark, as cmd /u writes it. Its ASCII characters,
+  // line breaks among them, have a zero byte on one side only.
+  const UTF16_SAMPLE_BYTES = 4096;
+  function unmarkedUtf16(bytes) {
+    const pairs = Math.min(bytes.length, UTF16_SAMPLE_BYTES) >> 1;
+    if (pairs < 2) return null;
+    let even = 0;
+    let odd = 0;
+    for (let at = 0; at < pairs * 2; at += 2) {
+      if (bytes[at] === 0) even += 1;
+      if (bytes[at + 1] === 0) odd += 1;
+    }
+    const zeroSide = (side, other) => side >= 2 && side * 5 >= pairs && other * 10 <= side;
+    return zeroSide(odd, even) ? 'utf-16le' : zeroSide(even, odd) ? 'utf-16be' : null;
+  }
+
+  // The bytes at the end of a run that belong to a character the next run
+  // completes: at most three.
+  function heldBytes(charset, bytes) {
+    if (DOUBLE_BYTE.has(charset)) return pendingDoubleByte(charset, bytes);
+    if (charset && charset !== 'utf-8' && charset !== 'utf-16le' && charset !== 'utf-16be') return new Uint8Array(0);
+    if (charset !== 'utf-16le' && charset !== 'utf-16be') return pendingUtf8Suffix(bytes);
+    let end = bytes.length - (bytes.length % 2);
+    // The first half of a surrogate pair waits for the second.
+    if (end >= 2 && (bytes[charset === 'utf-16le' ? end - 1 : end - 2] & 0xfc) === 0xd8) end -= 2;
+    return bytes.slice(end);
+  }
+
+  function joinBytes(first, second) {
+    if (!first.length) return second;
+    const joined = new Uint8Array(first.length + second.length);
+    joined.set(first);
+    joined.set(second, first.length);
+    return joined;
   }
 
   // Build the same bounded byte-to-text index while the exact encoded bytes
@@ -325,7 +497,8 @@
         throw new TypeError('Invalid saved document index settings');
       }
       this.pageBytes = pageBytes;
-      this.encoding = { bom: encoding.bom, lineEnding: encoding.lineEnding, validUtf8: true, mixedLineEndings: false };
+      this.encoding = { charset: 'utf-8', bom: encoding.bom, lineEnding: encoding.lineEnding, validUtf8: true,
+        mixedLineEndings: false };
       this.buffer = new Uint8Array(pageBytes);
       this.used = 0;
       this.byteLength = 0;
@@ -609,12 +782,18 @@
   // What indexing carries from one page of bytes to the next.
   function createPageIndexer() {
     return {
-      decoder: new TextDecoder('utf-8', { ignoreBOM: true }),
-      validationDecoder: new TextDecoder('utf-8', { fatal: true }),
       contextProbe: new DocumentContextProbe(),
       initial: [],
-      utf8Seed: new Uint8Array(0),
-      validUtf8: true,
+      seed: new Uint8Array(0),
+      // Unknown while the file is all ASCII, which UTF-8 and Windows-1252 read
+      // alike.
+      charset: null,
+      // What a file that is not UTF-8 is read as, and what puts a misread
+      // tree listing back.
+      fallback: 'windows-1252',
+      repair: null,
+      forced: false,
+      strayBytes: false,
       carryCr: false,
       firstText: true,
       sawCrLf: false,
@@ -623,11 +802,16 @@
     };
   }
 
-  function indexedEncoding({ initial, validUtf8, sawCrLf, sawCr, sawLf }) {
+  function indexedEncoding({ initial, charset, forced, repair, strayBytes, sawCrLf, sawCr, sawLf }) {
     return {
-      bom: initial.length === 3 && initial[0] === 0xef && initial[1] === 0xbb && initial[2] === 0xbf,
+      charset: charset || 'utf-8',
+      bom: markedCharset(initial) !== null,
       lineEnding: sawCrLf ? '\r\n' : sawCr ? '\r' : '\n',
-      validUtf8,
+      validUtf8: !strayBytes && !repair && (charset || 'utf-8') === 'utf-8',
+      // Named only when the reader of the file chose the set, or when text
+      // misread before it was saved has been put back.
+      ...(forced ? { chosen: true } : {}),
+      ...(repair ? { repaired: true } : {}),
       mixedLineEndings: (sawCrLf && (sawCr || sawLf)) || (sawCr && sawLf),
     };
   }
@@ -660,6 +844,11 @@
             ? new TypeError('The file session cannot verify its content hash') : null;
       this.onPage = options.onPage;
       this.onProgress = options.onProgress;
+      // The PC's own two sets, and a set chosen for this file.
+      this.codePages = { ansi: CODE_PAGES[options.codePages?.ansi] || 'windows-1252',
+        oem: CODE_PAGES[options.codePages?.oem] || 'cp437' };
+      this.forcedCharset = CHARSETS.includes(options.charset) ? options.charset : null;
+      this._repair = null;
       this.cacheLimitBytes = Math.max(0, Number.isSafeInteger(options.cacheBytes) ? options.cacheBytes : DEFAULT_CACHE_BYTES);
       this.maxMaterializedChars = Math.max(1, Math.min(MAX_READ_LIMIT, Number.isSafeInteger(options.maxMaterializedChars)
         ? options.maxMaterializedChars : DEFAULT_READ_LIMIT));
@@ -694,6 +883,7 @@
       this._closePromise = null;
       this._state = 'indexing';
       this._encoding = {
+        charset: 'utf-8',
         bom: false,
         lineEnding: '\n',
         validUtf8: true,
@@ -721,9 +911,10 @@
     }
     get encoding() { return { ...this._encoding }; }
     get canEdit() { return this._state === 'ready'; }
-    // A file that is not valid UTF-8, or that mixes line endings, is edited
-    // like any other, but its own bytes cannot be reproduced: Save As writes
-    // a UTF-8 copy with one line ending.
+    // A file that is not valid UTF-8 (UTF-16 and Windows-1252 included), or
+    // that mixes line endings, is edited like any other, but its own bytes
+    // cannot be reproduced: Save As writes a UTF-8 copy with one line ending,
+    // the file's own unless it mixes them.
     get savesInPlace() { return this._encoding.validUtf8 && !this._encoding.mixedLineEndings; }
     get cachedPageBytes() { return this.cacheBytes; }
     get pageCount() { return this.pages.length; }
@@ -884,6 +1075,9 @@
       }
       await this._closePromise;
     }
+
+    // Gives up the file without closing it, for a store that reads it again.
+    releaseSession() { this.closeSession = null; }
 
     async dispose() {
       if (this._disposed) {
@@ -1049,13 +1243,39 @@
     _indexPage(indexer, bytes, isLast) {
       const byteStart = this._indexedBytes;
       if (indexer.initial.length < 3) indexer.initial.push(...bytes.subarray(0, 3 - indexer.initial.length));
-      if (indexer.validUtf8) indexer.validUtf8 = utf8IsValid(bytes, indexer.validationDecoder);
-      const seedBytes = indexer.utf8Seed;
-      let decoded = indexer.decoder.decode(bytes, { stream: !isLast });
-      if (isLast) {
-        try { indexer.validationDecoder.decode(); } catch { indexer.validUtf8 = false; }
-        decoded += indexer.decoder.decode();
+      indexer.charset ??= markedCharset(indexer.initial);
+      const seedBytes = indexer.seed;
+      const input = joinBytes(seedBytes, bytes);
+      if (byteStart === 0) {
+        if (this.forcedCharset) {
+          indexer.charset = this.forcedCharset;
+          indexer.forced = true;
+        }
+        const start = String.fromCharCode(...bytes.subarray(0, 4096));
+        indexer.fallback = this.codePages[DIR_LISTING.test(start) ? 'oem' : 'ansi'];
+        // Without a mark, the first page may still show UTF-16.
+        if (this.byteLength % 2 === 0) indexer.charset ??= unmarkedUtf16(bytes);
       }
+      // A first byte that may begin a UTF-16 mark waits for the second.
+      const awaitsMark = !indexer.charset && indexer.initial.length === 1 && indexer.initial[0] >= 0xfe;
+      let held = isLast ? new Uint8Array(0) : awaitsMark ? input.slice() : heldBytes(indexer.charset, input);
+      let complete = input.subarray(0, input.length - held.length);
+      let { text: decoded, sequences = 0, strays = 0 } = decodeText(indexer.charset, complete);
+      // The first bytes that are not ASCII decide between UTF-8 and the PC's
+      // own set. All text before them reads the same in both.
+      if (!indexer.charset && (strays || decoded.length !== complete.length)) {
+        indexer.charset = strays && strays >= sequences ? indexer.fallback : 'utf-8';
+        if (indexer.charset !== 'utf-8') {
+          held = isLast ? new Uint8Array(0) : heldBytes(indexer.charset, input);
+          complete = input.subarray(0, input.length - held.length);
+          decoded = decodeText(indexer.charset, complete).text;
+        }
+      }
+      if (strays) indexer.strayBytes = true;
+      if (byteStart === 0 && !indexer.forced) indexer.repair = misreadTree(decoded.replace(/^\uFEFF/, ''), this.codePages);
+      this._repair = indexer.repair;
+      if (indexer.repair) decoded = putBack(decoded, indexer.repair);
+      indexer.seed = held;
       let pageText = (indexer.carryCr ? '\r' : '') + decoded;
       indexer.carryCr = false;
       let lineEndingProbe = pageText;
@@ -1098,7 +1318,6 @@
       this.linePrefix.push(this.totalLines);
       this._cachePage(this.pages.length - 1, pageText);
       this._indexedBytes += bytes.length;
-      indexer.utf8Seed = pendingUtf8Suffix(bytes, seedBytes);
       return { page, pageText };
     }
 
@@ -1257,14 +1476,16 @@
       const bytes = await this._readPageBytes(page, signal);
       this._throwIfAborted();
       throwIfAborted(signal);
-      const decoder = new TextDecoder('utf-8', { ignoreBOM: true });
-      let decoded = '';
-      if (page.seedBytes.length) decoded += decoder.decode(page.seedBytes, { stream: true });
-      decoded += decoder.decode(bytes, { stream: !page.final });
+      // The next page's seed is what this one held back.
+      const held = page.final ? 0 : this.pages[index + 1]?.seedBytes.length || 0;
+      const input = joinBytes(page.seedBytes, bytes);
+      const { charset, bom } = this._encoding;
+      let decoded = decodeText(charset, input.subarray(0, input.length - held)).text;
+      if (this._repair) decoded = putBack(decoded, this._repair);
       this._freeRead(bytes);
-      if (page.final) decoded += decoder.decode();
       let text = (page.carryCrBefore ? '\r' : '') + decoded;
-      if (this._encoding.bom && page.byteStart < 3 && page.byteStart + page.byteLength >= 3) {
+      const markLength = charset === 'utf-16le' || charset === 'utf-16be' ? 2 : 3;
+      if (bom && page.byteStart < markLength && page.byteStart + page.byteLength >= markLength) {
         text = text.replace(/^\uFEFF/, '');
       }
       if (!page.final && text.endsWith('\r')) text = text.slice(0, -1);
@@ -1882,7 +2103,7 @@
       const canPreserve = this.savesInPlace;
       const bom = options.bom === undefined ? (canPreserve && this._encoding.bom) : options.bom;
       if (typeof bom !== 'boolean') throw new TypeError('bom must be a boolean');
-      const lineEnding = options.lineEnding ?? (canPreserve ? this._encoding.lineEnding : '\n');
+      const lineEnding = options.lineEnding ?? (this._encoding.mixedLineEndings ? '\n' : this._encoding.lineEnding);
       if (!['\n', '\r\n', '\r'].includes(lineEnding)) throw new TypeError('lineEnding must be LF, CRLF, or CR');
       const totalChars = root?.length || 0;
       // A host that takes larger chunks gets text ranges that encode to at
@@ -1927,7 +2148,7 @@
       const canPreserve = this.savesInPlace;
       const bom = options.bom === undefined ? (canPreserve && this._encoding.bom) : options.bom;
       if (typeof bom !== 'boolean') throw new TypeError('bom must be a boolean');
-      const lineEnding = options.lineEnding ?? (canPreserve ? this._encoding.lineEnding : '\n');
+      const lineEnding = options.lineEnding ?? (this._encoding.mixedLineEndings ? '\n' : this._encoding.lineEnding);
       if (!['\n', '\r\n', '\r'].includes(lineEnding)) throw new TypeError('lineEnding must be LF, CRLF, or CR');
       throwIfAborted(options.signal);
       const started = options.startedSave ?? await beginSave.call(host, {
@@ -2196,5 +2417,5 @@
   }
 
   return { OpenDocumentStore, DocumentContextProbe, SavedDocumentIndexBuilder, writeEncodedTextRanges, readRevisionWindows, readPageText,
-    materializedReadLimit, createTextReadBudget, DEFAULT_PAGE_BYTES, MAX_PAGE_BYTES, textReadStats };
+    materializedReadLimit, createTextReadBudget, DEFAULT_PAGE_BYTES, MAX_PAGE_BYTES, CHARSETS, textReadStats };
 });

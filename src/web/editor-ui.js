@@ -736,7 +736,8 @@
     window.markdownVisionReader.refreshCodeLanguageLabel(field);
     const highlighted = window.markdownVisionReader.highlightCode(field.value, info);
     let mirror = codeMirrors.get(field);
-    if (highlighted === null) {
+    const largeTree = highlighted === null && window.markdownVisionCode.isLargeTree(field.value, info);
+    if (highlighted === null && !largeTree) {
       wrapper.classList.remove('has-code-colors');
       if (mirror) mirror.replaceChildren();
       return;
@@ -749,8 +750,13 @@
       codeMirrors.set(field, mirror);
       field.addEventListener('scroll', () => scrollCodeColors(field, mirror), { passive: true });
     }
-    mirror.innerHTML = highlighted;
-    for (const token of mirror.querySelectorAll('span[class]')) token.setAttribute('part', token.className);
+    if (largeTree) {
+      mirror.textContent = field.value;
+      window.markdownVisionReader.colorLargeTree(mirror);
+    } else {
+      mirror.innerHTML = highlighted;
+      for (const token of mirror.querySelectorAll('span[class]')) token.setAttribute('part', token.className);
+    }
     wrapper.classList.add('has-code-colors');
     scrollCodeColors(field, mirror);
   }
@@ -7146,6 +7152,12 @@
   // text after the caret for every key, so the Markdown view of a longer
   // document has a smaller window there. Visual view shows whole Reader
   // sections, which need the usual one.
+  // A .txt shown as a tree or as plain text (see plainCodeInfo in app.js).
+  let viewBeforeTree = null;
+  function plainTextDocument() {
+    return ['tree', 'text'].includes(window.markdownVisionReader.getDocument()?.plainCode);
+  }
+
   function pagedWindowChars(store, view) {
     const usual = window.MarkdownVisionPagedSourceEditor.DEFAULT_WINDOW_CHARS;
     // A JSON file that fits the largest window is shown whole, so it is
@@ -7781,8 +7793,10 @@
     toggle.setAttribute('aria-label', modeAction);
     toggle.title = modeAction;
     const standaloneJson = /\.json$/i.test(fileName);
-    tools.hidden = !value || standaloneJson;
-    views.hidden = !value || standaloneJson;
+    // Neither has Markdown to format or to show laid out.
+    const sourceOnly = standaloneJson || plainTextDocument();
+    tools.hidden = !value || sourceOnly;
+    views.hidden = !value || sourceOnly;
     $('#standaloneJsonTools').hidden = !value || !standaloneJson;
     $('#standaloneSourceField').classList.toggle('json-editing', value && standaloneJson);
     $('#standaloneJsonColors').hidden = !value || !standaloneJson;
@@ -7794,7 +7808,11 @@
     if (value) {
       window.markdownVisionReader.startWordCount(publishWordCount);
       if (standaloneJson) createJsonTools(source, $('#standaloneJsonTools'));
-      selectView(standaloneJson ? 'source' : newDocument ? 'visual' : panes.dataset.view);
+      // A tree file has only the source view. The next document gets back the
+      // view that was in use before it.
+      const view = sourceOnly ? 'source' : newDocument ? 'visual' : viewBeforeTree || panes.dataset.view;
+      viewBeforeTree = plainTextDocument() ? viewBeforeTree || panes.dataset.view : null;
+      selectView(view);
       if (standaloneJson) { selectJsonField(source); updateStandaloneJsonColors(); }
       if (!newDocument) restoreReaderPosition(position);
       if ((newDocument || !position) && window.matchMedia('(max-width: 235px)').matches) {
@@ -10986,13 +11004,13 @@
         return;
       }
     }
-    if (/\.json$/i.test(fileName) && event.key !== 'Tab') return;
+    if ((/\.json$/i.test(fileName) || plainTextDocument()) && event.key !== 'Tab') return;
     if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'b') { event.preventDefault(); runCommand('bold'); }
     else if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'i') { event.preventDefault(); runCommand('italic'); }
     else if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'k') { event.preventDefault(); runCommand('link'); }
     else if (event.key === 'Tab') {
       if (event.altKey || event.ctrlKey || event.metaKey) return;
-      const moved = !/\.json$/i.test(fileName) && indentSourceListItem(event.shiftKey);
+      const moved = !/\.json$/i.test(fileName) && !plainTextDocument() && indentSourceListItem(event.shiftKey);
       if (moved) {
         event.preventDefault();
         return;

@@ -27,6 +27,28 @@ function byteSession(text, chunkBytes = 7, options = {}) {
   };
 }
 
+// Every byte as Windows-1252, written out apart from the store's own table.
+const WINDOWS_1252 = Array.from({ length: 256 }, (_, byte) => String.fromCharCode(byte));
+WINDOWS_1252.splice(0x80, 32, ...'\u20ac\x81\u201a\u0192\u201e\u2026\u2020\u2021\u02c6\u2030\u0160\u2039\u0152\x8d\u017d\x8f'
+  + '\x90\u2018\u2019\u201c\u201d\u2022\u2013\u2014\u02dc\u2122\u0161\u203a\u0153\x9d\u017e\u0178');
+const windows1252 = (bytes) => Array.from(bytes, (byte) => WINDOWS_1252[byte]).join('');
+
+// The longest valid UTF-8 character at each place, else one Windows-1252 byte.
+function damagedUtf8(bytes) {
+  const strict = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true });
+  let text = '';
+  for (let at = 0; at < bytes.length;) {
+    let length = 1;
+    let character = null;
+    for (; length <= 4 && character === null; length += 1) {
+      try { if (at + length <= bytes.length) character = strict.decode(bytes.subarray(at, at + length)); } catch {}
+    }
+    text += character ?? WINDOWS_1252[bytes[at]];
+    at += character === null ? 1 : length - 1;
+  }
+  return text;
+}
+
 // A host's reads are freed once used; a session that does not give its reads
 // away keeps them, and both give the same document.
 async function ownedReadsAreFreed() {
@@ -154,6 +176,63 @@ async function indexingHonorsPageConsumerBackpressure() {
   assert.equal(seen.map(({ text }) => text).join(''), new TextDecoder().decode(bytes));
   assert.ok(seen.every((page, index) => index === 0 || page.textStart === seen[index - 1].textStart + seen[index - 1].text.length));
   await store.dispose();
+}
+
+// The sets of the command prompt and of other PCs, a set chosen by the reader,
+// and a tree listing that Windows PowerShell has misread.
+async function codePagesAreReadAndChosen() {
+  const bytesOf = (text) => Uint8Array.from(Buffer.from(text, 'latin1'));
+  const read = async (bytes, options = {}, pageBytes = 4096) => {
+    const store = OpenDocumentStore.open({ byteLength: bytes.length, chunkBytes: 7,
+      async readRange(offset) { return bytes.slice(offset, offset + 7); } }, { pageBytes, cacheBytes: 0, ...options });
+    await store.ready;
+    const text = await store.readTextRange(0, store.length);
+    let pages = '';
+    for await (const page of store.originalTextPages()) pages += page.text;
+    assert.equal(pages, text);
+    const result = { text, encoding: store.encoding, savesInPlace: store.savesInPlace };
+    await store.dispose();
+    return result;
+  };
+  // dir in the command prompt: 0x82 is an e with an acute, 0x9c the pound sign.
+  const listing = bytesOf(' Volume in drive C has no label.\r\n\r\n Directory of C:\\x\r\n\r\ncaf\x82.txt\r\n\x9c10.md\r\n');
+  const listed = await read(listing);
+  assert.equal(listed.encoding.charset, 'cp437');
+  assert.ok(listed.text.includes('caf\u00e9.txt\n\u00a310.md'), 'dir names');
+  assert.equal(listed.savesInPlace, false);
+  assert.equal((await read(listing, { codePages: { oem: 850, ansi: 1252 } })).encoding.charset, 'cp850');
+  // Without a heading the set can be chosen.
+  const bare = bytesOf('caf\x82.txt\r\n');
+  assert.equal((await read(bare)).text, 'caf\u201a.txt\n');
+  const chosen = await read(bare, { charset: 'cp437' });
+  assert.equal(chosen.text, 'caf\u00e9.txt\n');
+  assert.equal(chosen.encoding.chosen, true);
+  assert.equal((await read(bare, { charset: 'cp852' })).text, 'caf\u00e9.txt\n');
+  assert.equal((await read(bytesOf('\xcf\xf0\xe8\xe2\xe5\xf2\n'), { codePages: { ansi: 1251, oem: 866 } })).text,
+    '\u041f\u0440\u0438\u0432\u0435\u0442\n');
+  // Double-byte sets, cut anywhere by the pages.
+  const double = [['shift_jis', [0x93, 0xfa, 0x96, 0x7b], '\u65e5\u672c'], ['gbk', [0xd6, 0xd0, 0x81, 0x30, 0x81, 0x30], '\u4e2d\u0080'],
+    ['big5', [0xa4, 0xa4], '\u4e2d'], ['euc-kr', [0xc7, 0xd1], '\ud55c']];
+  for (const [charset, codes, character] of double) {
+    const bytes = Uint8Array.from([...'ab'.split('').map((c) => c.charCodeAt(0)), ...Array(9).fill(codes).flat(), 10]);
+    for (const pageBytes of [1, 2, 3, 5, 16, 4096]) {
+      assert.equal((await read(bytes, { charset }, pageBytes)).text, `ab${character.repeat(9)}\n`, `${charset}, pages of ${pageBytes}`);
+    }
+  }
+  // PowerShell's tree > file: tree's ANSI bytes read as code page 437.
+  const misread = 'Folder PATH listing\r\nVolume serial number is 1234-ABCD\r\nC:.\r\n\u00aa   caf\u0398.txt\r\n'
+    + '\u00aa   \u00fa10.md\r\n\u00aa   \r\n+---src\r\n        a.js\r\n';
+  const wide = Uint8Array.from(Buffer.from(`\uFEFF${misread}`, 'utf16le'));
+  const repaired = await read(wide);
+  assert.equal(repaired.encoding.repaired, true);
+  assert.equal(repaired.savesInPlace, false);
+  assert.ok(repaired.text.includes('\u00a6   caf\u00e9.txt\n\u00a6   \u00a310.md'), 'names and bars put back');
+  // The same saved as UTF-8 is not saved over, and a sound listing is left.
+  assert.equal((await read(new TextEncoder().encode(misread))).savesInPlace, false);
+  const sound = misread.replace(/\u00aa/g, '\u00a6').replace('\u0398', '\u00e9').replace('\u00fa', '\u00a3');
+  const kept = await read(new TextEncoder().encode(sound));
+  assert.equal(kept.text, sound.replace(/\r\n/g, '\n'));
+  assert.equal(kept.savesInPlace, true);
 }
 
 async function streamedSavedIndexMatchesFreshIndex() {
@@ -989,8 +1068,8 @@ async function shortReadsAndInvalidUtf8() {
   };
   const invalidStore = OpenDocumentStore.open(invalid, { pageBytes: 2, cacheBytes: 32 });
   await invalidStore.ready;
-  assert.equal(invalidStore.length, 4);
-  assert.equal(await invalidStore.readTextRange(0, invalidStore.length), new TextDecoder().decode(invalidBytes));
+  assert.equal(invalidStore.encoding.charset, 'windows-1252');
+  assert.equal(await invalidStore.readTextRange(0, invalidStore.length), windows1252(invalidBytes));
   assert.equal(invalidStore.encoding.validUtf8, false);
   assert.equal(invalidStore.canEdit, true, 'invalid UTF-8 can be edited');
   assert.equal(invalidStore.savesInPlace, false, 'invalid UTF-8 is saved as a UTF-8 copy');
@@ -1004,6 +1083,74 @@ async function shortReadsAndInvalidUtf8() {
   assert.equal(tinyPages.encoding.bom, true);
   assert.equal(tinyPages.encoding.lineEnding, '\r\n');
   await tinyPages.dispose();
+}
+
+// Made-up files in each charset read correctly at any page size, also after
+// their pages have left the cache, and a saved copy keeps every character.
+async function charsetsAreDetectedAndKeptBySaveAs() {
+  const text = '# Caf\u00e9 \u201cdegu\u00df\u201d \u2014 \u00a37 \u20ac3\r\n\r\n'
+    + '\u201eFu\u00df\u201c, na\u00efve \u0160\u0153\u0178\r\n'.repeat(12) + 'end\r\n';
+  const wide = `${text}\u65e5\u672c \u{1F600}\r\n`;
+  const utf16 = (value, bigEndian) => {
+    const bytes = Buffer.from(`\uFEFF${value}`, 'utf16le');
+    return new Uint8Array(bigEndian ? bytes.swap16() : bytes);
+  };
+  const toWindows1252 = (value) => Uint8Array.from(value, (character) => {
+    const byte = WINDOWS_1252.indexOf(character);
+    assert.ok(byte >= 0, `${character} is in Windows-1252`);
+    return byte;
+  });
+  const everyByte = Uint8Array.from({ length: 256 }, (_, byte) => byte);
+  // A UTF-8 file with a stray byte stays UTF-8; the byte keeps its character.
+  const damaged = Uint8Array.from([...Buffer.from('caf\u00e9 \u2014 '), 0x93, ...Buffer.from(' \u65e5\u672c')]);
+  const cases = [
+    ['utf-8', new TextEncoder().encode(wide), wide, true],
+    ['utf-8', new TextEncoder().encode(`\uFEFF${wide}`), wide, true],
+    ['utf-16le', utf16(wide, false), wide, false],
+    ['utf-16be', utf16(wide, true), wide, false],
+    ['utf-16le', utf16('', false), '', false],
+    // Without a mark, as cmd /u writes it. It shows in the first page, which
+    // must hold two characters.
+    ['utf-16le', utf16(wide, false).subarray(2), wide, false, 4],
+    ['utf-16be', utf16(wide, true).subarray(2), wide, false, 4],
+    ['utf-16le', utf16('a.js\r\nsrc\r\n\u65e5\u672c.txt\r\n', false).subarray(2),
+      'a.js\r\nsrc\r\n\u65e5\u672c.txt\r\n', false, 4],
+    // A few null characters do not make a file UTF-16.
+    ['utf-8', new TextEncoder().encode('one\0 two three four five\r\n'), 'one\0 two three four five\r\n', true],
+    ['windows-1252', toWindows1252(text), text, false],
+    ['windows-1252', toWindows1252(`${'plain ascii\r\n'.repeat(30)}${text}`), `${'plain ascii\r\n'.repeat(30)}${text}`, false],
+    ['windows-1252', toWindows1252('caf\u00e9'), 'caf\u00e9', false],
+    ['windows-1252', everyByte, windows1252(everyByte), false],
+    ['utf-8', damaged, 'caf\u00e9 \u2014 \u201c \u65e5\u672c', false],
+  ];
+  for (const [charset, bytes, source, validUtf8, minPageBytes = 1] of cases) {
+    const expected = source.replace(/\r\n?/g, '\n');
+    for (const pageBytes of charset === 'utf-8' && !validUtf8 ? [64, 256] : [1, 2, 3, 5, 16, 64, 4096]) {
+      // A mixed line ending in every byte value is not what this checks.
+      if (bytes === everyByte && pageBytes < 16) continue;
+      if (pageBytes < minPageBytes) continue;
+      const label = `${charset}, ${bytes.length} bytes, pages of ${pageBytes}`;
+      const open = () => OpenDocumentStore.open({ byteLength: bytes.length, chunkBytes: 7,
+        async readRange(offset) { return bytes.slice(offset, offset + 7); } }, { pageBytes, cacheBytes: 0 });
+      const store = open();
+      await store.ready;
+      assert.equal(store.encoding.charset, charset, label);
+      assert.equal(store.encoding.validUtf8, validUtf8, label);
+      assert.equal(store.savesInPlace, validUtf8 && !store.encoding.mixedLineEndings, label);
+      assert.equal(await store.readTextRange(0, store.length), expected, label);
+      let pages = '';
+      for await (const page of store.originalTextPages()) pages += page.text;
+      assert.equal(pages, expected, label);
+      await store.replaceRange(0, 0, '+');
+      const written = [];
+      await store.writeEncodedRevision(async (chunk) => { written.push(Buffer.from(chunk)); });
+      const saved = Buffer.concat(written).toString('utf8');
+      const ending = store.encoding.mixedLineEndings ? '\n' : store.encoding.lineEnding;
+      const mark = store.savesInPlace && store.encoding.bom ? '\uFEFF' : '';
+      assert.equal(saved, `${mark}+${expected.replace(/\n/g, ending)}`, `${label}: the copy keeps every character`);
+      await store.dispose();
+    }
+  }
 }
 
 async function deterministicEditFuzz() {
@@ -1234,14 +1381,18 @@ async function decoderBoundaryFuzz() {
     };
     const store = OpenDocumentStore.open(session, { pageBytes, cacheBytes: 0 });
     await store.ready;
-    const decoder = new TextDecoder('utf-8', { ignoreBOM: true });
-    const expected = decoder.decode(bytes).replace(/^\uFEFF/, '').replace(/\r\n?/g, '\n');
-    assert.equal(await store.readTextRange(0, store.length), expected,
-      `UTF-8 decoding remains stable across page boundaries (${iteration})`);
-    assert.equal(store.encoding.validUtf8, (() => {
+    const valid = (() => {
       try { new TextDecoder('utf-8', { fatal: true }).decode(bytes); return true; }
       catch { return false; }
-    })());
+    })();
+    const { charset } = store.encoding;
+    const decoded = charset === 'windows-1252' ? windows1252(bytes)
+      : charset === 'utf-8' ? damagedUtf8(bytes)
+        : new TextDecoder(charset, { ignoreBOM: true }).decode(bytes);
+    const expected = decoded.replace(/^\uFEFF/, '').replace(/\r\n?/g, '\n');
+    assert.equal(await store.readTextRange(0, store.length), expected,
+      `${charset} decoding remains stable across page boundaries (${iteration})`);
+    assert.equal(store.encoding.validUtf8, charset === 'utf-8' && valid);
     await store.dispose();
   }
 }
@@ -1471,7 +1622,7 @@ async function encodedSaveChunksFitTheNativeWireBudget() {
     repeatedTypingCoalescesAndSerializes,
     deletedInsertBuffersAreReleasedWithTheirRevisions,
     disposeCancelsAndReleasesAnActiveInsertion,
-    shortReadsAndInvalidUtf8, deterministicEditFuzz, failedOpenClosesOnce,
+    shortReadsAndInvalidUtf8, charsetsAreDetectedAndKeptBySaveAs, codePagesAreReadAndChosen, deterministicEditFuzz, failedOpenClosesOnce,
     failedIndexAllocationClosesOnce,
     concurrentDisposeAwaitsOneClose, failedRangeEditIsAtomic, failedInsertRollsBackItsSlabs,
     nativeContentHashContract, decoderBoundaryFuzz, failedInsertionStorageCleanupStillClosesSource,

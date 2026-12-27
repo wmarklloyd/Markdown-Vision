@@ -1292,6 +1292,54 @@ The Earth is our home. Hello, world!
 Pluto is included only if the optional planet switch is enabled.
 ```
 
+#### Directory tree
+
+A folder takes the color of what it holds. A dashed underline marks a guess, and a folder the tree says nothing about has no color.
+
+```tree
+MarkdownVision/
+├── README.md
+├── LICENSE
+├── package.json
+├── release-feed.json
+├── src/
+│   ├── web/                  # the interface every build shares
+│   │   ├── index.html
+│   │   ├── app.js
+│   │   ├── code-highlighting.js
+│   │   ├── styles.css
+│   │   ├── fonts/
+│   │   └── vendor/
+│   └── electron/
+│       ├── main.cjs
+│       └── preload.cjs
+├── native-cpp/               # Windows host
+│   ├── MarkdownVision.cpp
+│   ├── WebViewHost.cpp
+│   ├── PdfJoin.h
+│   ├── MarkdownVision.ico
+│   └── build.bat
+├── native-tauri/             # macOS and Linux host
+│   ├── Cargo.toml
+│   ├── tauri.conf.json
+│   ├── bridge.js
+│   ├── src/
+│   │   ├── main.rs
+│   │   └── updater.rs
+│   └── icons/
+├── tools/
+│   ├── stage-tauri.cjs
+│   ├── build-arch-package.sh
+│   └── qa/
+├── tests/
+│   └── fixtures/
+├── docs/
+│   ├── LOCALIZATION.md
+│   ├── desktop-bridge-contract.md
+│   └── markdown-vision-reading.png
+└── dist/                     # build output, git-ignored
+```
+
 #### Automatic language detection
 
 This unlabeled code block lets Markdown Vision choose a language. Automatic detection can leave ambiguous examples uncolored; the language menu can always be used to choose one.
@@ -1958,3 +2006,49 @@ The last fence is intentionally unclosed; all following lines belong to its code
 An unclosed code block contains **literal asterisks**.
 ~~~
 The shorter fence above is literal.
+
+#### Directory tree
+
+```
+MarkdownVision/
+├── README.md
+├── LICENSE
+├── package.json
+├── release-feed.json
+├── src/
+│   ├── web/                  # the interface every build shares
+│   │   ├── index.html
+│   │   ├── app.js
+│   │   ├── code-highlighting.js
+│   │   ├── styles.css
+│   │   ├── fonts/
+│   │   └── vendor/
+│   └── electron/
+│       ├── main.cjs
+│       └── preload.cjs
+├── native-cpp/               # Windows host
+│   ├── MarkdownVision.cpp
+│   ├── WebViewHost.cpp
+│   ├── PdfJoin.h
+│   ├── MarkdownVision.ico
+│   └── build.bat
+├── native-tauri/             # macOS and Linux host
+│   ├── Cargo.toml
+│   ├── tauri.conf.json
+│   ├── bridge.js
+│   ├── src/
+│   │   ├── main.rs
+│   │   └── updater.rs
+│   └── icons/
+├── tools/
+│   ├── stage-tauri.cjs
+│   ├── build-arch-package.sh
+│   └── qa/
+├── tests/
+│   └── fixtures/
+├── docs/
+│   ├── LOCALIZATION.md
+│   ├── desktop-bridge-contract.md
+│   └── markdown-vision-reading.png
+└── dist/                     # build output, git-ignored
+```
