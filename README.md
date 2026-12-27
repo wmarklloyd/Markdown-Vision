@@ -4,31 +4,31 @@ Markdown Vision is a high performance Markdown reader and editor for Windows, Li
 
 ## Download for Windows
 
-**Current Windows version: v3.0.9**
+**Current Windows version: v3.0.10**
 
-**[Windows installer — Intel/AMD x64 (.exe)](https://github.com/wmarklloyd/Markdown-Vision/releases/download/v3.0.9/Markdown-Vision-Native-Setup-3.0.9-Intel-AMD-x64.exe)** · **[Windows installer — ARM64 (.exe)](https://github.com/wmarklloyd/Markdown-Vision/releases/download/v3.0.9/Markdown-Vision-Native-Setup-3.0.9-Windows-ARM64.exe)**
+**[Windows installer — Intel/AMD x64 (.exe)](https://github.com/wmarklloyd/Markdown-Vision/releases/download/v3.0.10/Markdown-Vision-Native-Setup-3.0.10-Intel-AMD-x64.exe)** · **[Windows installer — ARM64 (.exe)](https://github.com/wmarklloyd/Markdown-Vision/releases/download/v3.0.10/Markdown-Vision-Native-Setup-3.0.10-Windows-ARM64.exe)**
 
-Portable ZIPs: [Windows x64](https://github.com/wmarklloyd/Markdown-Vision/releases/download/v3.0.9/MarkdownVision-Native-Editor-3.0.9-win-x64.zip) · [Windows ARM64](https://github.com/wmarklloyd/Markdown-Vision/releases/download/v3.0.9/MarkdownVision-Native-Editor-3.0.9-win-arm64.zip)
+Portable ZIPs: [Windows x64](https://github.com/wmarklloyd/Markdown-Vision/releases/download/v3.0.10/MarkdownVision-Native-Editor-3.0.10-win-x64.zip) · [Windows ARM64](https://github.com/wmarklloyd/Markdown-Vision/releases/download/v3.0.10/MarkdownVision-Native-Editor-3.0.10-win-arm64.zip)
 
-## Linux downloads (v3.0.9)
+## Linux downloads (v3.0.10)
 
 Choose the DEB or RPM for a package-manager install, or use an AppImage built and checked on Ubuntu or Fedora 44. AppImages are available for x86_64 and ARM64.
 
-- Ubuntu x86_64: [DEB package](https://github.com/wmarklloyd/Markdown-Vision/releases/download/v3.0.9/Markdown-Vision-3.0.9-ubuntu-x86_64.deb) · [AppImage](https://github.com/wmarklloyd/Markdown-Vision/releases/download/v3.0.9/Markdown-Vision-3.0.9-ubuntu-x86_64.AppImage)
-- Ubuntu ARM64: [DEB package](https://github.com/wmarklloyd/Markdown-Vision/releases/download/v3.0.9/Markdown-Vision-3.0.9-ubuntu-aarch64.deb) · [AppImage](https://github.com/wmarklloyd/Markdown-Vision/releases/download/v3.0.9/Markdown-Vision-3.0.9-ubuntu-aarch64.AppImage)
-- Fedora x86_64: [RPM package](https://github.com/wmarklloyd/Markdown-Vision/releases/download/v3.0.9/Markdown-Vision-3.0.9-fedora-x86_64.rpm) · [AppImage](https://github.com/wmarklloyd/Markdown-Vision/releases/download/v3.0.9/Markdown-Vision-3.0.9-fedora-x86_64.AppImage)
-- Fedora ARM64: [RPM package](https://github.com/wmarklloyd/Markdown-Vision/releases/download/v3.0.9/Markdown-Vision-3.0.9-fedora-aarch64.rpm) · [AppImage](https://github.com/wmarklloyd/Markdown-Vision/releases/download/v3.0.9/Markdown-Vision-3.0.9-fedora-aarch64.AppImage)
-- Arch Linux x86_64 (Intel and AMD): [pacman package](https://github.com/wmarklloyd/Markdown-Vision/releases/download/v3.0.9/Markdown-Vision-3.0.9-arch-x86_64.pkg.tar.zst)
+- Ubuntu x86_64: [DEB package](https://github.com/wmarklloyd/Markdown-Vision/releases/download/v3.0.10/Markdown-Vision-3.0.10-ubuntu-x86_64.deb) · [AppImage](https://github.com/wmarklloyd/Markdown-Vision/releases/download/v3.0.10/Markdown-Vision-3.0.10-ubuntu-x86_64.AppImage)
+- Ubuntu ARM64: [DEB package](https://github.com/wmarklloyd/Markdown-Vision/releases/download/v3.0.10/Markdown-Vision-3.0.10-ubuntu-aarch64.deb) · [AppImage](https://github.com/wmarklloyd/Markdown-Vision/releases/download/v3.0.10/Markdown-Vision-3.0.10-ubuntu-aarch64.AppImage)
+- Fedora x86_64: [RPM package](https://github.com/wmarklloyd/Markdown-Vision/releases/download/v3.0.10/Markdown-Vision-3.0.10-fedora-x86_64.rpm) · [AppImage](https://github.com/wmarklloyd/Markdown-Vision/releases/download/v3.0.10/Markdown-Vision-3.0.10-fedora-x86_64.AppImage)
+- Fedora ARM64: [RPM package](https://github.com/wmarklloyd/Markdown-Vision/releases/download/v3.0.10/Markdown-Vision-3.0.10-fedora-aarch64.rpm) · [AppImage](https://github.com/wmarklloyd/Markdown-Vision/releases/download/v3.0.10/Markdown-Vision-3.0.10-fedora-aarch64.AppImage)
+- Arch Linux x86_64 (Intel and AMD): [pacman package](https://github.com/wmarklloyd/Markdown-Vision/releases/download/v3.0.10/Markdown-Vision-3.0.10-arch-x86_64.pkg.tar.zst)
 
-The links download the packages directly from the GitHub release. Choose a package that matches your processor architecture. To install the x86_64 DEB, run `sudo apt install ./Markdown-Vision-3.0.9-ubuntu-x86_64.deb`. To install the Arch package, run `sudo pacman -U Markdown-Vision-3.0.9-arch-x86_64.pkg.tar.zst`. Fedora systems may need FUSE 2 support for AppImages: `sudo dnf install fuse fuse-libs`.
+The links download the packages directly from the GitHub release. Choose a package that matches your processor architecture. To install the x86_64 DEB, run `sudo apt install ./Markdown-Vision-3.0.10-ubuntu-x86_64.deb`. To install the Arch package, run `sudo pacman -U Markdown-Vision-3.0.10-arch-x86_64.pkg.tar.zst`. Fedora systems may need FUSE 2 support for AppImages: `sudo dnf install fuse fuse-libs`.
 
-## macOS download (v3.0.9)
+## macOS download (v3.0.10)
 
 Download the universal macOS disk image. This build is unsigned, so macOS may ask you to approve opening it in Privacy & Security settings:
 
-- [macOS universal DMG](https://github.com/wmarklloyd/Markdown-Vision/releases/download/v3.0.9/Markdown-Vision-3.0.9-macos-universal.dmg)
+- [macOS universal DMG](https://github.com/wmarklloyd/Markdown-Vision/releases/download/v3.0.10/Markdown-Vision-3.0.10-macos-universal.dmg)
 
-SHA-256 checksums for the v3.0.9 release packages: [SHA256SUMS-3.0.9.txt](https://github.com/wmarklloyd/Markdown-Vision/releases/download/v3.0.9/SHA256SUMS-3.0.9.txt).
+SHA-256 checksums for the v3.0.10 release packages: [SHA256SUMS-3.0.10.txt](https://github.com/wmarklloyd/Markdown-Vision/releases/download/v3.0.10/SHA256SUMS-3.0.10.txt).
 
 ## Reading and editing
 
