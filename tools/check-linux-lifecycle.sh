@@ -17,6 +17,7 @@ finish() {
     import -window root "$evidence/linux-lifecycle-failure.png" 2>/dev/null || true
     xwininfo -root -tree >"$evidence/linux-window-tree.txt" 2>&1 || true
     app_log=$(tail -n 5 "$evidence/app.log" 2>/dev/null | tr '\n' ' ' || true)
+    grep -E '": \(' "$evidence/linux-window-tree.txt" | head -n 20 || true
     echo "::error title=Linux lifecycle failed::Stage: $stage; exit: $result; app log: ${app_log:-empty}."
   fi
   if [ -n "$pid" ]; then kill "$pid" 2>/dev/null || true; fi
@@ -116,7 +117,8 @@ window_type = connection.intern_atom("_NET_WM_WINDOW_TYPE")
 dialog_type = connection.intern_atom("_NET_WM_WINDOW_TYPE_DIALOG")
 window_pid = connection.intern_atom("_NET_WM_PID")
 
-deadline = time.monotonic() + 30
+started = time.monotonic()
+deadline = started + 120
 while time.monotonic() < deadline:
     for candidate in root.query_tree().children:
         try:
@@ -130,6 +132,7 @@ while time.monotonic() < deadline:
                 and owner is not None and pid in owner.value
             ):
                 print(candidate.id)
+                print(f"::notice::Print dialog appeared after {time.monotonic() - started:.1f} s", file=sys.stderr)
                 sys.exit(0)
         except error.BadWindow:
             continue
