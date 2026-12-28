@@ -118,7 +118,7 @@ dialog_type = connection.intern_atom("_NET_WM_WINDOW_TYPE_DIALOG")
 window_pid = connection.intern_atom("_NET_WM_PID")
 
 started = time.monotonic()
-deadline = started + 120
+deadline = started + 40
 while time.monotonic() < deadline:
     for candidate in root.query_tree().children:
         try:
@@ -236,9 +236,19 @@ stage='waiting for the Markdown fixture to load'
 require_window 'Markdown-total-torture-test.md'
 app_window=$window
 stage='opening the print dialog'
-xdotool windowfocus --sync "$app_window" key --clearmodifiers ctrl+p
-stage='waiting for the print dialog'
-print_dialog=$(wait_for_print_dialog)
+# The title is set before the page has finished drawing, and a key sent then
+# can be lost.
+wait_for_stable_screen
+print_dialog=
+for print_attempt in 1 2 3; do
+  stage='opening the print dialog'
+  xdotool windowfocus --sync "$app_window" key --clearmodifiers ctrl+p
+  stage='waiting for the print dialog'
+  if print_dialog=$(wait_for_print_dialog); then break; fi
+  import -window root "$evidence/linux-print-attempt-$print_attempt.png" 2>/dev/null || true
+  echo "::warning::Ctrl+P number $print_attempt opened no print dialog."
+done
+[ -n "$print_dialog" ]
 wait_for_stable_screen
 import -window root "$evidence/linux-print.png"
 stage='printing to PDF'
