@@ -383,6 +383,7 @@
   function detectTree(sample) {
     if (/^\s*\$ /.test(sample)) return false;
     const lines = sample.split('\n').filter((line) => line.trim());
+    if (lines.length && FRAME_TOP.test(lines[0])) return false;
     const branches = lines.filter((line) => /^[│| \t]*(?:├── |└── |\|-- |`-- )/.test(line)).length;
     if (branches >= 2 && branches * 2 >= lines.length) return true;
     // Windows tree: its heading and root, or branches among indented files.
@@ -392,7 +393,82 @@
     return folders >= 2 && (folders + files) * 2 >= lines.length;
   }
 
+  // Code inside boxes drawn with lines or with + - |: each box's code is colored
+  // in its own language, and the boxes and everything else stay plain. A block
+  // is read this way when nothing outside its boxes reads as code.
+  const FRAME_HINT = /^[ \t]*(?:[┌╭╔┏]|\+[-=])/m;
+  const FRAME_TOP = /^[ \t]*(?:[┌╭╔┏][─═━┄┈╌┬╦┳╤╥]+[┐╮╗┓]|\+[-=+]*[-=]\+)[ \t]*$/;
+  const FRAME_BOTTOM = /^[ \t]*(?:[└╰╚┗][─═━┄┈╌┴╩┻╧╨]+[┘╯╝┛]|\+[-=+]*[-=]\+)[ \t]*$/;
+  const FRAME_DIVIDER = /^[ \t]*(?:[├╠╟╞┣][─═━┄┈╌┼╬╪╫╋]+[┤╣╢╡┫]|\+[-=+]*[-=]\+)[ \t]*$/;
+  // A line with walls inside it is a row of a table or of boxes side by side.
+  const DRAWN_ROW = /^([ \t]*[│║┃] ?)([^│║┃]*?)([ \t]*[│║┃][ \t]*)$/;
+  const TYPED_ROW = /^([ \t]*\| ?)(.*?)([ \t]*\|[ \t]*)$/;
+  function framedCode(text) {
+    if (text.length > MAX_HIGHLIGHTED_CHARS || !FRAME_HINT.test(text)) return null;
+    const lines = text.split('\n');
+    const boxes = [];
+    const inside = new Set();
+    for (let top = 0; top < lines.length; top += 1) {
+      if (!FRAME_TOP.test(lines[top])) continue;
+      const shape = lines[top].trimStart().startsWith('+') ? TYPED_ROW : DRAWN_ROW;
+      const rows = [];
+      let at = top + 1;
+      for (; at < lines.length; at += 1) {
+        const row = shape.exec(lines[at]);
+        if (row) rows.push({ at, before: row[1], code: row[2], after: row[3] });
+        else if (!(rows.length && FRAME_DIVIDER.test(lines[at]) && shape.test(lines[at + 1] || ''))) break;
+      }
+      if (!rows.length || !FRAME_BOTTOM.test(lines[at] || '')) continue;
+      const code = rows.map((row) => row.code).join('\n');
+      const language = detectUnframed(code);
+      if (language) {
+        boxes.push({ rows, code, language });
+        for (let line = top; line <= at; line += 1) inside.add(line);
+      }
+      top = at;
+    }
+    if (!boxes.length) return null;
+    const outside = lines.filter((line, i) => !inside.has(i)).join('\n');
+    return detectUnframed(outside) ? null : { lines, boxes };
+  }
+
+  // Colored lines that each stand alone: a comment or a string can run over
+  // several, so its spans are closed at the end of one and opened on the next.
+  function colorLines(code, language) {
+    if (language === 'tree') return highlightTree(code).split('\n');
+    let colored;
+    try { colored = root.hljs.highlight(code, { language, ignoreIllegals: true }).value; }
+    catch { return []; }
+    const open = [], lines = [''];
+    for (const [token] of colored.matchAll(/<span [^>]*>|<\/span>|\n|[^<\n]+/g)) {
+      if (token === '\n') {
+        lines[lines.length - 1] += '</span>'.repeat(open.length);
+        lines.push(open.join(''));
+        continue;
+      }
+      if (token.startsWith('<span ')) open.push(token);
+      else if (token === '</span>') open.pop();
+      lines[lines.length - 1] += token;
+    }
+    return lines;
+  }
+
+  function highlightFramed({ lines, boxes }) {
+    const out = lines.map(escapeTree);
+    for (const { rows, code, language } of boxes) {
+      const colored = colorLines(code, language);
+      rows.forEach((row, i) => {
+        out[row.at] = escapeTree(row.before) + (colored[i] ?? escapeTree(row.code)) + escapeTree(row.after);
+      });
+    }
+    return out.join('\n');
+  }
+
   function detect(text) {
+    return (root.hljs && framedCode(text)?.boxes[0].language) || detectUnframed(text);
+  }
+
+  function detectUnframed(text) {
     if (!root.hljs || text.length < 12) return '';
     if (detectJson(text)) return 'json';
     if (detectTree(text.slice(0, 8192))) return 'tree';
@@ -428,6 +504,7 @@
     if (/\b(?:package\s+\w+\s*\n|func\s+(?:\w+\s*)?\([^\n]*\)\s*(?:\{|\w))/.test(sample)) return 'go';
     if (/\b(?:fn\s+\w+\s*\(|let\s+mut\s+\w+|(?:println|format|vec)!\s*[\[(])/.test(sample)) return 'rust';
     if (/#\s*include\s*<(?:stdio|stdlib|stdint|stdbool|string)\.h>|\b(?:printf|scanf)\s*\(/.test(sample)) return 'c';
+    if (/^[ \t]*int\s+main\s*\(\s*(?:void|int\s+argc\b[^)\n]*)?\)\s*\{/m.test(sample)) return 'c';
     if (/^\s*use\s+(?:strict|warnings)\s*;|\bmy\s+[$@%]\w+|\bsub\s+\w+\s*\{/m.test(sample)) return 'perl';
     if (/\blocal\s+(?:function\s+[\w.:]+\s*\(|\w+(?:\s*,\s*\w+)*\s*=)|\bi?pairs\s*\(/.test(sample) && /^\s*end\b[\s)]*$|\bend\s*$/m.test(sample) && /\b(?:then|do)\s*$|\bthen\b.*\bend\b/m.test(sample)) return 'lua';
     if (count(/^\s*[\w.]+\s*<-\s*\S/gm, sample) >= 2 || /<-\s*function\s*\(/.test(sample)) return 'r';
@@ -446,6 +523,8 @@
     return explicit ? (explicit === 'plaintext' ? '' : explicit) : detect(text);
   }
   function highlight(text, info) {
+    const framed = !normalize(info) && root.hljs ? framedCode(text) : null;
+    if (framed) return highlightFramed(framed);
     const language = resolve(text, info);
     if (!language) return null;
     // Marking up a tree takes far longer to draw than its text (1 MiB took

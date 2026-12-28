@@ -37,6 +37,29 @@ function fencedBlocks(markdown) {
   return blocks;
 }
 
+// Code inside drawn boxes is colored box by box; the boxes and the rest of the
+// block stay plain.
+{
+  const shown = (html) => html.replace(/<[^>]+>/g, '').replace(/&lt;/g, '<').replace(/&gt;/g, '>')
+    .replace(/&quot;/g, '"').replace(/&#x27;/g, "'").replace(/&amp;/g, '&');
+  const drawn = '┌──────────────────┐\n│ int main(void) { │\n│   return 0; // % │\n│ }                │\n└──────────────────┘\n╔═══╦═══╗ ├──┼──┤\n';
+  assert.equal(code.detect(drawn), 'c', 'code in a box');
+  const colored = code.highlight(drawn, '');
+  assert.equal(shown(colored), drawn, 'the text of a boxed block is unchanged');
+  assert.ok(colored.split('\n')[1].startsWith('│ <span class="hljs-type">int</span>'), 'the code in the box is colored');
+  assert.equal(colored.split('\n')[5].includes('<span'), false, 'lines outside the box stay plain');
+  const two = '+------------------+\n| def f(x):        |\n|     return x + 1 |\n+------------------+\n\n┏━━━━━━━━━━━━━━━━━━┓\n┃ /* one           ┃\n┃    two */        ┃\n┃ int main(void) { ┃\n┗━━━━━━━━━━━━━━━━━━┛\n';
+  const both = code.highlight(two, '');
+  assert.equal(shown(both), two, 'two boxes keep their text');
+  assert.ok(both.includes('hljs-keyword">def') && both.includes('hljs-comment'), 'each box has its own language');
+  for (const line of both.split('\n')) {
+    assert.equal((line.match(/<span /g) || []).length, (line.match(/<\/span>/g) || []).length, 'colors end with their line');
+  }
+  assert.equal(code.highlight('┌────────┐\n│ Client │\n└────────┘\n', ''), null, 'words in a box stay plain');
+  assert.equal(code.detect('+----+------+\n| id | name |\n+----+------+\n| 1  | bob  |\n+----+------+\n'), '', 'a typed table is not a tree');
+  assert.equal(code.detect('def draw():\n    """\n┌──────────────────┐\n│ int main(void) { │\n└──────────────────┘\n    """\n    return 1\n'), 'python', 'a box in a program');
+}
+
 function checkExamples() {
   const blocks = fencedBlocks(fs.readFileSync(path.join(root, 'tests/fixtures/code-language-examples.md'), 'utf8'));
   assert.ok(blocks.length >= 39, `examples fixture has ${blocks.length} blocks`);
