@@ -623,6 +623,11 @@ kbd { background: var(--surface); border: 1px solid var(--faint); border-radius:
 /* A large tree is drawn over its own text, which is hidden under it (see app.js). */
 @media screen { ::highlight(tree-hidden) { color: transparent; } }
 .markdown-body pre { padding: 1.15em; background: var(--code-bg); border-radius: 7px; overflow-x: auto; line-height: 1.55; font-family: var(--reader-mono-font, ui-monospace, SFMono-Regular, Consolas, monospace); }
+/* Rows are measured in the size of the pre, and code is .82 of it: 1.3 of the
+   letters lets box-drawing lines join. */
+.markdown-body pre.has-box-lines { line-height: calc(.82em * 1.3); }
+/* Kept on the baseline, the smaller code would make each row taller than that. */
+.markdown-body pre.has-box-lines > code { vertical-align: top; }
 .markdown-body pre { padding-block-end: max(16px, 1.15em); }
 .markdown-body pre code { padding: 0; background: none; }
 .markdown-body pre code.syntax-code-wrap { white-space: pre-wrap; overflow-wrap: anywhere; }

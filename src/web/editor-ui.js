@@ -733,6 +733,7 @@
     const wrapper = field.parentElement;
     const info = field.dataset.codeLanguage;
     if (!wrapper || field.classList.contains('code-composing')) return;
+    window.markdownVisionReader.fitBoxDrawing(field.closest('pre'), field.value);
     window.markdownVisionReader.refreshCodeLanguageLabel(field);
     const highlighted = window.markdownVisionReader.highlightCode(field.value, info);
     let mirror = codeMirrors.get(field);

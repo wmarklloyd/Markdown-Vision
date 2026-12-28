@@ -2808,6 +2808,18 @@ print("The shorter fence is code")
 Write-Output "Literal <tag> and | pipe"
 ~~~
 
+#### Code and box drawing
+
+```
+┌───────────────────────────┐
+│ int main(void) {          │
+│   return 0; // 0O 1lI %   │
+│ }                         │
+└───────────────────────────┘
+╔═══╦═══╗ ├──┼──┤ ░▒▓█ ▀▄
+x => y != z && w % @ {[()]}
+```
+
 The last fence is intentionally unclosed; all following lines belong to its code body.
 
 ~~~~text

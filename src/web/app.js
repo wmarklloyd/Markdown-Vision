@@ -2657,8 +2657,17 @@ function refreshCodeLanguageLabel(element) {
   if (option.text !== label) option.text = label;
 }
 
+// Lines of boxes and trees stand about 1.31 em tall in Arboryx Mono, so a code
+// block that draws with them has rows close enough for the lines to join.
+const BOX_LINES = /[\u2502\u2503\u250c-\u254b\u2551-\u2570]/;
+function fitBoxDrawing(pre, text) {
+  pre?.classList.toggle('has-box-lines', BOX_LINES.test(text));
+}
+
 function addCodeCopyButtons(container) {
   container.querySelectorAll('pre:not(.large-code-fragment, .large-source-block-fragment)').forEach((pre) => {
+    const source = pre.querySelector('.visual-code-editor') || pre.querySelector(':scope > code');
+    if (source) fitBoxDrawing(pre, source.value ?? source.textContent);
     if (pre.querySelector(':scope > .code-copy-button')) return;
     if (pre.querySelector(':scope > .code-block-controls')) return;
     const plain = pre.querySelector(':scope > code:not(.syntax-code)');
@@ -3414,6 +3423,7 @@ function prepareReaderPart(page, part, section, sourceStart) {
     if (segment && (language === 'tree' || !language)) {
       watchTreeSegment(segment, section, part.info, part.midLine === true);
     }
+    if (segment) fitBoxDrawing(pre, segment.textContent);
     if (part.first) addStreamedCodeCopyControl(pre, section);
   }
 }
@@ -5525,6 +5535,7 @@ window.markdownVisionReader = {
   containWideTables,
   addCodeCopyButtons,
   refreshCodeLanguageLabel,
+  fitBoxDrawing,
   showDocument
 };
 
