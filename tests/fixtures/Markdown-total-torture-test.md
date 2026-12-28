@@ -2349,45 +2349,6 @@ The Earth is our home. Hello, world!
 Pluto is included only if the optional planet switch is enabled.
 ```
 
-#### Automatic language detection
-
-This unlabeled code block lets Markdown Vision choose a language. Automatic detection can leave ambiguous examples uncolored; the language menu can always be used to choose one.
-
-```
-earth = 'Earth'
-pluto_is_a_planet = False
-
-def greet_planets(earth, include_pluto):
-    planets = ['Mercury', 'Venus', earth, 'Mars', 'Jupiter', 'Saturn', 'Uranus', 'Neptune']
-    if include_pluto:
-        planets.append('Pluto')
-    for planet in planets:
-        if planet == earth:
-            print('Hello, world!')
-
-greet_planets(earth, pluto_is_a_planet)
-```
-
-
-#### Fenced code
-
-````python
-print("A nested fence follows")
-```
-print("The shorter fence is code")
-````
-
-~~~powershell
-Write-Output "Literal <tag> and | pipe"
-~~~
-
-The last fence is intentionally unclosed; all following lines belong to its code body.
-
-~~~~text
-An unclosed code block contains **literal asterisks**.
-~~~
-The shorter fence above is literal.
-
 #### Directory tree
 
 ```
@@ -2814,3 +2775,42 @@ Markdown-Vision/
 ├── RELEASE-NOTES-3.0.5.md
 └── THIRD-PARTY-LICENSES.md
 ```
+
+#### Automatic language detection
+
+This unlabeled code block lets Markdown Vision choose a language. Automatic detection can leave ambiguous examples uncolored; the language menu can always be used to choose one.
+
+```
+earth = 'Earth'
+pluto_is_a_planet = False
+
+def greet_planets(earth, include_pluto):
+    planets = ['Mercury', 'Venus', earth, 'Mars', 'Jupiter', 'Saturn', 'Uranus', 'Neptune']
+    if include_pluto:
+        planets.append('Pluto')
+    for planet in planets:
+        if planet == earth:
+            print('Hello, world!')
+
+greet_planets(earth, pluto_is_a_planet)
+```
+
+
+#### Fenced code
+
+````python
+print("A nested fence follows")
+```
+print("The shorter fence is code")
+````
+
+~~~powershell
+Write-Output "Literal <tag> and | pipe"
+~~~
+
+The last fence is intentionally unclosed; all following lines belong to its code body.
+
+~~~~text
+An unclosed code block contains **literal asterisks**.
+~~~
+The shorter fence above is literal.
