@@ -1297,47 +1297,428 @@ Pluto is included only if the optional planet switch is enabled.
 A folder takes the color of what it holds. A dashed underline marks a guess, and a folder the tree says nothing about has no color.
 
 ```tree
-MarkdownVision/
-├── README.md
-├── LICENSE
-├── package.json
-├── release-feed.json
-├── src/
-│   ├── web/                  # the interface every build shares
-│   │   ├── index.html
-│   │   ├── app.js
-│   │   ├── code-highlighting.js
-│   │   ├── styles.css
-│   │   ├── fonts/
-│   │   └── vendor/
-│   └── electron/
-│       ├── main.cjs
-│       └── preload.cjs
+Markdown-Vision/
+├── .github/
+│   └── workflows/
+│       ├── core-engine-check.yml
+│       ├── fedora-build.yml
+│       ├── gfm-check.yml
+│       ├── linux-build.yml
+│       ├── localization-check.yml
+│       ├── macos-build.yml
+│       └── tauri-check.yml
+├── build/
+│   └── icon.svg
+├── checksums/
+│   ├── SHA256SUMS-2.8.57.txt
+│   ├── SHA256SUMS-2.8.58.txt
+│   ├── SHA256SUMS-2.8.59.txt
+│   ├── SHA256SUMS-2.8.73.txt
+│   ├── SHA256SUMS-2.8.74.txt
+│   ├── SHA256SUMS-2.8.76.txt
+│   ├── SHA256SUMS-2.8.77.txt
+│   ├── SHA256SUMS-2.8.79.txt
+│   ├── SHA256SUMS-2.8.81.txt
+│   ├── SHA256SUMS-2.8.82.txt
+│   ├── SHA256SUMS-2.8.84.txt
+│   ├── SHA256SUMS-2.8.85.txt
+│   ├── SHA256SUMS-2.8.86.txt
+│   ├── SHA256SUMS-2.8.87.txt
+│   ├── SHA256SUMS-2.8.88.txt
+│   ├── SHA256SUMS-2.8.89.txt
+│   ├── SHA256SUMS-2.8.90.txt
+│   ├── SHA256SUMS-3.0.0.txt
+│   ├── SHA256SUMS-3.0.1.txt
+│   ├── SHA256SUMS-3.0.10.txt
+│   ├── SHA256SUMS-3.0.2.txt
+│   ├── SHA256SUMS-3.0.3.txt
+│   ├── SHA256SUMS-3.0.4.txt
+│   ├── SHA256SUMS-3.0.5.txt
+│   ├── SHA256SUMS-3.0.7.txt
+│   ├── SHA256SUMS-3.0.8.txt
+│   └── SHA256SUMS-3.0.9.txt
+├── docs/
+│   ├── project/
+│   │   ├── history/
+│   │   │   ├── ASTRA_SEMANTIC_ENGINE_HANDOFF.md
+│   │   │   ├── CORE_ENGINE_HANDOFF_2026-12-17.md
+│   │   │   ├── DEFERRED_REFERENCE_EXPERIMENT.md
+│   │   │   ├── DURABLE_SESSION_EXPERIMENT.md
+│   │   │   ├── INDEXEDDB_INSERT_EXPERIMENT.md
+│   │   │   ├── LARGE_DOCUMENT_BASELINE_2.8.90.md
+│   │   │   ├── LARGE_DOCUMENT_PLAN.md
+│   │   │   ├── LARGE_DOCUMENT_STORE_QA.md
+│   │   │   ├── LARGE_SELECTION_TRANSACTIONS.md
+│   │   │   ├── LUNA_LARGE_DOCUMENT_AUDIT.md
+│   │   │   ├── MARKDOWN_PAGE_STREAM.md
+│   │   │   ├── README.md
+│   │   │   ├── SOL_LARGE_DOCUMENT_DESIGN_FROM_SCRATCH.md
+│   │   │   ├── SOL_LARGE_EDITING_FOLLOWUP.md
+│   │   │   ├── SOL_LUNA_CODE_REVIEW_2026-12-14.md
+│   │   │   ├── SOL_LUNA_HANDOFF_2026-12-14_CANCEL.md
+│   │   │   ├── SOL_LUNA_HANDOFF_2026-12-15_ACCEPTANCE_REVIEW.md
+│   │   │   ├── SOL_LUNA_HANDOFF_2026-12-15_CODE_REVIEW.md
+│   │   │   ├── SOL_LUNA_HANDOFF_2026-12-15_GIGABYTE_QC.md
+│   │   │   ├── SOL_LUNA_HANDOFF_2026-12-15_OPEN_PATH.md
+│   │   │   ├── SOL_LUNA_HANDOFF_2026-12-15_PERFORMANCE_REVIEW.md
+│   │   │   ├── SOL_LUNA_HANDOFF_2026-12-15_READER_SCROLL.md
+│   │   │   ├── SOL_LUNA_HANDOFF_2026-12-15_REVIEW.md
+│   │   │   ├── SOL_LUNA_HANDOFF_2026-12-15_UNIFIED_LOADING_REVIEW.md
+│   │   │   ├── SOL_LUNA_HANDOFF_2026-12-15_VIRTUALIZER_SCALING_REVIEW.md
+│   │   │   ├── SOL_LUNA_HANDOFF_2026-12-15_WINDOW_REVIEW.md
+│   │   │   ├── SOL_LUNA_HANDOFF_2026-12-16_PRINT_CODE_REVIEW.md
+│   │   │   ├── SOL_LUNA_MEMORY_TRIAGE.md
+│   │   │   ├── SOL_LUNA_OVERNIGHT_CODE_AUDIT_2026-12-16.md
+│   │   │   ├── SOL_MIXED_GFM_MEMORY_FOLLOWUP.md
+│   │   │   ├── SOL_TERRA_ARCHITECTURE_REVIEW.md
+│   │   │   ├── SOL_TERRA_PRODUCTION_HANDOFF.md
+│   │   │   └── UNIFIED_DOCUMENT_ARCHITECTURE.md
+│   │   ├── CORE_ENGINE_AUDIT_AND_PLAN_2026-12-17.md
+│   │   ├── JSON_VISUAL_EDITOR_PLAN.md
+│   │   ├── LARGE_DOCUMENT_CAPACITY_REVIEW.md
+│   │   ├── LARGE_DOCUMENT_CAPACITY_SOURCE_INDEX.tsv
+│   │   ├── MARKDOWN_EDITOR_PLAN.md
+│   │   ├── PROJECT_DESCRIPTION.md
+│   │   ├── TEST_RUN_HANDOFF.md
+│   │   └── WORKFLOW.md
+│   ├── cross-platform-build-environment.md
+│   ├── cross-platform-inventory.md
+│   ├── CROSS_PLATFORM_PLAN.md
+│   ├── desktop-bridge-contract.md
+│   ├── GFM_COMPATIBILITY.md
+│   ├── linux-distribution-strategy.md
+│   ├── linux-release-targets.json
+│   ├── LOCALIZATION-RELEASE-CHECKLIST.md
+│   ├── LOCALIZATION.md
+│   ├── luna-macos-linux-handoff.md
+│   ├── luna-release-readiness.md
+│   ├── markdown-vision-editing.png
+│   ├── markdown-vision-reading.png
+│   ├── markdown-vision-recursive.png
+│   └── terra-release-gate-review.md
 ├── native-cpp/               # Windows host
+│   ├── build-installer.bat
+│   ├── build.bat
+│   ├── embed-web-assets.ps1
+│   ├── installer-localization.nsh
+│   ├── installer.nsi
+│   ├── LastOpenDirectory.h
 │   ├── MarkdownVision.cpp
-│   ├── WebViewHost.cpp
-│   ├── PdfJoin.h
 │   ├── MarkdownVision.ico
-│   └── build.bat
+│   ├── MarkdownVision.manifest
+│   ├── MarkdownVision.rc
+│   ├── PdfJoin.h
+│   ├── PreviewHandler.cpp
+│   ├── README.md
+│   ├── StartupTranslations.h
+│   └── WebViewHost.cpp
 ├── native-tauri/             # macOS and Linux host
-│   ├── Cargo.toml
-│   ├── tauri.conf.json
-│   ├── bridge.js
+│   ├── gen/
+│   │   └── schemas/
+│   │       ├── acl-manifests.json
+│   │       ├── capabilities.json
+│   │       ├── desktop-schema.json
+│   │       └── windows-schema.json
+│   ├── icons/
+│   │   ├── icon.icns
+│   │   └── icon.png
+│   ├── macos-localizations/
+│   │   ├── ar.lproj/
+│   │   │   └── InfoPlist.strings
+│   │   ├── cs.lproj/
+│   │   │   └── InfoPlist.strings
+│   │   ├── de.lproj/
+│   │   │   └── InfoPlist.strings
+│   │   ├── en.lproj/
+│   │   │   └── InfoPlist.strings
+│   │   ├── es.lproj/
+│   │   │   └── InfoPlist.strings
+│   │   ├── fr.lproj/
+│   │   │   └── InfoPlist.strings
+│   │   ├── hi.lproj/
+│   │   │   └── InfoPlist.strings
+│   │   ├── id.lproj/
+│   │   │   └── InfoPlist.strings
+│   │   ├── it.lproj/
+│   │   │   └── InfoPlist.strings
+│   │   ├── ja.lproj/
+│   │   │   └── InfoPlist.strings
+│   │   ├── ko.lproj/
+│   │   │   └── InfoPlist.strings
+│   │   ├── nl.lproj/
+│   │   │   └── InfoPlist.strings
+│   │   ├── pl.lproj/
+│   │   │   └── InfoPlist.strings
+│   │   ├── pt-BR.lproj/
+│   │   │   └── InfoPlist.strings
+│   │   ├── ru.lproj/
+│   │   │   └── InfoPlist.strings
+│   │   ├── sv.lproj/
+│   │   │   └── InfoPlist.strings
+│   │   ├── th.lproj/
+│   │   │   └── InfoPlist.strings
+│   │   ├── tr.lproj/
+│   │   │   └── InfoPlist.strings
+│   │   ├── uk.lproj/
+│   │   │   └── InfoPlist.strings
+│   │   ├── vi.lproj/
+│   │   │   └── InfoPlist.strings
+│   │   ├── zh-Hans.lproj/
+│   │   │   └── InfoPlist.strings
+│   │   └── zh-Hant.lproj/
+│   │       └── InfoPlist.strings
 │   ├── src/
+│   │   ├── pdf/
+│   │   │   ├── join.rs
+│   │   │   ├── mod.rs
+│   │   │   └── print.rs
+│   │   ├── associations.rs
+│   │   ├── document.rs
+│   │   ├── image_assets.rs
 │   │   ├── main.rs
+│   │   ├── preferences.rs
+│   │   ├── qa.rs
 │   │   └── updater.rs
-│   └── icons/
-├── tools/
-│   ├── stage-tauri.cjs
-│   ├── build-arch-package.sh
-│   └── qa/
+│   ├── webview-reference/
+│   │   ├── src/
+│   │   │   └── main.rs
+│   │   └── Cargo.toml
+│   ├── bridge.js
+│   ├── build.rs
+│   ├── Cargo.lock
+│   ├── Cargo.toml
+│   ├── launcher.desktop
+│   └── tauri.conf.json
+├── native-windows/
+│   ├── app.manifest
+│   ├── App.xaml
+│   ├── App.xaml.cs
+│   ├── build-self-contained.ps1
+│   ├── build.ps1
+│   ├── DocumentReadSession.cs
+│   ├── MainWindow.xaml
+│   ├── MainWindow.xaml.cs
+│   ├── MarkdownVision.Native.csproj
+│   ├── NuGet.Config
+│   ├── README.md
+│   ├── StartupCulture.cs
+│   └── StartupTranslations.cs
+├── src/
+│   ├── electron/
+│   │   ├── document-edit-journal.cjs
+│   │   ├── document-file.cjs
+│   │   ├── document-insert-buffer.cjs
+│   │   ├── document-owner-client.cjs
+│   │   ├── document-owner.cjs
+│   │   ├── document-recovery-copy.cjs
+│   │   ├── durable-document-session.cjs
+│   │   ├── durable-session-registry.cjs
+│   │   ├── main.cjs
+│   │   ├── preload.cjs
+│   │   └── renderer-failure.cjs
+│   ├── prototypes/
+│   │   ├── editor-fake-host.js
+│   │   ├── editor-recovery.js
+│   │   └── editor-session.js
+│   └── web/                  # the interface every build shares
+│       ├── fonts/
+│       │   ├── arboryx/
+│       │   │   ├── Arboryx-Bold.ttf
+│       │   │   ├── Arboryx-BoldItalic.ttf
+│       │   │   ├── Arboryx-Italic.ttf
+│       │   │   ├── Arboryx-Regular.ttf
+│       │   │   ├── ArboryxMono-Bold.ttf
+│       │   │   ├── ArboryxMono-BoldItalic.ttf
+│       │   │   ├── ArboryxMono-Italic.ttf
+│       │   │   ├── ArboryxMono-Regular.ttf
+│       │   │   └── OFL.txt
+│       │   └── jaspara/
+│       │       ├── Jaspara-Bold.ttf
+│       │       ├── Jaspara-BoldItalic.ttf
+│       │       ├── Jaspara-Italic.ttf
+│       │       ├── Jaspara-Regular.ttf
+│       │       ├── JasparaMono-Bold.ttf
+│       │       ├── JasparaMono-BoldItalic.ttf
+│       │       ├── JasparaMono-Italic.ttf
+│       │       ├── JasparaMono-Regular.ttf
+│       │       └── OFL.txt
+│       ├── vendor/
+│       │   ├── highlight-powershell.min.js
+│       │   ├── highlight.LICENSE.txt
+│       │   ├── highlight.min.js
+│       │   ├── markdown-it-footnote.js
+│       │   ├── markdown-it-footnote.LICENSE.txt
+│       │   ├── markdown-it.js
+│       │   └── markdown-it.LICENSE.txt
+│       ├── app.js
+│       ├── code-highlighting.js
+│       ├── document-core.js
+│       ├── editor-ui.js
+│       ├── index.html
+│       ├── indexeddb-insert-buffer.js
+│       ├── json-stream.js
+│       ├── large-markdown-worker.js
+│       ├── markdown-context-index.js
+│       ├── markdown-page-reconstruction.js
+│       ├── markdown-page-stream.js
+│       ├── markdown-rendering.js
+│       ├── markdown-scan-index.js
+│       ├── open-document-store.js
+│       ├── paged-source-editor.js
+│       ├── reader-page-virtualizer.js
+│       ├── remote-document-store.js
+│       ├── rendered-search.js
+│       ├── streaming-inline-format.js
+│       ├── styles.css
+│       ├── table-columns.js
+│       ├── visual-regions.js
+│       └── word-count.js
 ├── tests/
 │   └── fixtures/
-├── docs/
-│   ├── LOCALIZATION.md
-│   ├── desktop-bridge-contract.md
-│   └── markdown-vision-reading.png
-└── dist/                     # build output, git-ignored
+│       ├── torture-source/
+│       │   ├── markdown-table-torture-test.md
+│       │   ├── markdown-torture-3-structure.md
+│       │   ├── markdown-torture-4-inline.md
+│       │   ├── markdown-torture-5-tables.md
+│       │   └── markdown-torture-6-embedded.md
+│       ├── code-language-examples.md
+│       ├── markdown-torture-test-2.md
+│       ├── markdown-torture-test.md
+│       └── Markdown-total-torture-test.md
+├── tools/
+│   ├── managed-startup-tests/
+│   │   ├── ManagedSaveTests.csproj
+│   │   ├── ManagedStartupTests.csproj
+│   │   ├── Program.cs
+│   │   └── SaveAsHostTests.cs
+│   ├── qa/
+│   │   ├── benchmark-document-string-assembly.cjs
+│   │   ├── benchmark-experimental-session.cjs
+│   │   ├── benchmark-open-document-store.cjs
+│   │   ├── check-markdown-semantic-oracle.cjs
+│   │   ├── code-language-check.cjs
+│   │   ├── drive-tauri.sh
+│   │   ├── driver-commands.cjs
+│   │   ├── driver-features.cjs
+│   │   ├── editor-format-parity-check.cjs
+│   │   ├── editor-handoff-check.cjs
+│   │   ├── editor-reference-link-check.cjs
+│   │   ├── electron-benchmark-indexeddb-inserts.cjs
+│   │   ├── electron-edit-journal.cjs
+│   │   ├── electron-experimental-external-owner.cjs
+│   │   ├── electron-experimental-owner-crash.cjs
+│   │   ├── electron-indexeddb-inserts.cjs
+│   │   ├── experimental-durable-session.cjs
+│   │   ├── experimental-edit-journal.cjs
+│   │   ├── experimental-file-inserts.cjs
+│   │   ├── experimental-owned-source-editor.cjs
+│   │   ├── experimental-owner-client.cjs
+│   │   ├── experimental-recovery-copy.cjs
+│   │   ├── experimental-session-owner.cjs
+│   │   ├── gfm-reader-audit.cjs
+│   │   ├── gfm-visual-roundtrip.cjs
+│   │   ├── host-tauri.cjs
+│   │   ├── large-document-100mb-ui-check.cjs
+│   │   ├── long-blocks-check.cjs
+│   │   ├── long-visual-check.cjs
+│   │   ├── machine-speed.cjs
+│   │   ├── markdown-worker.cjs
+│   │   ├── native-cpp-large-document.cjs
+│   │   ├── native-document-test-preload.cjs
+│   │   ├── native-json-check.cjs
+│   │   ├── pdf-structure.cjs
+│   │   ├── run-annotated.sh
+│   │   ├── run-durable-real-app.cjs
+│   │   ├── run-electron-experimental-owner-crash.cjs
+│   │   ├── run-electron-indexeddb-inserts.cjs
+│   │   ├── run-large-document-100mb-ui-check.cjs
+│   │   ├── run-tests.cjs
+│   │   ├── survey-visual-qa.cjs
+│   │   ├── table-columns-check.cjs
+│   │   ├── table-visual-qa.cjs
+│   │   ├── table-width-check.cjs
+│   │   ├── test-code-language-detection.cjs
+│   │   ├── test-document-core.cjs
+│   │   ├── test-document-owner-process.cjs
+│   │   ├── test-durable-real-app.cjs
+│   │   ├── test-durable-session-registry.cjs
+│   │   ├── test-edit-journal.cjs
+│   │   ├── test-electron-renderer-failure.cjs
+│   │   ├── test-electron-stream-save.cjs
+│   │   ├── test-experimental-durable-session.cjs
+│   │   ├── test-experimental-owner.cjs
+│   │   ├── test-file-insert-storage.cjs
+│   │   ├── test-json-stream.cjs
+│   │   ├── test-markdown-context-index.cjs
+│   │   ├── test-markdown-page-index.cjs
+│   │   ├── test-markdown-page-reconstruction.cjs
+│   │   ├── test-markdown-page-stream.cjs
+│   │   ├── test-markdown-scan-index.cjs
+│   │   ├── test-open-document-session-cleanup.cjs
+│   │   ├── test-open-document-store.cjs
+│   │   ├── test-packaged-app.cjs
+│   │   ├── test-packaged-document-owner.cjs
+│   │   ├── test-paged-source-editor.cjs
+│   │   ├── test-pdf-join.cjs
+│   │   ├── test-real-gigabyte-document-store.cjs
+│   │   ├── test-rendered-search.cjs
+│   │   ├── test-safe-console.cjs
+│   │   ├── test-streaming-inline-format.cjs
+│   │   ├── test-table-columns.cjs
+│   │   ├── test-word-count.cjs
+│   │   ├── test-wpf-inline-save-bridge.cjs
+│   │   ├── torture2-visual-qa.cjs
+│   │   ├── visual-after-edits-check.cjs
+│   │   ├── visual-editing-check.cjs
+│   │   └── windows-pdf-pages.ps1
+│   ├── audit-gfm-spec.cjs
+│   ├── build-installer.ps1
+│   ├── capture-readme.cjs
+│   ├── check-cross-platform-metadata.cjs
+│   ├── check-desktop-bridge-fixture.cjs
+│   ├── check-installer-associations.cjs
+│   ├── check-linux-appimage-launch.sh
+│   ├── check-linux-appimage-metadata.sh
+│   ├── check-linux-desktop-duplicates.cjs
+│   ├── check-linux-desktop.sh
+│   ├── check-linux-lifecycle.sh
+│   ├── check-linux-package.sh
+│   ├── check-linux-release-map.cjs
+│   ├── check-native-dialog-labels.cjs
+│   ├── check-native-error-localization.cjs
+│   ├── check-tauri-mac.sh
+│   ├── check-web-asset-lists.cjs
+│   ├── desktop-bridge-fixture.cjs
+│   ├── electron-builder.json
+│   ├── export-localization.cjs
+│   ├── generate-large-document.cjs
+│   ├── harness-page-helpers.cjs
+│   ├── patch-vendor-markdown-it.cjs
+│   ├── renderer-ui-harness.cjs
+│   ├── run-gfm-browser-audits.cjs
+│   ├── run-renderer-ui-harness.cjs
+│   ├── safe-console.cjs
+│   ├── stage-tauri.cjs
+│   ├── test-document-file.cjs
+│   ├── test-gfm-rendering.cjs
+│   ├── test-last-open-directory.cpp
+│   ├── test-linux-desktop-duplicates.cjs
+│   ├── test-localization-generation.cjs
+│   ├── test-pdf-join.cpp
+│   ├── test-startup-translations.cpp
+│   ├── test-tauri-open-queue.cjs
+│   ├── update-arboryx-center-joins.py
+│   └── windows-tauri-env.ps1
+├── .gitignore
+├── LICENSE
+├── markdown-vision.md
+├── package-lock.json
+├── package.json
+├── README.md
+├── release-feed.json
+├── RELEASE-NOTES-3.0.4.md
+├── RELEASE-NOTES-3.0.5.md
+└── THIRD-PARTY-LICENSES.md
 ```
 
 #### Automatic language detection
@@ -2010,45 +2391,426 @@ The shorter fence above is literal.
 #### Directory tree
 
 ```
-MarkdownVision/
-├── README.md
-├── LICENSE
-├── package.json
-├── release-feed.json
-├── src/
-│   ├── web/                  # the interface every build shares
-│   │   ├── index.html
-│   │   ├── app.js
-│   │   ├── code-highlighting.js
-│   │   ├── styles.css
-│   │   ├── fonts/
-│   │   └── vendor/
-│   └── electron/
-│       ├── main.cjs
-│       └── preload.cjs
+Markdown-Vision/
+├── .github/
+│   └── workflows/
+│       ├── core-engine-check.yml
+│       ├── fedora-build.yml
+│       ├── gfm-check.yml
+│       ├── linux-build.yml
+│       ├── localization-check.yml
+│       ├── macos-build.yml
+│       └── tauri-check.yml
+├── build/
+│   └── icon.svg
+├── checksums/
+│   ├── SHA256SUMS-2.8.57.txt
+│   ├── SHA256SUMS-2.8.58.txt
+│   ├── SHA256SUMS-2.8.59.txt
+│   ├── SHA256SUMS-2.8.73.txt
+│   ├── SHA256SUMS-2.8.74.txt
+│   ├── SHA256SUMS-2.8.76.txt
+│   ├── SHA256SUMS-2.8.77.txt
+│   ├── SHA256SUMS-2.8.79.txt
+│   ├── SHA256SUMS-2.8.81.txt
+│   ├── SHA256SUMS-2.8.82.txt
+│   ├── SHA256SUMS-2.8.84.txt
+│   ├── SHA256SUMS-2.8.85.txt
+│   ├── SHA256SUMS-2.8.86.txt
+│   ├── SHA256SUMS-2.8.87.txt
+│   ├── SHA256SUMS-2.8.88.txt
+│   ├── SHA256SUMS-2.8.89.txt
+│   ├── SHA256SUMS-2.8.90.txt
+│   ├── SHA256SUMS-3.0.0.txt
+│   ├── SHA256SUMS-3.0.1.txt
+│   ├── SHA256SUMS-3.0.10.txt
+│   ├── SHA256SUMS-3.0.2.txt
+│   ├── SHA256SUMS-3.0.3.txt
+│   ├── SHA256SUMS-3.0.4.txt
+│   ├── SHA256SUMS-3.0.5.txt
+│   ├── SHA256SUMS-3.0.7.txt
+│   ├── SHA256SUMS-3.0.8.txt
+│   └── SHA256SUMS-3.0.9.txt
+├── docs/
+│   ├── project/
+│   │   ├── history/
+│   │   │   ├── ASTRA_SEMANTIC_ENGINE_HANDOFF.md
+│   │   │   ├── CORE_ENGINE_HANDOFF_2026-12-17.md
+│   │   │   ├── DEFERRED_REFERENCE_EXPERIMENT.md
+│   │   │   ├── DURABLE_SESSION_EXPERIMENT.md
+│   │   │   ├── INDEXEDDB_INSERT_EXPERIMENT.md
+│   │   │   ├── LARGE_DOCUMENT_BASELINE_2.8.90.md
+│   │   │   ├── LARGE_DOCUMENT_PLAN.md
+│   │   │   ├── LARGE_DOCUMENT_STORE_QA.md
+│   │   │   ├── LARGE_SELECTION_TRANSACTIONS.md
+│   │   │   ├── LUNA_LARGE_DOCUMENT_AUDIT.md
+│   │   │   ├── MARKDOWN_PAGE_STREAM.md
+│   │   │   ├── README.md
+│   │   │   ├── SOL_LARGE_DOCUMENT_DESIGN_FROM_SCRATCH.md
+│   │   │   ├── SOL_LARGE_EDITING_FOLLOWUP.md
+│   │   │   ├── SOL_LUNA_CODE_REVIEW_2026-12-14.md
+│   │   │   ├── SOL_LUNA_HANDOFF_2026-12-14_CANCEL.md
+│   │   │   ├── SOL_LUNA_HANDOFF_2026-12-15_ACCEPTANCE_REVIEW.md
+│   │   │   ├── SOL_LUNA_HANDOFF_2026-12-15_CODE_REVIEW.md
+│   │   │   ├── SOL_LUNA_HANDOFF_2026-12-15_GIGABYTE_QC.md
+│   │   │   ├── SOL_LUNA_HANDOFF_2026-12-15_OPEN_PATH.md
+│   │   │   ├── SOL_LUNA_HANDOFF_2026-12-15_PERFORMANCE_REVIEW.md
+│   │   │   ├── SOL_LUNA_HANDOFF_2026-12-15_READER_SCROLL.md
+│   │   │   ├── SOL_LUNA_HANDOFF_2026-12-15_REVIEW.md
+│   │   │   ├── SOL_LUNA_HANDOFF_2026-12-15_UNIFIED_LOADING_REVIEW.md
+│   │   │   ├── SOL_LUNA_HANDOFF_2026-12-15_VIRTUALIZER_SCALING_REVIEW.md
+│   │   │   ├── SOL_LUNA_HANDOFF_2026-12-15_WINDOW_REVIEW.md
+│   │   │   ├── SOL_LUNA_HANDOFF_2026-12-16_PRINT_CODE_REVIEW.md
+│   │   │   ├── SOL_LUNA_MEMORY_TRIAGE.md
+│   │   │   ├── SOL_LUNA_OVERNIGHT_CODE_AUDIT_2026-12-16.md
+│   │   │   ├── SOL_MIXED_GFM_MEMORY_FOLLOWUP.md
+│   │   │   ├── SOL_TERRA_ARCHITECTURE_REVIEW.md
+│   │   │   ├── SOL_TERRA_PRODUCTION_HANDOFF.md
+│   │   │   └── UNIFIED_DOCUMENT_ARCHITECTURE.md
+│   │   ├── CORE_ENGINE_AUDIT_AND_PLAN_2026-12-17.md
+│   │   ├── JSON_VISUAL_EDITOR_PLAN.md
+│   │   ├── LARGE_DOCUMENT_CAPACITY_REVIEW.md
+│   │   ├── LARGE_DOCUMENT_CAPACITY_SOURCE_INDEX.tsv
+│   │   ├── MARKDOWN_EDITOR_PLAN.md
+│   │   ├── PROJECT_DESCRIPTION.md
+│   │   ├── TEST_RUN_HANDOFF.md
+│   │   └── WORKFLOW.md
+│   ├── cross-platform-build-environment.md
+│   ├── cross-platform-inventory.md
+│   ├── CROSS_PLATFORM_PLAN.md
+│   ├── desktop-bridge-contract.md
+│   ├── GFM_COMPATIBILITY.md
+│   ├── linux-distribution-strategy.md
+│   ├── linux-release-targets.json
+│   ├── LOCALIZATION-RELEASE-CHECKLIST.md
+│   ├── LOCALIZATION.md
+│   ├── luna-macos-linux-handoff.md
+│   ├── luna-release-readiness.md
+│   ├── markdown-vision-editing.png
+│   ├── markdown-vision-reading.png
+│   ├── markdown-vision-recursive.png
+│   └── terra-release-gate-review.md
 ├── native-cpp/               # Windows host
+│   ├── build-installer.bat
+│   ├── build.bat
+│   ├── embed-web-assets.ps1
+│   ├── installer-localization.nsh
+│   ├── installer.nsi
+│   ├── LastOpenDirectory.h
 │   ├── MarkdownVision.cpp
-│   ├── WebViewHost.cpp
-│   ├── PdfJoin.h
 │   ├── MarkdownVision.ico
-│   └── build.bat
+│   ├── MarkdownVision.manifest
+│   ├── MarkdownVision.rc
+│   ├── PdfJoin.h
+│   ├── PreviewHandler.cpp
+│   ├── README.md
+│   ├── StartupTranslations.h
+│   └── WebViewHost.cpp
 ├── native-tauri/             # macOS and Linux host
-│   ├── Cargo.toml
-│   ├── tauri.conf.json
-│   ├── bridge.js
+│   ├── gen/
+│   │   └── schemas/
+│   │       ├── acl-manifests.json
+│   │       ├── capabilities.json
+│   │       ├── desktop-schema.json
+│   │       └── windows-schema.json
+│   ├── icons/
+│   │   ├── icon.icns
+│   │   └── icon.png
+│   ├── macos-localizations/
+│   │   ├── ar.lproj/
+│   │   │   └── InfoPlist.strings
+│   │   ├── cs.lproj/
+│   │   │   └── InfoPlist.strings
+│   │   ├── de.lproj/
+│   │   │   └── InfoPlist.strings
+│   │   ├── en.lproj/
+│   │   │   └── InfoPlist.strings
+│   │   ├── es.lproj/
+│   │   │   └── InfoPlist.strings
+│   │   ├── fr.lproj/
+│   │   │   └── InfoPlist.strings
+│   │   ├── hi.lproj/
+│   │   │   └── InfoPlist.strings
+│   │   ├── id.lproj/
+│   │   │   └── InfoPlist.strings
+│   │   ├── it.lproj/
+│   │   │   └── InfoPlist.strings
+│   │   ├── ja.lproj/
+│   │   │   └── InfoPlist.strings
+│   │   ├── ko.lproj/
+│   │   │   └── InfoPlist.strings
+│   │   ├── nl.lproj/
+│   │   │   └── InfoPlist.strings
+│   │   ├── pl.lproj/
+│   │   │   └── InfoPlist.strings
+│   │   ├── pt-BR.lproj/
+│   │   │   └── InfoPlist.strings
+│   │   ├── ru.lproj/
+│   │   │   └── InfoPlist.strings
+│   │   ├── sv.lproj/
+│   │   │   └── InfoPlist.strings
+│   │   ├── th.lproj/
+│   │   │   └── InfoPlist.strings
+│   │   ├── tr.lproj/
+│   │   │   └── InfoPlist.strings
+│   │   ├── uk.lproj/
+│   │   │   └── InfoPlist.strings
+│   │   ├── vi.lproj/
+│   │   │   └── InfoPlist.strings
+│   │   ├── zh-Hans.lproj/
+│   │   │   └── InfoPlist.strings
+│   │   └── zh-Hant.lproj/
+│   │       └── InfoPlist.strings
 │   ├── src/
+│   │   ├── pdf/
+│   │   │   ├── join.rs
+│   │   │   ├── mod.rs
+│   │   │   └── print.rs
+│   │   ├── associations.rs
+│   │   ├── document.rs
+│   │   ├── image_assets.rs
 │   │   ├── main.rs
+│   │   ├── preferences.rs
+│   │   ├── qa.rs
 │   │   └── updater.rs
-│   └── icons/
-├── tools/
-│   ├── stage-tauri.cjs
-│   ├── build-arch-package.sh
-│   └── qa/
+│   ├── webview-reference/
+│   │   ├── src/
+│   │   │   └── main.rs
+│   │   └── Cargo.toml
+│   ├── bridge.js
+│   ├── build.rs
+│   ├── Cargo.lock
+│   ├── Cargo.toml
+│   ├── launcher.desktop
+│   └── tauri.conf.json
+├── native-windows/
+│   ├── app.manifest
+│   ├── App.xaml
+│   ├── App.xaml.cs
+│   ├── build-self-contained.ps1
+│   ├── build.ps1
+│   ├── DocumentReadSession.cs
+│   ├── MainWindow.xaml
+│   ├── MainWindow.xaml.cs
+│   ├── MarkdownVision.Native.csproj
+│   ├── NuGet.Config
+│   ├── README.md
+│   ├── StartupCulture.cs
+│   └── StartupTranslations.cs
+├── src/
+│   ├── electron/
+│   │   ├── document-edit-journal.cjs
+│   │   ├── document-file.cjs
+│   │   ├── document-insert-buffer.cjs
+│   │   ├── document-owner-client.cjs
+│   │   ├── document-owner.cjs
+│   │   ├── document-recovery-copy.cjs
+│   │   ├── durable-document-session.cjs
+│   │   ├── durable-session-registry.cjs
+│   │   ├── main.cjs
+│   │   ├── preload.cjs
+│   │   └── renderer-failure.cjs
+│   ├── prototypes/
+│   │   ├── editor-fake-host.js
+│   │   ├── editor-recovery.js
+│   │   └── editor-session.js
+│   └── web/                  # the interface every build shares
+│       ├── fonts/
+│       │   ├── arboryx/
+│       │   │   ├── Arboryx-Bold.ttf
+│       │   │   ├── Arboryx-BoldItalic.ttf
+│       │   │   ├── Arboryx-Italic.ttf
+│       │   │   ├── Arboryx-Regular.ttf
+│       │   │   ├── ArboryxMono-Bold.ttf
+│       │   │   ├── ArboryxMono-BoldItalic.ttf
+│       │   │   ├── ArboryxMono-Italic.ttf
+│       │   │   ├── ArboryxMono-Regular.ttf
+│       │   │   └── OFL.txt
+│       │   └── jaspara/
+│       │       ├── Jaspara-Bold.ttf
+│       │       ├── Jaspara-BoldItalic.ttf
+│       │       ├── Jaspara-Italic.ttf
+│       │       ├── Jaspara-Regular.ttf
+│       │       ├── JasparaMono-Bold.ttf
+│       │       ├── JasparaMono-BoldItalic.ttf
+│       │       ├── JasparaMono-Italic.ttf
+│       │       ├── JasparaMono-Regular.ttf
+│       │       └── OFL.txt
+│       ├── vendor/
+│       │   ├── highlight-powershell.min.js
+│       │   ├── highlight.LICENSE.txt
+│       │   ├── highlight.min.js
+│       │   ├── markdown-it-footnote.js
+│       │   ├── markdown-it-footnote.LICENSE.txt
+│       │   ├── markdown-it.js
+│       │   └── markdown-it.LICENSE.txt
+│       ├── app.js
+│       ├── code-highlighting.js
+│       ├── document-core.js
+│       ├── editor-ui.js
+│       ├── index.html
+│       ├── indexeddb-insert-buffer.js
+│       ├── json-stream.js
+│       ├── large-markdown-worker.js
+│       ├── markdown-context-index.js
+│       ├── markdown-page-reconstruction.js
+│       ├── markdown-page-stream.js
+│       ├── markdown-rendering.js
+│       ├── markdown-scan-index.js
+│       ├── open-document-store.js
+│       ├── paged-source-editor.js
+│       ├── reader-page-virtualizer.js
+│       ├── remote-document-store.js
+│       ├── rendered-search.js
+│       ├── streaming-inline-format.js
+│       ├── styles.css
+│       ├── table-columns.js
+│       ├── visual-regions.js
+│       └── word-count.js
 ├── tests/
 │   └── fixtures/
-├── docs/
-│   ├── LOCALIZATION.md
-│   ├── desktop-bridge-contract.md
-│   └── markdown-vision-reading.png
-└── dist/                     # build output, git-ignored
+│       ├── torture-source/
+│       │   ├── markdown-table-torture-test.md
+│       │   ├── markdown-torture-3-structure.md
+│       │   ├── markdown-torture-4-inline.md
+│       │   ├── markdown-torture-5-tables.md
+│       │   └── markdown-torture-6-embedded.md
+│       ├── code-language-examples.md
+│       ├── markdown-torture-test-2.md
+│       ├── markdown-torture-test.md
+│       └── Markdown-total-torture-test.md
+├── tools/
+│   ├── managed-startup-tests/
+│   │   ├── ManagedSaveTests.csproj
+│   │   ├── ManagedStartupTests.csproj
+│   │   ├── Program.cs
+│   │   └── SaveAsHostTests.cs
+│   ├── qa/
+│   │   ├── benchmark-document-string-assembly.cjs
+│   │   ├── benchmark-experimental-session.cjs
+│   │   ├── benchmark-open-document-store.cjs
+│   │   ├── check-markdown-semantic-oracle.cjs
+│   │   ├── code-language-check.cjs
+│   │   ├── drive-tauri.sh
+│   │   ├── driver-commands.cjs
+│   │   ├── driver-features.cjs
+│   │   ├── editor-format-parity-check.cjs
+│   │   ├── editor-handoff-check.cjs
+│   │   ├── editor-reference-link-check.cjs
+│   │   ├── electron-benchmark-indexeddb-inserts.cjs
+│   │   ├── electron-edit-journal.cjs
+│   │   ├── electron-experimental-external-owner.cjs
+│   │   ├── electron-experimental-owner-crash.cjs
+│   │   ├── electron-indexeddb-inserts.cjs
+│   │   ├── experimental-durable-session.cjs
+│   │   ├── experimental-edit-journal.cjs
+│   │   ├── experimental-file-inserts.cjs
+│   │   ├── experimental-owned-source-editor.cjs
+│   │   ├── experimental-owner-client.cjs
+│   │   ├── experimental-recovery-copy.cjs
+│   │   ├── experimental-session-owner.cjs
+│   │   ├── gfm-reader-audit.cjs
+│   │   ├── gfm-visual-roundtrip.cjs
+│   │   ├── host-tauri.cjs
+│   │   ├── large-document-100mb-ui-check.cjs
+│   │   ├── long-blocks-check.cjs
+│   │   ├── long-visual-check.cjs
+│   │   ├── machine-speed.cjs
+│   │   ├── markdown-worker.cjs
+│   │   ├── native-cpp-large-document.cjs
+│   │   ├── native-document-test-preload.cjs
+│   │   ├── native-json-check.cjs
+│   │   ├── pdf-structure.cjs
+│   │   ├── run-annotated.sh
+│   │   ├── run-durable-real-app.cjs
+│   │   ├── run-electron-experimental-owner-crash.cjs
+│   │   ├── run-electron-indexeddb-inserts.cjs
+│   │   ├── run-large-document-100mb-ui-check.cjs
+│   │   ├── run-tests.cjs
+│   │   ├── survey-visual-qa.cjs
+│   │   ├── table-columns-check.cjs
+│   │   ├── table-visual-qa.cjs
+│   │   ├── table-width-check.cjs
+│   │   ├── test-code-language-detection.cjs
+│   │   ├── test-document-core.cjs
+│   │   ├── test-document-owner-process.cjs
+│   │   ├── test-durable-real-app.cjs
+│   │   ├── test-durable-session-registry.cjs
+│   │   ├── test-edit-journal.cjs
+│   │   ├── test-electron-renderer-failure.cjs
+│   │   ├── test-electron-stream-save.cjs
+│   │   ├── test-experimental-durable-session.cjs
+│   │   ├── test-experimental-owner.cjs
+│   │   ├── test-file-insert-storage.cjs
+│   │   ├── test-json-stream.cjs
+│   │   ├── test-markdown-context-index.cjs
+│   │   ├── test-markdown-page-index.cjs
+│   │   ├── test-markdown-page-reconstruction.cjs
+│   │   ├── test-markdown-page-stream.cjs
+│   │   ├── test-markdown-scan-index.cjs
+│   │   ├── test-open-document-session-cleanup.cjs
+│   │   ├── test-open-document-store.cjs
+│   │   ├── test-packaged-app.cjs
+│   │   ├── test-packaged-document-owner.cjs
+│   │   ├── test-paged-source-editor.cjs
+│   │   ├── test-pdf-join.cjs
+│   │   ├── test-real-gigabyte-document-store.cjs
+│   │   ├── test-rendered-search.cjs
+│   │   ├── test-safe-console.cjs
+│   │   ├── test-streaming-inline-format.cjs
+│   │   ├── test-table-columns.cjs
+│   │   ├── test-word-count.cjs
+│   │   ├── test-wpf-inline-save-bridge.cjs
+│   │   ├── torture2-visual-qa.cjs
+│   │   ├── visual-after-edits-check.cjs
+│   │   ├── visual-editing-check.cjs
+│   │   └── windows-pdf-pages.ps1
+│   ├── audit-gfm-spec.cjs
+│   ├── build-installer.ps1
+│   ├── capture-readme.cjs
+│   ├── check-cross-platform-metadata.cjs
+│   ├── check-desktop-bridge-fixture.cjs
+│   ├── check-installer-associations.cjs
+│   ├── check-linux-appimage-launch.sh
+│   ├── check-linux-appimage-metadata.sh
+│   ├── check-linux-desktop-duplicates.cjs
+│   ├── check-linux-desktop.sh
+│   ├── check-linux-lifecycle.sh
+│   ├── check-linux-package.sh
+│   ├── check-linux-release-map.cjs
+│   ├── check-native-dialog-labels.cjs
+│   ├── check-native-error-localization.cjs
+│   ├── check-tauri-mac.sh
+│   ├── check-web-asset-lists.cjs
+│   ├── desktop-bridge-fixture.cjs
+│   ├── electron-builder.json
+│   ├── export-localization.cjs
+│   ├── generate-large-document.cjs
+│   ├── harness-page-helpers.cjs
+│   ├── patch-vendor-markdown-it.cjs
+│   ├── renderer-ui-harness.cjs
+│   ├── run-gfm-browser-audits.cjs
+│   ├── run-renderer-ui-harness.cjs
+│   ├── safe-console.cjs
+│   ├── stage-tauri.cjs
+│   ├── test-document-file.cjs
+│   ├── test-gfm-rendering.cjs
+│   ├── test-last-open-directory.cpp
+│   ├── test-linux-desktop-duplicates.cjs
+│   ├── test-localization-generation.cjs
+│   ├── test-pdf-join.cpp
+│   ├── test-startup-translations.cpp
+│   ├── test-tauri-open-queue.cjs
+│   ├── update-arboryx-center-joins.py
+│   └── windows-tauri-env.ps1
+├── .gitignore
+├── LICENSE
+├── markdown-vision.md
+├── package-lock.json
+├── package.json
+├── README.md
+├── release-feed.json
+├── RELEASE-NOTES-3.0.4.md
+├── RELEASE-NOTES-3.0.5.md
+└── THIRD-PARTY-LICENSES.md
 ```
