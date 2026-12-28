@@ -6,7 +6,7 @@ Markdown Vision bundles Highlight.js 11.11.1 under the BSD 3-Clause license. See
 
 ## Arboryx fonts
 
-Arboryx and Arboryx Mono version 3.200 are bundled under the SIL Open Font License, version 1.1. Copyright 2026 Mark Lloyd. The font metadata identifies the upstream project at [github.com/wmarklloyd/arboryx](https://github.com/wmarklloyd/arboryx). The complete license text is in [`src/web/fonts/arboryx/OFL.txt`](src/web/fonts/arboryx/OFL.txt).
+Arboryx and Arboryx Mono version 3.300 are bundled under the SIL Open Font License, version 1.1. Copyright 2026 Mark Lloyd. The font metadata identifies the upstream project at [github.com/wmarklloyd/arboryx](https://github.com/wmarklloyd/arboryx). The complete license text is in [`src/web/fonts/arboryx/OFL.txt`](src/web/fonts/arboryx/OFL.txt).
 
 ## Jaspara legacy source fonts
 
