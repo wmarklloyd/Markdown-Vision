@@ -14,11 +14,13 @@ Portable ZIPs: [Windows x64](https://github.com/wmarklloyd/Markdown-Vision/relea
 
 Choose the DEB or RPM for a package-manager install, or use an AppImage built and checked on Ubuntu or Fedora 44. AppImages are available for x86_64 and ARM64.
 
-- Ubuntu x86_64: [DEB package](https://github.com/wmarklloyd/Markdown-Vision/releases/download/v3.1.2/Markdown-Vision-3.1.2-ubuntu-x86_64.deb) · [AppImage](https://github.com/wmarklloyd/Markdown-Vision/releases/download/v3.1.2/Markdown-Vision-3.1.2-ubuntu-x86_64.AppImage)
-- Ubuntu ARM64: [DEB package](https://github.com/wmarklloyd/Markdown-Vision/releases/download/v3.1.2/Markdown-Vision-3.1.2-ubuntu-aarch64.deb) · [AppImage](https://github.com/wmarklloyd/Markdown-Vision/releases/download/v3.1.2/Markdown-Vision-3.1.2-ubuntu-aarch64.AppImage)
+- Debian/Ubuntu/Mint x86_64: [DEB package](https://github.com/wmarklloyd/Markdown-Vision/releases/download/v3.1.2/Markdown-Vision-3.1.2-ubuntu-x86_64.deb) · [AppImage](https://github.com/wmarklloyd/Markdown-Vision/releases/download/v3.1.2/Markdown-Vision-3.1.2-ubuntu-x86_64.AppImage)
+- Debian/Ubuntu ARM64: [DEB package](https://github.com/wmarklloyd/Markdown-Vision/releases/download/v3.1.2/Markdown-Vision-3.1.2-ubuntu-aarch64.deb) · [AppImage](https://github.com/wmarklloyd/Markdown-Vision/releases/download/v3.1.2/Markdown-Vision-3.1.2-ubuntu-aarch64.AppImage)
 - Fedora x86_64: [RPM package](https://github.com/wmarklloyd/Markdown-Vision/releases/download/v3.1.2/Markdown-Vision-3.1.2-fedora-x86_64.rpm) · [AppImage](https://github.com/wmarklloyd/Markdown-Vision/releases/download/v3.1.2/Markdown-Vision-3.1.2-fedora-x86_64.AppImage)
 - Fedora ARM64: [RPM package](https://github.com/wmarklloyd/Markdown-Vision/releases/download/v3.1.2/Markdown-Vision-3.1.2-fedora-aarch64.rpm) · [AppImage](https://github.com/wmarklloyd/Markdown-Vision/releases/download/v3.1.2/Markdown-Vision-3.1.2-fedora-aarch64.AppImage)
 - Arch Linux x86_64 (Intel and AMD): [pacman package](https://github.com/wmarklloyd/Markdown-Vision/releases/download/v3.1.2/Markdown-Vision-3.1.2-arch-x86_64.pkg.tar.zst)
+
+The DEB packages are for Debian, Ubuntu and Linux Mint. They have been tested on Ubuntu 24.04, Debian 12 and 13, Linux Mint 21.3 and 22.3, and LMDE 6 and 7; Linux Mint and LMDE are for Intel and AMD only. The v3.1.2 ARM64 DEB needs Debian 13 or newer on Debian. The AppImages in these two rows have been checked on Ubuntu only, so on Debian and Mint use the DEB.
 
 The links download the packages directly from the GitHub release. Choose a package that matches your processor architecture. To install the x86_64 DEB, run `sudo apt install ./Markdown-Vision-3.1.2-ubuntu-x86_64.deb`. To install the Arch package, run `sudo pacman -U Markdown-Vision-3.1.2-arch-x86_64.pkg.tar.zst`. Fedora systems may need FUSE 2 support for AppImages: `sudo dnf install fuse fuse-libs`.
 
