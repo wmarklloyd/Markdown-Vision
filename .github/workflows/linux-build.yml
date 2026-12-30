@@ -1,4 +1,4 @@
-name: Ubuntu package validation
+name: Debian, Ubuntu and Mint package validation
 
 on:
   workflow_dispatch:
@@ -25,6 +25,7 @@ on:
       - 'docs/linux-release-targets.json'
       - 'tools/check-linux-lifecycle.sh'
       - 'tools/check-linux-package.sh'
+      - 'tools/check-linux-distribution.sh'
       - 'tools/check-linux-desktop.sh'
       - 'tools/check-linux-desktop-duplicates.cjs'
       - 'tools/test-linux-desktop-duplicates.cjs'
@@ -255,3 +256,54 @@ jobs:
             cp "$appimage" "$assets/Markdown-Vision-${version}-ubuntu-${LINUX_ARCH}.AppImage"
           fi
           gh release upload "$release_tag" "$assets"/* --clobber
+
+  # The same DEB, installed and exercised on the other systems it is offered for.
+  # Linux Mint publishes no ARM64 edition, so it is checked on x86_64 only.
+  distributions:
+    needs: ubuntu
+    if: ${{ !cancelled() && needs.ubuntu.result == 'success' }}
+    name: ${{ matrix.system }} (${{ matrix.architecture }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { system: Debian 12, image: 'debian:12', architecture: x86_64, runner: ubuntu-24.04 }
+          - { system: Debian 13, image: 'debian:13', architecture: x86_64, runner: ubuntu-24.04 }
+          - { system: Debian 12, image: 'debian:12', architecture: aarch64, runner: ubuntu-24.04-arm }
+          - { system: Debian 13, image: 'debian:13', architecture: aarch64, runner: ubuntu-24.04-arm }
+          - { system: Linux Mint 21.3, image: 'linuxmintd/mint21.3-amd64', architecture: x86_64, runner: ubuntu-24.04 }
+          - { system: Linux Mint 22.3, image: 'linuxmintd/mint22.3-amd64', architecture: x86_64, runner: ubuntu-24.04 }
+          - { system: LMDE 6, image: 'linuxmintd/lmde6-amd64', architecture: x86_64, runner: ubuntu-24.04 }
+          - { system: LMDE 7, image: 'linuxmintd/lmde7-amd64', architecture: x86_64, runner: ubuntu-24.04 }
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.release_tag != '' && format('refs/tags/{0}', inputs.release_tag) || github.ref }}
+      - uses: actions/download-artifact@v4
+        with:
+          name: markdown-vision-ubuntu-${{ matrix.architecture }}-${{ github.run_id }}
+          path: ${{ runner.temp }}/built
+      - name: Install and exercise the DEB on ${{ matrix.system }}
+        env:
+          IMAGE: ${{ matrix.image }}
+        run: |
+          set -eu
+          deb=$(find "$RUNNER_TEMP/built" -name '*.deb' -print -quit)
+          test -n "$deb"
+          mkdir -p "$RUNNER_TEMP/evidence"
+          chmod 777 "$RUNNER_TEMP/evidence"
+          docker run --rm --init --shm-size=1g \
+            -v "$GITHUB_WORKSPACE:/work:ro" -v "$deb:/package.deb:ro" -v "$RUNNER_TEMP/evidence:/evidence" \
+            "$IMAGE" sh /work/tools/check-linux-distribution.sh
+      - name: Retain test evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: linux-evidence-${{ strategy.job-index }}-${{ github.run_id }}
+          path: ${{ runner.temp }}/evidence/
+          if-no-files-found: warn
