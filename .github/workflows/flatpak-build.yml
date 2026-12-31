@@ -43,7 +43,7 @@ jobs:
         uses: flatpak/flatpak-github-actions/flatpak-builder@v6
         with:
           bundle: Markdown-Vision-flatpak-x86_64.flatpak
-          manifest-path: flatpak/com.markdownvision.desktop.yml
+          manifest-path: flatpak/io.github.wmarklloyd.MarkdownVision.yml
           cache-key: flatpak-builder-${{ github.sha }}
           arch: x86_64
       - name: Check the bundle contents
@@ -51,8 +51,8 @@ jobs:
           set -eu
           test -f Markdown-Vision-flatpak-x86_64.flatpak
           flatpak install --user --bundle --noninteractive Markdown-Vision-flatpak-x86_64.flatpak
-          flatpak run --command=sh com.markdownvision.desktop -c 'test -x /app/bin/markdown-vision && test -f /app/share/applications/com.markdownvision.desktop.desktop'
-          flatpak info --show-metadata com.markdownvision.desktop
+          flatpak run --command=sh io.github.wmarklloyd.MarkdownVision -c 'test -x /app/bin/markdown-vision && test -f /app/share/applications/io.github.wmarklloyd.MarkdownVision.desktop'
+          flatpak info --show-metadata io.github.wmarklloyd.MarkdownVision
       - name: Retain the bundle
         uses: actions/upload-artifact@v4
         with:
