@@ -3,7 +3,7 @@
 # manifest, which the project maintainer must write and submit (see docs/linux-distribution-strategy.md).
 app-id: com.markdownvision.desktop
 runtime: org.gnome.Platform
-runtime-version: '47'
+runtime-version: '49'
 sdk: org.gnome.Sdk
 sdk-extensions:
   - org.freedesktop.Sdk.Extension.rust-stable
