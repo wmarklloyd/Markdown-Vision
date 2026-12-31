@@ -1,11 +1,11 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <component type="desktop-application">
-  <id>io.github.wmarklloyd.MarkdownVision</id>
+  <id>io.github.wmarklloyd.Markdown-Vision</id>
   <name>Markdown Vision</name>
   <summary>Read and edit Markdown files</summary>
   <metadata_license>CC0-1.0</metadata_license>
   <project_license>GPL-3.0-only</project_license>
-  <launchable type="desktop-id">io.github.wmarklloyd.MarkdownVision.desktop</launchable>
+  <launchable type="desktop-id">io.github.wmarklloyd.Markdown-Vision.desktop</launchable>
   <description>
     <p>Markdown Vision is a fast Markdown reader and editor. It opens large documents, supports GitHub Flavored Markdown, and offers reading, visual, split and source views.</p>
   </description>

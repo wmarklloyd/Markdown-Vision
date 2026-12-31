@@ -1,7 +1,7 @@
 # Flatpak bundle for GitHub Releases, built in CI by .github/workflows/flatpak-build.yml.
 # This is a draft for the GitHub bundle only. Flathub submission needs its own
 # manifest, which the project maintainer must write and submit (see docs/linux-distribution-strategy.md).
-app-id: io.github.wmarklloyd.MarkdownVision
+app-id: io.github.wmarklloyd.Markdown-Vision
 runtime: org.gnome.Platform
 runtime-version: '49'
 sdk: org.gnome.Sdk
@@ -40,6 +40,6 @@ modules:
       - node tools/stage-tauri.cjs
       - cd native-tauri && cargo build --release --locked --offline
       - install -Dm755 native-tauri/target/release/markdown-vision /app/bin/markdown-vision
-      - install -Dm644 flatpak/io.github.wmarklloyd.MarkdownVision.desktop /app/share/applications/io.github.wmarklloyd.MarkdownVision.desktop
-      - install -Dm644 flatpak/io.github.wmarklloyd.MarkdownVision.metainfo.xml /app/share/metainfo/io.github.wmarklloyd.MarkdownVision.metainfo.xml
-      - install -Dm644 native-tauri/icons/icon.png /app/share/icons/hicolor/256x256/apps/io.github.wmarklloyd.MarkdownVision.png
+      - install -Dm644 flatpak/io.github.wmarklloyd.Markdown-Vision.desktop /app/share/applications/io.github.wmarklloyd.Markdown-Vision.desktop
+      - install -Dm644 flatpak/io.github.wmarklloyd.Markdown-Vision.metainfo.xml /app/share/metainfo/io.github.wmarklloyd.Markdown-Vision.metainfo.xml
+      - install -Dm644 native-tauri/icons/icon.png /app/share/icons/hicolor/256x256/apps/io.github.wmarklloyd.Markdown-Vision.png
