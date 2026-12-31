@@ -31,7 +31,8 @@ fn install(version: &str, digest: &str) -> Result<(), String> {
     if !valid_version || digest.len() != 64 || !digest.bytes().all(|c| c.is_ascii_hexdigit()) {
         return Err("The update information is invalid.".into());
     }
-    if std::env::var_os("APPIMAGE").is_some() {
+    // Flatpak and AppImage packages cannot be replaced by the app itself.
+    if std::env::var_os("APPIMAGE").is_some() || std::env::var_os("FLATPAK_ID").is_some() {
         return Err("Automatic updates require an installed DEB or RPM package.".into());
     }
     let arch = match std::env::consts::ARCH {

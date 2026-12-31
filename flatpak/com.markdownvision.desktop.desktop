@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=Markdown Vision
+GenericName=Markdown file viewer
+Comment=Read and edit Markdown files
+Exec=markdown-vision %F
+Icon=com.markdownvision.desktop
+StartupWMClass=markdown-vision
+Categories=Office;TextEditor;Utility;
+MimeType=text/markdown;text/x-markdown;application/json;
+Terminal=false
