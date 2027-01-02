@@ -35,6 +35,13 @@ module.exports = async function checkFormatParity(evaluate, log) {
     await wait('the editor', () => document.body.classList.contains('is-editing') && !toggle.disabled);
     await __act(document.querySelector('.editor-views [data-view="source"]').click());
     await wait('the source', () => source.value);
+    // The store changes a moment before the edit is finished and Undo is
+    // active; a click before that does nothing.
+    const pressUndo = async () => {
+      const button = document.querySelector('[data-command="undo"]');
+      await wait('the Undo button', () => !button.disabled, 20000);
+      await __act(button.click());
+    };
     const whole = () => store.readTextRange(0, store.length, { maxChars: store.length + 1 });
     const F = window.MarkdownVisionStreamingInlineFormat;
     const outcomes = {};
@@ -75,7 +82,7 @@ module.exports = async function checkFormatParity(evaluate, log) {
       outcomes[command] = expected === null
         ? (after.startsWith(text) && after.length > text.length ? 'ok' : 'text lost: ' + after.length + ' of ' + text.length)
         : after === expected ? 'ok' : 'differs: ' + JSON.stringify(after.slice(0, 80)) + ' length ' + after.length + ' of ' + expected.length;
-      await __act(document.querySelector('[data-command="undo"]').click());
+      await pressUndo();
       await wait('undo of ' + command, async () => !source.readOnly && store.length === text.length && await whole() === text, 20000)
         .catch(() => { outcomes[command] += '; undo failed'; });
     }
@@ -93,7 +100,7 @@ module.exports = async function checkFormatParity(evaluate, log) {
       .then(() => 'ok', () => 'cut ' + clipboard.length + ', left ' + store.length);
     navigator.clipboard.write = write;
     navigator.clipboard.writeText = writeText;
-    await __act(document.querySelector('[data-command="undo"]').click());
+    await pressUndo();
     await wait('undo of cut', () => store.length === text.length);
     // Visual view shows one section; Select All there takes the whole document.
     // It has the usual window, in WebKit too.
@@ -119,13 +126,13 @@ module.exports = async function checkFormatParity(evaluate, log) {
         : command === 'underline' ? F.applyLines(F.lineProgram(command), text)
           : F.applyLines(F.lineProgram(command, { readFence: reader.readCodeFence }), text.slice(0, -1)) + '\\n';
       outcomes['visual ' + command] = after === expected ? 'ok' : 'differs: length ' + after.length + ' of ' + expected.length;
-      await __act(document.querySelector('[data-command="undo"]').click());
+      await pressUndo();
       await wait('undo of visual ' + command, async () => store.length === text.length && await whole() === text, 20000);
     }
     await visualAll();
     preview.dispatchEvent(new InputEvent('beforeinput', { inputType: 'insertText', data: 'x', bubbles: true, cancelable: true }));
     outcomes['visual typing'] = await wait('typing', () => store.length === 1, 20000).then(() => 'ok', () => 'left ' + store.length);
-    await __act(document.querySelector('[data-command="undo"]').click());
+    await pressUndo();
     await wait('undo of typing', () => store.length === text.length).catch((error) => {
       throw new Error(error.message + ' ' + JSON.stringify({ outcomes, length: store.length, of: text.length,
         undo: document.querySelector('[data-command="undo"]').disabled, view: document.querySelector('#editorPanes').dataset.view,
@@ -153,7 +160,7 @@ module.exports = async function checkFormatParity(evaluate, log) {
       outcomes[label] = await wait(label, () => store.length === 1, 10000).then(() => 'ok', () => 'left ' + store.length);
       if (store.length === text.length + code.length) return;
       await wait('the edit', () => !source.readOnly);
-      await __act(document.querySelector('[data-command="undo"]').click());
+      await pressUndo();
       await wait('undo of ' + label, () => store.length === text.length + code.length);
     };
     await __act(document.querySelector('.editor-views [data-view="visual"]').click());

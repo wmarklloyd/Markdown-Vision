@@ -14,7 +14,7 @@ for (let i = 0; i < args.length; i += 1) {
 const manifestArg = args.indexOf('--manifest');
 const architecture = options.get('--architecture') ?? 'x86_64';
 const distribution = options.get('--distribution') ?? 'ubuntu';
-const allowedFormats = new Set(['deb', 'rpm', 'appimage']);
+const allowedFormats = new Set(['deb', 'rpm', 'appimage', 'pacman']);
 
 assert.equal(map.schemaVersion, 1, 'Unsupported Linux release map schema');
 assert.ok(tauri.version, 'Tauri application version is missing');
@@ -29,7 +29,8 @@ assert.ok(selectedBundles.length > 0, `No ${distribution} bundles are configured
 const seenFormats = new Set();
 for (const bundle of map.bundles) {
   assert.ok(allowedFormats.has(bundle.format), `Unknown Linux package format: ${bundle.format}`);
-  assert.equal(bundle.format, bundle.tauriTarget, `${bundle.format} has a mismatched Tauri build target`);
+  // Tauri has no Arch Linux target; tools/build-arch-package.sh repackages its DEB.
+  assert.equal(bundle.format === 'pacman' ? 'deb' : bundle.format, bundle.tauriTarget, `${bundle.format} has a mismatched Tauri build target`);
   assert.ok(!seenFormats.has(`${bundle.distribution}:${bundle.format}`), `Duplicate ${bundle.distribution} ${bundle.format} package`);
   seenFormats.add(`${bundle.distribution}:${bundle.format}`);
   assert.ok(map.buildBaselines[bundle.distribution], `${bundle.format} has no build baseline`);

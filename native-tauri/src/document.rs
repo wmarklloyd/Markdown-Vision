@@ -495,7 +495,10 @@ fn begin_stream_save_as_to_path(
         None => None,
         Some(id) => {
             let current = current_for_save(documents, Some(id), true)?.ok_or(CLOSED_ERROR)?;
-            let encoding_matches = if current.editable { current.bom == bom && current.ending == ending } else { !bom && ending == "\n" };
+            // A copy of a file that cannot be saved in place has no mark, and
+            // LF or the file's own line ending.
+            let encoding_matches = if current.editable { current.bom == bom && current.ending == ending }
+                else { !bom && (ending == "\n" || ending == current.ending) };
             if !current.encoding_verified || !encoding_matches { return Err(READ_ERROR.into()); }
             Some(current.path.clone())
         }

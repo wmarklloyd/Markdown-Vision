@@ -1,0 +1,61 @@
+name: Flatpak bundle
+
+on:
+  workflow_dispatch:
+    inputs:
+      release_tag:
+        description: Existing GitHub release tag to attach the bundle to
+        required: false
+        type: string
+  pull_request:
+    paths:
+      - '.github/workflows/flatpak-build.yml'
+      - 'flatpak/**'
+      - 'native-tauri/**'
+      - 'src/web/**'
+      - 'tools/stage-tauri.cjs'
+  push:
+    tags:
+      - 'v*'
+
+permissions:
+  contents: write
+
+jobs:
+  flatpak:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    container:
+      image: ghcr.io/flathub-infra/flatpak-github-actions:gnome-49
+      options: --privileged
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.release_tag != '' && format('refs/tags/{0}', inputs.release_tag) || github.ref }}
+      - name: Generate offline Cargo sources
+        run: |
+          set -eu
+          curl -fsSL -o "$RUNNER_TEMP/flatpak-cargo-generator.py" \
+            https://raw.githubusercontent.com/flatpak/flatpak-builder-tools/master/cargo/flatpak-cargo-generator.py
+          python3 -m pip install --break-system-packages --quiet aiohttp tomlkit
+          python3 "$RUNNER_TEMP/flatpak-cargo-generator.py" native-tauri/Cargo.lock -o flatpak/generated-sources.json
+      - name: Build the Flatpak bundle
+        uses: flatpak/flatpak-github-actions/flatpak-builder@v6
+        with:
+          bundle: Markdown-Vision-flatpak-x86_64.flatpak
+          manifest-path: flatpak/io.github.wmarklloyd.Markdown-Vision.yml
+          cache-key: flatpak-builder-${{ github.sha }}
+          arch: x86_64
+      - name: Check the bundle contents
+        run: |
+          set -eu
+          test -f Markdown-Vision-flatpak-x86_64.flatpak
+          flatpak install --user --bundle --noninteractive Markdown-Vision-flatpak-x86_64.flatpak
+          flatpak run --command=sh io.github.wmarklloyd.Markdown-Vision -c 'test -x /app/bin/markdown-vision && test -f /app/share/applications/io.github.wmarklloyd.Markdown-Vision.desktop'
+          flatpak info --show-metadata io.github.wmarklloyd.Markdown-Vision
+      - name: Retain the bundle
+        uses: actions/upload-artifact@v4
+        with:
+          name: markdown-vision-flatpak-x86_64-${{ github.run_id }}
+          path: Markdown-Vision-flatpak-x86_64.flatpak
+          if-no-files-found: error

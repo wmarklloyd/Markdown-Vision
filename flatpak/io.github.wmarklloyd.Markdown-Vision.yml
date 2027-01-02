@@ -1,0 +1,45 @@
+# Flatpak bundle for GitHub Releases, built in CI by .github/workflows/flatpak-build.yml.
+# This is a draft for the GitHub bundle only. Flathub submission needs its own
+# manifest, which the project maintainer must write and submit (see docs/linux-distribution-strategy.md).
+app-id: io.github.wmarklloyd.Markdown-Vision
+runtime: org.gnome.Platform
+runtime-version: '49'
+sdk: org.gnome.Sdk
+sdk-extensions:
+  - org.freedesktop.Sdk.Extension.rust-stable
+  - org.freedesktop.Sdk.Extension.node22
+command: markdown-vision
+build-options:
+  append-path: /usr/lib/sdk/rust-stable/bin:/usr/lib/sdk/node22/bin
+  env:
+    CARGO_HOME: /run/build/markdown-vision/cargo
+    RUSTFLAGS: -C link-arg=-Wl,--as-needed
+finish-args:
+  # The reader and editor draw through the window system, and the update check
+  # and document previews use the network (GitHub only, per the app's CSP).
+  - --share=ipc
+  - --socket=wayland
+  - --socket=fallback-x11
+  - --device=dri
+  - --share=network
+  # Files are opened and saved through the file portal, so no folder access is granted.
+modules:
+  - name: markdown-vision
+    buildsystem: simple
+    sources:
+      - type: dir
+        path: ..
+        skip:
+          - .git
+          - dist
+          - native-tauri/target
+          - .tmp
+      - generated-sources.json
+    build-commands:
+      # The web interface is staged into .tmp/, which the Tauri build embeds.
+      - node tools/stage-tauri.cjs
+      - cd native-tauri && cargo build --release --locked --offline
+      - install -Dm755 native-tauri/target/release/markdown-vision /app/bin/markdown-vision
+      - install -Dm644 flatpak/io.github.wmarklloyd.Markdown-Vision.desktop /app/share/applications/io.github.wmarklloyd.Markdown-Vision.desktop
+      - install -Dm644 flatpak/io.github.wmarklloyd.Markdown-Vision.metainfo.xml /app/share/metainfo/io.github.wmarklloyd.Markdown-Vision.metainfo.xml
+      - install -Dm644 native-tauri/icons/icon.png /app/share/icons/hicolor/256x256/apps/io.github.wmarklloyd.Markdown-Vision.png

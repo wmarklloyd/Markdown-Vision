@@ -394,7 +394,10 @@ uint64_t FileSnapshotSize(const DocumentFileSnapshot& snapshot) {
     return (static_cast<uint64_t>(snapshot.identity.nFileSizeHigh) << 32) | snapshot.identity.nFileSizeLow;
 }
 
-bool SameFileSnapshot(const DocumentFileSnapshot& left, const DocumentFileSnapshot& right) {
+// The same file with the same size and write time. Its change time also moves
+// when only attributes or other metadata are touched (cloud sync, antivirus,
+// indexing), so it is not compared here.
+bool SameFileContents(const DocumentFileSnapshot& left, const DocumentFileSnapshot& right) {
     const bool sameIndex = left.remote || right.remote
         || (left.identity.nFileIndexHigh == right.identity.nFileIndexHigh
             && left.identity.nFileIndexLow == right.identity.nFileIndexLow);
@@ -402,8 +405,12 @@ bool SameFileSnapshot(const DocumentFileSnapshot& left, const DocumentFileSnapsh
         && sameIndex
         && left.identity.nFileSizeHigh == right.identity.nFileSizeHigh
         && left.identity.nFileSizeLow == right.identity.nFileSizeLow
-        && left.basic.ChangeTime.QuadPart == right.basic.ChangeTime.QuadPart
         && left.basic.LastWriteTime.QuadPart == right.basic.LastWriteTime.QuadPart;
+}
+
+// Also untouched since: for where no content hash confirms the text.
+bool SameFileSnapshot(const DocumentFileSnapshot& left, const DocumentFileSnapshot& right) {
+    return SameFileContents(left, right) && left.basic.ChangeTime.QuadPart == right.basic.ChangeTime.QuadPart;
 }
 
 bool ReadFileSnapshot(HANDLE file, DocumentFileSnapshot& snapshot) {
@@ -483,7 +490,7 @@ bool HashFileChain(const std::wstring& path, std::wstring& hex,
     }
     DocumentFileSnapshot after{};
     ok = ok && ReadFileSnapshot(file, after)
-        && SameFileSnapshot(before, after)
+        && SameFileContents(before, after)
         && !(cancelled && cancelled->load(std::memory_order_acquire));
     if (algorithm) BCryptCloseAlgorithmProvider(algorithm, 0);
     CloseHandle(file);
@@ -549,7 +556,7 @@ bool KeepPrivateCopy(const std::shared_ptr<DocumentReadSession>& session) {
     CloseHandle(source);
     // The copy stands only for the file as it was opened.
     DocumentFileSnapshot now{};
-    ok = ok && copied == session->byteLength && GetFileSnapshot(session->path, now) && SameFileSnapshot(session->snapshot, now);
+    ok = ok && copied == session->byteLength && GetFileSnapshot(session->path, now) && SameFileContents(session->snapshot, now);
     if (ok) {
         std::lock_guard lock(session->copyLock);
         if (session->copy == INVALID_HANDLE_VALUE) session->copy = copy;
@@ -569,7 +576,7 @@ bool ReadFileSpan(const DocumentReadSession& session, uint64_t offset, size_t ma
     if (file == INVALID_HANDLE_VALUE) return false;
     DocumentFileSnapshot before{};
     bool ok = ReadFileSnapshot(file, before)
-        && SameFileSnapshot(session.snapshot, before);
+        && SameFileContents(session.snapshot, before);
     const size_t length = static_cast<size_t>(std::min<uint64_t>(session.byteLength - offset, maximum));
     bytes.assign(length, '\0');
     LARGE_INTEGER position{};
@@ -585,7 +592,7 @@ bool ReadFileSpan(const DocumentReadSession& session, uint64_t offset, size_t ma
     }
     DocumentFileSnapshot after{};
     ok = ok && ReadFileSnapshot(file, after)
-        && SameFileSnapshot(session.snapshot, after)
+        && SameFileContents(session.snapshot, after)
         && !session.cancelled.load(std::memory_order_acquire);
     CloseHandle(file);
     if (!ok) bytes.clear();
@@ -706,6 +713,18 @@ int RunDocumentReadSessionTests() {
     if (ReadFileRange(session, 4, bytes)) { DeleteFileW(path); return 6; }
     // A batched read stops at the end of the file.
     if (!ReadFileSpan(session, 1, kMaximumDocumentReadBatchBytes, bytes) || bytes != "bc") { DeleteFileW(path); return 64; }
+
+    // Cloud sync, antivirus and indexers change a file's attributes while it
+    // opens. Only its change time moves, and it must still read and save.
+    Sleep(50);
+    const DWORD attributes = GetFileAttributesW(path);
+    DocumentFileSnapshot touched{};
+    if (!SetFileAttributesW(path, attributes | FILE_ATTRIBUTE_HIDDEN) || !SetFileAttributesW(path, attributes)
+        || !GetFileSnapshot(path, touched)
+        || touched.basic.ChangeTime.QuadPart == original.basic.ChangeTime.QuadPart) { DeleteFileW(path); return 67; }
+    if (!ReadFileRange(session, 0, bytes) || bytes != "abc") { DeleteFileW(path); return 68; }
+    std::wstring touchedHash;
+    if (!HashFileChain(path, touchedHash) || touchedHash != originalHash) { DeleteFileW(path); return 69; }
 
     const HANDLE changedFile = CreateFileW(path, GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
         nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
@@ -1381,7 +1400,8 @@ FileWriteResult CommitStagedDocument(const std::wstring& path, const std::filesy
         DocumentFileSnapshot current{};
         std::wstring currentHash;
         if ((cancelled && cancelled->load(std::memory_order_acquire))
-            || !GetFileSnapshot(path, current) || !SameFileSnapshot(current, *previous)
+            || !GetFileSnapshot(path, current)
+            || !(previousHash.empty() ? SameFileSnapshot(current, *previous) : SameFileContents(current, *previous))
             || (!previousHash.empty() && (!HashFileChain(path, currentHash, cancelled) || currentHash != previousHash))
             || (cancelled && cancelled->load(std::memory_order_acquire))) {
             result = FileWriteResult::changed;
@@ -3227,6 +3247,9 @@ void InitializeWebView() {
                             wchar_t language[64]{};
                             const auto length = GetEnvironmentVariableW(L"MARKDOWN_VISION_LANGUAGE", language, ARRAYSIZE(language));
                             std::wstring script(bridge);
+                            // The PC's own character sets, for files that are not UTF-8.
+                            script += L"window.markdownVisionCodePages = { ansi: " + std::to_wstring(GetACP())
+                                + L", oem: " + std::to_wstring(GetOEMCP()) + L" };";
                             if (length > 0 && length < ARRAYSIZE(language)) {
                                 script += L"window.__markdownVisionLanguageOverride = " + JsonString(language) + L";";
                             }

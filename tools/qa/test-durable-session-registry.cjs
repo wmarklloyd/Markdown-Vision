@@ -99,7 +99,7 @@ async function main() {
     await fs.writeFile(source, readOnly);
     const view = await registry.open(1, 'open-document');
     assert.equal(view.canEdit, false);
-    assert.equal(await registry.read(1, view.id, 0, view.length, 0), 'mixed\nlines\n\uFFFD');
+    assert.equal(await registry.read(1, view.id, 0, view.length, 0), 'mixed\nlines\n\u00ff');
     await assert.rejects(registry.edit(1, view.id, 0, 0, 'edit', 0), /read-only/);
     await fs.writeFile(source, 'externally replaced\n');
     await registry.close(1, view.id);

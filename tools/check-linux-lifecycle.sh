@@ -17,6 +17,7 @@ finish() {
     import -window root "$evidence/linux-lifecycle-failure.png" 2>/dev/null || true
     xwininfo -root -tree >"$evidence/linux-window-tree.txt" 2>&1 || true
     app_log=$(tail -n 5 "$evidence/app.log" 2>/dev/null | tr '\n' ' ' || true)
+    grep -E '": \(' "$evidence/linux-window-tree.txt" | head -n 20 || true
     echo "::error title=Linux lifecycle failed::Stage: $stage; exit: $result; app log: ${app_log:-empty}."
   fi
   if [ -n "$pid" ]; then kill "$pid" 2>/dev/null || true; fi
@@ -116,7 +117,8 @@ window_type = connection.intern_atom("_NET_WM_WINDOW_TYPE")
 dialog_type = connection.intern_atom("_NET_WM_WINDOW_TYPE_DIALOG")
 window_pid = connection.intern_atom("_NET_WM_PID")
 
-deadline = time.monotonic() + 30
+started = time.monotonic()
+deadline = started + 40
 while time.monotonic() < deadline:
     for candidate in root.query_tree().children:
         try:
@@ -130,6 +132,7 @@ while time.monotonic() < deadline:
                 and owner is not None and pid in owner.value
             ):
                 print(candidate.id)
+                print(f"::notice::Print dialog appeared after {time.monotonic() - started:.1f} s", file=sys.stderr)
                 sys.exit(0)
         except error.BadWindow:
             continue
@@ -233,9 +236,19 @@ stage='waiting for the Markdown fixture to load'
 require_window 'Markdown-total-torture-test.md'
 app_window=$window
 stage='opening the print dialog'
-xdotool windowfocus --sync "$app_window" key --clearmodifiers ctrl+p
-stage='waiting for the print dialog'
-print_dialog=$(wait_for_print_dialog)
+# The title is set before the page has finished drawing, and a key sent then
+# can be lost.
+wait_for_stable_screen
+print_dialog=
+for print_attempt in 1 2 3; do
+  stage='opening the print dialog'
+  xdotool windowfocus --sync "$app_window" key --clearmodifiers ctrl+p
+  stage='waiting for the print dialog'
+  if print_dialog=$(wait_for_print_dialog); then break; fi
+  import -window root "$evidence/linux-print-attempt-$print_attempt.png" 2>/dev/null || true
+  echo "::warning::Ctrl+P number $print_attempt opened no print dialog."
+done
+[ -n "$print_dialog" ]
 wait_for_stable_screen
 import -window root "$evidence/linux-print.png"
 stage='printing to PDF'

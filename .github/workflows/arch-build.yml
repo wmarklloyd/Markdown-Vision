@@ -1,0 +1,227 @@
+name: Arch Linux package validation
+
+on:
+  workflow_dispatch:
+    inputs:
+      release_tag:
+        description: Existing GitHub release tag to attach these packages to
+        required: false
+        type: string
+  pull_request:
+    paths:
+      - '.github/workflows/arch-build.yml'
+      - 'src/web/**'
+      - 'tests/fixtures/**'
+      - 'native-tauri/**'
+      - 'tools/stage-tauri.cjs'
+      - 'tools/export-localization.cjs'
+      - 'tools/test-localization-generation.cjs'
+      - 'tools/check-native-error-localization.cjs'
+      - 'docs/LOCALIZATION.md'
+      - 'native-cpp/installer-localization.nsh'
+      - 'native-cpp/StartupTranslations.h'
+      - 'native-windows/StartupTranslations.cs'
+      - 'docs/linux-release-targets.json'
+      - 'tools/build-arch-package.sh'
+      - 'tools/check-linux-lifecycle.sh'
+      - 'tools/check-linux-desktop.sh'
+      - 'tools/check-linux-desktop-duplicates.cjs'
+      - 'tools/test-linux-desktop-duplicates.cjs'
+      - 'tools/check-linux-release-map.cjs'
+      - 'tools/check-cross-platform-metadata.cjs'
+      - 'tools/test-tauri-open-queue.cjs'
+  push:
+    tags:
+      - 'v*'
+
+permissions:
+  actions: read
+  contents: write
+
+jobs:
+  dispatch-guard:
+    if: github.event_name == 'workflow_dispatch' && inputs.release_tag != ''
+    runs-on: ubuntu-latest
+    permissions:
+      actions: read
+    outputs:
+      skip: ${{ steps.check.outputs.skip }}
+    steps:
+      - uses: actions/github-script@v7
+        id: check
+        with:
+          script: |
+            const releaseTag = context.payload.inputs?.release_tag;
+            const { data } = await github.rest.actions.listWorkflowRuns({
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              workflow_id: 'arch-build.yml',
+              per_page: 100,
+            });
+            const duplicate = data.workflow_runs.some(run =>
+              run.event === 'push' &&
+              run.head_branch === releaseTag &&
+              ['queued', 'in_progress'].includes(run.status)
+            );
+            core.setOutput('skip', duplicate ? 'true' : 'false');
+            if (duplicate) core.notice(`A tag-triggered build for ${releaseTag} is already active; skipping the duplicate manual build.`);
+
+  # Arch Linux supports x86_64 only: one package serves Intel and AMD PCs.
+  arch:
+    needs: dispatch-guard
+    if: ${{ always() && (needs.dispatch-guard.result == 'skipped' || (needs.dispatch-guard.result == 'success' && needs.dispatch-guard.outputs.skip != 'true')) }}
+    runs-on: ubuntu-24.04
+    container:
+      image: archlinux:base-devel
+    timeout-minutes: 60
+    steps:
+      # Arch has no numbered releases, so the build uses the packages of the day.
+      - name: Install Arch build and desktop test dependencies
+        run: |
+          pacman -Syu --noconfirm --needed git webkit2gtk-4.1 gtk3 openssl curl wget file librsvg xdotool zenity xdg-utils fontconfig polkit xorg-server-xvfb xorg-xauth xorg-xwininfo dbus xclip tesseract tesseract-data-eng imagemagick python-xlib poppler desktop-file-utils hicolor-icon-theme ttf-dejavu diffutils namcap
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.release_tag != '' && format('refs/tags/{0}', inputs.release_tag) || github.ref }}
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: package-lock.json
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: arch-x86_64
+          workspaces: native-tauri -> target
+          cache-on-failure: true
+      - name: Verify release tag version
+        if: startsWith(github.ref, 'refs/tags/v') || inputs.release_tag != ''
+        env:
+          RELEASE_TAG: ${{ inputs.release_tag || github.ref_name }}
+        run: |
+          tag_version=${RELEASE_TAG#v}
+          app_version=$(node -p "require('./native-tauri/tauri.conf.json').version")
+          test "$tag_version" = "$app_version"
+      - name: Install Tauri CLI
+        run: npm install --prefix "$RUNNER_TEMP/tauri-cli" --no-save --no-package-lock @tauri-apps/cli@2.12.6
+      - name: Test native services
+        run: |
+          node tools/stage-tauri.cjs
+          node tools/test-localization-generation.cjs
+          node tools/test-linux-desktop-duplicates.cjs
+          node tools/check-native-error-localization.cjs
+          cargo test --locked --manifest-path native-tauri/Cargo.toml
+          node tools/test-tauri-open-queue.cjs
+          node tools/check-cross-platform-metadata.cjs
+          node tools/check-linux-release-map.cjs --distribution arch --architecture x86_64
+      - name: Record Arch package versions
+        run: |
+          set -eu
+          evidence="$GITHUB_WORKSPACE/.tmp/arch-linux-evidence"
+          mkdir -p "$evidence"
+          cat /etc/os-release | tee "$evidence/os-release.txt"
+          uname -a | tee "$evidence/uname.txt"
+          rustc --version --verbose | tee "$evidence/rustc-version.txt"
+          "$RUNNER_TEMP/tauri-cli/node_modules/.bin/tauri" --version | tee "$evidence/tauri-cli-version.txt"
+          pacman -Q glibc webkit2gtk-4.1 gtk3 zenity xdg-utils | tee "$evidence/runtime-packages.txt"
+      # The Arch package holds the same files as the DEB, built on Arch.
+      - name: Build Arch package
+        run: |
+          set -eu
+          useradd --create-home --shell /bin/bash markdowntest
+          (cd native-tauri && "$RUNNER_TEMP/tauri-cli/node_modules/.bin/tauri" build --bundles deb -- --locked)
+          MAKEPKG_USER=markdowntest sh tools/build-arch-package.sh
+      - name: Inspect Arch package
+        run: |
+          set -eu
+          evidence="$GITHUB_WORKSPACE/.tmp/arch-linux-evidence"
+          node tools/check-linux-release-map.cjs --distribution arch --architecture x86_64 --verify-outputs --manifest "$evidence/linux-release-manifest.json"
+          package=$(find native-tauri/target/release/bundle/pacman -maxdepth 1 -name '*.pkg.tar.zst' -print -quit)
+          expected_version=$(sed -n 's/^version = "\([^"]*\)"/\1/p' native-tauri/Cargo.toml | head -n 1)
+          test -n "$expected_version"
+          # The in-app updater reads this line.
+          test "$(pacman -Qp "$package")" = "markdown-vision $expected_version-1"
+          LC_ALL=C pacman -Qip "$package" | tee "$evidence/package-info.txt"
+          grep -Eq '^Architecture +: x86_64$' "$evidence/package-info.txt"
+          for required in webkit2gtk-4.1 gtk3 zenity xdg-utils fontconfig curl polkit; do
+            grep -E '^Depends On +:' "$evidence/package-info.txt" | tr -s ' ' '\n' | grep -Fxq "$required"
+          done
+          pacman -Qlp "$package" | tee "$evidence/package-files.txt"
+          grep -q ' /usr/bin/markdown-vision$' "$evidence/package-files.txt"
+          grep -q ' /usr/share/licenses/markdown-vision/LICENSE$' "$evidence/package-files.txt"
+          grep -Eq ' /usr/share/applications/.*\.desktop$' "$evidence/package-files.txt"
+          # Everything belongs under /usr.
+          if grep -v ' /usr/' "$evidence/package-files.txt"; then exit 1; fi
+          stat -c '%n %s bytes' "$package" | tee "$evidence/package-sizes.txt"
+          sha256sum "$package" | tee "$evidence/package-sha256.txt"
+          namcap "$package" | tee "$evidence/namcap.txt" || true
+      - name: Install Arch package and exercise desktop lifecycle
+        run: |
+          set -eu
+          package=$(find native-tauri/target/release/bundle/pacman -maxdepth 1 -name '*.pkg.tar.zst' -print -quit)
+          pacman -U --noconfirm "$package"
+          desktop_file=$(pacman -Qlq markdown-vision | grep -E '^/usr/share/applications/.*\.desktop$' | head -n 1)
+          test -n "$desktop_file"
+          desktop-file-validate "$desktop_file"
+          sh tools/check-linux-desktop.sh "$desktop_file"
+          evidence="$GITHUB_WORKSPACE/.tmp/arch-linux-evidence"
+          runtime_dir=/tmp/markdown-vision-xdg-runtime
+          install -d -m 0700 -o markdowntest -g markdowntest "$runtime_dir"
+          install -d -m 0777 "$evidence"
+          runuser -u markdowntest -- env HOME=/home/markdowntest XDG_RUNTIME_DIR="$runtime_dir" LANG=C.UTF-8 \
+            xvfb-run -a dbus-run-session -- sh tools/check-linux-lifecycle.sh \
+              /usr/bin/markdown-vision "$GITHUB_WORKSPACE/tests/fixtures/Markdown-total-torture-test.md" "$evidence"
+          file "$evidence/linux-print.pdf"
+      - name: Retain Arch package and validation evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: markdown-vision-arch-evidence-${{ github.run_id }}
+          path: .tmp/arch-linux-evidence/
+          include-hidden-files: true
+          if-no-files-found: warn
+      - name: Retain Arch package
+        uses: actions/upload-artifact@v4
+        with:
+          name: markdown-vision-arch-x86_64-${{ github.run_id }}
+          path: native-tauri/target/release/bundle/pacman/*.pkg.tar.zst
+          if-no-files-found: error
+
+  # A system without the build tools shows whether the package names everything it needs.
+  clean-install:
+    needs: arch
+    if: ${{ always() && needs.arch.result == 'success' }}
+    runs-on: ubuntu-24.04
+    container:
+      image: archlinux:base
+    timeout-minutes: 20
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: markdown-vision-arch-x86_64-${{ github.run_id }}
+          path: package
+      - name: Install, check and remove the package
+        run: |
+          set -eu
+          pacman -Syu --noconfirm
+          pacman -U --noconfirm package/*.pkg.tar.zst
+          libraries=$(ldd /usr/bin/markdown-vision)
+          if printf '%s\n' "$libraries" | grep 'not found'; then
+            echo '::error title=Arch package dependency missing::The installed program needs a library that no declared package provides.'
+            exit 1
+          fi
+          for command in curl sha256sum pkexec zenity xdg-mime fc-list; do command -v "$command"; done
+          pacman -Qkk markdown-vision
+          pacman -R --noconfirm markdown-vision
+          test ! -e /usr/bin/markdown-vision
+      - name: Attach Arch package to GitHub Release
+        if: startsWith(github.ref, 'refs/tags/') || inputs.release_tag != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          RELEASE_TAG: ${{ inputs.release_tag || github.ref_name }}
+        run: |
+          set -eu
+          pacman -S --noconfirm --needed github-cli
+          asset="$RUNNER_TEMP/Markdown-Vision-${RELEASE_TAG#v}-arch-x86_64.pkg.tar.zst"
+          cp package/*.pkg.tar.zst "$asset"
+          gh release upload "$RELEASE_TAG" "$asset" --clobber

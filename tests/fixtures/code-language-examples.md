@@ -602,6 +602,83 @@ function renderPlanets(string $earth, bool $includePluto): void {
 Hello, world!
 ```
 
+## Assembly
+
+```asm
+        .intel_syntax noprefix
+        .set    INCLUDE_PLUTO, 0
+        .data
+planets: .quad mercury, venus, earth, mars, jupiter, saturn, uranus, neptune, pluto
+hello:  .asciz  "Hello, world!"
+        .text
+        .globl  visit_planets
+visit_planets:                          # rdi = Earth, rsi = how many to visit
+        push    rbx
+        push    r12
+        push    r13
+        mov     r12, rdi
+        mov     r13, rsi
+        xor     ebx, ebx
+next:   lea     rax, [rip+planets]
+        cmp     r12, qword ptr [rax+rbx*8]
+        jne     skip                    # not Earth
+        lea     rdi, [rip+hello]
+        call    puts
+skip:   inc     rbx
+        cmp     rbx, r13
+        jb      next
+        pop     r13
+        pop     r12
+        pop     rbx
+        ret
+```
+
+## Directory tree
+
+```tree
+MarkdownVision/
+├── README.md
+├── LICENSE
+├── package.json
+├── release-feed.json
+├── src/
+│   ├── web/                  # the interface every build shares
+│   │   ├── index.html
+│   │   ├── app.js
+│   │   ├── code-highlighting.js
+│   │   ├── styles.css
+│   │   ├── fonts/
+│   │   └── vendor/
+│   └── electron/
+│       ├── main.cjs
+│       └── preload.cjs
+├── native-cpp/               # Windows host
+│   ├── MarkdownVision.cpp
+│   ├── WebViewHost.cpp
+│   ├── PdfJoin.h
+│   ├── MarkdownVision.ico
+│   └── build.bat
+├── native-tauri/             # macOS and Linux host
+│   ├── Cargo.toml
+│   ├── tauri.conf.json
+│   ├── bridge.js
+│   ├── src/
+│   │   ├── main.rs
+│   │   └── updater.rs
+│   └── icons/
+├── tools/
+│   ├── stage-tauri.cjs
+│   ├── build-arch-package.sh
+│   └── qa/
+├── tests/
+│   └── fixtures/
+├── docs/
+│   ├── LOCALIZATION.md
+│   ├── desktop-bridge-contract.md
+│   └── markdown-vision-reading.png
+└── dist/                     # build output, git-ignored
+```
+
 ## Explicitly uncolored text
 
 ```plaintext

@@ -1,0 +1,21 @@
+# Repackages the file tree Tauri builds for the DEB, so every Linux package
+# has the same program, launcher and icons. Run it through tools/build-arch-package.sh.
+pkgname=markdown-vision
+pkgver=${MARKDOWN_VISION_VERSION:?Run tools/build-arch-package.sh}
+pkgrel=1
+pkgdesc='Markdown editor and reader'
+arch=('x86_64')
+url='https://github.com/wmarklloyd/Markdown-Vision'
+license=('GPL-3.0-only')
+depends=('webkit2gtk-4.1' 'gtk3' 'zenity' 'xdg-utils' 'fontconfig' 'curl' 'polkit' 'hicolor-icon-theme')
+# Tauri has already stripped the program.
+options=('!strip' '!debug')
+source=('application.deb' 'LICENSE')
+noextract=('application.deb')
+# Both files come from this checkout, not from a download.
+sha256sums=('SKIP' 'SKIP')
+
+package() {
+  bsdtar -xOf "$srcdir/application.deb" 'data.tar*' | bsdtar -xf - -C "$pkgdir" --no-same-owner
+  install -Dm644 "$srcdir/LICENSE" "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
+}

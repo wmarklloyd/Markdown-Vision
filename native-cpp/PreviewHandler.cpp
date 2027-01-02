@@ -83,6 +83,30 @@ std::wstring ReadTextFile(const std::wstring& path) {
     std::ifstream stream(std::filesystem::path(path), std::ios::binary);
     if (!stream) throw std::runtime_error("Unable to open the document.");
     std::string bytes((std::istreambuf_iterator<char>(stream)), std::istreambuf_iterator<char>());
+    // UTF-16 with a byte order mark, as Windows PowerShell writes, or without
+    // one, as cmd /u does: its ASCII characters have a zero byte on one side.
+    const bool marked = bytes.size() >= 2 &&
+        ((bytes[0] == '\xFF' && bytes[1] == '\xFE') || (bytes[0] == '\xFE' && bytes[1] == '\xFF'));
+    size_t evenZeros = 0, oddZeros = 0;
+    const size_t pairs = bytes.size() % 2 ? 0 : (std::min)(bytes.size(), size_t{4096}) / 2;
+    for (size_t at = 0; at < pairs * 2; at += 2) {
+        evenZeros += bytes[at] == '\0';
+        oddZeros += bytes[at + 1] == '\0';
+    }
+    const auto zeroSide = [pairs](size_t side, size_t other) {
+        return side >= 2 && side * 5 >= pairs && other * 10 <= side;
+    };
+    if (marked || zeroSide(oddZeros, evenZeros) || zeroSide(evenZeros, oddZeros)) {
+        const bool bigEndian = marked ? bytes[0] == '\xFE' : zeroSide(evenZeros, oddZeros);
+        const size_t start = marked ? 2 : 0;
+        std::wstring text((bytes.size() - start) / 2, L'\0');
+        for (size_t at = 0; at < text.size(); ++at) {
+            const auto first = static_cast<unsigned char>(bytes[start + at * 2]);
+            const auto second = static_cast<unsigned char>(bytes[start + 1 + at * 2]);
+            text[at] = static_cast<wchar_t>(bigEndian ? (first << 8) | second : (second << 8) | first);
+        }
+        return text;
+    }
     if (bytes.size() >= 3 &&
         static_cast<unsigned char>(bytes[0]) == 0xEF &&
         static_cast<unsigned char>(bytes[1]) == 0xBB &&
