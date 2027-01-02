@@ -116,6 +116,13 @@ const MORE = [
   ['powershell', '$here = Split-Path -Parent $MyInvocation.MyCommand.Path\n$sut = (Split-Path -Leaf $MyInvocation.MyCommand.Path)\n'],
   ['powershell', "$env:MV_DOC_CHUNK = '262144'\nnode tools/qa/run.cjs\n"],
   ['graphql', 'type Planet {\n  name: String!\n  moons: [Moon!]!\n}\n'],
+  ['asm', 'again:  or      byte ptr [rax], 1       ; 1st multiple\n        or      byte ptr [rax+rcx], 2   ; 2nd\n        add     rax, r8\n        jb      again\n'],
+  ['asm', 'main:\n\tpushq\t%rbp\n\tmovq\t%rsp, %rbp\n\tmovl\t$5, -4(%rbp)\n\tcall\tputs@PLT\n.L2:\n\tret\n'],
+  ['asm', 'section .data\nmsg db "Hi; there", 10\nlen equ $ - msg\nsection .text\nglobal _start\n_start:\n  mov rax, 1 ; write\n  mov edx, len\n  syscall\n'],
+  ['asm', '_main:\n  stp x29, x30, [sp, #-16]!\n  mov w0, #0x10 // c\n  b.ne loop\n  ldp x29, x30, [sp], #16\n  ret\n'],
+  ['asm', 'loop:\n  lw a0, 0(sp)\n  addi a0, a0, -1\n  bnez a0, loop\n'],
+  ['asm', '0000000000401136 <main>:\n  401136:\t55                   \tpush   rbp\n  401137:\t48 89 e5             \tmov    rbp,rsp\n  40113f:\te8 00 ff ff ff       \tcall   401040 <puts@plt>\n'],
+  ['c', '#include <stdio.h>\nint main(void) {\n  __asm__("mov eax, 1\\n"\n          "mov ebx, 2\\n");\n  printf("hi");\n}\n'],
   ['javascript', "import fs from 'node:fs';\nexport default async function main() {\n  return fs.promises.readFile('a.txt', 'utf8');\n}\n"],
 ];
 
@@ -131,6 +138,7 @@ const PLAIN = [
   '- Passed: the virtual store benchmark at 1,000,000,000 bytes.\n- Passed: the renderer harness before adding the fixture.\n',
   '**[Windows installer (.exe)](https://example.com/setup.exe)** · **[ZIP](https://example.com/app.zip)**\n',
   'Run `node tools/export.cjs --check` to validate the catalog (it fails on missing keys).\n',
+  'Add R1 and R2 to the board; then test D1.\nMove C3 next to R1, and push S1 to check it.\nCall me when it is done.\n',
   'This is ordinary prose about functions and examples.',
 ];
 
@@ -239,6 +247,37 @@ function checkTrees() {
   assert.equal(last, 'tree-code', 'a large tree is still styled, by lines');
 }
 
+// What each part of an assembly line is, in the dialects people paste.
+function checkAssembly() {
+  const plain = (html) => html.replace(/<[^>]*>/g, '').replace(/&lt;/g, '<').replace(/&gt;/g, '>')
+    .replace(/&quot;/g, '"').replace(/&#x27;/g, "'").replace(/&amp;/g, '&');
+  const parts = (text) => {
+    const html = code.highlight(text, 'asm');
+    assert.equal(plain(html), text, 'assembly text is unchanged');
+    return Array.from(html.matchAll(/<span class="hljs-(\w+)">([^<]*)<\/span>/g), ([, kind, word]) => kind + ' ' + plain(word).trim());
+  };
+  for (const [text, want] of [
+    ['again:  or byte ptr [rax+rcx], 2 ; 2nd; "x"', ['symbol again:', 'keyword or', 'attr byte', 'attr ptr', 'type rax', 'type rcx', 'number 2', 'comment ; 2nd; "x"']],
+    ['mov rdi,QWORD PTR [rsp+0x40]', ['keyword mov', 'type rdi', 'attr QWORD', 'attr PTR', 'type rsp', 'number 0x40']],
+    ['\tvporq zmm31, zmm0, [rdi]', ['keyword vporq', 'type zmm31', 'type zmm0', 'type rdi']],
+    ['jz run_512_next_word', ['keyword jz', 'symbol run_512_next_word']],
+    ['jmp rax', ['keyword jmp', 'type rax']],
+    ['mov edi, rax_total', ['keyword mov', 'type edi']],
+    ['movl $5, %eax # five', ['keyword movl', 'number $5', 'type %eax', 'comment # five']],
+    ['add x0, x1, #16', ['keyword add', 'type x0', 'type x1', 'number #16']],
+    ['lock xadd [rdi], eax', ['keyword lock xadd', 'type rdi', 'type eax']],
+    ['msg: .asciz "a;b"', ['symbol msg:', 'meta .asciz', 'string "a;b"']],
+    ['len equ 13', ['symbol len', 'keyword equ', 'number 13']],
+    ['#define N 3', ['meta #define N 3']],
+    ['/* mov\n rax */', ['comment /* mov\n rax */']],
+  ]) assert.deepEqual(parts(text), want, text);
+  for (const name of ['nasm', 'ASM', 'gas', 'assembly', 'x86asm']) assert.equal(code.normalize(name), 'asm', name);
+  const long = '        mov     rax, [rdi+rcx*8]   ; c\r\n'.repeat(20000);
+  const before = performance.now();
+  assert.ok(code.highlight(long, 'asm') && code.detect(long) === 'asm');
+  assert.ok(performance.now() - before < 5000, 'long assembly is colored quickly');
+}
+
 function checkJsonLimit() {
   const item = (i) => ({ name: `Planet ${i}`, moons: i % 7, ring: i % 3 === 0 });
   const fits = JSON.stringify(Array.from({ length: 15000 }, (_, i) => item(i)));
@@ -278,6 +317,7 @@ function checkLongLineWrap() {
 checkExamples();
 checkSamples();
 checkTrees();
+checkAssembly();
 checkJsonLimit();
 checkSizes();
 checkLongLineWrap();

@@ -11,11 +11,12 @@
     ['php', 'PHP'], ['php-template', 'PHP template'], ['swift', 'Swift'], ['kotlin', 'Kotlin'],
     ['lua', 'Lua'], ['perl', 'Perl'], ['r', 'R'], ['objectivec', 'Objective-C'],
     ['vbnet', 'Visual Basic .NET'], ['wasm', 'WebAssembly'], ['python-repl', 'Python console'],
-    ['tree', 'Directory tree']
+    ['asm', 'Assembly'], ['tree', 'Directory tree']
   ];
   const aliases = { js: 'javascript', jsx: 'javascript', ts: 'typescript', tsx: 'typescript',
     py: 'python', 'c++': 'cpp', 'c#': 'csharp', cs: 'csharp', rs: 'rust', rb: 'ruby',
     text: 'plaintext', txt: 'plaintext', plain: 'plaintext', none: 'plaintext', auto: '',
+    assembly: 'asm', assembler: 'asm', nasm: 'asm', masm: 'asm', gas: 'asm', x86asm: 'asm', armasm: 'asm',
     'directory-tree': 'tree', 'file-tree': 'tree', filetree: 'tree', dirtree: 'tree' };
   function normalize(info) {
     const name = String(info || '').trim().split(/\s+/, 1)[0].toLowerCase();
@@ -393,6 +394,75 @@
     return folders >= 2 && (folders + files) * 2 >= lines.length;
   }
 
+  // Assembly for x86, ARM and RISC-V, in Intel or AT&T syntax. The bundled
+  // highlighter has no grammar for it. An instruction is known by its place, the
+  // first word of a line or the first after a label, so no list of them is needed.
+  const ASM_REGISTER = '(?:[re]?[abcd]x|[abcd][lh]|[re]?(?:si|di|bp|sp)|(?:si|di|bp|sp)l|[re]ip|r(?:1[0-5]|\\d)[dwb]?'
+    + '|[xyz]mm\\d{1,2}|mm[0-7]|k[0-7]|st\\([0-7]\\)|[c-gs]s|[cd]r\\d{1,2}'
+    + '|[xw](?:[12]?\\d|3[01])|[xw]zr|wsp|lr|pc|[vz](?:[12]?\\d|3[01])(?:\\.\\d{0,2}[bhsdq])?|[bhsdq](?:[12]?\\d|3[01])'
+    + '|f?[ast]\\d{1,2}|zero|ra|gp|tp|fp)';
+  const ASM_SIZE = '(?:byte|[dqtoxyzf]?word|tbyte|[xyz]mmword|ptr|offset|rel|short|near|far)';
+  const ASM_LABEL = '[\\w.$@?]+:(?!:)';
+  const ASM_DATA = '(?:equ|d[bwdqt]|res[bwdqt]|times|proc|endp|macro|struc|segment|ends)';
+  const ASM_PREFIX = '(?:lock|rep(?:n?[ez])?|bnd|notrack)[ \\t]+';
+  const ASM_JUMP = '(?:j[a-z]{1,5}|call[a-z]?|loop[a-z]{0,2}|bl?|b\\.?(?:eq|ne|cs|cc|hs|lo|mi|pl|vs|vc|hi|ls|ge|lt|gt|le|al)|tail)';
+  function assemblyGrammar() {
+    const start = /^[ \t]*/;
+    const label = '(?:' + ASM_LABEL + '[ \\t]*)?';
+    return {
+      name: 'Assembly', case_insensitive: true,
+      contains: [
+        // An # at the start of a line is a comment or for the C preprocessor;
+        // after an operand it is a comment unless it marks an ARM constant.
+        { scope: 'meta', begin: /^[ \t]*#[ \t]*(?:include|define|undef|if|ifdef|ifndef|elif|else|endif|error|pragma)\b/, end: /$/,
+          contains: [{ scope: 'comment', begin: /\/\*/, end: /\*\// }, { scope: 'comment', match: /\/\/.*/ }, { match: /\\\r?\n/ }] },
+        { scope: 'comment', begin: /\/\*/, end: /\*\// },
+        { scope: 'comment', match: /;.*|\/\/.*|^[ \t]*#.*|#(?![-+]?[\w(:$\\]).*|@(?=[ \t]|$).*/ },
+        // A disassembly: the address and the bytes come before the instruction.
+        { match: [/^[ \t]*[\da-f]+:/, /[ \t]+(?:[\da-f]{2} )*[\da-f]{2}[ \t]+/, /[a-z][\w.]*/], scope: { 1: 'symbol', 2: 'comment', 3: 'keyword' } },
+        { match: [start, '[\\w.$@?]+', /[ \t]+/, ASM_DATA + '\\b'], scope: { 2: 'symbol', 4: 'keyword' } },
+        { match: [start, label, '(?:' + ASM_PREFIX + ')?' + ASM_JUMP, /[ \t]+/,
+          '(?!%?(?:' + ASM_REGISTER + '|' + ASM_SIZE + ')\\b)[a-z_.$@?][\\w.$@?]*'], scope: { 2: 'symbol', 3: 'keyword', 5: 'symbol' } },
+        { match: [start, label, /[.%][a-z][\w.]*(?!:)\b/], scope: { 2: 'symbol', 3: 'meta' } },
+        { match: [start, label, '(?:' + ASM_PREFIX + ')?[a-z][\\w.]*\\b(?![:(]|[ \\t]*=)'], scope: { 2: 'symbol', 3: 'keyword' } },
+        { scope: 'symbol', match: '^[ \\t]*' + ASM_LABEL },
+        { scope: 'string', match: /"(?:[^"\\\r\n]|\\.)*"|'(?:[^'\\\r\n]|\\.)+'/ },
+        { scope: 'type', match: '[%$]?\\b' + ASM_REGISTER + '(?![\\w.$@])' },
+        { scope: 'attr', match: '\\b' + ASM_SIZE + '\\b' },
+        { scope: 'number', match: /(?:[$#][-+]?)?\b(?:0x[\da-f_]+|0b[01_]+|\d[\da-f]*h|\d[\d_]*(?:\.\d+)?(?:e[-+]?\d+)?[bf]?)\b/ },
+        { scope: 'symbol', match: /(?:^|\B)\.L\w+/ },
+        // Names are matched whole, so that no part of one reads as a register.
+        { match: /[a-z_.$@?][\w.$@?]*/ }
+      ]
+    };
+  }
+  root.hljs?.registerLanguage('asm', assemblyGrammar);
+
+  // Assembly without a label: most lines must have the form of it, and two must
+  // be a common instruction that works on a register. An operand is one word or
+  // one bracket, so a sentence does not have the form.
+  const ASM_COMMON = '(?:mov[a-z]{0,6}|lea[a-z]?|push[a-z]?|pop[a-z]?|(?:add|sub|xor|and|or|cmp|test|not|neg|inc|dec|i?mul|i?div|sh[lr]|sa[lr]|ro[lr]|adc|sbb)[bwlqs]?'
+    + '|xchg|bs[fr]|set[a-z]{1,3}|cmov[a-z]{1,3}|v?p?(?:mov|xor|or|and|add|sub|mul|div)[a-z\\d]{1,7}|ld[rpu][a-z]{0,3}|st[rpu][a-z]{0,3}|adrp?|eor|orr|cbn?z'
+    + '|l[abhwd]u?|li|s[bhwd]|mv|addi?w?|andi|xori|ori|s[lr][la]i?|b(?:eq|ne|lt|ge)[uz]?)';
+  const ASM_OPERAND = '(?:' + ASM_SIZE + '[ \\t]+)*(?:[\\w%$#.:*=-]*\\[[^\\]\\n]*\\]!?|[\\w%$.*+-]*\\([^)\\n]*\\)|\\{[^}\\n]*\\}[\\w{}%]*|[\\w%$#.@:*+=-]+)';
+  const ASM_OPERANDS = ASM_OPERAND + '(?:[ \\t]*,[ \\t]*' + ASM_OPERAND + ')*';
+  const ASM_BEFORE = '^[ \\t]*(?:[\\da-f]+:[ \\t]+(?:[\\da-f]{2} )*[\\da-f]{2}[ \\t]+|' + ASM_LABEL + '[ \\t]*)?';
+  const ASM_STRONG = new RegExp(ASM_BEFORE + ASM_COMMON + '[ \\t]+(?=[^\\n]*\\b' + ASM_REGISTER + '\\b)' + ASM_OPERANDS + '$', 'i');
+  const ASM_LINE = new RegExp(ASM_BEFORE + '(?:' + ASM_PREFIX + ')?(?:[.%]?[a-z][\\w.]*(?:[ \\t]+' + ASM_OPERANDS + ')?)?$', 'i');
+  const ASM_DIRECTIVE = new RegExp('^[ \\t]*(?:[.%][a-z]\\w*\\b|(?:section|segment|global|extern|bits|default)[ \\t]|[\\w.$@?]+:?[ \\t]+' + ASM_DATA + '\\b)', 'i');
+  function detectAssembly(sample) {
+    let lines = 0, strong = 0, fitting = 0;
+    for (const raw of sample.replace(/\/\*[\s\S]*?(?:\*\/|$)/g, '').split('\n')) {
+      const line = raw.replace(/;.*|\/\/.*|^[ \t]*#.*|#(?![-+]?[\w(:$\\]).*|@(?=[ \t]).*/, '')
+        .replace(/[ \t]*<[\w.$@+-]+>/, '').trimEnd(); // a name in a disassembly
+      if (!line || line.length > 200) { if (line) lines += 1; continue; }
+      lines += 1;
+      if (ASM_STRONG.test(line)) { strong += 1; fitting += 1; }
+      else if (ASM_LINE.test(line) || ASM_DIRECTIVE.test(line)) fitting += 1;
+    }
+    return strong >= 2 && strong * 8 >= lines && fitting * 10 >= lines * 8;
+  }
+
   // Code inside boxes drawn with lines or with + - |: each box's code is colored
   // in its own language, and the boxes and everything else stay plain. A block
   // is read this way when nothing outside its boxes reads as code.
@@ -482,6 +552,7 @@
       return /<\/?[a-z][\w-]*\b[^>]*>/i.test(outside) ? 'php-template' : 'php';
     }
     if (/^#{1,6}\s+\S/m.test(sample) && (/^(?:```|~~~)/m.test(sample) || /\*\*\S[^*\n]*\*\*/.test(sample) || /\[[^\]\n]+\]\([^)\s]+\)/.test(sample))) return 'markdown';
+    if (detectAssembly(sample)) return 'asm';
     if (/^\s*\(module\b|\(func\b[\s\S]*\b(?:i32|i64|f32|f64)\./.test(sample)) return 'wasm';
     if (/^\s*(?:import\s+(?:SwiftUI|Foundation|UIKit)\b|@(?:main|State|Published)\b)|\bfunc\s+\w+\s*\([^\n]*\)\s*->|\bfunc\s+\w+\s*\(\s*(?:_\s+)?\w+\s*:\s*[A-Z]\w*/m.test(sample)) return 'swift';
     if (/\b(?:fun\s+(?:main|\w+)\s*\(|import\s+kotlin\.|(?:val|var)\s+\w+\s*:\s*(?:String|Int|Boolean)\b)/.test(sample)) return 'kotlin';

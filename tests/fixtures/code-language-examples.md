@@ -602,6 +602,37 @@ function renderPlanets(string $earth, bool $includePluto): void {
 Hello, world!
 ```
 
+## Assembly
+
+```asm
+        .intel_syntax noprefix
+        .set    INCLUDE_PLUTO, 0
+        .data
+planets: .quad mercury, venus, earth, mars, jupiter, saturn, uranus, neptune, pluto
+hello:  .asciz  "Hello, world!"
+        .text
+        .globl  visit_planets
+visit_planets:                          # rdi = Earth, rsi = how many to visit
+        push    rbx
+        push    r12
+        push    r13
+        mov     r12, rdi
+        mov     r13, rsi
+        xor     ebx, ebx
+next:   lea     rax, [rip+planets]
+        cmp     r12, qword ptr [rax+rbx*8]
+        jne     skip                    # not Earth
+        lea     rdi, [rip+hello]
+        call    puts
+skip:   inc     rbx
+        cmp     rbx, r13
+        jb      next
+        pop     r13
+        pop     r12
+        pop     rbx
+        ret
+```
+
 ## Directory tree
 
 ```tree
